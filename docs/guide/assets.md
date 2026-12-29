@@ -16,7 +16,8 @@ All of these tools are free. Take one when you need it, and not all of them at o
 | Signs, logos, icons, posters | [VectorCraft](https://github.com/storytold/vectorcraft) or [Graphite](https://github.com/GraphiteEditor/Graphite), and [PhotoCraft](https://github.com/storytold/photocraft) for photos | PNG, WebP |
 | Flat figures, blinking eyes, mouths | [AniCraft](https://github.com/storytold/anicraft) | PNG with many frames |
 | Menus, before they are built | [FigCraft](https://github.com/storytold/figcraft) | a plan to build from |
-| Recording and cutting sounds, and [LoopCraft](https://github.com/storytold/loopcraft) for music | [SoundCraft](https://github.com/storytold/soundcraft) | WAV, FLAC |
+| Sounds and music | [SoundCraft](https://github.com/storytold/soundcraft) or [LoopCraft](https://github.com/storytold/loopcraft), see [making sounds](making-sounds.md) | WAV, FLAC |
+| Maps of tiles | [Tiled](https://www.mapeditor.org), see [the files of levels](../levels.md#maps-from-tiled) | TMJ, from stage 6b on |
 | Smaller PNG files | [oxipng](https://github.com/oxipng/oxipng) | the same picture |
 
 Simple sounds need no tool: `Clip.made` of [`rubra.audio`](../../pkg/audio/README.md) has eight. The Craft apps are young and say so themselves. Save often, and keep what you export.
@@ -95,7 +96,6 @@ Any of them may come from anywhere, as each reader takes bytes and refuses what 
 - **People of others:** `ara3d export --model body.gltf --animations walk,run,idle` gives a body from elsewhere bones that move, and makes one GLB of it. That went well with the [free bodies of Quaternius](https://quaternius.com/packs/universalbasecharacters.html). With an avatar in VRM the arms broke at the shoulders, so look at each one. **With Blender,** write each step as a script for `blender -b -P`, export GLB with `export_animation_mode='NLA_TRACKS'`, and keep to 4 bones for each corner.
 - **Signs:** `vectorcraft-cli run --in sign.svg --export sign.png --width 1024`.
 - **Flat figures:** `file.export_sprite_sheet` in AniCraft writes all frames into one PNG, with their places in a JSON beside it. Turn `background` off, and `keep_parts` of [`rubra.draw2d`](../../pkg/draw2d/README.md) cuts it.
-- **Sounds:** bounce to WAV or FLAC with 48,000 samples a second. Music becomes much smaller as Ogg Vorbis, and `ffmpeg` makes that.
 - **Left out:** Hullyeah, as TextureCraft lays surfaces out and `rubra.model` makes the simpler versions. noise-rs and fundsp, as Blood makes noise and sounds from code itself. GeoMeshy is worth a look for things with much detail, and not for people.
 
 ## With an agent

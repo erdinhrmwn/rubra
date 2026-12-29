@@ -9,6 +9,7 @@ Pages without a link are not written yet. They come with the stage behind them.
 | [Begin](begin.md) | open a window, and change what is in it | 2 |
 | [Vectors and turns](vectors.md) | say where something is, and where it goes | 1 |
 | [Making assets](assets.md) | make a crate with its wood, and know the tool for everything else | 3 |
+| [Making sounds](making-sounds.md) | have clicks, coins and a song of one's own | 5 |
 | A first game | make [Coins](../../examples/coins/README.md), from an empty file to the end | 6a |
 | The stage | put bodies, looks and time together, and add things of one's own | 6a |
 | Somebody to play | let a figure run, jump and be followed by the camera | 6a |

@@ -71,9 +71,11 @@ turn = [0, 180, 0]
 | `rubra` | The version. It has to be there |
 | `view` | The camera at the beginning |
 | `game` | Values of the game itself, read into a struct of its own |
+| `flat` | `true` in a [flat level](#flat-levels) |
 | `land` | Only in a level of [several files](#a-level-in-several-files) |
 | `prefab.NAME` | Something that can be placed |
 | `thing.ID` | Something that is there |
+| `tiles`, `tile`, `map` | [Maps of tiles](#maps-of-tiles) |
 
 ## Things
 
@@ -158,6 +160,89 @@ without = ["body"]             # and one can walk through it
 
 Prefabs for several levels lie in `prefabs/`, in as many files as one likes. A level can also have its own. The same name twice is a mistake, and the message says both places.
 
+## Flat levels
+
+`flat = true` at the top. All that is above holds, with two numbers in place of three:
+
+- `at = [x, y]`, with **`y` down**, as in `rubra.draw2d` and `rubra.physics2d`. A place that is higher up has a smaller `y`.
+- `turn` is one number of degrees, with the clock.
+- A box is `[wide, high]`. The components have the same names, such as `body`, `look` and `path`.
+
+A level is flat or it is not. A flat picture over a 3D game is no level, and is drawn by the game.
+
+### Maps of tiles
+
+A map is written as it looks, one mark for each tile. So a hole in the floor is seen in the file, and in Git as one line that changed.
+
+```toml
+rubra = 1
+flat = true
+
+[tiles.yard]                   # one picture with many small ones in it
+picture = "yard.png"
+size = [16, 16]                # dots
+
+[tile.stone]
+mark = "#"
+picture = { from = "yard", number = 0 }
+solid = "full"
+material = "concrete"
+
+[tile.plank]
+mark = "="
+picture = { from = "yard", number = 2 }
+solid = "platform"             # to jump up through, and stand on
+material = "wood"
+
+[tile.water]
+mark = "~"
+picture = { from = "yard", numbers = [3, 4, 5], seconds = 0.2 }
+
+[prefab.coin]
+mark = "o"                     # a prefab can have one as well
+area = { ball = 0.3 }
+
+[map.ground]
+at = [0, 0]                    # its upper left corner
+tile = 1.0                     # metres along each side
+rows = '''
+....................o...
+..................=====.
+......====.....##.......
+.......o.......##...o...
+############~~~#########
+'''
+```
+
+- **A mark is one letter, digit or sign**, and belongs to one tile or prefab. `.` and a space are nothing. A mark that nobody knows is a mistake, with its line and how far in it stands.
+- All rows are equally long. One that is not is a mistake as well, as whatever comes after the gap would have slid aside.
+- **Several maps** lie over one another in the order of the file, the first one furthest behind. Whether somebody stands on a tile is said by the tile, so leaves in front of everything are a map of tiles without `solid`.
+- **What a mark puts there has no id of its own**, only its place: `ground/20_0`. Nothing can point to it, as that would change when it is moved. Whatever has to be found gets a `[thing.ID]`.
+- `solid` is `"full"` or `"platform"`, which is what `rubra.physics2d` has. Slopes are a `body` with corners.
+
+### Maps from Tiled
+
+A large map is painted and not typed. [Tiled](https://www.mapeditor.org) does that well, so **the editor of stage 15 has no tiles**, and stays as small as it was meant to be.
+
+```toml
+[map.ground]
+file = "maps/ground.tmj"
+tile = 1.0
+```
+
+| In Tiled | Here |
+|---|---|
+| The class of a tile in its set | The `tile` with that name, for `solid` and `material`. The picture is that of Tiled |
+| A layer of tiles | A map, in the same order. Mirrored and turned tiles stay so |
+| The class of an object | The prefab that is placed there |
+| The name of an object | Its id, by the same rules |
+| A property such as `coin.worth` | A change to the prefab |
+
+Tiled saves `.tmj` itself, and makes one of a `.tmx` with `tiled --export-map json`. It has to have square tiles that stand upright, an end on each side, and its sets of tiles within the file. Anything else is refused with the name of
+the setting to change. Dots become metres by the size of a tile.
+
+[LDtk](https://ldtk.io) can write files for Tiled as well, so it needs no reader of its own.
+
 ## What a component has
 
 `game.properties` says it once, beside the component in the code. This is how it is meant, and not yet how it is spelled:
@@ -230,6 +315,7 @@ levels/harbour/x1_z0.toml:8: the id "quay" is also in level.toml:14
 | Things in a file | 20,000 |
 | Things of a level, once all prefabs are placed | 200,000 |
 | Prefabs in one another | 8 |
+| Tiles of a level, all maps together | 4,000,000 |
 
 The third one is counted while they are placed: eight prefabs with ten parts each, one in the other, would be 100 million things from a file of a few lines.
 
@@ -244,8 +330,8 @@ editor saves them. One of a newer version is refused, with a sentence that says 
 
 | Stage | |
 |---|---|
-| 6a | One file. `view`, `game`, prefabs without parts, things, `on`, `tags`, components of Rubra and of the game, ids by hand, mistakes with their line, reading again when it was saved |
-| 6b | Parts, `without`, `gone`, prefabs in one another and in `prefabs/`, `game.properties`, levels in several files |
+| 6a | One file. `view`, `game`, prefabs without parts, things, `on`, `tags`, components of Rubra and of the game, ids by hand, flat levels with maps in rows, mistakes with their line, reading again when it was saved |
+| 6b | Parts, `without`, `gone`, prefabs in one another and in `prefabs/`, `game.properties`, levels in several files, maps from Tiled |
 | 15 | Writing |
 | 18 | Loading and dropping squares while the game runs |
 
@@ -258,6 +344,7 @@ Until 6b is there, whatever belongs to it is refused by a message that says so, 
 | JSON | It has no comments, and one comma more or less makes a file that nobody can read. Saving it writes the whole file anew |
 | A format of its own | It needs a reader, a writer and a page in every editor. Blood's `toml` already changes a file without losing a comment |
 | One list of things, `[[thing]]` | A thing would only have a number, and that changes. As a table with a name, TOML itself refuses the same id twice |
+| Maps of tiles as lists of numbers | Nobody sees a floor in them. For large maps that does not matter, as Tiled shows them |
 | Bytes in place of text | They load faster, and Git cannot show what was changed. When a large world needs it, `tool.packing` can make them out of these files |
 
 ## What was tried
@@ -276,4 +363,9 @@ On 29 December 2026 with Blood 0.0.26 and its package `toml` 0.1.0, on a MacBook
 - A component of a game is read with the `std.Json` that Blood has: its part of the file is made into JSON, and decoded into the struct. Usual values are filled in, and a name that is not there or a wrong
   kind is refused with the name of the value. So 6a does not need the derive of 6b.
 
-Not tried: reading a component by such a derive, prefabs that are placed, and how long a level of 200,000 things takes.
+- The same map of 24 by 9 tiles, once in rows and once from Tiled 1.12.2, was read into the tiles of `rubra.draw2d` and `rubra.physics2d`. Both had the same tiles and the same five things in the same places, and what fell onto it lay on
+  the floor and on the planks where it should. One mark that was changed changed one line of the file.
+
+Still open: which package builds a flat stage. `rubra.scene` needs the packages for 3D, which a flat game does not want along. Reading a file needs neither, so it can be shared.
+
+Not tried: classes, properties and turned tiles from Tiled, files from LDtk, reading a component by such a derive, prefabs that are placed, and how long a level of 200,000 things takes.
