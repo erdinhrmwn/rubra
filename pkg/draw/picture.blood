@@ -18,11 +18,17 @@ pub struct KeptMesh {
     pub triangles: Vec<u32>
     /// Two with the same number look the same, so a card needs only one of them.
     pub mark: u64
-    /// What is to be drawn with it in this frame, `NUMBERS_OF_THING` for each.
-    pub things: Vec<f32>
+    /// What is to be drawn with it in this frame, by what it is made of.
+    priv crowds: Vec<Crowd>
+    /// A ball around it.
+    priv middle: math.Vec3
+    priv radius: f32
     priv generation: u32
     priv is_there: bool
 }
+
+/// Things in a frame that have the same mesh and the same material, `NUMBERS_OF_THING` for each.
+priv struct Crowd { material: u32, things: Vec<f32> }
 
 /// Light from very far away, such as that of the sun.
 @derive(Copy)
@@ -38,13 +44,19 @@ pub struct Sun {
 pub struct Picture {
     pub eye: Eye
     pub sunlight: Sun
-    /// What is seen where nothing is.
-    pub background: rubra.core.Colour
-    /// The light that comes from everywhere: from above, and thrown back by the ground.
+    pub sky: Sky
+    pub fog: Fog
+    pub shadows: Shadows
+    /// Seconds since the game began, by which stars twinkle and northern lights move.
+    pub seconds: f32
+    /// The light from everywhere while the sky is plain: from above, and thrown back by the ground.
     pub light_above: rubra.core.Colour
     pub light_below: rubra.core.Colour
     priv meshes: Vec<KeptMesh>
     priv free: Vec<u32>
+    priv materials: Vec<KeptMaterial>
+    priv images: Vec<KeptImage>
+    priv lamps: Vec<Lamp>
     priv cube: MeshId
     priv plane: MeshId
     priv ball: MeshId
@@ -57,16 +69,24 @@ pub fn Picture.new() -> Picture {
     let picture = Picture {
         eye: Eye {}
         sunlight: Sun {}
-        background: rubra.core.Colour.SKY_BLUE
+        sky: .Plain(rubra.core.Colour.SKY_BLUE)
+        fog: Fog {}
+        shadows: Shadows {}
+        seconds: 0.0
         light_above: rubra.core.Colour { r: 150, g: 170, b: 200 }
         light_below: rubra.core.Colour { r: 90, g: 84, b: 76 }
         meshes: []
         free: []
+        materials: []
+        images: []
+        lamps: []
         cube: nobody
         plane: nobody
         ball: nobody
         pillar: nobody
     }
+    // The first one is `PLAIN`.
+    let _ = picture.keep_material(plain_material())
     picture.cube = picture.keep(cube_mesh())
     picture.plane = picture.keep(plane_mesh())
     picture.ball = picture.keep(ball_mesh())
@@ -76,7 +96,10 @@ pub fn Picture.new() -> Picture {
 
 /// Takes everything out that was put in for the last frame. Meshes, the eye and the light stay.
 pub fn Picture.clear(mut picture: Picture) {
-    for i in 0..picture.meshes.len() { picture.meshes[i].things.clear() }
+    for i in 0..picture.meshes.len() {
+        for k in 0..picture.meshes[i].crowds.len() { picture.meshes[i].crowds[k].things.clear() }
+    }
+    picture.lamps.clear()
 }
 
 /// Looks from `place` at `goal`.
@@ -105,10 +128,15 @@ pub fn Picture.keep(mut picture: Picture, mesh: rubra.model.Mesh) -> MeshId {
         mark: mark_of(corners, triangles)
         corners
         triangles
-        things: []
+        crowds: []
+        middle: math.Vec3.ZERO
+        radius: 0.0
         generation: 0
         is_there: true
     }
+    let (middle, radius) = ball_around_mesh(mesh)
+    kept.middle = middle
+    kept.radius = radius
     if picture.free.try_pop() is .Some(index) {
         kept.generation = picture.meshes[index.to_u64()].generation
         picture.meshes[index.to_u64()] = move kept
@@ -124,6 +152,9 @@ pub fn Picture.change(mut picture: Picture, id: MeshId, mesh: rubra.model.Mesh) 
     if !picture.has(id) { return false }
     let at = id.index.to_u64()
     let (corners, triangles) = laid_out(mesh)
+    let (middle, radius) = ball_around_mesh(mesh)
+    picture.meshes[at].middle = middle
+    picture.meshes[at].radius = radius
     picture.meshes[at].mark = mark_of(corners, triangles)
     picture.meshes[at].corners = move corners
     picture.meshes[at].triangles = move triangles
@@ -139,7 +170,9 @@ pub fn Picture.drop(mut picture: Picture, id: MeshId) -> bool {
         corners: []
         triangles: []
         mark: 0
-        things: []
+        crowds: []
+        middle: math.Vec3.ZERO
+        radius: 0.0
         generation
         is_there: false
     }
@@ -160,7 +193,8 @@ pub fn Picture.mesh(
     id: MeshId,
     placing: rubra.core.Placing,
     colour: rubra.core.Colour = rubra.core.Colour.WHITE,
-) -> bool {
+    material: MaterialId = PLAIN,
+) -> bool requires material.index.to_u64() < picture.materials.len() {
     if !picture.has(id) { return false }
     let turn = placing.rotation.to_mat3()
     let (x, y, z) = (
@@ -175,26 +209,64 @@ pub fn Picture.mesh(
         x.z, y.z, z.z, at.z
         light.x, light.y, light.z, light.w
     ]
-    push_all(mut picture.meshes[id.index.to_u64()].things, numbers)
+    let at = id.index.to_u64()
+    let crowd = crowd_of(mut picture.meshes[at], material.index)
+    push_all(mut picture.meshes[at].crowds[crowd].things, numbers)
     true
 }
 
+/// The place of those of a mesh that are made of one material. There are few, so they are looked through.
+priv fn crowd_of(mut kept: KeptMesh, material: u32) -> u64 {
+    for i in 0..kept.crowds.len() {
+        if kept.crowds[i].material == material { return i }
+    }
+    kept.crowds.push(Crowd { material, things: [] })
+    kept.crowds.len() - 1
+}
+
+/// A ball around a mesh, from the middle of its box to the corner that is furthest away.
+priv fn ball_around_mesh(mesh: rubra.model.Mesh) -> (math.Vec3, f32) {
+    let extent = mesh.extent()
+    let middle = extent.low.add(extent.high).scale(0.5)
+    let furthest: f32 = 0.0
+    for place in mesh.positions { furthest = std.f32.max(furthest, place.distance_sq(middle)) }
+    (middle, std.f32.sqrt(furthest))
+}
+
 /// A cube with sides of `size` metres.
-pub fn Picture.cube(mut picture: Picture, at: math.Vec3, size: f32, colour: rubra.core.Colour) {
+pub fn Picture.cube(
+    mut picture: Picture,
+    at: math.Vec3,
+    size: f32,
+    colour: rubra.core.Colour,
+    material: MaterialId = PLAIN,
+) requires material.index.to_u64() < picture.materials.len() {
     let placing = rubra.core.Placing { position: at, scale: math.Vec3.splat(size) }
-    let _ = picture.mesh(picture.cube, placing, colour)
+    let _ = picture.mesh(picture.cube, placing, colour, material)
 }
 
 /// Level ground with sides of `size` metres.
-pub fn Picture.plane(mut picture: Picture, at: math.Vec3, size: f32, colour: rubra.core.Colour) {
+pub fn Picture.plane(
+    mut picture: Picture,
+    at: math.Vec3,
+    size: f32,
+    colour: rubra.core.Colour,
+    material: MaterialId = PLAIN,
+) requires material.index.to_u64() < picture.materials.len() {
     let placing = rubra.core.Placing { position: at, scale: vec(size, 1.0, size) }
-    let _ = picture.mesh(picture.plane, placing, colour)
+    let _ = picture.mesh(picture.plane, placing, colour, material)
 }
 
 /// A ball.
-pub fn Picture.ball(mut picture: Picture, at: math.Vec3, radius: f32, colour: rubra.core.Colour) {
+pub fn Picture.ball(
+    mut picture: Picture,
+    at: math.Vec3,
+    radius: f32,
+    colour: rubra.core.Colour,
+    material: MaterialId = PLAIN,
+) requires material.index.to_u64() < picture.materials.len() {
     let placing = rubra.core.Placing { position: at, scale: math.Vec3.splat(radius * 2.0) }
-    let _ = picture.mesh(picture.ball, placing, colour)
+    let _ = picture.mesh(picture.ball, placing, colour, material)
 }
 
 /// An upright pillar.
@@ -204,27 +276,14 @@ pub fn Picture.pillar(
     radius: f32,
     height: f32,
     colour: rubra.core.Colour,
-) {
+    material: MaterialId = PLAIN,
+) requires material.index.to_u64() < picture.materials.len() {
     let placing = rubra.core.Placing { position: at, scale: vec(radius * 2.0, height, radius * 2.0) }
-    let _ = picture.mesh(picture.pillar, placing, colour)
+    let _ = picture.mesh(picture.pillar, placing, colour, material)
 }
 
-/// All meshes, with what is to be drawn of each, for the package that does it.
+/// All meshes, for the package that draws.
 pub fn Picture.kept(picture: Picture) -> [KeptMesh] from { picture } { picture.meshes.view_of() }
-
-/// The numbers for `Globals` in the shader, for the package that draws.
-pub fn Picture.globals(picture: Picture, wide: u64, high: u64) -> Vec<f32> {
-    let numbers: Vec<f32> = []
-    let view = picture.eye.to_screen(wide.to_f32() / high.to_f32())
-    for column in [view.x_axis, view.y_axis, view.z_axis, view.w_axis] { push_four(mut numbers, column) }
-    push_four(mut numbers, picture.eye.place.extend(1.0))
-    push_four(mut numbers, picture.sunlight.way.normalize_or_zero().neg().extend(0.0))
-    let sun = picture.sunlight.colour.to_light().truncate().scale(picture.sunlight.strength)
-    push_four(mut numbers, sun.extend(0.0))
-    push_four(mut numbers, picture.light_above.to_light())
-    push_four(mut numbers, picture.light_below.to_light())
-    numbers
-}
 
 priv fn push_four(mut numbers: Vec<f32>, v: math.Vec4) { push_all(mut numbers, [v.x, v.y, v.z, v.w]) }
 

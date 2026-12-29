@@ -1,0 +1,578 @@
+/// Light on the real card, beside what the formulas say.
+namespace rubra.metal
+
+priv const GREY: rubra.core.Colour = rubra.core.Colour { r: 188, g: 188, b: 188 }
+
+/// How a surface looks that gets so much light of each colour.
+priv fn seen_as(light: math.Vec3) -> rubra.core.Colour { rubra.core.Colour.from_light(light.extend(1.0)) }
+
+priv fn is_within(a: rubra.core.Colour, b: rubra.core.Colour, most: u8) -> bool {
+    apart(a.r, b.r) <= most && apart(a.g, b.g) <= most && apart(a.b, b.b) <= most
+}
+
+/// The dot of a picture of 100 by 100 that shows a place on the ground of `plan`.
+priv fn on_ground(shot: Shot, x: f32, z: f32) -> rubra.core.Colour {
+    shot.at(((x + 5.0) * 10.0).to_u64(), ((z + 5.0) * 10.0).to_u64())
+}
+
+/// `plan` without a sun.
+priv fn dark_plan() -> rubra.draw.Picture {
+    let picture = plan()
+    picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, 0.0)
+    picture
+}
+
+/// A picture of one colour.
+priv fn one_dot(mut picture: rubra.draw.Picture, dot: [u8; 4]) -> rubra.draw.ImageId {
+    picture.keep_dots([dot[0], dot[1], dot[2], dot[3]], 1, 1)
+}
+
+priv fn use_of(picture: u64) -> Option<rubra.model.PictureUse> { .Some(rubra.model.PictureUse { picture }) }
+
+test "draw.lights: a lamp gets weaker with the square of the distance and ends at its reach" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = dark_plan()
+        picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.WHITE, dull(mut picture))
+        picture.lamp(rubra.draw.Lamp { at: vec(0.0, 2.0, 0.0), strength: 2.0, reach: 4.0 })
+        let shot = card.shoot(picture, 100, 100)?
+        for x in [0.05f32, 1.05, 2.05, 3.05] {
+            let squared = x * x + 0.05 * 0.05 + 4.0
+            let part = squared * squared / 256.0
+            let light = 2.0 * (2.0 / std.f32.sqrt(squared)) * (1.0 - part) * (1.0 - part) / squared
+            assert is_within(on_ground(shot, x, 0.05), seen_as(math.Vec3.splat(light)), 2)
+        }
+        // 3.5 metres beside it are more than 4 metres away from it.
+        assert on_ground(shot, 3.55, 0.05).r == 0
+        card.close()
+    }
+}
+
+test "draw.lights: a spot light shines within its cone, and ends softly" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = dark_plan()
+        picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.WHITE, dull(mut picture))
+        let cone = rubra.draw.Cone { way: math.Vec3.NEG_Y, inner: 0.4, outer: 0.7 }
+        let at = vec(0.0, 3.0, 0.0)
+        picture.lamp(rubra.draw.Lamp { at, strength: 6.0, reach: 20.0, cone: .Some(cone) })
+        let shot = card.shoot(picture, 100, 100)?
+        // The cone meets the ground at 1.27 and at 2.53 metres from its middle.
+        assert on_ground(shot, 0.0, 0.0).r > 200 && on_ground(shot, 1.1, 0.0).r > 180
+        let edge = on_ground(shot, 1.9, 0.0).r
+        assert edge > 20 && edge < on_ground(shot, 1.1, 0.0).r - 40
+        assert on_ground(shot, 2.7, 0.0).r == 0
+        card.close()
+    }
+}
+
+test "draw.lights: a hundred lamps shine at once, each where it is" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = dark_plan()
+        picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.WHITE, dull(mut picture))
+        for z in 0..10 {
+            for x in 0..10 {
+                let at = vec(x.to_f32() - 4.45, 0.3, z.to_f32() - 4.45)
+                let colour = if (x + z) % 2 == 0 { rubra.core.Colour.RED } else { rubra.core.Colour.BLUE }
+                picture.lamp(rubra.draw.Lamp { at, colour, strength: 0.05, reach: 0.5 })
+            }
+        }
+        let shot = card.shoot(picture, 100, 100)?
+        for z in 0..10 {
+            for x in 0..10 {
+                let dot = shot.at(x * 10 + 5, z * 10 + 5)
+                let (own, other) = if (x + z) % 2 == 0 { (dot.r, dot.b) } else { (dot.b, dot.r) }
+                assert own > 100 && own > other
+            }
+        }
+        card.close()
+    }
+}
+
+/// What a rough mirror throws upwards of light that comes in at this angle, for a light of 1. This is the
+/// usual formula, written down once more.
+priv fn shine(angle: f32, rough: f32, straight_on: f32) -> f32 {
+    let a = rough * rough
+    let half = std.f32.cos(angle / 2.0)
+    let n_l = std.f32.cos(angle)
+    let d = half * half * (a * a - 1.0) + 1.0
+    let hidden = 0.5 / ((1.0 - a) * 2.0 * n_l + a * (n_l + 1.0))
+    let side = straight_on + (1.0 - straight_on) * std.f32.pow(1.0 - half, 5.0)
+    a * a / (d * d) * hidden * side * n_l
+}
+
+test "draw.materials: rough things and metal shine as the formula says" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        for (rough, metal, angle) in [
+            (0.5f32, 0.0f32, 0.3f32)
+            (0.7, 0.0, 0.0)
+            (0.5, 1.0, 0.5)
+            (0.8, 1.0, 0.9)
+        ] {
+            let picture = plan()
+            let stuff = picture.keep_material(rubra.model.Material { metal, roughness: rough })
+            picture.plane(math.Vec3.ZERO, 10.0, GREY, stuff)
+            let way = vec(std.f32.sin(angle), -std.f32.cos(angle), 0.0)
+            picture.sun(way, rubra.core.Colour.WHITE, 0.3)
+            let own = GREY.to_light().x
+            let mirror = if metal > 0.5 { own } else { 0.04 }
+            let scattered = own * (1.0 - metal) * std.f32.cos(angle)
+            let light = 0.3 * (scattered + shine(angle, rough, mirror))
+            let got = card.shoot(picture, 100, 100)?.at(50, 50).to_light().x
+            // A rough metal gives back what is lost between its little slopes, the more the rougher it is.
+            assert got >= light * 0.98 && got <= light * (1.03 + 0.5 * metal * rough)
+        }
+        card.close()
+    }
+}
+
+test "draw.materials: everything shines more when it is seen along its surface" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        let stuff = picture.keep_material(rubra.model.Material { metal: 0.0, roughness: 0.5 })
+        picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.BLACK, stuff)
+        // The eye and the sun are both 10 degrees above the ground, on opposite sides.
+        let (up, along) = std.f32.sin_cos(std.f32.PI / 18.0)
+        picture.look(vec(0.0, up * 10.0, along * 10.0), math.Vec3.ZERO)
+        picture.sun(vec(0.0, -up, along), rubra.core.Colour.WHITE, 0.1)
+        let got = card.shoot(picture, 100, 100)?.at(50, 50).to_light().x
+        let (a, straight_on) = (0.25f32, 0.04f32)
+        let hidden = 0.5 / ((1.0 - a) * 2.0 * up * up + a * 2.0 * up)
+        let side = straight_on + (1.0 - straight_on) * std.f32.pow(1.0 - up, 5.0)
+        let light = 0.1 / (a * a) * hidden * side * up
+        assert got > light * 0.95 && got < light * 1.1
+        card.close()
+    }
+}
+
+test "draw.materials: a leaf is seen from behind, and a solid thing is not" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        for is_two_sided in [true, false] {
+            let picture = plan()
+            let leaf = picture.keep_material(rubra.model.Material { is_two_sided, ..no_mirror() })
+            let ground = picture.keep(rubra.draw.plane_mesh(4.0, 4.0))
+            let rotation = math.Quat.from_rotation_x(std.f32.PI)
+            assert picture.mesh(ground, rubra.core.Placing { rotation }, rubra.core.Colour.WHITE, leaf)
+            let expected = lit(rubra.core.Colour.WHITE, if is_two_sided { 0.5 } else { 0.0 })
+            assert is_near(card.shoot(picture, 100, 100)?.at(50, 50), expected)
+        }
+        card.close()
+    }
+}
+
+test "draw.materials: glow and unlit things need no light, and metal scatters none" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = dark_plan()
+        let glows = rubra.model.Material { glow: vec(0.1, 0.2, 0.3), glow_strength: 2.0, ..no_mirror() }
+        let glow = picture.keep_material(glows)
+        let unlit = picture.keep_material(rubra.model.Material { is_unlit: true })
+        let metal = picture.keep_material(rubra.model.Material { metal: 1.0, roughness: 0.1 })
+        picture.plane(vec(-2.0, 0.0, 0.0), 1.0, rubra.core.Colour.WHITE, glow)
+        picture.plane(vec(0.0, 0.0, 0.0), 1.0, rubra.core.Colour.GOLD, unlit)
+        picture.plane(vec(2.0, 0.0, 0.0), 1.0, rubra.core.Colour.WHITE, metal)
+        let shot = card.shoot(picture, 100, 100)?
+        assert is_near(on_ground(shot, -2.0, 0.0), seen_as(vec(0.2, 0.4, 0.6)))
+        assert is_near(on_ground(shot, 0.0, 0.0), rubra.core.Colour.GOLD)
+        // Light from the side leaves a smooth metal dark for an eye above it.
+        picture.sun(vec(1.0, -1.0, 0.0), rubra.core.Colour.WHITE, 1.0)
+        assert on_ground(card.shoot(picture, 100, 100)?, 2.0, 0.0).r < 20
+        card.close()
+    }
+}
+
+test "draw.materials: clear coat adds a small bright shine, and light goes through skin" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        let coat = rubra.model.Material { coat: 1.0, coat_roughness: 0.3, ..no_mirror() }
+        let coated = picture.keep_material(coat)
+        let skin = picture.keep_material(rubra.model.Material { through: vec(1.0, 0.2, 0.1), ..no_mirror() })
+        let bare = dull(mut picture)
+        picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, 0.2)
+        for (x, stuff) in [(-3.0f32, bare), (0.0, coated), (3.0, skin)] {
+            picture.ball(vec(x, 0.0, 0.0), 1.0, GREY, stuff)
+        }
+        let shot = card.shoot(picture, 100, 100)?
+        assert on_ground(shot, 0.0, 0.0).r > on_ground(shot, -3.0, 0.0).r + 20
+        // Away from the shine the coat only takes light.
+        assert on_ground(shot, 0.7, 0.0).r <= on_ground(shot, -2.3, 0.0).r
+
+        // The sun comes from the right, and the left half of a ball is in its own shade.
+        picture.sun(vec(-1.0, -0.05, 0.0), rubra.core.Colour.WHITE, 1.0)
+        picture.shadows.is_on = false
+        let side = card.shoot(picture, 100, 100)?
+        let (plain, through) = (on_ground(side, -3.2, 0.0), on_ground(side, 2.8, 0.0))
+        assert plain.r == 0 && through.r > 60 && through.r > through.b + 20
+        card.close()
+    }
+}
+
+test "draw.maps: colour, roughness, metal, shade and glow come from pictures" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        let images = [
+            one_dot(mut picture, [188, 0, 0, 255])
+            one_dot(mut picture, [255, 128, 0, 255])
+            one_dot(mut picture, [128, 0, 0, 255])
+        ]
+        let red_picture = rubra.model.Material { colour_picture: use_of(0), ..no_mirror() }
+        let red = picture.keep_material(red_picture, images)
+        let glow_picture = rubra.model.Material {
+            colour: math.Vec4.ZERO
+            glow: math.Vec3.ONE
+            glow_picture: use_of(0)
+            ..no_mirror()
+        }
+        let glows = picture.keep_material(glow_picture, images)
+        let shade_picture = rubra.model.Material { shade_picture: use_of(2), ..no_mirror() }
+        let shaded = picture.keep_material(shade_picture, images)
+        picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, 0.5)
+        picture.plane(vec(-3.0, 0.0, 0.0), 1.0, rubra.core.Colour.WHITE, red)
+        picture.plane(vec(0.0, 0.0, 0.0), 1.0, rubra.core.Colour.WHITE, glows)
+        let shot = card.shoot(picture, 100, 100)?
+        let half = rubra.core.Colour.new(188, 0, 0)
+        assert is_near(on_ground(shot, -3.0, 0.0), lit(half, 0.5))
+        assert is_near(on_ground(shot, 0.0, 0.0), half)
+
+        // Shade takes light from around, and none of the sun. 128 of 255 is a number here, and no colour.
+        picture.clear()
+        picture.plane(math.Vec3.ZERO, 1.0, rubra.core.Colour.WHITE, shaded)
+        picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, 0.0)
+        picture.light_above = GREY
+        assert is_near(card.shoot(picture, 100, 100)?.at(50, 50), lit(GREY, 128.0 / 255.0))
+
+        // Green is how rough it is and blue how much metal, so both of these look the same.
+        let both: Vec<rubra.core.Colour> = []
+        for stuff in [
+            picture.keep_material(rubra.model.Material { metal_and_roughness_picture: use_of(1) }, images)
+            picture.keep_material(rubra.model.Material { metal: 0.0, roughness: 128.0 / 255.0 })
+        ] {
+            picture.clear()
+            picture.plane(math.Vec3.ZERO, 1.0, GREY, stuff)
+            picture.sun(vec(0.3, -1.0, 0.0), rubra.core.Colour.WHITE, 0.3)
+            both.push(card.shoot(picture, 100, 100)?.at(50, 50))
+        }
+        assert is_near(both[0], both[1])
+        card.close()
+    }
+}
+
+test "draw.maps: bumps turn the light, whichever way the picture lies on the thing" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        // A slope of 45 degrees to the right of the picture, and one to its upper edge.
+        let images = [
+            one_dot(mut picture, [218, 128, 218, 255])
+            one_dot(mut picture, [128, 218, 218, 255])
+        ]
+        // On `plane_mesh` the picture's right is that of the world, and its upper edge is away from the eye.
+        for (image, turn, towards) in [
+            (0u64, 0.0f32, vec(1.0, 0.0, 0.0))
+            (1, 0.0, vec(0.0, 0.0, -1.0))
+            (0, std.f32.PI / 2.0, vec(0.0, 0.0, -1.0))
+        ] {
+            let bumpy = rubra.model.Material { bumps_picture: use_of(image), ..no_mirror() }
+            let stuff = picture.keep_material(bumpy, images)
+            picture.clear()
+            let rotation = math.Quat.from_rotation_y(turn)
+            let ground = picture.keep(rubra.draw.plane_mesh(4.0, 4.0))
+            assert picture.mesh(ground, rubra.core.Placing { rotation }, rubra.core.Colour.WHITE, stuff)
+            // The sun stands low on that side, and then on the other.
+            picture.sun(towards.neg().add(math.Vec3.NEG_Y), rubra.core.Colour.WHITE, 0.5)
+            assert card.shoot(picture, 100, 100)?.at(50, 50).r > 183
+            picture.sun(towards.add(math.Vec3.NEG_Y), rubra.core.Colour.WHITE, 0.5)
+            assert card.shoot(picture, 100, 100)?.at(50, 50).r < 20
+        }
+        card.close()
+    }
+}
+
+test "draw.maps: a picture is repeated, mirrored or ends at its edge, and holes are cut out" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        // Red on the left and blue on the right, and nothing at all below.
+        let dots: Vec<u8> = [255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 0, 0, 255, 0, 0]
+        let images = [picture.keep_dots(move dots, 2, 2)]
+        for (beside, is_red) in [
+            (rubra.model.Beside.Again, [true, false, true, false])
+            (rubra.model.Beside.Mirrored, [true, false, false, true])
+            (rubra.model.Beside.Edge, [true, false, false, false])
+        ] {
+            let scale = math.Vec2 { x: 2.0, y: 1.0 }
+            let use = rubra.model.PictureUse { picture: 0, scale, beside, is_blocky: true }
+            let holes = rubra.model.Material {
+                is_unlit: true
+                colour_picture: .Some(use)
+                see_through: .CutOut(0.5)
+            }
+            let stuff = picture.keep_material(holes, images)
+            picture.clear()
+            picture.plane(math.Vec3.ZERO, 8.0, rubra.core.Colour.WHITE, stuff)
+            let shot = card.shoot(picture, 100, 100)?
+            for i in 0..4 {
+                let dot = on_ground(shot, i.to_f32() * 2.0 - 3.0, -2.0)
+                assert if is_red[i] { dot.r > 200 && dot.b < 50 } else { dot.b > 200 && dot.r < 50 }
+            }
+            assert on_ground(shot, -3.0, 2.0) == rubra.core.Colour.BLACK
+        }
+        card.close()
+    }
+}
+
+test "draw.shadows: things throw soft shadows by themselves, near and far" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        let dull = dull(mut picture)
+        let unlit = picture.keep_material(rubra.model.Material { is_unlit: true })
+        picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.WHITE, dull)
+        picture.cube(vec(-2.0, 2.0, -1.0), 1.0, rubra.core.Colour.WHITE, dull)
+        picture.cube(vec(-2.0, 2.0, 3.0), 1.0, rubra.core.Colour.WHITE, unlit)
+        // The shadow lies two metres to the right of what throws it.
+        picture.sun(vec(1.0, -1.0, 0.0), rubra.core.Colour.WHITE, 0.5)
+        // The ground is 10 metres from the eye, in the first layer and then in the second.
+        for fine in [30.0f32, 5.0] {
+            picture.shadows = rubra.draw.Shadows { fine, dots: 512 }
+            let shot = card.shoot(picture, 100, 100)?
+            let free = on_ground(shot, 3.0, -1.0)
+            assert free.r > 150 && on_ground(shot, 0.0, -1.0).r == 0
+            assert on_ground(shot, 0.0, 1.0) == free && on_ground(shot, 0.0, 3.0) == free
+            // Between light and shadow there is something in the middle.
+            let has_middle = false
+            for i in 0..20 {
+                let one = on_ground(shot, 0.5 + i.to_f32() * 0.1, -1.0).r
+                has_middle = has_middle || one > 20 && one < free.r - 20
+            }
+            assert has_middle
+        }
+        picture.shadows.strength = 0.5
+        let weaker = on_ground(card.shoot(picture, 100, 100)?, 0.0, -1.0)
+        assert is_near(weaker, lit(rubra.core.Colour.WHITE, 0.25 / std.f32.sqrt(2.0)))
+        picture.shadows.is_on = false
+        assert on_ground(card.shoot(picture, 100, 100)?, 0.0, -1.0).r > 150
+        card.close()
+    }
+}
+
+test "draw.shadows: what is far from the eye gets them from the second layer, and so does what is far up" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = rubra.draw.Picture.new()
+        let dull = dull(mut picture)
+        picture.look(vec(0.0, 8.0, 20.0), vec(0.0, 0.0, -20.0))
+        picture.sun(vec(1.0, -1.0, 0.0), rubra.core.Colour.WHITE, 0.5)
+        picture.shadows.fine = 5.0
+        picture.plane(math.Vec3.ZERO, 200.0, rubra.core.Colour.WHITE, dull)
+        // One of them is close to its shadow, and the other one is 200 metres away from it.
+        picture.cube(vec(-6.0, 3.0, -15.0), 2.0, rubra.core.Colour.WHITE, dull)
+        picture.cube(vec(-197.0, 200.0, -15.0), 2.0, rubra.core.Colour.WHITE, dull)
+        let shot = card.shoot(picture, 400, 300)?
+        for (x, is_dark) in [(-3.0f32, true), (0.0, false), (3.0, true), (6.0, false)] {
+            let place = vec(x, 0.0, -15.0)
+            let .Some(dot) = picture.eye.dot_of(place, 400, 300) else { fail Problem { why: "not in sight" } }
+            assert (shot.at(dot.x.to_u64(), dot.y.to_u64()).r < 170) == is_dark
+        }
+        card.close()
+    }
+}
+
+test "draw.shadows: nothing throws a shadow on itself" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        for angle in [0.0f32, 0.5, 1.0, 1.3] {
+            let picture = plan()
+            picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.WHITE, dull(mut picture))
+            picture.sun(vec(std.f32.sin(angle), -std.f32.cos(angle), 0.2), rubra.core.Colour.WHITE, 0.8)
+            let shot = card.shoot(picture, 100, 100)?
+            for x in 5..95 {
+                for z in 5..95 { assert is_near(shot.at(x, z), shot.at(50, 50)) }
+            }
+        }
+        card.close()
+    }
+}
+
+/// Looks along the ground at a sky, without anything there.
+priv fn outlook(move sky: rubra.draw.Sky) -> rubra.draw.Picture {
+    let picture = rubra.draw.Picture.new()
+    picture.look(math.Vec3.ZERO, math.Vec3.NEG_Z)
+    picture.eye.lens = .Wide { fov: std.f32.PI / 2.0 }
+    picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, 0.0)
+    picture.sky = move sky
+    picture
+}
+
+test "draw.sky: colours from the ground to the zenith, with the sun in its place" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let colours = rubra.draw.ColouredSky {
+            zenith: rubra.core.Colour.BLUE
+            horizon: rubra.core.Colour.WHITE
+            ground: rubra.core.Colour.RED
+            sun_glow: 0.0
+        }
+        let picture = outlook(.Coloured(colours))
+        let shot = card.shoot(picture, 200, 200)?
+        assert is_within(shot.at(100, 99), rubra.core.Colour.WHITE, 40)
+        assert is_near(shot.at(100, 199), rubra.core.Colour.RED)
+        assert shot.at(100, 5).b > 230 && shot.at(100, 5).r < shot.at(100, 60).r
+        picture.look(math.Vec3.ZERO, math.Vec3.Y)
+        assert is_within(card.shoot(picture, 200, 200)?.at(100, 100), rubra.core.Colour.BLUE, 3)
+
+        // The sun stands 20 degrees up on the right, and is seen there and only there.
+        let night = rubra.draw.ColouredSky { strength: 0.0, sun_glow: 0.0 }
+        let sunny = outlook(.Coloured(night))
+        let to_sun = vec(0.5, 0.36, -1.0)
+        sunny.sun(to_sun.neg(), rubra.core.Colour.WHITE, 1.0)
+        let with_sun = card.shoot(sunny, 800, 800)?
+        let .Some(dot) = sunny.eye.dot_of(to_sun, 800, 800) else { fail Problem { why: "not in sight" } }
+        assert with_sun.at(dot.x.to_u64(), dot.y.to_u64()).r > 250
+        assert with_sun.at(dot.x.to_u64() + 12, dot.y.to_u64()).r == 0
+        card.close()
+    }
+}
+
+/// How many dots of a picture are lit at all.
+priv fn lit_dots(shot: Shot) -> u64 {
+    let count: u64 = 0
+    for y in 0..shot.high {
+        for x in 0..shot.wide {
+            let dot = shot.at(x, y)
+            if std.num.max(dot.r, std.num.max(dot.g, dot.b)) > 30 { count += 1 }
+        }
+    }
+    count
+}
+
+test "draw.sky: stars and northern lights are there when they are wanted" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let night = rubra.draw.ColouredSky { strength: 0.0, sun_glow: 0.0 }
+        assert lit_dots(card.shoot(outlook(.Coloured(night)), 400, 400)?) == 0
+        let counts: Vec<u64> = []
+        for stars in [0.3f32, 1.0] {
+            let picture = outlook(.Coloured(rubra.draw.ColouredSky { stars, ..night }))
+            counts.push(lit_dots(card.shoot(picture, 400, 400)?))
+        }
+        let (some, many) = (counts[0], counts[1])
+        assert some > 20 && many > some * 2 && many < 20_000
+        let lights = outlook(.Coloured(rubra.draw.ColouredSky { northern_lights: 1.0, ..night }))
+        let before = card.shoot(lights, 100, 100)?
+        assert lit_dots(before) > 500
+        lights.seconds = 5.0
+        assert card.shoot(lights, 100, 100)?.dots != before.dots
+        card.close()
+    }
+}
+
+/// A sky that is red to the west, green to the north, blue to the east and white to the south.
+priv fn four_ways(mut picture: rubra.draw.Picture) -> rubra.draw.ImageId {
+    let dots: Vec<u8> = []
+    for _ in 0..32 {
+        for x in 0..64 {
+            // The middle of the picture is north, and south is at both of its ends.
+            let colour: [u8; 3] = match (x + 8) / 16 {
+                1 => [255, 0, 0]
+                2 => [0, 255, 0]
+                3 => [0, 0, 255]
+                _ => [255, 255, 255]
+            }
+            for part in colour { dots.push(part) }
+            dots.push(255)
+        }
+    }
+    picture.keep_dots(move dots, 64, 32)
+}
+
+test "draw.sky: a picture of the game's own lies the right way around" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = outlook(.Plain(rubra.core.Colour.BLACK))
+        picture.sky = .Own(four_ways(mut picture))
+        for (goal, colour) in [
+            (vec(-1.0, 0.0, 0.0), rubra.core.Colour.new(255, 0, 0))
+            (vec(0.0, 0.0, -1.0), rubra.core.Colour.new(0, 255, 0))
+            (vec(1.0, 0.0, 0.0), rubra.core.Colour.new(0, 0, 255))
+            (vec(0.0, 0.0, 1.0), rubra.core.Colour.WHITE)
+        ] {
+            picture.look(math.Vec3.ZERO, goal)
+            assert is_near(card.shoot(picture, 64, 64)?.at(32, 32), colour)
+        }
+        card.close()
+    }
+}
+
+test "draw.surroundings: a mirror shows the sky, and a rough one blurs it" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let edges: Vec<f32> = []
+        for rough in [0.0f32, 0.6] {
+            let picture = outlook(.Plain(rubra.core.Colour.BLACK))
+            picture.sky = .Own(four_ways(mut picture))
+            let mirror = picture.keep_material(rubra.model.Material { metal: 1.0, roughness: rough })
+            // A wall that is seen at half a right angle shows what is to its side.
+            let wall = picture.keep(rubra.draw.plane_mesh(4.0, 4.0))
+            let up = math.Quat.from_rotation_x(std.f32.PI / 2.0)
+            let rotation = math.Quat.from_rotation_y(-std.f32.PI / 4.0).mul(up)
+            let placing = rubra.core.Placing { position: vec(0.0, 0.0, -3.0), rotation }
+            assert picture.mesh(wall, placing, rubra.core.Colour.WHITE, mirror)
+            let dot = card.shoot(picture, 100, 100)?.at(50, 50).to_light()
+            // It stands so that the eye sees the west in it.
+            if rough == 0.0 { assert dot.x > 0.9 && dot.y < 0.03 && dot.z < 0.03 }
+            edges.push(dot.y + dot.z)
+        }
+        assert edges[1] > edges[0] + 0.05
+        card.close()
+    }
+}
+
+test "draw.surroundings: a sky of colours lights what lies below it" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = dark_plan()
+        let blue = rubra.core.Colour.BLUE
+        picture.sky = .Coloured(rubra.draw.ColouredSky { zenith: blue, horizon: blue })
+        picture.plane(math.Vec3.ZERO, 10.0, GREY, dull(mut picture))
+        let dot = card.shoot(picture, 100, 100)?.at(50, 50)
+        assert is_near(dot, lit(blue, GREY.to_light().x))
+        card.close()
+    }
+}
+
+test "draw.fog: it grows with distance in three ways, lies on the ground, and has a limit" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = dark_plan()
+        let unlit = picture.keep_material(rubra.model.Material { is_unlit: true })
+        picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.BLACK, unlit)
+        let white = rubra.draw.Fog { colour: rubra.core.Colour.WHITE }
+        // From 10 metres down to where it is thickest, thinning out within 5.
+        let on_ground = 1.0 - std.f32.exp(-0.1 * 5.0 * (1.0 - std.f32.exp(-2.0)))
+        // The ground is 10 metres away.
+        for (fog, hidden) in [
+            (white, 0.0f32)
+            (rubra.draw.Fog { by: .Distance { from: 5.0, to: 25.0 }, ..white }, 0.25)
+            (rubra.draw.Fog { by: .Thickness(0.05), ..white }, 1.0 - std.f32.exp(-0.5))
+            (rubra.draw.Fog { by: .Wall(0.05), ..white }, 1.0 - std.f32.exp(-0.25))
+            (rubra.draw.Fog { by: .Thickness(5.0), most: 0.4, ..white }, 0.4)
+            (rubra.draw.Fog { ground: 0.1, ..white }, on_ground)
+        ] {
+            picture.fog = fog
+            let dot = card.shoot(picture, 101, 101)?.at(50, 50)
+            assert is_within(dot, seen_as(math.Vec3.splat(hidden)), 2)
+        }
+        // Mixed with the sky it has the colour that the sky has there.
+        picture.sky = .Coloured(rubra.draw.ColouredSky { ground: rubra.core.Colour.RED })
+        picture.fog = rubra.draw.Fog { by: .Thickness(5.0), sky: 1.0, ..white }
+        assert is_near(card.shoot(picture, 101, 101)?.at(50, 50), rubra.core.Colour.RED)
+        card.close()
+    }
+}

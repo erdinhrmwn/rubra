@@ -1,0 +1,190 @@
+/// Lays a picture out for the graphics card: what is seen, what throws a shadow, and all the numbers for the
+/// shaders. Whatever nobody sees is left out here.
+namespace rubra.draw
+
+/// Things that are drawn at once, as they have the same mesh and the same material.
+@derive(Copy)
+pub struct Order {
+    /// Their places in `Picture.kept` and in `Picture.kept_materials`.
+    pub mesh: u64
+    pub material: u64
+    /// The first of them in the list of things, and how many there are.
+    pub first: u64
+    pub count: u64
+}
+
+/// Things as they lie on the card, and the orders for them.
+pub struct Batch { pub things: Vec<f32>, pub orders: Vec<Order> }
+
+/// A picture that is laid out for the card. Keep it from frame to frame, so that its room is used again.
+pub struct Frame {
+    /// The numbers of `Globals`, `Lamp` and the cells in the shader.
+    pub globals: Vec<f32>
+    pub lamps: Vec<f32>
+    pub cells: Vec<u32>
+    /// What the eye sees, and what throws a shadow in each layer.
+    pub solids: Batch
+    pub shadows: [Batch; 2]
+    /// The matrix of each layer of shadows.
+    pub layers: [Vec<f32>; 2]
+    /// Dots along each side of a layer, or 0 when there are no shadows.
+    pub shadow_dots: u64
+    /// Whether the sky has to be drawn, and is not only one colour.
+    pub has_sky: bool
+    /// The picture of the sky, if it is one.
+    pub sky: Option<ImageId>
+    priv chosen: Vec<Lamp>
+}
+
+priv fn empty_batch() -> Batch { Batch { things: [], orders: [] } }
+
+/// Room for a picture.
+pub fn Frame.new() -> Frame {
+    Frame {
+        globals: []
+        lamps: []
+        cells: []
+        solids: empty_batch()
+        shadows: [empty_batch(), empty_batch()]
+        layers: [[], []]
+        shadow_dots: 0
+        has_sky: false
+        sky: .None
+        chosen: []
+    }
+}
+
+/// Six planes around what is seen, each as a direction inwards and a distance.
+priv fn planes_of(view: math.Mat4) -> [math.Vec4; 6] {
+    let rows = view.transpose()
+    let (x, y, z, w) = (rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis)
+    let planes = [w.add(x), w.sub(x), w.add(y), w.sub(y), w.sub(z), z]
+    for i in 0..6 {
+        let long = planes[i].truncate().length()
+        // Endlessly far away there is no plane.
+        planes[i] = if long > 0.0 { planes[i].scale(1.0 / long) } else { math.Vec4.new(0.0, 0.0, 0.0, 1.0) }
+    }
+    planes
+}
+
+priv fn is_within(planes: [math.Vec4; 6], middle: math.Vec3, radius: f32) -> bool {
+    for plane in planes {
+        if plane.x * middle.x + plane.y * middle.y + plane.z * middle.z + plane.w < -radius { return false }
+    }
+    true
+}
+
+/// Lays a picture out that has so many dots.
+pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64) {
+    let aspect = wide.to_f32() / high.to_f32()
+    let view = picture.eye.to_screen(aspect)
+    let sight = sight_of(picture.eye, aspect)
+    let sun = picture.sunlight.way.try_normalize() ?? math.Vec3.NEG_Y
+    let shadows = picture.shadows
+    let has_shadows = shadows.is_on && picture.sunlight.strength > 0.0 && shadows.dots > 0
+    let fine = std.f32.min(shadows.fine, shadows.reach)
+    let layers = [
+        layer_around(sight, sun, picture.eye.near, fine, std.num.max(shadows.dots, 1))
+        layer_around(sight, sun, fine, shadows.reach, std.num.max(shadows.dots, 1))
+    ]
+    frame.shadow_dots = if has_shadows { shadows.dots } else { 0 }
+    frame.has_sky = !(picture.sky is .Plain(_))
+    frame.sky = if picture.sky is .Own(id) { .Some(id) } else { .None }
+
+    choose_lamps(picture.lamps, picture.eye.place, mut frame.chosen)
+    frame.lamps.clear()
+    frame.cells.clear()
+    for _ in 0..CELLS * WORDS_OF_CELL { frame.cells.push(0) }
+    for i in 0..frame.chosen.len() {
+        push_lamp(mut frame.lamps, frame.chosen[i])
+        mark_cells(mut frame.cells, sight, frame.chosen[i], i)
+    }
+
+    frame.globals.clear()
+    for column in [view.x_axis, view.y_axis, view.z_axis, view.w_axis] {
+        push_four(mut frame.globals, column)
+    }
+    push_four(mut frame.globals, picture.eye.place.extend(1.0))
+    push_four(mut frame.globals, sight.way.extend(if sight.is_flat { 1.0 } else { 0.0 }))
+    push_four(mut frame.globals, sight.right.scale(sight.wide).extend(0.0))
+    push_four(mut frame.globals, sight.up.scale(sight.high).extend(0.0))
+    push_four(mut frame.globals, sun.neg().extend(if has_shadows { shadows.strength } else { 0.0 }))
+    let light = picture.sunlight.colour.to_light().truncate().scale(picture.sunlight.strength)
+    push_four(mut frame.globals, light.extend(0.0))
+    let (above, below) = light_around(picture)
+    push_four(mut frame.globals, above.extend(0.0))
+    push_four(mut frame.globals, below.extend(0.0))
+    push_cells(mut frame.globals, wide, high, frame.chosen.len())
+    push_sky(mut frame.globals, picture, picture.seconds)
+    for i in 0..LAYERS_OF_SHADOWS {
+        frame.layers[i].clear()
+        push_layer(mut frame.layers[i], layers[i])
+        push_layer(mut frame.globals, layers[i])
+    }
+    let dot = 2.0 / std.num.max(shadows.dots, 1).to_f32()
+    push_all(mut frame.globals, [fine, shadows.reach, dot * layers[0].radius, dot * layers[1].radius])
+
+    let planes = planes_of(view)
+    lay_out_things(mut frame.solids, picture, false, { middle, radius => is_within(planes, middle, radius) })
+    for i in 0..LAYERS_OF_SHADOWS {
+        frame.shadows[i].things.clear()
+        frame.shadows[i].orders.clear()
+        if !has_shadows { continue }
+        let layer = layers[i]
+        lay_out_things(mut frame.shadows[i], picture, true, { middle, radius =>
+            reaches_layer(layer, middle, radius)
+        })
+    }
+}
+
+/// How a dot finds its cell.
+priv fn push_cells(mut numbers: Vec<f32>, wide: u64, high: u64, lamps: u64) {
+    let across = CELLS_WIDE.to_f32() / wide.to_f32()
+    let down = CELLS_HIGH.to_f32() / high.to_f32()
+    let deep = (CELLS_DEEP - 1).to_f32() / std.f32.ln(LAST_LAYER / FIRST_LAYER)
+    // Words that have a lamp in them.
+    let words = ((lamps + 31) / 32).to_f32()
+    push_all(mut numbers, [across, down, deep, words])
+}
+
+/// Puts those things into a batch that `is_wanted` says, by the ball around each.
+priv fn lay_out_things(
+    mut batch: Batch,
+    picture: Picture,
+    only_shadows: bool,
+    is_wanted: (math.Vec3, f32) -> bool,
+) {
+    batch.things.clear()
+    batch.orders.clear()
+    for mesh in 0..picture.meshes.len() {
+        let kept: view KeptMesh = picture.meshes[mesh]
+        if kept.triangles.is_empty() { continue }
+        for crowd in 0..kept.crowds.len() {
+            let things = kept.crowds[crowd].things.view_of()
+            let material = kept.crowds[crowd].material.to_u64()
+            if things.is_empty() || only_shadows && !picture.materials[material].throws_shadow { continue }
+            let first = batch.things.len() / NUMBERS_OF_THING
+            for i in 0..things.len() / NUMBERS_OF_THING {
+                let thing = things[i * NUMBERS_OF_THING..(i + 1) * NUMBERS_OF_THING]
+                let (middle, radius) = ball_of(thing, kept.middle, kept.radius)
+                if is_wanted(middle, radius) { push_all(mut batch.things, thing) }
+            }
+            let count = batch.things.len() / NUMBERS_OF_THING - first
+            if count > 0 { batch.orders.push(Order { mesh, material, first, count }) }
+        }
+    }
+}
+
+/// The ball around a thing in the world.
+priv fn ball_of(thing: [f32], middle: math.Vec3, radius: f32) -> (math.Vec3, f32) {
+    let at = math.Vec3 {
+        x: thing[0] * middle.x + thing[1] * middle.y + thing[2] * middle.z + thing[3]
+        y: thing[4] * middle.x + thing[5] * middle.y + thing[6] * middle.z + thing[7]
+        z: thing[8] * middle.x + thing[9] * middle.y + thing[10] * middle.z + thing[11]
+    }
+    // It is as much larger as the side that is stretched the most.
+    let x = thing[0] * thing[0] + thing[4] * thing[4] + thing[8] * thing[8]
+    let y = thing[1] * thing[1] + thing[5] * thing[5] + thing[9] * thing[9]
+    let z = thing[2] * thing[2] + thing[6] * thing[6] + thing[10] * thing[10]
+    (at, radius * std.f32.sqrt(std.f32.max(x, std.f32.max(y, z))))
+}

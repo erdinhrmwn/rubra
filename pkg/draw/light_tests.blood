@@ -1,0 +1,178 @@
+/// How a picture is laid out for the card: lamps in cells, layers of shadows, and what is left out.
+namespace rubra.draw
+
+/// A number from 0 to 1, always the same ones.
+priv fn some(mut state: u64) -> f32 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (state >> 40).to_f32() / 16777216.0
+}
+
+priv fn somewhere(mut state: u64, wide: f32) -> math.Vec3 {
+    let x = some(mut state) - 0.5
+    let y = some(mut state) - 0.5
+    let z = some(mut state) - 0.5
+    math.Vec3 { x, y, z }.scale(2.0 * wide)
+}
+
+/// The cell that a place is in, as the shader finds it.
+priv fn cell_at(eye: Eye, place: math.Vec3) -> Option<u64> {
+    let sight = sight_of(eye, 16.0 / 9.0)
+    let .Some(dot) = eye.dot_of(place, 1600, 900) else { return .None }
+    if dot.x < 0.0 || dot.x >= 1600.0 || dot.y < 0.0 || dot.y >= 900.0 { return .None }
+    let column = (dot.x / 1600.0 * CELLS_WIDE.to_f32()).to_u64()
+    let row = (dot.y / 900.0 * CELLS_HIGH.to_f32()).to_u64()
+    let layer = layer_of(place.sub(sight.place).dot(sight.way))
+    .Some((layer * CELLS_HIGH + row) * CELLS_WIDE + column)
+}
+
+test "draw.lights: every place that a lamp reaches finds it in its cell" {
+    let state: u64 = 7
+    let checked: u64 = 0
+    for lens in [Lens.Wide { fov: 1.0 }, Lens.Wide { fov: 2.0 }, Lens.Flat { high: 20.0 }] {
+        for _ in 0..60 {
+            let eye = Eye { place: somewhere(mut state, 10.0), goal: somewhere(mut state, 10.0), lens }
+            let sight = sight_of(eye, 16.0 / 9.0)
+            let reach = 0.5 + some(mut state) * 12.0
+            let lamp = Lamp { at: somewhere(mut state, 20.0), reach }
+            let number = (some(mut state) * 127.0).to_u64()
+            let cells: Vec<u32> = Vec.filled(CELLS * WORDS_OF_CELL, 0)
+            mark_cells(mut cells, sight, lamp, number)
+            for _ in 0..60 {
+                let place = lamp.at.add(somewhere(mut state, reach))
+                if place.distance(lamp.at) >= reach { continue }
+                let .Some(cell) = cell_at(eye, place) else { continue }
+                checked += 1
+                assert cells[cell * WORDS_OF_CELL + number / 32] & (1u32 << (number % 32).to_u32()) != 0
+            }
+        }
+    }
+    assert checked > 500
+}
+
+test "draw.lights: a small lamp is only in few cells, and of too many the closest are left" {
+    let sight = sight_of(Eye { place: math.Vec3.ZERO, goal: math.Vec3.NEG_Z }, 16.0 / 9.0)
+    let cells: Vec<u32> = Vec.filled(CELLS * WORDS_OF_CELL, 0)
+    mark_cells(mut cells, sight, Lamp { at: vec(0.0, 0.0, -20.0), reach: 1.0 }, 0)
+    let marked: u64 = 0
+    for one in cells {
+        if one != 0 { marked += 1 }
+    }
+    assert marked > 0 && marked < 20
+
+    let lamps: Vec<Lamp> = []
+    for i in 0..MOST_LAMPS + 40 { lamps.push(Lamp { at: vec(0.0, 0.0, 200.0 - i.to_f32()) }) }
+    let chosen: Vec<Lamp> = []
+    choose_lamps(lamps, math.Vec3.ZERO, mut chosen)
+    assert chosen.len() == MOST_LAMPS
+    for lamp in chosen { assert lamp.at.z <= 160.0 }
+}
+
+test "draw.shadows: a layer holds all that is seen between its distances" {
+    let state: u64 = 11
+    for lens in [Lens.Wide { fov: 0.4 }, Lens.Wide { fov: 1.6 }, Lens.Flat { high: 12.0 }] {
+        for _ in 0..40 {
+            let eye = Eye { place: somewhere(mut state, 30.0), goal: somewhere(mut state, 30.0), lens }
+            let sight = sight_of(eye, 1.7)
+            let sun = somewhere(mut state, 1.0).normalize_or_zero()
+            let layer = layer_around(sight, sun, 2.0, 25.0, 1024)
+            for depth in [2.0f32, 14.0, 25.0] {
+                for (across, up) in [(1.0f32, 1.0f32), (-1.0, 1.0), (1.0, -1.0), (0.0, 0.0)] {
+                    let grows: f32 = if sight.is_flat { 1.0 } else { depth }
+                    let place = sight.place
+                        .add(sight.way.scale(depth))
+                        .add(sight.right.scale(across * sight.wide * grows))
+                        .add(sight.up.scale(up * sight.high * grows))
+                    // Whole dots are cut off, so it may lie one of them outside.
+                    let room = layer.radius * 1.003
+                    assert std.f32.abs(place.dot(layer.right) - layer.x) <= room
+                    assert std.f32.abs(place.dot(layer.up) - layer.y) <= room
+                    assert std.f32.abs(place.dot(layer.way) - layer.depth) <= room
+                }
+            }
+        }
+    }
+}
+
+test "draw.shadows: they do not shimmer, as a layer keeps its size and moves by whole dots" {
+    let sun = vec(-0.5, -1.0, -0.3).normalize_or_zero()
+    let first = layer_around(sight_of(Eye {}, 1.7), sun, 0.1, 20.0, 2048)
+    let dot = 2.0 * first.radius / 2048.0
+    let state: u64 = 3
+    for _ in 0..200 {
+        let eye = Eye { place: somewhere(mut state, 5.0), goal: somewhere(mut state, 50.0) }
+        let layer = layer_around(sight_of(eye, 1.7), sun, 0.1, 20.0, 2048)
+        assert std.f32.abs(layer.radius - first.radius) < 0.0001
+        for place in [layer.x / dot, layer.y / dot] {
+            assert std.f32.abs(place - std.f32.round(place)) < 0.01
+        }
+    }
+}
+
+test "draw.culling: what is out of sight is left out, and nothing that is seen" {
+    let state: u64 = 5
+    let left_out: u64 = 0
+    for _ in 0..400 {
+        let eye = Eye { place: somewhere(mut state, 20.0), goal: somewhere(mut state, 20.0) }
+        let planes = planes_of(eye.to_screen(1.5))
+        let middle = somewhere(mut state, 40.0)
+        let radius = 0.2 + some(mut state) * 5.0
+        let is_kept = is_within(planes, middle, radius)
+        if !is_kept { left_out += 1 }
+        for _ in 0..30 {
+            let place = middle.add(somewhere(mut state, 1.0).normalize_or_zero().scale(radius))
+            let .Some(dot) = eye.dot_of(place, 300, 200) else { continue }
+            let is_seen = dot.x >= 0.0 && dot.x < 300.0 && dot.y >= 0.0 && dot.y < 200.0
+            assert is_kept || !is_seen
+        }
+    }
+    assert left_out > 150 && left_out < 390
+}
+
+test "draw.culling: it happens by itself, for the eye and for the sun" {
+    let picture = Picture.new()
+    picture.look(vec(0.0, 2.0, 10.0), vec(0.0, 1.0, 0.0))
+    picture.sun(vec(0.0, -1.0, -1.0))
+    picture.cube(vec(0.0, 1.0, 0.0), 1.0, rubra.core.Colour.RED)
+    // Behind the eye, but its shadow falls into the picture.
+    picture.cube(vec(0.0, 8.0, 14.0), 1.0, rubra.core.Colour.RED)
+    // Neither it nor its shadow is anywhere near.
+    picture.cube(vec(500.0, 1.0, 0.0), 1.0, rubra.core.Colour.RED)
+    let frame = Frame.new()
+    picture.lay_out(mut frame, 300, 200)
+    assert frame.solids.orders.len() == 1 && frame.solids.orders[0].count == 1
+    assert frame.shadows[0].orders[0].count == 2
+    // A long wall reaches into the picture, though its middle is far outside.
+    picture.clear()
+    let wall = rubra.core.Placing { position: vec(300.0, 1.0, 0.0), scale: vec(600.0, 1.0, 1.0) }
+    assert picture.mesh(picture.cube, wall)
+    picture.lay_out(mut frame, 300, 200)
+    assert frame.solids.orders.len() == 1
+}
+
+test "draw.shaders: the lists that the card gets are as long as the shaders say" {
+    let picture = Picture.new()
+    picture.cube(math.Vec3.ZERO, 1.0, rubra.core.Colour.RED)
+    picture.lamp(Lamp { at: vec(0.0, 2.0, 0.0) })
+    let frame = Frame.new()
+    picture.lay_out(mut frame, 300, 200)
+    let shader = rubra.shader.read(solid_shader(true)) catch {
+        wrong => fail Broken { why: "line ${wrong.line}: ${wrong.why}" }
+    }
+    assert shader.size_of("Globals") == .Some(frame.globals.len() * 4)
+    assert shader.size_of("Lamp") == .Some(frame.lamps.len() * 4)
+    assert shader.size_of("Material") == .Some(picture.materials[0].numbers.len() * 4)
+    for source in [solid_shader(false), shadow_shader(), sky_shader()] {
+        assert (try rubra.shader.read(source)).is_ok()
+    }
+}
+
+test "draw.maps: a picture comes from a PNG file, and a broken file is refused" {
+    let dots: Vec<u8> = [255, 0, 0, 255, 0, 255, 0, 128]
+    let file = image.png_encode(image.Image { w: 2, h: 1, pixels: dots.clone() })?
+    let picture = Picture.new()
+    let id = picture.keep_file(file)?
+    let kept: view KeptImage = picture.kept_images()[id.number()]
+    assert kept.wide == 2 && kept.high == 1 && kept.dots == dots
+    assert (try picture.keep_file(file[0..20])) is .Err(_)
+    assert (try picture.keep_file([])) is .Err(_)
+}

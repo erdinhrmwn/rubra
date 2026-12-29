@@ -1,0 +1,155 @@
+/// Pictures on the card, and how shaders look into them.
+namespace rubra.metal
+
+/// A picture that was not used in so many pictures is taken off the card.
+priv const PICTURES_KEPT_FOR_IMAGES: u64 = 3600
+/// How often a picture is looked at that is seen from the side, so that it stays sharp.
+priv const LOOKS_FROM_THE_SIDE: u64 = 8
+priv const LARGEST_IMAGE: u64 = 16384
+
+/// Which picture, and whether its numbers are encoded for the eye, as those of colours are.
+@derive(Copy, Eq, Hash)
+priv struct ImageKey { mark: u64, is_for_eyes: bool }
+
+@derive(Copy)
+priv struct LoadedImage { texture: Obj, used: u64 }
+
+/// Puts a picture on the card with all its smaller sizes, or finds it there.
+priv fn load_image(
+    mut card: Card,
+    kept: rubra.draw.KeptImage,
+    is_for_eyes: bool,
+) -> Obj needs { Metal } fails { Problem } {
+    let key = ImageKey { mark: kept.mark, is_for_eyes }
+    if card.images.lookup(key) is .Some(known) {
+        card.images.insert(key, LoadedImage { used: card.shots, ..known })
+        return known.texture
+    }
+    let texture = image_on(card.device, card.queue, kept, is_for_eyes)?
+    card.images.insert(key, LoadedImage { texture, used: card.shots })
+    texture
+}
+
+priv fn image_on(
+    device: Obj,
+    queue: Obj,
+    kept: rubra.draw.KeptImage,
+    is_for_eyes: bool,
+) -> Obj needs { Metal } fails { Problem } {
+    let (wide, high) = (kept.wide, kept.high)
+    if wide > LARGEST_IMAGE || high > LARGEST_IMAGE {
+        fail Problem { why: "a picture of $wide by $high dots is too large, $LARGEST_IMAGE is the most" }
+    }
+    let how = Metal.new(Metal.texture_class())
+    defer Metal.release(how)
+    Metal.set_type(how, FLAT)
+    Metal.set_dot_format(how, if is_for_eyes { RED_FIRST_FOR_EYES } else { RED_FIRST })
+    Metal.set_width(how, wide)
+    Metal.set_height(how, high)
+    let sizes = sizes_of(wide, high)
+    Metal.set_sizes(how, sizes)
+    Metal.set_storage(how, SHARED)
+    Metal.set_usage(how, TO_READ | TO_DRAW_ON)
+    let .Some(texture) = Metal.texture(device, how) else {
+        fail Problem { why: "the card has no room for a picture of $wide by $high dots" }
+    }
+    Metal.write(texture, Region { width: wide, height: high }, 0, kept.dots, wide * BYTES_OF_DOT)
+    if sizes > 1 {
+        let orders = Metal.orders(queue)
+        let copier = Metal.copier(orders)
+        Metal.make_sizes(copier, texture)
+        Metal.end(copier)
+        Metal.commit(orders)
+    }
+    texture
+}
+
+/// How often a picture can be halved until it is one dot, and the picture itself.
+priv fn sizes_of(wide: u64, high: u64) -> u64 {
+    let left = std.num.max(wide, high)
+    let sizes: u64 = 1
+    while left > 1 {
+        left /= 2
+        sizes += 1
+    }
+    sizes
+}
+
+/// The number of a sampler among those of a card.
+priv fn sampler_number(use: rubra.draw.ImageUse) -> u64 {
+    let blocky: u64 = if use.is_blocky { 9 } else { 0 }
+    way_number(use.right) * 3 + way_number(use.below) + blocky
+}
+
+priv fn way_number(way: rubra.model.Beside) -> u64 {
+    match way {
+        .Again => 0
+        .Mirrored => 1
+        .Edge => 2
+    }
+}
+
+/// Every way to look into a picture of a material, by `sampler_number`.
+priv fn all_samplers(device: Obj) -> Vec<Obj> needs { Metal } fails { Problem } {
+    let ways = [AGAIN, MIRRORED, TO_EDGE]
+    let samplers: Vec<Obj> = []
+    for is_blocky in [false, true] {
+        for right in ways {
+            for below in ways { samplers.push(sampler_of(device, right, below, is_blocky)?) }
+        }
+    }
+    samplers
+}
+
+priv fn sampler_of(
+    device: Obj,
+    right: u64,
+    below: u64,
+    is_blocky: bool,
+) -> Obj needs { Metal } fails { Problem } {
+    let how = Metal.new(Metal.sampler_class())
+    defer Metal.release(how)
+    Metal.set_beside(how, right)
+    Metal.set_below(how, below)
+    Metal.set_smaller(how, SMOOTH)
+    Metal.set_larger(how, if is_blocky { NEAREST } else { SMOOTH })
+    Metal.set_between_sizes(how, SMOOTH_BETWEEN_SIZES)
+    Metal.set_slanted(how, if is_blocky { 1 } else { LOOKS_FROM_THE_SIDE })
+    let .Some(sampler) = Metal.sampler(device, how) else {
+        fail Problem { why: "the card cannot look into pictures" }
+    }
+    sampler
+}
+
+/// Asks four dots of a shadow at once whether something is behind them, and mixes the answers.
+priv fn shadow_sampler(device: Obj) -> Obj needs { Metal } fails { Problem } {
+    let how = Metal.new(Metal.sampler_class())
+    defer Metal.release(how)
+    Metal.set_beside(how, TO_EDGE)
+    Metal.set_below(how, TO_EDGE)
+    Metal.set_smaller(how, SMOOTH)
+    Metal.set_larger(how, SMOOTH)
+    Metal.set_sampler_compare(how, LESS_OR_EQUAL)
+    let .Some(sampler) = Metal.sampler(device, how) else {
+        fail Problem { why: "the card cannot compare depths of shadows" }
+    }
+    sampler
+}
+
+/// The layers of shadows, one behind the other.
+priv fn shadow_layers(device: Obj, dots: u64) -> Obj needs { Metal } fails { Problem } {
+    if dots > LARGEST_IMAGE { fail Problem { why: "shadows have at most $LARGEST_IMAGE dots along a side" } }
+    let how = Metal.new(Metal.texture_class())
+    defer Metal.release(how)
+    Metal.set_type(how, LAYERS)
+    Metal.set_layers(how, rubra.draw.LAYERS_OF_SHADOWS)
+    Metal.set_dot_format(how, DEPTH_FLOAT)
+    Metal.set_width(how, dots)
+    Metal.set_height(how, dots)
+    Metal.set_storage(how, PRIVATE)
+    Metal.set_usage(how, TO_DRAW_ON | TO_READ)
+    let .Some(texture) = Metal.texture(device, how) else {
+        fail Problem { why: "the card has no room for shadows with $dots dots along a side" }
+    }
+    texture
+}

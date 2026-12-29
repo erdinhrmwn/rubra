@@ -21,9 +21,14 @@ priv fn compare_pictures() needs { std.sys.Host, rubra.metal.Metal } {
     say("\n## Pictures\n")
     say("Milliseconds for a frame of the hall, with $DOTS_WIDE by $DOTS_HIGH dots and without a display.\n")
     say("| Engine | ms |\n|---|---:|")
-    say("| Rubra | its lamps, shadows and sparks come in stage 2 |")
     let hall = hall()
-    draw_in_rubra(hall) catch { wrong => std.sys.Stdio.eprintln("Rubra could not draw: ${wrong.why}") }
+    let took = draw_in_rubra(hall) catch {
+        wrong => {
+            std.sys.Stdio.eprintln("Rubra could not draw: ${wrong.why}")
+            return
+        }
+    }
+    say("| Rubra, still without the sparks | ${fixed(took, 2)} |")
     if !has_written(HALL_FILE, text_of_hall(hall)) { return }
     let rival = bevy_picture()
     for (name, threads, waits, sparks, orders) in WAYS_TO_DRAW {
@@ -41,20 +46,40 @@ priv fn compare_pictures() needs { std.sys.Host, rubra.metal.Metal } {
     say("\nHow it looks: bench/dist/hall-rubra.png and bench/dist/hall-bevy.png")
 }
 
-/// Draws the hall as it is after the last frame.
-// ponytail: without lamps, shadows and sparks, and so without a time. They come in the next parts of stage 2.
-priv fn draw_in_rubra(hall: Hall) needs { std.sys.Fs, rubra.metal.Metal } fails { rubra.metal.Problem } {
+/// Draws the hall frame after frame, and returns the milliseconds for each.
+// ponytail: without sparks, so its time counts for nothing yet. They come in the next part of stage 2.
+priv fn draw_in_rubra(
+    hall: Hall,
+) -> f64 needs { std.sys.Fs, std.sys.Clock, rubra.metal.Metal } fails { rubra.metal.Problem } {
     let picture = rubra.draw.Picture.new()
     let cube = picture.keep(rubra.draw.cube_mesh())
     let ball = picture.keep(rubra.draw.ball_mesh())
-    fill_picture(mut picture, hall, cube, ball, (WARM_FRAMES + FRAMES).to_f32() / 60.0)
+    let paints: Vec<rubra.draw.MaterialId> = []
+    for paint in hall.paints {
+        let material = rubra.model.Material { metal: paint.metal, roughness: paint.rough }
+        paints.push(picture.keep_material(material))
+    }
     let card = rubra.metal.open()?
-    let shot = card.shoot(picture, DOTS_WIDE, DOTS_HIGH)?
+    let canvas = card.canvas(DOTS_WIDE, DOTS_HIGH)?
+    let began: u64 = 0
+    for frame in 0..WARM_FRAMES + FRAMES {
+        if frame == WARM_FRAMES {
+            card.finish(canvas)?
+            began = std.sys.Clock.now()
+        }
+        fill_picture(mut picture, hall, cube, ball, paints, (frame + 1).to_f32() / 60.0)
+        card.paint(mut canvas, picture)?
+    }
+    card.finish(canvas)?
+    let took = (std.sys.Clock.now() - began).to_f64() / 1.0e6 / FRAMES.to_f64()
+    let shot = card.read(canvas)?
+    canvas.close()
     card.close()
     let png = shot.to_png()?
     std.sys.Fs.write("dist/hall-rubra.png", png) catch {
         why => fail rubra.metal.Problem { why: "cannot write the picture: $why" }
     }
+    took
 }
 
 priv fn fill_picture(
@@ -62,17 +87,34 @@ priv fn fill_picture(
     hall: Hall,
     cube: rubra.draw.MeshId,
     ball: rubra.draw.MeshId,
+    paints: Vec<rubra.draw.MaterialId>,
     seconds: f32,
 ) {
     picture.clear()
     picture.look(EYE, GOAL)
     picture.eye.lens = .Wide { fov: FOV }
     picture.sun(SUN_WAY, rubra.core.Colour.WHITE, SUN_STRENGTH)
+    let around = rubra.core.Colour.from_light(math.Vec4.new(AROUND, AROUND, AROUND, 1.0))
+    picture.light_above = around
+    picture.light_below = around
+    picture.sky = .Plain(rubra.core.Colour.new(112, 192, 250))
+    picture.shadows = rubra.draw.Shadows { reach: 60.0, fine: 20.0, dots: 2048 }
+    for lamp in hall.lamps {
+        let light = math.Vec4.new(lamp.colour.x, lamp.colour.y, lamp.colour.z, 1.0)
+        picture.lamp(rubra.draw.Lamp {
+            at: lamp_at(lamp, seconds)
+            colour: rubra.core.Colour.from_light(light)
+            strength: lamp.strength
+            reach: lamp.reach
+        })
+    }
     let colours = [ rubra.core.Colour.new(p.colour[0], p.colour[1], p.colour[2]) for p in hall.paints ]
     for crate in hall.crates {
         let rotation = math.Quat.from_rotation_y(crate.turn)
         let placing = rubra.core.Placing { position: crate.at, rotation, scale: crate.size }
-        let _ = picture.mesh(cube, placing, colours[crate.paint])
+        let _ = picture.mesh(cube, placing, colours[crate.paint], paints[crate.paint])
     }
-    for limb in hall.limbs { let _ = picture.mesh(ball, limb_at(limb, seconds), colours[limb.paint]) }
+    for limb in hall.limbs {
+        let _ = picture.mesh(ball, limb_at(limb, seconds), colours[limb.paint], paints[limb.paint])
+    }
 }

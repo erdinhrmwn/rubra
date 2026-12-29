@@ -1,0 +1,174 @@
+/// What things are made of, and the pictures on them.
+namespace rubra.draw
+
+/// How many numbers the card gets for a material.
+priv const NUMBERS_OF_MATERIAL: u64 = 64
+/// The pictures that a material may have, in the order in which the card gets them: colour, metal and
+/// roughness, bumps, shade, and glow.
+pub const PICTURES_OF_MATERIAL: u64 = 5
+
+/// A material that was given to a picture with `keep_material`.
+@derive(Copy, Eq)
+pub struct MaterialId { index: u32 }
+
+/// What things are made of when a game does not say: something like paint, neither shiny nor dull.
+pub const PLAIN: MaterialId = MaterialId { index: 0 }
+
+/// A picture for materials or for the sky, which was given to a `Picture` with `keep_dots` or `keep_file`.
+@derive(Copy, Eq)
+pub struct ImageId { index: u32 }
+
+/// A picture as it lies on the card.
+pub struct KeptImage {
+    pub wide: u64
+    pub high: u64
+    /// Red, green, blue and how solid it is, for each dot from the upper left.
+    pub dots: Vec<u8>
+    /// Two with the same number look the same.
+    pub mark: u64
+    /// The light that comes from its upper and from its lower half on average, when it is a sky.
+    priv above: math.Vec3
+    priv below: math.Vec3
+}
+
+/// How a picture lies on a thing, for the card.
+@derive(Copy, Eq)
+pub struct ImageUse {
+    pub image: ImageId
+    /// Whether it is repeated to the right and below, or mirrored, or ends at its edge.
+    pub right: rubra.model.Beside
+    pub below: rubra.model.Beside
+    pub is_blocky: bool
+}
+
+/// A material as it lies on the card.
+pub struct KeptMaterial {
+    /// `NUMBERS_OF_MATERIAL`, in the order of `Material` in the shader.
+    pub numbers: Vec<f32>
+    pub images: [Option<ImageUse>; 5]
+    pub is_two_sided: bool
+    /// Whether it throws a shadow. What gives light by itself and has none on it does not.
+    pub throws_shadow: bool
+}
+
+/// What a material is when nothing is said about it.
+pub fn plain_material() -> rubra.model.Material { rubra.model.Material { metal: 0.0, roughness: 0.6 } }
+
+/// Keeps a material, so that many things can be made of it.
+///
+///     let steel = picture.keep_material(rubra.model.Material { metal: 1.0, roughness: 0.3 })
+///     picture.mesh(sword, placing, rubra.core.Colour.WHITE, steel)
+///
+/// `images` are the pictures that the material names by their numbers.
+pub fn Picture.keep_material(
+    mut picture: Picture,
+    material: rubra.model.Material,
+    images: [ImageId] = [],
+) -> MaterialId {
+    let numbers: Vec<f32> = Vec.with_capacity(NUMBERS_OF_MATERIAL)
+    let cut = if material.see_through is .CutOut(least) { least } else { 0.0 }
+    push_four(mut numbers, material.colour)
+    let glow = material.glow.scale(material.glow_strength)
+    push_all(mut numbers, [glow.x, glow.y, glow.z, cut])
+    // How much light something throws back that is seen straight on, by how strongly it bends light.
+    let bent = (material.bending - 1.0) / (material.bending + 1.0)
+    let mirror = material.reflection_colour.scale(bent * bent * material.reflection)
+    push_all(mut numbers, [mirror.x, mirror.y, mirror.z, if material.is_unlit { 1.0 } else { 0.0 }])
+    push_all(mut numbers, [material.roughness, material.metal, material.bumps, material.shade])
+    push_all(mut numbers, [material.coat, material.coat_roughness, material.reflection, 0.0])
+    let through = material.through
+    push_all(mut numbers, [through.x, through.y, through.z, 0.0])
+
+    let uses = [
+        material.colour_picture
+        material.metal_and_roughness_picture
+        material.bumps_picture
+        material.shade_picture
+        material.glow_picture
+    ]
+    let kept: [Option<ImageUse>; 5] = [.None, .None, .None, .None, .None]
+    for i in 0..PICTURES_OF_MATERIAL {
+        let is_there = uses[i] is .Some(one) && one.picture < images.len()
+        push_use(mut numbers, uses[i] ?? rubra.model.PictureUse { picture: 0 }, is_there)
+        if !is_there { continue }
+        let .Some(one) = uses[i] else { continue }
+        kept[i] = .Some(ImageUse {
+            image: images[one.picture]
+            right: one.beside
+            below: one.below
+            is_blocky: one.is_blocky
+        })
+    }
+    picture.materials.push(KeptMaterial {
+        numbers
+        images: kept
+        is_two_sided: material.is_two_sided
+        throws_shadow: !material.is_unlit
+    })
+    MaterialId { index: (picture.materials.len() - 1).to_u32() }
+}
+
+/// Where in a picture a place on a thing lies: two rows for x and y, and whether there is a picture at all.
+priv fn push_use(mut numbers: Vec<f32>, one: rubra.model.PictureUse, is_there: bool) {
+    let (sine, cosine) = std.f32.sin_cos(one.turn)
+    let is_used = if is_there { 1.0f32 } else { 0.0 }
+    push_all(mut numbers, [cosine * one.scale.x, sine * one.scale.y, one.shift.x, is_used])
+    // The rows of a turn, with both sizes applied first.
+    push_all(mut numbers, [-sine * one.scale.x, cosine * one.scale.y, one.shift.y, 0.0])
+}
+
+/// Keeps a picture of `wide` by `high` dots, with red, green, blue and how solid it is for each, from the
+/// upper left.
+pub fn Picture.keep_dots(
+    mut picture: Picture,
+    move dots: Vec<u8>,
+    wide: u64,
+    high: u64,
+) -> ImageId requires wide > 0 && high > 0 && dots.len() == wide * high * 4 {
+    let mark = std.hash.xxh64(dots, wide)
+    let half = high / 2 * wide * 4
+    let (above, below) = (light_in(dots[0..half]), light_in(dots[half..]))
+    picture.images.push(KeptImage { wide, high, dots: move dots, mark, above, below })
+    ImageId { index: (picture.images.len() - 1).to_u32() }
+}
+
+/// Keeps a picture from a PNG or JPEG file.
+pub fn Picture.keep_file(mut picture: Picture, file: [u8]) -> ImageId fails { Broken } {
+    let read = image.decode(file, image.Caps {}) catch {
+        why => fail Broken { why: "this is no picture: $why" }
+    }
+    let (wide, high) = (read.w.to_u64(), read.h.to_u64())
+    if wide == 0 || high == 0 { fail Broken { why: "this picture is empty" } }
+    picture.keep_dots(read.pixels.clone(), wide, high)
+}
+
+/// Why a file cannot be used.
+pub struct Broken { pub why: str }
+
+/// The light of dots on average.
+priv fn light_in(dots: [u8]) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    if dots.len() < 4 { return sum }
+    // Some thousand of them say as much as all.
+    let step = std.num.max(dots.len() / 4 / 4096, 1)
+    let count: f32 = 0.0
+    let i: u64 = 0
+    while i * 4 + 3 < dots.len() {
+        let colour = rubra.core.Colour.new(dots[i * 4], dots[i * 4 + 1], dots[i * 4 + 2])
+        sum = sum.add(colour.to_light().truncate())
+        count += 1.0
+        i += step
+    }
+    sum.scale(1.0 / count)
+}
+
+/// All materials that are kept, for the package that draws.
+pub fn Picture.kept_materials(picture: Picture) -> [KeptMaterial] from { picture } {
+    picture.materials.view_of()
+}
+
+/// All pictures that are kept, for the package that draws.
+pub fn Picture.kept_images(picture: Picture) -> [KeptImage] from { picture } { picture.images.view_of() }
+
+/// The place of a picture among those that are kept.
+pub fn ImageId.number(id: ImageId) -> u64 { id.index.to_u64() }

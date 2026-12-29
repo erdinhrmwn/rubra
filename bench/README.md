@@ -41,7 +41,7 @@ Rubra has its own delta, as a game chooses one for each component. The fastest w
 **Pictures** are of the hall in `hall.blood`: 400 boxes, 100 figures of 12 parts each that walk, 30 lamps that go around, a sun with shadows in two layers, and 5,000 sparks that are seen
 through. Each has 2560 by 1440 dots with 4 samples. 600 frames follow each other as fast as they can, without a window and without waiting for a display, and the clock stops when the card is
 done with the last one. Two layers of shadows have 2048 dots along each side, and reach 20 and 60 metres. Everything moves by the same formulas, and how the last frame looks in each engine lies
-in `dist/` for whoever wants to see that they did the same work. The hall was written before Rubra could draw its lamps, shadows and sparks, so it has no time yet. The figures are made of stiff
+in `dist/` for whoever wants to see that they did the same work. The hall was written before Rubra could draw its lamps, shadows and sparks, and still without the sparks it takes 2.07 ms. That is no comparison before it draws them as well. The figures are made of stiff
 parts until stage 3 brings bones.
 
 Bevy draws a frame in 4.30 ms at its fastest, which is on one thread, with orders straight from the processor and all sparks in one mesh. As it comes it takes 4.51 ms, with sparks as entities

@@ -1,0 +1,155 @@
+/// Lamps, and which of them shine where. The room in front of the eye is cut into cells, and each knows the
+/// lamps that reach it. So a dot only looks at those, however many there are elsewhere.
+namespace rubra.draw
+
+/// So many lamps can shine in one picture. Of more, those closest to the eye do.
+pub const MOST_LAMPS: u64 = 128
+/// The cells: across, down, and away from the eye.
+priv const CELLS_WIDE: u64 = 16
+priv const CELLS_HIGH: u64 = 9
+priv const CELLS_DEEP: u64 = 24
+priv const CELLS: u64 = CELLS_WIDE * CELLS_HIGH * CELLS_DEEP
+/// The first layer of cells ends here, and the last one goes on for ever from there, in metres from the eye.
+priv const FIRST_LAYER: f32 = 1.0
+priv const LAST_LAYER: f32 = 200.0
+/// Each lamp is one bit of these.
+priv const WORDS_OF_CELL: u64 = 4
+priv const NUMBERS_OF_LAMP: u64 = 12
+
+/// A light at a place. It gets weaker with the square of the distance, and ends at `reach`.
+@derive(Copy)
+pub struct Lamp {
+    pub at: math.Vec3
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+    /// How brightly it lights something white that is one metre away.
+    pub strength: f32 = 5.0
+    pub reach: f32 = 10.0
+    /// A lamp that shines everywhere, or only in a cone.
+    pub cone: Option<Cone> = .None
+}
+
+/// The way in which a spot light shines. It is at full strength up to `inner` radians from the middle, and
+/// ends at `outer`.
+@derive(Copy)
+pub struct Cone { pub way: math.Vec3, pub inner: f32 = 0.3, pub outer: f32 = 0.45 }
+
+/// Lights a lamp in this frame.
+pub fn Picture.lamp(mut picture: Picture, lamp: Lamp) requires lamp.reach > 0.0 && lamp.strength >= 0.0 {
+    picture.lamps.push(lamp)
+}
+
+/// Leaves only the lamps that are closest to the eye when there are too many. Their order stays the same from
+/// frame to frame, or some would flicker.
+priv fn choose_lamps(lamps: Vec<Lamp>, eye: math.Vec3, mut chosen: Vec<Lamp>) {
+    chosen.clear()
+    chosen.append_copy(lamps)
+    if chosen.len() <= MOST_LAMPS { return }
+    chosen.sort_by { a, b =>
+        let (one, other) = (a.at.distance_sq(eye), b.at.distance_sq(eye))
+        if one < other {
+            Ordering.Less
+        } else if one > other {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    chosen.truncate(MOST_LAMPS)
+}
+
+priv fn push_lamp(mut numbers: Vec<f32>, lamp: Lamp) {
+    let light = lamp.colour.to_light().truncate().scale(lamp.strength)
+    push_all(mut numbers, [lamp.at.x, lamp.at.y, lamp.at.z, lamp.reach])
+    let .Some(cone) = lamp.cone else {
+        // A cone that everything is in.
+        push_all(mut numbers, [light.x, light.y, light.z, 0.0, 0.0, 0.0, 0.0, 1.0])
+        return
+    }
+    let way = cone.way.normalize_or_zero()
+    let (inner, outer) = (std.f32.cos(cone.inner), std.f32.cos(cone.outer))
+    // How bright it is follows from the cosine by one number to multiply with and one to add.
+    let scale = 1.0 / std.f32.max(inner - outer, 0.0001)
+    push_all(mut numbers, [light.x, light.y, light.z, scale, way.x, way.y, way.z, -outer * scale])
+}
+
+/// How the eye sees, for finding cells.
+@derive(Copy)
+priv struct Sight {
+    place: math.Vec3
+    right: math.Vec3
+    up: math.Vec3
+    way: math.Vec3
+    /// Half of what is seen across and up: at a distance of one metre, or everywhere for a flat lens.
+    wide: f32
+    high: f32
+    is_flat: bool
+}
+
+priv fn sight_of(eye: Eye, aspect: f32) -> Sight {
+    let way = eye.goal.sub(eye.place).try_normalize() ?? math.Vec3.NEG_Z
+    let right = way.cross(up_for(eye, way)).try_normalize() ?? math.Vec3.X
+    let (high, is_flat) = match eye.lens {
+        .Wide { fov } => (std.f32.tan(fov / 2.0), false)
+        .Flat { high } => (high / 2.0, true)
+    }
+    Sight { place: eye.place, right, up: right.cross(way), way, wide: high * aspect, high, is_flat }
+}
+
+/// The layer that begins so far from the eye, as `layer_of` in the shader says.
+priv fn layer_of(depth: f32) -> u64 {
+    if depth <= FIRST_LAYER { return 0 }
+    let part = std.f32.ln(depth / FIRST_LAYER) / std.f32.ln(LAST_LAYER / FIRST_LAYER)
+    std.num.min(1 + (part * (CELLS_DEEP - 1).to_f32()).to_u64(), CELLS_DEEP - 1)
+}
+
+/// How far from the eye a layer begins.
+priv fn layer_begin(layer: u64) -> f32 {
+    if layer == 0 { return 0.0 }
+    FIRST_LAYER * std.f32.pow(LAST_LAYER / FIRST_LAYER, (layer - 1).to_f32() / (CELLS_DEEP - 1).to_f32())
+}
+
+/// Marks every cell that a lamp may reach. It may mark some that it does not, and never the other way round.
+priv fn mark_cells(mut cells: Vec<u32>, sight: Sight, lamp: Lamp, number: u64) {
+    let from = lamp.at.sub(sight.place)
+    let (x, y, depth) = (from.dot(sight.right), from.dot(sight.up), from.dot(sight.way))
+    if depth + lamp.reach <= 0.0 { return }
+    let bit = 1u32 << (number % 32).to_u32()
+    for layer in layer_of(depth - lamp.reach)..=layer_of(depth + lamp.reach) {
+        let near = std.f32.max(layer_begin(layer), 0.01)
+        let far = if layer + 1 == CELLS_DEEP { std.f32.INFINITY } else { layer_begin(layer + 1) }
+        // How wide the ball of light is within this layer.
+        let beside = std.f32.max(std.f32.max(near - depth, depth - far), 0.0)
+        if beside >= lamp.reach { continue }
+        let radius = std.f32.sqrt(lamp.reach * lamp.reach - beside * beside)
+        let ends = std.f32.min(far, depth + lamp.reach)
+        let (left, right) = cells_across(x, radius, near, ends, sight.wide, sight.is_flat, CELLS_WIDE)
+        let (top, bottom) = cells_across(-y, radius, near, ends, sight.high, sight.is_flat, CELLS_HIGH)
+        for row in top..bottom {
+            for column in left..right {
+                let cell = (layer * CELLS_HIGH + row) * CELLS_WIDE + column
+                let at = cell * WORDS_OF_CELL + number / 32
+                cells[at] = cells[at] | bit
+            }
+        }
+    }
+}
+
+/// The cells from one edge of a ball to the other, in one direction. Something is furthest out on the screen
+/// where it is closest when it lies outwards, and where it is furthest away when it lies inwards.
+priv fn cells_across(
+    middle: f32,
+    radius: f32,
+    near: f32,
+    far: f32,
+    half: f32,
+    is_flat: bool,
+    count: u64,
+) -> (u64, u64) {
+    let (low, high) = (middle - radius, middle + radius)
+    let from = if is_flat { low } else { low / (if low < 0.0 { near } else { far }) }
+    let to = if is_flat { high } else { high / (if high > 0.0 { near } else { far }) }
+    let all = count.to_f32()
+    let first = std.f32.clamp(std.f32.floor((from / half + 1.0) / 2.0 * all), 0.0, all)
+    let last = std.f32.clamp(std.f32.floor((to / half + 1.0) / 2.0 * all) + 1.0, 0.0, all)
+    (first.to_u64(), last.to_u64())
+}
