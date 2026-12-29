@@ -1,0 +1,109 @@
+/// Steps a scene and follows rays in Rubra, as the drivers of the rivals do.
+namespace bench
+
+/// Seconds that pass in a step.
+priv const STEP: f32 = 1.0 / 60.0
+priv const HALF: math.Vec3 = math.Vec3 { x: 0.5, y: 0.5, z: 0.5 }
+priv const GROUND: math.Vec3 = math.Vec3 { x: 50.0, y: 1.0, z: 50.0 }
+priv const BELOW: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+priv const DENSITY: f32 = 500.0
+
+/// The boxes of a scene on level ground, where nobody sleeps.
+priv fn world_of(boxes: Vec<math.Vec3>) -> (rubra.physics.World, Vec<rubra.core.Entity>) {
+    let world = rubra.physics.World.new()
+    world.may_sleep = false
+    let all = rubra.core.Entities.new()
+    world.add(all.spawn(), rubra.physics.Body.fixed(.Box(GROUND), BELOW))
+    let ids: Vec<rubra.core.Entity> = []
+    for place in boxes {
+        let id = all.spawn()
+        world.add(id, rubra.physics.Body.loose(.Box(HALF), place, DENSITY))
+        ids.push(id)
+    }
+    (world, ids)
+}
+
+/// The best of a few runs.
+priv fn in_rubra(boxes: Vec<math.Vec3>) -> Outcome needs { std.sys.Clock } {
+    let best = once_in_rubra(boxes)
+    for _ in 1..RUNS {
+        let next = once_in_rubra(boxes)
+        // It ends the same way each time, and only the time differs.
+        best.ms = std.num.min(best.ms, next.ms)
+    }
+    best
+}
+
+priv fn once_in_rubra(boxes: Vec<math.Vec3>) -> Outcome needs { std.sys.Clock } {
+    let (world, ids) = world_of(boxes)
+    for _ in 0..WARM { world.step(STEP) }
+    let start = std.sys.Clock.now()
+    for _ in 0..STEPS { world.step(STEP) }
+    let nanos = std.sys.Clock.now() - start
+    let ends = [ place_of(world, id) for id in ids ]
+    let (sank, strayed) = how_far(boxes, ends)
+    Outcome { ms: nanos.to_f64() / STEPS.to_f64() / 1000000.0, sank, strayed, ends }
+}
+
+priv fn place_of(world: rubra.physics.World, id: rubra.core.Entity) -> math.Vec3 {
+    let .Some(body) = world.body(id) else { return math.Vec3.ZERO }
+    body.position
+}
+
+/// How far any box sank, and how far any went sideways.
+priv fn how_far(from: Vec<math.Vec3>, to: Vec<math.Vec3>) -> (f32, f32) {
+    let (sank, strayed) = (0.0f32, 0.0f32)
+    for i in 0..from.len() {
+        sank = std.num.max(sank, from[i].y - to[i].y)
+        strayed = std.num.max(strayed, std.f32.hypot(to[i].x - from[i].x, to[i].z - from[i].z))
+    }
+    (sank, strayed)
+}
+
+/// A ray by where it begins and its direction.
+@derive(Copy)
+priv struct Line { from: math.Vec3, along: math.Vec3 }
+
+priv const RAYS: u64 = 20000
+
+/// Rays from all around towards somewhere in a heap. A few pass it by.
+priv fn rays_at_heap() -> Vec<Line> {
+    let chance = Chance { state: SEED }
+    let all: Vec<Line> = []
+    for _ in 0..RAYS {
+        let from = math.Vec3.new(aside_by(mut chance), aside_by(mut chance), aside_by(mut chance))
+        let to = math.Vec3.new(aside_by(mut chance), aside_by(mut chance), aside_by(mut chance))
+        // 40 metres away on all sides and above, towards the 15 by 15 by 15 metres of the heap.
+        let begin = from.scale(40.0 / MOST_ASIDE).add(math.Vec3.new(0.0, 45.0, 0.0))
+        let goal = to.scale(8.0 / MOST_ASIDE).add(math.Vec3.new(0.0, 8.0, 0.0))
+        all.push(Line { from: begin, along: goal.sub(begin).normalize_or_zero() })
+    }
+    all
+}
+
+priv fn text_of_rays(rays: Vec<Line>) -> str {
+    let lines = [
+        "${r.from.x} ${r.from.y} ${r.from.z} ${r.along.x} ${r.along.y} ${r.along.z}" for r in rays
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// Follows rays right after a step, when all boxes have moved.
+priv fn rays_in_rubra(boxes: Vec<math.Vec3>, rays: Vec<Line>) -> RaysOutcome needs { std.sys.Clock } {
+    let (world, _) = world_of(boxes)
+    world.step(STEP)
+    let best = std.u64.MAX
+    let (hits, long): (u64, f64) = (0, 0.0)
+    for _ in 0..RAY_RUNS {
+        hits = 0
+        long = 0.0
+        let start = std.sys.Clock.now()
+        for ray in rays {
+            let .Some(hit) = world.raycast(ray.from, ray.along) else { continue }
+            hits += 1
+            long += hit.distance.to_f64()
+        }
+        best = std.num.min(best, std.sys.Clock.now() - start)
+    }
+    RaysOutcome { ns: best.to_f64() / rays.len().to_f64(), hits: hits.to_f64(), long }
+}

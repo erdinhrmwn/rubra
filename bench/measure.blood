@@ -1,0 +1,185 @@
+/// What takes longer than a test: where boxes end up beside the steadiest rival, a minute of the large
+/// stacks, and hours of a small game.
+namespace bench
+
+/// Boxes that end up further apart than this in two engines are in different places for whoever plays.
+priv const SAME_PLACE: f32 = 0.05
+/// Seconds that large stacks have to stand, and how far a box may go aside meanwhile.
+priv const LONG_ENOUGH: u64 = 60
+priv const MOST_ASTRAY: f32 = 0.05
+
+/// Compares where every box ends up in the scenes that are not chaos. Returns whether that is near enough.
+priv fn compare_ends() -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let is_good = true
+    say("## Where boxes end up\n")
+    say("After 11 seconds, and how far any box had gone aside by then in each. The last is after a minute.\n")
+    say("| Scene | Furthest apart | In height | Aside: Rubra | Aside: rival | A minute | |")
+    say("|---|---:|---:|---:|---:|---:|---|")
+    let rival = physics_rivals()[0].clone()
+    for scene in scenes() {
+        if !scene.stacked { continue }
+        if !has_written(SCENE_FILE, text_of(scene)) { return false }
+        let ours = in_rubra(scene.boxes)
+        let .Some(theirs) = in_rival(rival) else { return false }
+        let (most, higher) = (0.0f32, 0.0f32)
+        for i in 0..ours.ends.len() {
+            most = std.num.max(most, ours.ends[i].distance(theirs.ends[i]))
+            higher = std.num.max(higher, std.f32.abs(ours.ends[i].y - theirs.ends[i].y))
+        }
+        let astray = strayed_in_a_minute(scene.boxes)
+        let is_right = most < SAME_PLACE && astray < MOST_ASTRAY
+        if !is_right { is_good = false }
+        let verdict = if is_right { "good" } else { "**too far**" }
+        let apart = "${centimetres(most)} | ${centimetres(higher)}"
+        let aside = "${centimetres(ours.strayed)} | ${centimetres(theirs.strayed)}"
+        say("| ${scene.name} | $apart | $aside | ${centimetres(astray)} | $verdict |")
+    }
+    is_good
+}
+
+priv fn centimetres(metres: f32) -> str { "${fixed(metres.to_f64() * 100.0, 1)} cm" }
+
+priv fn strayed_in_a_minute(boxes: Vec<math.Vec3>) -> f32 {
+    let (world, ids) = world_of(boxes)
+    for _ in 0..LONG_ENOUGH * 60 { world.step(STEP) }
+    let (_, strayed) = how_far(boxes, [ place_of(world, id) for id in ids ])
+    strayed
+}
+
+/// A small game that never ends: figures walk about in a yard with a lift, stairs and water, crates fall from
+/// the sky and are taken away again, and somebody shoots.
+priv struct Yard {
+    world: rubra.physics.World
+    all: rubra.core.Entities
+    walkers: rubra.core.Store<rubra.character.Walker>
+    crates: std.VecDeque<rubra.core.Entity>
+    chance: rubra.core.Random
+    lift: rubra.core.Entity
+    /// Things that happened, so that all of them are really looked at.
+    hits: u64
+    visits: u64
+    shots: u64
+    falls: u64
+}
+
+priv const YARD: f32 = 20.0
+priv const WALKERS: u64 = 12
+priv const MOST_CRATES: u64 = 120
+
+priv fn new_yard() -> Yard {
+    let y = Yard {
+        world: rubra.physics.World.new()
+        all: rubra.core.Entities.new()
+        walkers: rubra.core.Store.new()
+        crates: std.VecDeque.new()
+        chance: rubra.core.Random.new(1)
+        lift: rubra.core.Entity { index: 0, generation: 0 }
+        hits: 0
+        visits: 0
+        shots: 0
+        falls: 0
+    }
+    let _ = put_in(mut y, rubra.physics.Body.fixed(.Box(math.Vec3.new(YARD, 1.0, YARD)), math.Vec3.NEG_Y))
+    for (x, z) in [(YARD, 0.0f32), (-YARD, 0.0), (0.0, YARD), (0.0, -YARD)] {
+        let half = math.Vec3.new(if x == 0.0 { YARD } else { 0.5 }, 3.0, if z == 0.0 { YARD } else { 0.5 })
+        let _ = put_in(mut y, rubra.physics.Body.fixed(.Box(half), math.Vec3.new(x, 3.0, z)))
+    }
+    for i in 0..5 {
+        let high = 0.15 * (i + 1).to_f32()
+        let place = math.Vec3.new(8.0 + i.to_f32() * 0.4, high, 8.0)
+        let _ = put_in(mut y, rubra.physics.Body.fixed(.Box(math.Vec3.new(0.2, high, 2.0)), place))
+    }
+    let pool = rubra.physics.Body.water(.Box(math.Vec3.new(4.0, 0.8, 4.0)), math.Vec3.new(-10.0, 0.8, -10.0))
+    let _ = put_in(mut y, pool)
+    let low = math.Vec3.new(-10.0, 0.1, 10.0)
+    y.lift = put_in(mut y, rubra.physics.Body.driven(.Box(math.Vec3.new(2.0, 0.1, 2.0)), low))
+    let how = rubra.physics.Travel { speed: 1.5, wait: 1.0, repeats: .ToAndFro }
+    let _ = y.world.send(y.lift, [low.add(math.Vec3.Y.scale(4.0)), low].to_vec(), how)
+    for i in 0..WALKERS {
+        let build = rubra.character.Build {}
+        let e = put_in(mut y, build.body_at(math.Vec3.new(i.to_f32() * 2.0 - 12.0, 0.1, 0.0)))
+        let _ = y.walkers.insert(e, rubra.character.Walker.new(build))
+    }
+    y
+}
+
+priv fn put_in(mut y: Yard, body: rubra.physics.Body) -> rubra.core.Entity {
+    let e = y.all.spawn()
+    y.world.add(e, body)
+    e
+}
+
+priv fn drop_crate(mut y: Yard) {
+    if y.crates.len() >= MOST_CRATES {
+        if y.crates.pop_front() is .Some(old) {
+            let _ = y.world.remove(old)
+            let _ = y.all.despawn(old)
+        }
+    }
+    let size = y.chance.between(0.15, 0.6)
+    let place = math.Vec3.new(y.chance.between(-15.0, 15.0), 9.0, y.chance.between(-15.0, 15.0))
+    let shape = match y.chance.below(3) {
+        0 => rubra.physics.Shape.Ball(size)
+        1 => rubra.physics.Shape.Box(math.Vec3.new(size, size * y.chance.between(0.5, 1.5), size))
+        _ => rubra.physics.Shape.Capsule { half: size, radius: size / 2.0 }
+    }
+    let body = rubra.physics.Body.loose(shape, place, 400.0)
+    let crate = put_in(mut y, rubra.physics.Body { filter: rubra.physics.Filter.PROP, bounce: 0.2, ..body })
+    y.crates.push_back(crate)
+}
+
+priv fn play_step(mut y: Yard, step: u64) {
+    if step % 30 == 0 { drop_crate(mut y) }
+    if step % 45 == 0 {
+        let row = y.chance.below(y.walkers.len())
+        let angle = y.chance.between(0.0, 2.0 * std.f32.PI)
+        let speed = y.chance.between(0.0, 4.6)
+        let (sine, cosine) = std.f32.sin_cos(angle)
+        y.walkers.rows[row].steer(math.Vec3.new(sine * speed, 0.0, cosine * speed))
+        if y.chance.fraction() < 0.3 { y.walkers.rows[row].jump() }
+        y.walkers.rows[row].duck(y.chance.fraction() < 0.1)
+    }
+    if step % 20 == 0 {
+        let from = math.Vec3.new(y.chance.between(-18.0, 18.0), 1.5, y.chance.between(-18.0, 18.0))
+        let along = math.Vec3.new(y.chance.between(-1.0, 1.0), 0.0, y.chance.between(-1.0, 1.0))
+        if y.world.raycast(from, along, 50.0, rubra.physics.Search.SHOT) is .Some(hit) {
+            if y.world.push_at(hit.entity, along.scale(20.0), hit.at) { y.shots += 1 }
+        }
+    }
+    rubra.character.walk(mut y.walkers, mut y.world, STEP)
+    y.world.step(STEP)
+    y.hits += y.world.hits.len()
+    y.visits += y.world.entered.len()
+    // Nobody leaves the yard through the ground.
+    for row in 0..y.walkers.len() {
+        if place_of(y.world, y.walkers.owner(row)).y < -1.0 { y.falls += 1 }
+    }
+}
+
+/// Plays for so many hours of the game. Returns whether nobody got lost or fell through, and whether the
+/// memory came to rest: in the second half it may not grow by more than a tenth.
+priv fn play_long(hours: u64) -> bool needs { std.sys.Stdio } {
+    say("\n## $hours hours of a small game\n")
+    say("| Hour | Memory | Asked for more, in this hour | Hits | Visits | Shots | Lost or fell |")
+    say("|---:|---:|---:|---:|---:|---:|---:|")
+    let y = new_yard()
+    let (half_way, last, lost): (f64, f64, u64) = (0.0, 0.0, 0)
+    let asked = std.perf.heap_allocs()
+    for hour in 1..=hours {
+        for step in 0..3600 * 60 {
+            play_step(mut y, step)
+            lost += y.world.lost.len()
+        }
+        last = (std.perf.rss_bytes() ?? 0).to_f64() / 1048576.0
+        if hour <= (hours + 1) / 2 { half_way = last }
+        let now = std.perf.heap_allocs()
+        let counts = "${y.hits} | ${y.visits} | ${y.shots} | ${lost + y.falls}"
+        say("| $hour | ${fixed(last, 1)} MB | ${now - asked} | $counts |")
+        asked = now
+    }
+    let is_whole = lost + y.falls == 0
+    let is_at_rest = last <= half_way * 1.1
+    if !is_whole { say("\n**Somebody got lost.**") }
+    if !is_at_rest { say("\n**The memory still grows.**") }
+    is_whole && is_at_rest
+}

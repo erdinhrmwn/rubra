@@ -1,0 +1,387 @@
+namespace rubra.physics
+
+test "physics.bodies: masses and inertias are those of the textbook" {
+    let ball = Body.loose(.Ball(0.5), math.Vec3.ZERO, 1000.0)
+    assert abs(ball.mass - 523.6) < 0.1 && abs(ball.inertia.x - 0.4 * ball.mass * 0.25) < 0.01
+    let box = Body.loose(.Box(vec(0.5, 1.0, 1.5)), math.Vec3.ZERO, 100.0)
+    assert box.mass == 600.0
+    // A twelfth of the mass times the squares of both sides across.
+    assert box.inertia.distance(vec(650.0, 500.0, 250.0)) < 0.01
+    // Without a tube a capsule is a ball, and with a long one it is nearly a rod.
+    let round = Shape.Capsule { half: 0.0, radius: 0.5 }.inertia(10.0)
+    assert round.distance(Shape.Ball(0.5).inertia(10.0)) < 0.0001
+    let rod = Shape.Capsule { half: 5.0, radius: 0.01 }.inertia(12.0)
+    assert abs(rod.x - 100.0) < 0.5
+}
+
+/// The inertia of a capsule by adding up many small cubes.
+test "physics.shapes: a capsule turns as hard as the sum of its parts" {
+    let (half, radius, side) = (0.5f32, 0.3f32, 0.02f32)
+    let (count, around, across) = (0.0f32, 0.0f32, 0.0f32)
+    for i in 0..30 {
+        for j in 0..80 {
+            for k in 0..30 {
+                let p = vec(i.to_f32() - 14.5, j.to_f32() - 39.5, k.to_f32() - 14.5).scale(side)
+                let core = vec(0.0, std.f32.clamp(p.y, -half, half), 0.0)
+                if p.distance_sq(core) > radius * radius { continue }
+                count += 1.0
+                around += p.x * p.x + p.z * p.z
+                across += p.x * p.x + p.y * p.y
+            }
+        }
+    }
+    let shape = Shape.Capsule { half, radius }
+    let inertia = shape.inertia(1.0)
+    assert abs(inertia.y - around / count) < 0.0005 && abs(inertia.x - across / count) < 0.002
+    assert abs(shape.volume() - count * side * side * side) < 0.01
+}
+
+test "physics.bodies: they are read, changed, replaced and taken out by their entity" {
+    let s = on_ground()
+    let e = put_in(mut s, crate_at(0.0, 5.0, 0.0))
+    assert s.world.len() == 2 && s.world.has(e)
+    assert s.world.edit(e, { mut b =>
+        b.velocity = vec(1.0, 2.0, 3.0)
+        b.spin = math.Vec3.Y
+        b.tag = 7
+    })
+    assert of(s, e).velocity == vec(1.0, 2.0, 3.0) && of(s, e).tag == 7
+    s.world.add(e, Body.loose(.Ball(1.0), vec(0.0, 9.0, 0.0), 10.0))
+    assert s.world.len() == 2 && of(s, e).shape == Shape.Ball(1.0) && of(s, e).tag == 0
+    let shown: u64 = 0
+    s.world.each({ _, _ => shown += 1 })
+    assert shown == 2
+    assert s.world.remove(e) && !s.world.remove(e) && !s.world.has(e) && s.world.body(e).is_none()
+    assert !s.world.edit(e, { mut b => b.tag = 1 }) && !s.world.push(e, math.Vec3.Y)
+    s.world.clear()
+    assert s.world.len() == 0
+    play(mut s, 3)
+}
+
+test "physics.bodies: what is put elsewhere is no longer where it was" {
+    let s = on_ground()
+    let below = put_in(mut s, crate_at(0.0, 0.5, 0.0))
+    let above = put_in(mut s, crate_at(0.0, 1.5, 0.0))
+    play(mut s, 120)
+    assert s.world.sleeps(above)
+    assert s.world.edit(below, { mut b => b.position = vec(9.0, 0.5, 0.0) })
+    play(mut s, 60)
+    assert abs(of(s, above).position.y - 0.5) < 0.01
+    let down = s.world.raycast(vec(9.0, 5.0, 0.0), math.Vec3.NEG_Y)
+    assert down is .Some(hit) && hit.entity == below
+}
+
+test "physics.bodies: a body becomes fixed, driven and loose again" {
+    let s = on_ground()
+    let e = put_in(mut s, crate_at(0.0, 5.0, 0.0))
+    assert s.world.edit(e, { mut b => b.kind = .Fixed })
+    play(mut s, 60)
+    assert of(s, e).position.y == 5.0
+    assert s.world.edit(e, { mut b =>
+        b.kind = .Driven
+        b.velocity = math.Vec3.X
+    })
+    play(mut s, 60)
+    assert abs(of(s, e).position.x - 1.0) < 0.001 && of(s, e).position.y == 5.0
+    assert s.world.edit(e, { mut b => b.kind = .Loose })
+    play(mut s, 120)
+    assert abs(of(s, e).position.y - 0.5) < 0.01
+}
+
+test "physics.bodies: one that is no number any more is taken out before it spoils the others" {
+    let s = on_ground()
+    let good = put_in(mut s, crate_at(0.0, 0.5, 0.0))
+    let bad = put_in(mut s, crate_at(0.0, 1.5, 0.0))
+    assert s.world.edit(bad, { mut b => b.velocity.x = std.f32.NAN })
+    play(mut s, 1)
+    assert s.world.lost.len() == 1 && s.world.lost[0] == bad && !s.world.has(bad)
+    play(mut s, 60)
+    assert s.world.lost.is_empty() && abs(of(s, good).position.y - 0.5) < 0.01
+}
+
+// As with the rivals: coming and going at any time is safe, and the same again gives the same.
+test "physics.bodies: coming and going at any time leaves nothing behind" {
+    let (first, second) = (comings_and_goings(), comings_and_goings())
+    assert first == second
+}
+
+priv fn comings_and_goings() -> math.Vec3 {
+    let chance = rubra.core.Random.new(5)
+    let s = on_ground()
+    let all: Vec<rubra.core.Entity> = []
+    let sum = math.Vec3.ZERO
+    for step in 0..400 {
+        if step % 3 == 0 {
+            let place = vec(chance.between(-2.0, 2.0), 3.0, chance.between(-2.0, 2.0))
+            all.push(put_in(mut s, Body.loose(.Box(math.Vec3.splat(chance.between(0.1, 0.5))), place, 500.0)))
+        }
+        if step % 5 == 4 {
+            let gone = all[chance.below(all.len())]
+            if s.world.remove(gone) { assert s.all.despawn(gone) }
+        }
+        s.world.step(STEP)
+        for e in all {
+            if s.world.body(e) is .Some(body) { assert body.position.y > 0.0 }
+        }
+    }
+    for e in all {
+        if s.world.body(e) is .Some(body) { sum = sum.add(body.position) }
+        let _ = s.world.remove(e)
+    }
+    play(mut s, 1)
+    assert s.world.links.is_empty() && s.world.free_patches.len() == s.world.patches.len() - 1
+    sum
+}
+
+test "physics.forces: a force moves a body as Newton says, and only for a step" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec3.ZERO
+    let e = put_in(mut s, Body.loose(.Box(math.Vec3.splat(0.5)), math.Vec3.ZERO, 10.0))
+    for _ in 0..60 {
+        assert s.world.pull(e, vec(20.0, 0.0, 0.0))
+        s.world.step(STEP)
+    }
+    // 20 N on 10 kg for a second.
+    assert abs(of(s, e).velocity.x - 2.0) < 0.001
+    play(mut s, 60)
+    assert abs(of(s, e).velocity.x - 2.0) < 0.001
+    assert s.world.push(e, vec(-20.0, 0.0, 0.0)) && abs(of(s, e).velocity.x) < 0.001
+}
+
+test "physics.forces: a push off the middle also turns, as hard as its arm is long" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec3.ZERO
+    let rotation = math.Quat.from_rotation_z(0.7)
+    let shape = Shape.Box(vec(0.5, 1.0, 0.5))
+    let e = put_in(mut s, Body { rotation, ..Body.loose(shape, math.Vec3.ZERO, 10.0) })
+    let other = put_in(mut s, Body { rotation, ..Body.loose(shape, math.Vec3.X.scale(9.0), 10.0) })
+    assert s.world.push_at(e, vec(0.0, 0.0, 3.0), vec(1.0, 0.0, 0.0))
+    // The turning is arm × push. It has to come back from the spin by the inertia of the turned body.
+    let body = of(s, e)
+    let turning = body.rotation.mul_vec3(body.rotation.conjugate().mul_vec3(body.spin).mul(body.inertia))
+    assert turning.distance(vec(0.0, -3.0, 0.0)) < 0.0001
+    // The same as a force and a torque over a second.
+    let arm = math.Vec3.X
+    for _ in 0..60 {
+        let at = of(s, other).position.add(arm)
+        assert s.world.pull_at(other, vec(0.0, 0.0, 0.05), at)
+        s.world.step(STEP)
+    }
+    assert abs(of(s, other).velocity.z - 0.05 / of(s, other).mass) < 0.0001 && of(s, other).spin.y < 0.0
+}
+
+test "physics.forces: drag slows down evenly, and what weighs nothing floats" {
+    let s = empty_scene()
+    let floating = Body {
+        weightiness: 0.0
+        velocity: math.Vec3.X
+        spin: math.Vec3.Y
+        ..crate_at(0.0, 0.0, 0.0)
+    }
+    let slowed = put_in(mut s, Body { drag: 1.0, spin_drag: 2.0, ..floating })
+    let free = put_in(mut s, Body { position: math.Vec3.Y.scale(9.0), ..floating })
+    let rising = put_in(mut s, Body { weightiness: -0.5, ..crate_at(20.0, 0.0, 0.0) })
+    play(mut s, 60)
+    assert abs(of(s, slowed).velocity.x - std.f32.exp(-1.0)) < 0.002
+    assert abs(of(s, slowed).spin.y - std.f32.exp(-2.0)) < 0.002
+    assert of(s, free).velocity == math.Vec3.X && abs(of(s, rising).velocity.y - 4.905) < 0.001
+}
+
+test "physics.locks: a locked body moves only where it may, whoever pushes it" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec3.ZERO
+    let locks = Locks { x: true, z: true, turn_x: true, turn_y: true }
+    let e = put_in(mut s, Body { locks, ..crate_at(0.0, 0.0, 0.0) })
+    let velocity = vec(8.0, 6.0, 3.0)
+    let _ = put_in(mut s, Body { velocity, ..crate_at(-2.0, -1.2, -0.6) })
+    play(mut s, 60)
+    let b = of(s, e)
+    assert b.position.x == 0.0 && b.position.z == 0.0 && b.position.y > 0.1
+    assert b.spin.x == 0.0 && b.spin.y == 0.0
+}
+
+test "physics.locks: an upright body never tips, and stands on a slope" {
+    let s = on_ground()
+    let tall = Body.loose(.Capsule { half: 0.6, radius: 0.3 }, vec(0.0, 0.9, 0.0), 1000.0)
+    let e = put_in(mut s, Body { locks: Locks.UPRIGHT, ..tall })
+    let _ = put_in(mut s, Body { velocity: vec(9.0, 0.0, 0.0), ..crate_at(-4.0, 1.6, 0.0) })
+    play(mut s, 90)
+    assert of(s, e).rotation == math.Quat.IDENTITY && of(s, e).position.x > 0.05
+}
+
+test "physics.surfaces: twelve materials, and one's own" {
+    let surfaces = Surfaces.new()
+    assert surfaces.len() == 12
+    assert surfaces.of(Material.ICE).is_slippery && surfaces.of(Material.WATER).is_liquid
+    assert surfaces.of(Material.GLASS).is_breakable
+    assert surfaces.of(Material.METAL).hit_sound == 2 && surfaces.of(Material.METAL).step_sound == 2
+    let vine = surfaces.add(Surface { is_climbable: true, friction: 0.9, density: 400.0 })
+    assert surfaces.of(vine).is_climbable && surfaces.len() == 13
+    assert surfaces.of(Material { number: 999 }).friction == surfaces.of(Material.PLAIN).friction
+    let box = Body.loose(.Box(math.Vec3.splat(0.5)), math.Vec3.ZERO, 1.0).made_of(surfaces, Material.WOOD)
+    assert box.mass == 650.0 && box.friction == 0.5 && box.material == Material.WOOD
+}
+
+test "physics.surfaces: ice lets slide what concrete holds, and rubber bounces" {
+    let s = empty_scene()
+    s.world.gravity = vec(3.0, -9.0, 0.0)
+    let floor = Body.fixed(.Box(vec(50.0, 1.0, 2.0)), math.Vec3.NEG_Y)
+    let _ = put_in(mut s, floor.made_of(s.world.surfaces, Material.CONCRETE))
+    let icy = Body { position: vec(0.0, -1.0, 9.0), ..floor }
+    let _ = put_in(mut s, icy.made_of(s.world.surfaces, Material.ICE))
+    let held = put_in(mut s, crate_at(0.0, 0.5, 0.0).made_of(s.world.surfaces, Material.WOOD))
+    let sliding = put_in(mut s, crate_at(0.0, 0.5, 9.0).made_of(s.world.surfaces, Material.ICE))
+    let ball = Body.loose(.Ball(0.3), vec(-9.0, 2.0, 0.0), 1.0).made_of(s.world.surfaces, Material.RUBBER)
+    let bouncy = put_in(mut s, ball)
+    let highest: f32 = 0.0
+    for i in 0..60 {
+        s.world.step(STEP)
+        if i > 40 { highest = std.num.max(highest, of(s, bouncy).velocity.y) }
+    }
+    assert abs(of(s, held).position.x) < 0.01 && of(s, sliding).position.x > 1.0 && highest > 2.0
+}
+
+test "physics.surfaces: what lies on a slope slides as soon as it is made slippery" {
+    let s = empty_scene()
+    s.world.gravity = vec(3.0, -9.0, 0.0)
+    let _ = put_in(mut s, Body.fixed(.Box(vec(50.0, 1.0, 2.0)), math.Vec3.NEG_Y))
+    let e = put_in(mut s, crate_at(0.0, 0.5, 0.0))
+    play(mut s, 120)
+    assert abs(of(s, e).position.x) < 0.01
+    assert s.world.edit(e, { mut b => b.friction = 0.0 })
+    play(mut s, 60)
+    // Half of 3 · 1².
+    assert abs(of(s, e).position.x - 1.5) < 0.05
+}
+
+test "physics.filters: who meets whom" {
+    assert Filter.PLAYER.meets_with(Filter.WORLD) && Filter.PLAYER.meets_with(Filter.PLAYER_WALL)
+    assert !Filter.PLAYER.meets_with(Filter.OTHERS_WALL) && Filter.OTHERS.meets_with(Filter.OTHERS_WALL)
+    assert !Filter.DEBRIS.meets_with(Filter.PLAYER) && !Filter.DEBRIS.meets_with(Filter.DEBRIS)
+    assert Filter.DEBRIS.meets_with(Filter.WORLD) && Filter.PROP.meets_with(Filter.PROP)
+    assert Filter.PLAYER.meets_with(Filter.GRATE) && !Filter.SHOT.meets_with(Filter.GRATE)
+    assert Filter.SHOT.meets_with(Filter.GLASS) && Filter.SHOT.meets_with(Filter.PLAYER)
+    let limb = Filter { team: 3, ..Filter.PROP }
+    assert !limb.meets_with(limb) && limb.meets_with(Filter { team: 4, ..Filter.PROP })
+}
+
+test "physics.filters: bodies go through whom they do not meet, and a change counts at once" {
+    let s = on_ground()
+    let floor = put_in(mut s, Body.fixed(.Box(vec(2.0, 0.1, 2.0)), vec(0.0, 2.0, 0.0)))
+    let falls = put_in(
+        mut s,
+        Body { filter: Filter { ignores: .Some(floor), ..Filter.PROP }, ..crate_at(0.0, 3.0, 0.0) },
+    )
+    let stays = put_in(mut s, Body { filter: Filter.DEBRIS, ..crate_at(0.0, 5.0, 0.0) })
+    play(mut s, 120)
+    assert abs(of(s, falls).position.y - 0.5) < 0.01 && abs(of(s, stays).position.y - 2.6) < 0.01
+    assert s.world.edit(stays, { mut b => b.filter.ignores = .Some(floor) })
+    play(mut s, 120)
+    assert abs(of(s, stays).position.y - 1.5) > 0.5
+}
+
+test "physics.contents: a floor of one way holds from above and lets through from below" {
+    let s = empty_scene()
+    let filter = Filter { layers: ONE_WAY, ..Filter.WORLD }
+    let plank = Body.fixed(.Box(vec(2.0, 0.1, 2.0)), vec(0.0, 2.0, 0.0))
+    let _ = put_in(mut s, Body { filter, ..plank })
+    let ball = Body.loose(.Ball(0.3), math.Vec3.ZERO, 500.0)
+    let e = put_in(mut s, Body { velocity: vec(0.0, 9.0, 0.0), ..ball })
+    let highest: f32 = 0.0
+    for _ in 0..180 {
+        s.world.step(STEP)
+        highest = std.num.max(highest, of(s, e).position.y)
+    }
+    // 9² / (2 · 9.81) when nothing holds it up.
+    assert abs(highest - 4.1) < 0.1 && abs(of(s, e).position.y - 2.4) < 0.01
+}
+
+test "game.paths: a lift goes to its stops and back, and is never late" {
+    let s = empty_scene()
+    let lift = put_in(mut s, Body.driven(.Box(vec(1.0, 0.1, 1.0)), math.Vec3.ZERO))
+    let rider = put_in(mut s, crate_at(0.0, 0.6, 0.0))
+    let how = Travel { speed: 2.0, wait: 0.5, repeats: .ToAndFro }
+    assert s.world.send(lift, [vec(0.0, 3.0, 0.0), math.Vec3.ZERO].to_vec(), how)
+    assert s.world.travels(lift) && !s.world.send(rider, [math.Vec3.ZERO].to_vec())
+    // 1.5 s up, 0.5 s there, 1.5 s down, 0.5 s there: after 4 s it is where it began.
+    for round in 0..5 {
+        play(mut s, 90)
+        assert abs(of(s, lift).position.y - 3.0) < 0.001
+        play(mut s, 30)
+        assert abs(of(s, lift).position.y - 3.0) < 0.05
+        // Who stands on it goes along.
+        assert abs(of(s, rider).position.y - 3.6) < 0.05
+        play(mut s, 120)
+        assert abs(of(s, lift).position.y) < 0.05
+    }
+    assert s.world.halt(lift) && !s.world.travels(lift) && !s.world.halt(lift)
+    let place = of(s, lift).position
+    play(mut s, 30)
+    assert of(s, lift).position == place
+}
+
+test "game.paths: once stops at the end, and again goes round" {
+    let s = empty_scene()
+    let shape = Shape.Box(math.Vec3.splat(0.2))
+    let (once, round) = (
+        put_in(mut s, Body.driven(shape, math.Vec3.ZERO)),
+        put_in(mut s, Body.driven(shape, math.Vec3.ZERO)),
+    )
+    let stops = [math.Vec3.X, vec(1.0, 1.0, 0.0), math.Vec3.Y, math.Vec3.ZERO].to_vec()
+    assert s.world.send(once, stops.clone()) && s.world.send(round, stops, Travel { repeats: .Again })
+    play(mut s, 150)
+    assert of(s, round).position.distance(vec(0.5, 1.0, 0.0)) < 0.01
+    play(mut s, 180)
+    assert !s.world.travels(once) && of(s, once).position.length() < 0.001
+    assert of(s, once).velocity == math.Vec3.ZERO
+    assert of(s, round).position.distance(vec(1.0, 0.5, 0.0)) < 0.01
+}
+
+test "game.paths: a turntable takes along what lies on it, and who rides may rest once it stands" {
+    let s = empty_scene()
+    let table = Body.driven(.Box(vec(3.0, 0.1, 3.0)), math.Vec3.ZERO)
+    let e = put_in(mut s, Body { spin: vec(0.0, 0.5, 0.0), ..table })
+    let rider = put_in(mut s, crate_at(1.5, 0.6, 0.0))
+    play(mut s, 180)
+    let (sine, cosine) = std.f32.sin_cos(1.5)
+    // It stands still at first, and friction needs 0.15 s to bring it to 0.75 m/s: 6 cm behind.
+    assert of(s, rider).position.distance(vec(1.5 * cosine, 0.6, -1.5 * sine)) < 0.09
+    assert !s.world.sleeps(rider)
+    assert s.world.edit(e, { mut b => b.spin = math.Vec3.ZERO })
+    play(mut s, 120)
+    assert s.world.sleeps(rider)
+    assert s.world.edit(e, { mut b => b.velocity = math.Vec3.Y })
+    play(mut s, 30)
+    assert !s.world.sleeps(rider) && of(s, rider).position.y > 1.0
+}
+
+test "core.tree: bodies follow a tree, and a tree follows bodies" {
+    let s = on_ground()
+    let tree = rubra.core.Tree.new()
+    let (arm, hand) = (
+        s.all.spawn(),
+        put_in(mut s, Body.driven(.Box(math.Vec3.splat(0.2)), vec(1.0, 1.0, 0.0))),
+    )
+    assert tree.put(arm, rubra.core.Placing.at(math.Vec3.Y))
+    assert tree.put(hand, rubra.core.Placing.at(math.Vec3.X), .Some(arm))
+    let floating = Body.loose(.Ball(0.2), vec(0.0, 1.0, -0.9), 100.0)
+    let ball = put_in(mut s, Body { weightiness: 0.0, ..floating })
+    let hat = s.all.spawn()
+    assert tree.put(ball, rubra.core.Placing.SAME)
+    assert tree.put(hat, rubra.core.Placing.at(math.Vec3.Y), .Some(ball))
+    for i in 1..=60 {
+        let angle = i.to_f32() / 60.0 * std.f32.PI
+        assert tree.edit(arm, { mut p => p.rotation = math.Quat.from_rotation_y(angle) })
+        tree.update()
+        s.world.follow_tree(tree, STEP)
+        s.world.step(STEP)
+        s.world.lead_tree(mut tree)
+    }
+    tree.update()
+    assert of(s, hand).position.distance(vec(-1.0, 1.0, 0.0)) < 0.001
+    assert abs(of(s, hand).rotation.dot(math.Quat.from_rotation_y(std.f32.PI))) > 0.9999
+    // The hand swept the ball away, and the hat went along.
+    let place = of(s, ball).position
+    assert place.x < -0.1 && tree.position(hat) is .Some(top)
+        && top.distance(place.add(of(s, ball).rotation.mul_vec3(math.Vec3.Y))) < 0.001
+}

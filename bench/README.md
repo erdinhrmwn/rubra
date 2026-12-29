@@ -8,15 +8,19 @@ rubra bench build
 rubra bench
 ```
 
-`rubra bench build` builds the rivals in other languages, once. `rubra bench` takes about 25 seconds. After it can come `physics`, `entities` or `sound` for one part.
+`rubra bench build` builds the rivals in other languages, once. `rubra bench` takes about 40 seconds. After it can come `physics`, `rays`, `entities` or `sound` for one part.
 Let nothing else run beside it.
+
+`rubra measure` does what is too long for a test, and takes about two minutes. It compares where each box ends up with the steadiest rival, looks how far large stacks went aside
+after a minute, and plays four hours of a small game: figures, a lift, water, stairs, and crates that come and go. It fails when a box is more than 5 cm away from where the rival has
+it, when somebody falls out of the world, or when the memory still grows in the second half.
 
 | Rival | What is measured | Where |
 |---|---|---|
-| Rapier 0.36.1 | physics | `rapier/`, a program in Rust |
+| Rapier 0.36.1 | physics and rays | `rapier/`, a program in Rust |
 | Bevy 0.20.1 | entities, as it has no physics of its own | `bevy/`, a program in Rust |
 | Kira 0.12.6 | mixing 64 sounds | `kira/`, a program in Rust |
-| Jolt 5.7.0 | physics, as it comes and with two parts to a step | `jolt/`, a program in C++ |
+| Jolt 5.7.0 | physics, as it comes and with two parts to a step, and rays | `jolt/`, a program in C++ |
 
 **What is the same for all:** the boxes in `scenes.blood`, 500 kg each, friction 0.5, no bounce, 60 steps a second, 60 steps before the clock starts and 600 that count, nothing
 asleep, one thread, the best of three runs, and each engine built for this processor.
@@ -25,10 +29,13 @@ asleep, one thread, the best of three runs, and each engine built for this proce
 also fell with its own damping, with sharp edges and, from 40 boxes on, with four times as many rounds. So the last column counts as much as the
 time: an engine that lets a tower fall has done less work, or other work.
 
+**Rays** are 20,000 from all sides, sixty times over and the best of those, at the heap of 1,000 boxes, right after a step in which all of them moved. Rubra and Rapier also tell which way is out where a ray hits, and Jolt only
+how far it is. That all three hit as often and as far away on average shows that they did the same work.
+
 A delta of +7% means that the rival takes 7% longer. Times change by some percent from run to run, so below 10% it is close to a draw.
 
 A rival in another language is given `SCENE WARM STEPS RUNS`, and prints the milliseconds of a step, how far a box sank and how far one strayed. It "fell" when a box sank by more
-than half a metre, and "leans" when one strayed that far. A new rival is a line in `rivals.blood`.
+than half a metre, and "leans" when one strayed that far. A rival that also prints where each box ended up can be compared by `rubra measure`. A new rival is a line in `rivals.blood`.
 
 ## Getting the source again
 

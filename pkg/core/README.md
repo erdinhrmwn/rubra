@@ -211,6 +211,5 @@ No other package of Rubra. Of Blood's own packages: `math`.
 
 | Stage | |
 |---:|---|
-| 1 | `core.tree`: bodies that go along with the tree, which comes with the package for physics |
 | 2 | `core.window` |
 | 6 | `core.desktop` |

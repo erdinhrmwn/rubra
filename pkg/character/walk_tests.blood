@@ -1,0 +1,484 @@
+namespace rubra.character
+
+priv const STEP: f32 = 1.0 / 60.0
+
+priv fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+priv fn abs(x: f32) -> f32 { std.f32.abs(x) }
+
+priv struct Town {
+    world: rubra.physics.World
+    all: rubra.core.Entities
+    walkers: rubra.core.Store<Walker>
+}
+
+priv fn empty_town() -> Town {
+    Town { world: rubra.physics.World.new(), all: rubra.core.Entities.new(), walkers: rubra.core.Store.new() }
+}
+
+/// With ground whose top is at 0.
+priv fn town() -> Town {
+    let t = empty_town()
+    let _ = put_in(mut t, rubra.physics.Body.fixed(.Box(vec(50.0, 1.0, 50.0)), math.Vec3.NEG_Y))
+    t
+}
+
+priv fn put_in(mut t: Town, body: rubra.physics.Body) -> rubra.core.Entity {
+    let e = t.all.spawn()
+    t.world.add(e, body)
+    e
+}
+
+priv fn block(half: math.Vec3, at: math.Vec3) -> rubra.physics.Body {
+    rubra.physics.Body.fixed(.Box(half), at)
+}
+
+priv fn somebody(mut t: Town, feet: math.Vec3, build: Build = Build {}) -> rubra.core.Entity {
+    let e = put_in(mut t, build.body_at(feet))
+    let _ = t.walkers.insert(e, Walker.new(build))
+    e
+}
+
+priv fn play(mut t: Town, steps: u64) {
+    for _ in 0..steps {
+        walk(mut t.walkers, mut t.world, STEP)
+        t.world.step(STEP)
+    }
+}
+
+priv fn tell(mut t: Town, e: rubra.core.Entity, what: (mut Walker) -> ()) { let _ = t.walkers.edit(e, what) }
+
+priv fn walker(t: Town, e: rubra.core.Entity) -> Walker {
+    let .Some(row) = t.walkers.row(e) else { return Walker.new(Build {}) }
+    t.walkers.rows[row]
+}
+
+priv fn body(t: Town, e: rubra.core.Entity) -> rubra.physics.Body {
+    let .Some(found) = t.world.body(e) else { return block(math.Vec3.ONE, math.Vec3.ZERO) }
+    found.to_owned()
+}
+
+priv fn feet(t: Town, e: rubra.core.Entity) -> math.Vec3 { walker(t, e).feet(body(t, e)) }
+
+test "physics.characters: somebody on level ground walks at the speed they want, and is never in the air" {
+    let t = town()
+    let e = somebody(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(1.5, 0.0, 0.0)) })
+    for _ in 0..120 {
+        play(mut t, 1)
+        assert walker(t, e).is_standing() && abs(feet(t, e).y) < 0.01
+    }
+    assert abs(feet(t, e).x - 3.0) < 0.06 && walker(t, e).way() == .Walking
+    // The eyes look where the feet go: towards +x is a quarter around from +z.
+    assert abs(walker(t, e).facing() - std.f32.PI / 2.0) < 0.01
+    tell(mut t, e, { mut w => w.steer(math.Vec3.ZERO) })
+    play(mut t, 90)
+    assert abs(feet(t, e).x - 3.0) < 0.1 && t.world.sleeps(e)
+}
+
+// character_controller climbs, and slides where it is too steep
+test "physics.characters: a slope is climbed up to the limit, held on to, and no steeper one is" {
+    for (degrees, holds) in [(20.0f32, true), (45.0, true), (60.0, false)] {
+        let t = town()
+        let angle = degrees * rubra.core.RADIANS_PER_DEGREE
+        let rotation = math.Quat.from_rotation_z(angle)
+        // Its top goes through the origin.
+        let middle = rotation.mul_vec3(vec(10.0, -1.0, 0.0))
+        let _ = put_in(mut t, rubra.physics.Body { rotation, ..block(vec(10.0, 1.0, 5.0), middle) })
+        let e = somebody(mut t, vec(-1.0, 0.0, 0.0))
+        tell(mut t, e, { mut w => w.steer(vec(2.0, 0.0, 0.0)) })
+        play(mut t, 150)
+        let there = feet(t, e)
+        if !holds {
+            assert there.x < 0.6 && there.y < 0.5
+            continue
+        }
+        // As fast forwards as on level ground.
+        assert abs(there.x - 4.0) < 0.35 && there.y > there.x * std.f32.tan(angle) - 0.3
+        tell(mut t, e, { mut w => w.steer(math.Vec3.ZERO) })
+        play(mut t, 20)
+        let before = feet(t, e)
+        play(mut t, 120)
+        assert feet(t, e).distance(before) < 0.01
+        // And down again without falling.
+        tell(mut t, e, { mut w => w.steer(vec(-3.0, 0.0, 0.0)) })
+        for _ in 0..60 {
+            play(mut t, 1)
+            assert walker(t, e).is_standing()
+        }
+    }
+}
+
+test "physics.characters: stairs are climbed about as fast as level ground, and gone down without falling" {
+    let t = town()
+    for i in 0..8 {
+        let high = 0.18 * (i + 1).to_f32()
+        let half = vec(0.15, high / 2.0, 1.0)
+        let _ = put_in(mut t, block(half, vec(2.0 + i.to_f32() * 0.3, high / 2.0, 0.0)))
+    }
+    let _ = put_in(mut t, block(vec(3.0, 0.72, 1.0), vec(7.25, 0.72, 0.0)))
+    let e = somebody(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(1.5, 0.0, 0.0)) })
+    let has_climbed = false
+    for _ in 0..220 {
+        play(mut t, 1)
+        if walker(t, e).is_on_stairs() { has_climbed = true }
+        assert body(t, e).velocity.y < 6.0
+    }
+    // 5.5 metres on level ground.
+    assert has_climbed && abs(feet(t, e).y - 1.44) < 0.02 && feet(t, e).x > 4.8
+    tell(mut t, e, { mut w => w.steer(vec(-1.5, 0.0, 0.0)) })
+    for _ in 0..220 {
+        play(mut t, 1)
+        assert walker(t, e).is_standing()
+    }
+    assert abs(feet(t, e).y) < 0.02 && feet(t, e).x < 0.8
+}
+
+test "physics.characters: what is higher than a stair is a wall, and a loose thing is pushed" {
+    let t = town()
+    let _ = put_in(mut t, block(vec(0.5, 0.2, 1.0), vec(2.0, 0.2, 0.0)))
+    let light = rubra.physics.Body.loose(.Box(vec(0.3, 0.12, 0.3)), vec(1.0, 0.12, 5.0), 300.0)
+    let crate = put_in(mut t, light)
+    let blocked = somebody(mut t, math.Vec3.ZERO)
+    let pushing = somebody(mut t, vec(0.0, 0.0, 5.0))
+    for e in [blocked, pushing] { tell(mut t, e, { mut w => w.steer(vec(1.5, 0.0, 0.0)) }) }
+    play(mut t, 150)
+    assert feet(t, blocked).x < 1.25 && feet(t, blocked).y < 0.02
+    let wall = walker(t, blocked).ahead()
+    assert wall is .Some(hit) && hit.normal.x < -0.99
+    assert body(t, crate).position.x > 2.0 && feet(t, pushing).y < 0.05
+}
+
+test "physics.characters: nobody pushes harder than they can" {
+    let t = town()
+    let heavy = rubra.physics.Body.loose(.Box(math.Vec3.splat(0.5)), vec(1.2, 0.5, 0.0), 400.0)
+    let crate = put_in(mut t, heavy)
+    let e = somebody(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(4.0, 0.0, 0.0)) })
+    play(mut t, 60)
+    let place = body(t, crate).position.x
+    play(mut t, 120)
+    // Friction holds the crate with 0.5 · 400 · 9.81 = 1,962 N, half of that where the walker has none, and
+    // 600 are not enough.
+    assert body(t, crate).position.x - place < 0.05
+}
+
+test "physics.characters: a jump goes as high as its speed says, and shorter when the key is let go" {
+    let t = town()
+    let (full, short) = (somebody(mut t, math.Vec3.ZERO), somebody(mut t, vec(5.0, 0.0, 0.0)))
+    play(mut t, 5)
+    for e in [full, short] { tell(mut t, e, { mut w => w.jump() }) }
+    let (highest, lower) = (0.0f32, 0.0f32)
+    for i in 0..90 {
+        if i == 10 { tell(mut t, short, { mut w => w.end_jump() }) }
+        play(mut t, 1)
+        if i == 0 { assert walker(t, full).has_jumped() && !walker(t, full).is_standing() }
+        highest = std.num.max(highest, feet(t, full).y)
+        lower = std.num.max(lower, feet(t, short).y)
+    }
+    // 5² / (2 · 9.81) = 1.27
+    assert abs(highest - 1.27) < 0.05 && lower < 1.0 && lower > 0.6
+    assert walker(t, full).is_standing()
+}
+
+test "physics.characters: a jump may come a little late or early, and not much" {
+    for (steps_after_edge, works) in [(3u64, true), (12, false)] {
+        let t = empty_town()
+        let _ = put_in(mut t, block(vec(1.0, 0.5, 1.0), vec(0.0, -0.5, 0.0)))
+        let e = somebody(mut t, vec(0.5, 0.0, 0.0))
+        tell(mut t, e, { mut w => w.steer(vec(4.0, 0.0, 0.0)) })
+        play(mut t, 1)
+        while walker(t, e).ground().is_some() { play(mut t, 1) }
+        play(mut t, steps_after_edge)
+        tell(mut t, e, { mut w => w.jump() })
+        play(mut t, 2)
+        assert (body(t, e).velocity.y > 3.0) == works
+    }
+    for (height, works) in [(0.3f32, true), (3.0, false)] {
+        let t = town()
+        let e = somebody(mut t, vec(0.0, height, 0.0))
+        // It falls with 2 m/s, and is asked to jump a few steps before it lands.
+        let _ = t.world.edit(e, { mut b => b.velocity.y = -3.0 })
+        play(mut t, 1)
+        tell(mut t, e, { mut w => w.jump() })
+        while !walker(t, e).is_standing() && !walker(t, e).has_jumped() { play(mut t, 1) }
+        play(mut t, 20)
+        assert (feet(t, e).y > 0.5) == works
+    }
+}
+
+test "physics.characters: ducking fits below a beam, and nobody stands up into it" {
+    let t = town()
+    let _ = put_in(mut t, block(vec(1.0, 0.1, 1.0), vec(2.0, 1.4, 0.0)))
+    let e = somebody(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(1.5, 0.0, 0.0)) })
+    play(mut t, 120)
+    assert feet(t, e).x < 1.0
+    tell(mut t, e, { mut w => w.duck(true) })
+    play(mut t, 50)
+    assert feet(t, e).x > 1.3 && walker(t, e).height() == 1.1 && abs(feet(t, e).y) < 0.01
+    tell(mut t, e, { mut w =>
+        w.duck(false)
+        w.steer(math.Vec3.ZERO)
+    })
+    play(mut t, 30)
+    assert walker(t, e).height() == 1.1
+    tell(mut t, e, { mut w => w.steer(vec(1.5, 0.0, 0.0)) })
+    play(mut t, 120)
+    assert walker(t, e).height() == 1.75 && abs(feet(t, e).y) < 0.01 && feet(t, e).x > 3.3
+}
+
+test "physics.characters: a head meets the ceiling" {
+    let t = town()
+    let _ = put_in(mut t, block(math.Vec3.ONE, vec(0.0, 3.0, 0.0)))
+    let e = somebody(mut t, math.Vec3.ZERO)
+    play(mut t, 2)
+    tell(mut t, e, { mut w => w.jump() })
+    let has_touched = false
+    for _ in 0..30 {
+        play(mut t, 1)
+        if walker(t, e).is_under_ceiling() { has_touched = true }
+        assert feet(t, e).y < 0.27
+    }
+    assert has_touched
+}
+
+test "physics.characters: somebody stands still on what moves, walks about on it, and jumps along with it" {
+    let t = empty_town()
+    let boat = rubra.physics.Body.driven(.Box(vec(3.0, 0.2, 3.0)), vec(0.0, -0.2, 0.0), vec(2.0, 0.5, 0.0))
+    let _ = put_in(mut t, boat)
+    let e = somebody(mut t, vec(1.0, 0.0, 1.0))
+    play(mut t, 60)
+    assert feet(t, e).distance(vec(3.0, 0.5, 1.0)) < 0.12
+    let assert .Some(ground) = walker(t, e).ground()
+    assert ground.velocity.distance(vec(2.0, 0.5, 0.0)) < 0.001
+    let before = feet(t, e)
+    tell(mut t, e, { mut w => w.steer(vec(0.0, 0.0, -1.0)) })
+    play(mut t, 60)
+    assert feet(t, e).sub(before).distance(vec(2.0, 0.5, -1.0)) < 0.05
+    tell(mut t, e, { mut w =>
+        w.steer(math.Vec3.ZERO)
+        w.jump()
+    })
+    play(mut t, 90)
+    // It comes down where it left, as in a train.
+    assert abs(feet(t, e).x - 8.0) < 0.2 && walker(t, e).is_standing()
+}
+
+test "physics.characters: somebody turns along with a turntable, and stays on it" {
+    let t = empty_town()
+    let table = rubra.physics.Body.driven(.Box(vec(3.0, 0.2, 3.0)), vec(0.0, -0.2, 0.0))
+    let _ = put_in(mut t, rubra.physics.Body { spin: math.Vec3.Y, ..table })
+    let e = somebody(mut t, vec(2.0, 0.0, 0.0))
+    play(mut t, 189)
+    // Half way around in π seconds.
+    assert feet(t, e).distance(vec(-2.0, 0.0, 0.0)) < 0.25
+    assert abs(std.f32.hypot(feet(t, e).x, feet(t, e).z) - 2.0) < 0.02
+    assert abs(walker(t, e).facing() - 3.15) < 0.05
+}
+
+test "physics.characters: a ladder is climbed up and down, and let go by jumping" {
+    let t = town()
+    let wall = block(vec(0.5, 1.5, 1.0), vec(1.0, 1.5, 0.0))
+    let _ = put_in(mut t, wall)
+    let rungs = rubra.physics.Body {
+        filter: rubra.physics.Filter.LADDER
+        is_ghost: true
+        ..block(vec(0.35, 1.6, 0.5), vec(0.15, 1.6, 0.0))
+    }
+    let _ = put_in(mut t, rungs)
+    let e = somebody(mut t, vec(-1.0, 0.0, 0.0))
+    tell(mut t, e, { mut w => w.steer(vec(1.5, 0.0, 0.0)) })
+    play(mut t, 90)
+    assert walker(t, e).way() == .Climbing && feet(t, e).y > 0.5
+    tell(mut t, e, { mut w => w.steer(math.Vec3.ZERO) })
+    play(mut t, 5)
+    let held = feet(t, e).y
+    play(mut t, 60)
+    assert abs(feet(t, e).y - held) < 0.01
+    tell(mut t, e, { mut w => w.steer(vec(1.5, 0.0, 0.0)) })
+    play(mut t, 90)
+    // Over the edge and onto the wall.
+    assert abs(feet(t, e).y - 3.0) < 0.02 && feet(t, e).x > 0.6
+
+    let other = somebody(mut t, vec(0.1, 1.0, 0.0))
+    play(mut t, 10)
+    assert walker(t, other).way() == .Climbing
+    tell(mut t, other, { mut w => w.steer(vec(0.0, -1.0, 0.0)) })
+    play(mut t, 30)
+    assert abs(feet(t, other).y - 0.5) < 0.05
+    tell(mut t, other, { mut w => w.jump() })
+    play(mut t, 3)
+    assert walker(t, other).way() == .Falling && body(t, other).velocity.y > 3.0
+}
+
+test "physics.characters: a wall of vines can be climbed as well" {
+    let t = town()
+    let vine = t.world.surfaces.add(rubra.physics.Surface { is_climbable: true })
+    let wall = block(vec(0.5, 5.0, 1.0), vec(1.0, 5.0, 0.0))
+    let _ = put_in(mut t, rubra.physics.Body { material: vine, ..wall })
+    let e = somebody(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(1.0, 0.0, 0.0)) })
+    play(mut t, 120)
+    assert walker(t, e).way() == .Climbing && feet(t, e).y > 1.0
+}
+
+test "physics.characters: on ice it takes long to set out and to stop, and a slope of it holds nobody" {
+    let t = town()
+    let sheet = block(vec(50.0, 0.5, 5.0), vec(0.0, 0.5, 20.0))
+    let _ = put_in(mut t, rubra.physics.Body { material: rubra.physics.Material.ICE, ..sheet })
+    let (on_ground, on_ice) = (somebody(mut t, math.Vec3.ZERO), somebody(mut t, vec(0.0, 1.0, 20.0)))
+    for e in [on_ground, on_ice] { tell(mut t, e, { mut w => w.steer(vec(3.0, 0.0, 0.0)) }) }
+    play(mut t, 30)
+    assert body(t, on_ground).velocity.x > 2.9 && abs(body(t, on_ice).velocity.x - 0.42) < 0.05
+    assert walker(t, on_ice).ground() is .Some(ground) && ground.is_slippery
+
+    let slope = empty_town()
+    let rotation = math.Quat.from_rotation_z(0.2)
+    let tilted = block(vec(50.0, 1.0, 5.0), rotation.mul_vec3(math.Vec3.NEG_Y))
+    let _ = put_in(mut slope, rubra.physics.Body { rotation, material: rubra.physics.Material.ICE, ..tilted })
+    let e = somebody(mut slope, vec(0.0, 0.02, 0.0))
+    play(mut slope, 120)
+    assert feet(slope, e).x < -0.5
+}
+
+test "physics.characters: in water people float with the head out, swim and dive" {
+    let t = town()
+    // Three metres deep.
+    let _ = put_in(mut t, rubra.physics.Body.water(.Box(vec(20.0, 1.5, 20.0)), vec(0.0, 1.5, 0.0)))
+    let e = somebody(mut t, vec(0.0, 0.5, 0.0))
+    play(mut t, 1)
+    assert walker(t, e).way() == .Swimming && walker(t, e).at_eyes() & rubra.physics.WATER != 0
+    play(mut t, 600)
+    let eyes = feet(t, e).y + 1.63
+    assert walker(t, e).way() == .Swimming && walker(t, e).at_eyes() == 0 && eyes > 3.0 && eyes < 3.3
+    // They bob a little.
+    assert body(t, e).velocity.length() < 0.1
+    tell(mut t, e, { mut w => w.steer(vec(9.0, 0.0, 0.0)) })
+    play(mut t, 120)
+    assert abs(body(t, e).velocity.x - 1.5) < 0.05
+    tell(mut t, e, { mut w => w.steer(vec(0.0, -1.5, 0.0)) })
+    play(mut t, 120)
+    assert walker(t, e).at_eyes() & rubra.physics.WATER != 0 && feet(t, e).y < 0.5
+}
+
+// As with the rivals: a wall that comes along pushes who stands there, and a lift from above does no harm.
+test "physics.characters: a wall that comes along pushes who stands there" {
+    let t = town()
+    let wall = rubra.physics.Body.driven(.Box(vec(0.2, 1.0, 1.0)), vec(-2.0, 1.0, 0.0), math.Vec3.X)
+    let _ = put_in(mut t, wall)
+    let lift = rubra.physics.Body.driven(.Box(math.Vec3.splat(1.0)), vec(9.0, 4.0, 0.0), math.Vec3.NEG_Y)
+    let _ = put_in(mut t, lift)
+    let (pushed, pressed) = (somebody(mut t, math.Vec3.ZERO), somebody(mut t, vec(9.0, 0.0, 0.0)))
+    play(mut t, 240)
+    assert feet(t, pushed).x > 2.4 && abs(feet(t, pushed).y) < 0.02
+    assert body(t, pressed).position.is_finite() && feet(t, pressed).y > -0.9
+}
+
+test "physics.characters: somebody at the edge of a lift that comes down is held and not shot out" {
+    let t = town()
+    for aside in [0.0f32, 0.1, 0.2] {
+        let place = vec(aside * 100.0, 3.0, 0.0)
+        let _ = put_in(mut t, rubra.physics.Body.driven(.Box(vec(1.0, 0.1, 1.0)), place, vec(0.0, -1.5, 0.0)))
+        let e = somebody(mut t, vec(place.x + 0.95 + aside, 0.0, 0.0))
+        for _ in 0..90 {
+            play(mut t, 1)
+        }
+        // Aside in time, or held: in either case still there.
+        assert feet(t, e).distance(vec(place.x + 0.95 + aside, 0.0, 0.0)) < 2.5
+    }
+}
+
+test "physics.characters: a blast throws somebody who stands, and a jump works afterwards" {
+    let t = town()
+    let e = somebody(mut t, math.Vec3.ZERO)
+    play(mut t, 10)
+    assert t.world.push(e, vec(300.0, 450.0, 0.0))
+    play(mut t, 20)
+    assert feet(t, e).y > 1.0 && walker(t, e).way() == .Falling
+    play(mut t, 100)
+    assert walker(t, e).is_standing()
+    tell(mut t, e, { mut w => w.jump() })
+    play(mut t, 5)
+    assert feet(t, e).y > 0.2
+}
+
+test "physics.characters: somebody who begins inside of a block comes out of it" {
+    let t = town()
+    let _ = put_in(mut t, block(math.Vec3.splat(0.5), vec(0.0, 0.5, 0.0)))
+    let e = somebody(mut t, vec(0.4, 0.0, 0.0))
+    play(mut t, 120)
+    let there = feet(t, e)
+    assert abs(there.x) > 0.78 || there.y > 0.98
+}
+
+test "physics.characters: the seam between two flush blocks is no bump" {
+    let t = empty_town()
+    for i in 0..6 { let _ = put_in(mut t, block(vec(1.0, 0.5, 1.0), vec(i.to_f32() * 2.0, -0.5, 0.0))) }
+    let e = somebody(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(4.0, 0.0, 0.0)) })
+    for _ in 0..140 {
+        play(mut t, 1)
+        assert abs(feet(t, e).y) < 0.01 && !walker(t, e).is_on_stairs()
+    }
+    assert feet(t, e).x > 9.0
+}
+
+test "physics.characters: somebody weighs on what they stand on" {
+    let t = town()
+    // A plank over a beam, which tips to the side on which somebody stands.
+    let _ = put_in(mut t, block(vec(0.1, 0.25, 1.0), vec(0.0, 0.25, 0.0)))
+    let plank = rubra.physics.Body.loose(.Box(vec(2.0, 0.05, 0.5)), vec(0.0, 0.55, 0.0), 200.0)
+    let board = put_in(mut t, plank)
+    let _ = somebody(mut t, vec(1.2, 0.6, 0.0))
+    play(mut t, 60)
+    assert body(t, board).rotation.mul_vec3(math.Vec3.X).y < -0.1
+}
+
+test "physics.characters: up may be another way than y, and players keep to their own walls" {
+    let t = empty_town()
+    t.world.gravity = vec(9.81, 0.0, 0.0)
+    let _ = put_in(mut t, block(vec(1.0, 20.0, 20.0), vec(1.0, 0.0, 0.0)))
+    let build = Build { up: math.Vec3.NEG_X }
+    let e = somebody(mut t, math.Vec3.ZERO, build)
+    let fence = block(vec(2.0, 0.1, 5.0), vec(0.0, 4.0, 0.0))
+    let _ = put_in(mut t, rubra.physics.Body { filter: rubra.physics.Filter.PLAYER_WALL, ..fence })
+    let other = somebody(mut t, vec(0.0, 0.0, 3.0), Build { filter: rubra.physics.Filter.OTHERS, ..build })
+    for one in [e, other] { tell(mut t, one, { mut w => w.steer(vec(0.0, 2.0, 0.0)) }) }
+    play(mut t, 180)
+    assert abs(feet(t, e).x) < 0.01 && abs(feet(t, e).y - 3.6) < 0.05
+    assert abs(feet(t, other).y - 6.0) < 0.1 && walker(t, other).is_standing()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn walk_without_memory(mut t: Town) {
+    walk(mut t.walkers, mut t.world, STEP)
+    t.world.step(STEP)
+}
+
+test "better.no-alloc: a crowd walks without asking for memory" {
+    let t = town()
+    for i in 0..9 {
+        let e = somebody(mut t, vec((i % 3).to_f32() * 3.0, 0.0, (i / 3).to_f32() * 3.0))
+        tell(mut t, e, { mut w => w.steer(vec(1.0, 0.0, 0.5)) })
+    }
+    play(mut t, 60)
+    for _ in 0..120 { walk_without_memory(mut t) }
+    assert feet(t, t.walkers.owner(0)).x > 2.9
+}
+
+// character_controller_impulses_with_multiple_dynamic_bodies
+test "physics.characters: somebody pushes the box ahead and leaves the one beside alone" {
+    let t = town()
+    let small = rubra.physics.Body.loose(.Box(math.Vec3.splat(0.3)), vec(1.0, 0.3, 0.0), 200.0)
+    let (ahead, beside) = (
+        put_in(mut t, small),
+        put_in(mut t, rubra.physics.Body { position: vec(1.0, 0.3, 1.5), ..small }),
+    )
+    let e = somebody(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(1.5, 0.0, 0.0)) })
+    play(mut t, 90)
+    assert body(t, ahead).position.x > 1.8
+    assert body(t, beside).position.distance(vec(1.0, 0.3, 1.5)) < 0.001
+}

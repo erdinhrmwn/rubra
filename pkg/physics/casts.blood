@@ -1,0 +1,371 @@
+/// Rays and searches: what somebody sees, what a shot hits, and what is around a place.
+namespace rubra.physics
+
+/// Nothing is this far away.
+pub const FAR: f32 = 1.0e9
+/// How close a shape that is moved along a line comes to what it hits.
+priv const CLOSE: f32 = 0.0005
+priv const MOST_MOVES: u64 = 64
+
+/// What a ray hit, or a shape that was moved.
+@derive(Copy)
+pub struct Hit {
+    pub entity: rubra.core.Entity
+    pub distance: f32
+    pub at: math.Vec3
+    /// The way out of the surface there.
+    pub normal: math.Vec3
+    pub material: Material
+    pub layers: u32
+    pub tag: u64
+    /// Whether it began inside. Then the distance is 0, and the normal looks back.
+    pub is_inside: bool
+}
+
+/// A place on a body that is nearest to some point.
+@derive(Copy)
+pub struct Nearest {
+    pub entity: rubra.core.Entity
+    pub at: math.Vec3
+    /// The way out of the surface there.
+    pub normal: math.Vec3
+    /// Below 0 when the point is inside.
+    pub distance: f32
+    pub material: Material
+    pub layers: u32
+}
+
+/// A body that a shape overlaps.
+@derive(Copy)
+pub struct Overlap {
+    pub entity: rubra.core.Entity
+    pub at: math.Vec3
+    /// The way in which the shape would leave the body.
+    pub normal: math.Vec3
+    pub depth: f32
+    pub material: Material
+    pub layers: u32
+}
+
+/// The first thing that a ray from `from` in `direction` hits within `far` metres.
+///
+///     let shot = world.raycast(muzzle, forward, 200.0, rubra.physics.Search.SHOT)
+pub fn World.raycast(
+    world: World,
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = FAR,
+    search: Search = Search {},
+) -> Option<Hit> {
+    let .Some(along) = direction.try_normalize() else { return .None }
+    let best: Option<Hit> = .None
+    each_on_ray(world.tree, from, along, far, { slot, left =>
+        let .Some(hit) = hit_of(world, slot.to_u64(), from, along, left, search) else { return left }
+        // Of two that are as far away the one that came first into the world, so that it is always the same.
+        if best is .Some(known) && hit.distance == known.distance {
+            if hit.entity.index > known.entity.index { return left }
+        }
+        best = .Some(hit)
+        hit.distance
+    })
+    best
+}
+
+/// Everything that a ray hits, the nearest first, into `hits`, which is emptied before.
+pub fn World.raycast_all(
+    world: World,
+    mut hits: Vec<Hit>,
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = FAR,
+    search: Search = Search {},
+) {
+    hits.clear()
+    let .Some(along) = direction.try_normalize() else { return }
+    each_on_ray(world.tree, from, along, far, { slot, left =>
+        if hit_of(world, slot.to_u64(), from, along, far, search) is .Some(hit) { hits.push(hit) }
+        left
+    })
+    hits.sort_by { a, b =>
+        if a.distance < b.distance {
+            Ordering.Less
+        } else if a.distance > b.distance {
+            Ordering.Greater
+        } else {
+            a.entity.index.cmp(b.entity.index)
+        }
+    }
+}
+
+priv fn hit_of(
+    world: World,
+    slot: u64,
+    from: math.Vec3,
+    along: math.Vec3,
+    far: f32,
+    search: Search,
+) -> Option<Hit> {
+    let body: view Body = world.bodies[slot]
+    if !is_seen(search, world.owners[slot], body) { return .None }
+    let pose: view Pose = world.states[slot].pose
+    let (origin, way) = (inward(pose, from.sub(pose.position)), inward(pose, along))
+    let .Some((distance, normal)) = ray_to_shape(body.shape, origin, way) else { return .None }
+    if distance > far { return .None }
+    let is_inside = distance <= 0.0 && normal == math.Vec3.ZERO
+    .Some(Hit {
+        entity: world.owners[slot]
+        distance
+        at: from.add(along.scale(distance))
+        normal: if is_inside { along.neg() } else { outward(pose, normal) }
+        material: body.material
+        layers: body.filter.layers
+        tag: body.tag
+        is_inside
+    })
+}
+
+/// How far a ray goes until it meets a shape around the origin, and which way is out there. 0 and no way
+/// when it begins inside.
+priv fn ray_to_shape(shape: Shape, from: math.Vec3, along: math.Vec3) -> Option<(f32, math.Vec3)> {
+    match shape {
+        .Ball(radius) => ray_to_ball(math.Vec3.ZERO, radius, from, along)
+        .Box(half) => ray_to_box(half, from, along)
+        .Capsule { half, radius } => ray_to_capsule(half, radius, from, along)
+    }
+}
+
+priv fn ray_to_ball(
+    middle: math.Vec3,
+    radius: f32,
+    from: math.Vec3,
+    along: math.Vec3,
+) -> Option<(f32, math.Vec3)> {
+    let off = from.sub(middle)
+    // Seen from the nearest place on the ray, so that far away balls keep their digits.
+    let nearest = -off.dot(along)
+    let beside = off.add(along.scale(nearest))
+    let inner = radius * radius - beside.length_sq()
+    if inner < 0.0 { return .None }
+    if off.length_sq() <= radius * radius { return .Some((0.0, math.Vec3.ZERO)) }
+    let distance = nearest - std.f32.sqrt(inner)
+    if distance < 0.0 { return .None }
+    .Some((distance, off.add(along.scale(distance)).scale(1.0 / radius)))
+}
+
+priv fn ray_to_box(half: math.Vec3, from: math.Vec3, along: math.Vec3) -> Option<(f32, math.Vec3)> {
+    let by = math.Vec3 { x: steepness(along.x), y: steepness(along.y), z: steepness(along.z) }
+    // Where the ray passes the middle of each pair of sides, and how long it takes from there to one of them.
+    let (mid_x, mid_y, mid_z) = (-from.x * by.x, -from.y * by.y, -from.z * by.z)
+    let to_x = half.x * std.f32.abs(by.x)
+    let to_y = half.y * std.f32.abs(by.y)
+    let to_z = half.z * std.f32.abs(by.z)
+    let (in_x, in_y, in_z) = (mid_x - to_x, mid_y - to_y, mid_z - to_z)
+    let enters = std.f32.max(in_x, std.f32.max(in_y, in_z))
+    let leaves = std.f32.min(mid_x + to_x, std.f32.min(mid_y + to_y, mid_z + to_z))
+    if enters > leaves || leaves < 0.0 { return .None }
+    if enters <= 0.0 { return .Some((0.0, math.Vec3.ZERO)) }
+    if enters == in_x { return .Some((enters, math.Vec3.X.scale(-std.f32.copysign(1.0, along.x)))) }
+    if enters == in_y { return .Some((enters, math.Vec3.Y.scale(-std.f32.copysign(1.0, along.y)))) }
+    .Some((enters, math.Vec3.Z.scale(-std.f32.copysign(1.0, along.z))))
+}
+
+priv fn ray_to_capsule(
+    half: f32,
+    radius: f32,
+    from: math.Vec3,
+    along: math.Vec3,
+) -> Option<(f32, math.Vec3)> {
+    let inside = from.sub(math.Vec3.new(0.0, std.f32.clamp(from.y, -half, half), 0.0))
+    if inside.length_sq() <= radius * radius { return .Some((0.0, math.Vec3.ZERO)) }
+    // First the tube, seen from above, where it is a circle.
+    let squared = along.x * along.x + along.z * along.z
+    if squared > 0.0 {
+        let nearest = -(from.x * along.x + from.z * along.z) / squared
+        let (x, z) = (from.x + along.x * nearest, from.z + along.z * nearest)
+        let inner = radius * radius - x * x - z * z
+        if inner < 0.0 { return .None }
+        let distance = nearest - std.f32.sqrt(inner / squared)
+        let at = from.add(along.scale(distance))
+        if distance >= 0.0 && std.f32.abs(at.y) <= half {
+            return .Some((distance, math.Vec3.new(at.x, 0.0, at.z).scale(1.0 / radius)))
+        }
+    }
+    // Then the two ends.
+    let top = ray_to_ball(math.Vec3.new(0.0, half, 0.0), radius, from, along)
+    let bottom = ray_to_ball(math.Vec3.new(0.0, -half, 0.0), radius, from, along)
+    let .Some(one) = top else { return bottom }
+    let .Some(other) = bottom else { return top }
+    if one.0 <= other.0 { top } else { bottom }
+}
+
+/// Shows everyone whose box touches `area`, which is quick and a little generous.
+pub fn World.in_box(
+    world: World,
+    area: math.Aabb,
+    visit: rubra.core.Entity -> (),
+    search: Search = Search {},
+) {
+    each_in_box(world.tree, area, { slot =>
+        let at = slot.to_u64()
+        if !is_seen(search, world.owners[at], world.bodies[at]) { return }
+        let bounds = bounds_of(world.bodies[at].shape, world.states[at].pose)
+        if bounds.intersects(area) { visit(world.owners[at]) }
+    })
+}
+
+/// Shows everyone who overlaps a shape at `position`, with the way out and how deep it is.
+pub fn World.in_shape(
+    world: World,
+    shape: Shape,
+    position: math.Vec3,
+    rotation: math.Quat,
+    visit: Overlap -> (),
+    search: Search = Search {},
+) {
+    let pose = pose_of(position, rotation)
+    each_in_box(world.tree, bounds_of(shape, pose), { slot =>
+        let at = slot.to_u64()
+        let body: view Body = world.bodies[at]
+        if !is_seen(search, world.owners[at], body) { return }
+        let found = touch(body.shape, world.states[at].pose, shape, pose, 0.0)
+        if found.count == 0 { return }
+        visit(Overlap {
+            entity: world.owners[at]
+            at: found.middle
+            normal: found.normal
+            depth: -nearest_gap(found)
+            material: body.material
+            layers: body.filter.layers
+        })
+    })
+}
+
+/// Shows everyone within `radius` of a place, such as around an explosion.
+pub fn World.around(
+    world: World,
+    middle: math.Vec3,
+    radius: f32,
+    visit: Nearest -> (),
+    search: Search = Search {},
+) {
+    let half = math.Vec3.splat(radius)
+    let area = math.Aabb { min: middle.sub(half), max: middle.add(half) }
+    each_in_box(world.tree, area, { slot =>
+        let at = slot.to_u64()
+        if !is_seen(search, world.owners[at], world.bodies[at]) { return }
+        let found = nearest_on(world, at, middle)
+        if found.distance <= radius { visit(found) }
+    })
+}
+
+/// The place on any body that is nearest to `point`, within `far` metres.
+pub fn World.nearest(
+    world: World,
+    point: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Nearest> {
+    let best: Option<Nearest> = .None
+    world.around(point, far, { found =>
+        let is_better = if best is .Some(known) { found.distance < known.distance } else { true }
+        if is_better { best = .Some(found) }
+    }, search)
+    best
+}
+
+priv fn nearest_on(world: World, slot: u64, point: math.Vec3) -> Nearest {
+    let body: view Body = world.bodies[slot]
+    let pose: view Pose = world.states[slot].pose
+    let p = inward(pose, point.sub(pose.position))
+    let (distance, out) = match body.shape {
+        .Box(half) => out_of_box(half, p)
+        .Ball(radius) => out_of_round(math.Vec3.ZERO, radius, p)
+        .Capsule { half, radius } => {
+            out_of_round(math.Vec3.new(0.0, std.f32.clamp(p.y, -half, half), 0.0), radius, p)
+        }
+    }
+    Nearest {
+        entity: world.owners[slot]
+        at: pose.position.add(outward(pose, p.sub(out.scale(distance))))
+        normal: outward(pose, out)
+        distance
+        material: body.material
+        layers: body.filter.layers
+    }
+}
+
+priv fn out_of_round(middle: math.Vec3, radius: f32, p: math.Vec3) -> (f32, math.Vec3) {
+    let off = p.sub(middle)
+    let away = off.length()
+    (away - radius, if away > HARDLY { off.scale(1.0 / away) } else { math.Vec3.X })
+}
+
+/// What is at a point, as the layers of everything there together: 0 for air, `WATER` in water, and so on.
+///
+///     let swims = world.contents(eyes) & rubra.physics.WATER != 0
+pub fn World.contents(
+    world: World,
+    point: math.Vec3,
+    search: Search = Search { sees_ghosts: true },
+) -> u32 {
+    let all: u32 = 0
+    world.around(point, 0.0, { found => all = all | found.layers }, search)
+    all
+}
+
+/// The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
+/// distance is how far it gets. One that overlaps something from the start gets nowhere.
+pub fn World.sweep(
+    world: World,
+    shape: Shape,
+    from: math.Vec3,
+    rotation: math.Quat,
+    direction: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Hit> {
+    let .Some(along) = direction.try_normalize() else { return .None }
+    let pose = pose_of(from, rotation)
+    let best: Option<Hit> = .None
+    each_in_box(world.tree, swept(bounds_of(shape, pose), along.scale(far), 0.0), { slot =>
+        let at = slot.to_u64()
+        if !is_seen(search, world.owners[at], world.bodies[at]) { return }
+        let most = if best is .Some(known) { known.distance } else { far }
+        if sweep_to(world, at, shape, pose, along, most) is .Some(hit) { best = .Some(hit) }
+    })
+    best
+}
+
+/// Goes on by as much as the two are apart at least, again and again, until they touch.
+priv fn sweep_to(
+    world: World,
+    slot: u64,
+    shape: Shape,
+    pose: Pose,
+    along: math.Vec3,
+    far: f32,
+) -> Option<Hit> {
+    let body: view Body = world.bodies[slot]
+    let come: f32 = 0.0
+    for _ in 0..MOST_MOVES {
+        let here = Pose { position: pose.position.add(along.scale(come)), ..pose }
+        let found = touch(body.shape, world.states[slot].pose, shape, here, CLOSE)
+        if found.count > 0 {
+            // Whatever it touches from the start and leaves behind is not in its way.
+            if found.normal.dot(along) >= 0.0 { return .None }
+            return .Some(Hit {
+                entity: world.owners[slot]
+                distance: come
+                at: found.middle
+                normal: found.normal
+                material: body.material
+                layers: body.filter.layers
+                tag: body.tag
+                is_inside: come == 0.0 && nearest_gap(found) < -CLOSE
+            })
+        }
+        come += std.num.max(found.apart, CLOSE)
+        if come >= far { return .None }
+    }
+    .None
+}

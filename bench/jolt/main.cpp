@@ -3,12 +3,17 @@
 // The same as `rapier/src/main.rs`. Whatever is not set here is as Jolt comes: 10 rounds for speeds and 2 for
 // places, and boxes with an edge rounded by 5 cm. PARTS is how many smaller steps each step is made of.
 // It comes with 1, and tall towers want more.
+//
+// `jolt-rival rays SCENE RAYS RUNS PARTS` follows rays instead, as `rapier/src/main.rs` says.
 #include <Jolt/Jolt.h>
 
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
+#include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
@@ -19,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <vector>
@@ -79,20 +85,49 @@ static void add(BodyInterface &bodies, std::vector<BodyID> *loose, Vec3 half, Ve
 	if (loose) loose->push_back(id);
 }
 
+// Follows rays through a world that has made a step.
+static void follow_rays(PhysicsSystem &world, const char *path, int runs)
+{
+	std::ifstream file(path);
+	std::vector<RRayCast> rays;
+	// Further than anything in the scenes, as the length of a ray is part of its direction here.
+	constexpr float FAR = 1000.0f;
+	for (float x, y, z, a, b, c; file >> x >> y >> z >> a >> b >> c;)
+		rays.push_back(RRayCast(RVec3(x, y, z), Vec3(a, b, c) * FAR));
+	const NarrowPhaseQuery &seen = world.GetNarrowPhaseQueryNoLock();
+	double best = std::numeric_limits<double>::max(), sum = 0.0;
+	size_t hits = 0;
+	for (int run = 0; run < runs; run++) {
+		hits = 0, sum = 0.0;
+		auto start = std::chrono::steady_clock::now();
+		for (const RRayCast &ray : rays) {
+			RayCastResult hit;
+			if (!seen.CastRay(ray, hit)) continue;
+			hits++;
+			sum += hit.mFraction * FAR;
+		}
+		std::chrono::duration<double, std::nano> took = std::chrono::steady_clock::now() - start;
+		best = std::min(best, took.count() / rays.size());
+	}
+	std::printf("%.9g %zu %.9g\n", best, hits, sum);
+}
+
 int main(int count, char **words)
 {
 	if (count != 6) {
-		std::fprintf(stderr, "usage: jolt-rival SCENE WARM STEPS RUNS PARTS\n");
+		std::fprintf(stderr, "usage: jolt-rival [rays] SCENE [WARM STEPS | RAYS] RUNS PARTS\n");
 		return 2;
 	}
-	std::ifstream scene(words[1]);
+	bool only_rays = std::strcmp(words[1], "rays") == 0;
+	std::ifstream scene(words[only_rays ? 2 : 1]);
 	std::vector<Vec3> boxes;
 	for (float x, y, z; scene >> x >> y >> z;) boxes.push_back(Vec3(x, y, z));
 	if (boxes.empty()) {
-		std::fprintf(stderr, "no boxes in %s\n", words[1]);
+		std::fprintf(stderr, "no boxes in %s\n", words[only_rays ? 2 : 1]);
 		return 1;
 	}
-	int warm = std::atoi(words[2]), steps = std::atoi(words[3]), runs = std::atoi(words[4]);
+	int warm = only_rays ? 1 : std::atoi(words[2]);
+	int steps = only_rays ? 1 : std::atoi(words[3]), runs = std::atoi(words[4]);
 	int parts = std::atoi(words[5]);
 
 	RegisterDefaultAllocator();
@@ -117,6 +152,11 @@ int main(int count, char **words)
 		world.OptimizeBroadPhase();
 
 		EPhysicsUpdateError failed = EPhysicsUpdateError::None;
+		if (only_rays) {
+			world.Update(STEP, parts, &memory, &jobs);
+			follow_rays(world, words[3], runs);
+			return 0;
+		}
 		for (int i = 0; i < warm; i++) failed |= world.Update(STEP, parts, &memory, &jobs);
 		auto start = std::chrono::steady_clock::now();
 		for (int i = 0; i < steps; i++) failed |= world.Update(STEP, parts, &memory, &jobs);

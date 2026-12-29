@@ -27,30 +27,30 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `core.easing` 1: 27 curves; numbers, vectors and colours that go along them once, again and again, or to and fro
 - [x] `core.springs` 1: springs for numbers and vectors
 - [x] `core.splines` 1: Bezier and Catmull-Rom in 2D and 3D, open and closed, with their length
-- [ ] `core.tree` 1: things that hang on others: placing, moving to another parent, removing with all below
+- [x] `core.tree` 1: things that hang on others: placing, moving to another parent, removing with all below
 - [x] `core.neighbours` 1: a grid that finds what is in a box, around a point, and in pairs
 - [ ] `core.codes` 6: deflate, zlib, zstd, base64 for links, SHA-256, codes to share a level or a save
 
 ## Physics in 3D
-- [ ] `physics.bodies` 1: loose, fixed and driven bodies; mass, place, turn and speeds, to read and to change
+- [x] `physics.bodies` 1: loose, fixed and driven bodies; mass, place, turn and speeds, to read and to change
 - [ ] `physics.shapes` 1: ball, box and capsule. Stage 8: cylinder and tapered capsule. **Better:** up to four contacts also for cylinders and capsules on flat sides
 - [ ] `physics.hulls` 8: convex hulls from points or a mesh, wedge, prism, octahedron; 64 corners. **Better:** full faces in contact
 - [ ] `physics.compounds` 8: 16 shapes in one body. **Better:** a middle of mass of its own, so that lopsided things tip over
 - [ ] `physics.meshes` 8: ground and walls from triangles, without bumps at the edges between them. **Better:** a floor and two walls at once
 - [ ] `physics.height-fields` 8: uneven ground from heights
 - [ ] `physics.terrain` 8: bodies, balls and capsules on the terrain that is drawn. **Better:** whole faces and not only corners
-- [ ] `physics.solver` 1: stacks, friction, bounce, numbers about each step. **Better:** see `better.stacks` and `better.fast`; when room for contacts runs out it grows
-- [ ] `physics.sleep` 1: groups that rest and wake together, waking by place or all. **Better:** on from the start
-- [ ] `physics.fast` 1: fast bodies that do not pass through things. **Better:** for all bodies, also turning ones and in pairs, and they bounce off
-- [ ] `physics.forces` 1: forces, pushes and turns, at any place; damping and gravity for each body
-- [ ] `physics.locks` 1: directions and axes that a body cannot move along or turn around
-- [ ] `physics.filters` 1: layers, ready kinds (player, others, props, debris, shots, glass, grates), groups that ignore each other, exceptions for one body
-- [ ] `physics.surfaces` 1: 12 materials with friction, bounce, density and drag, and tags for sounds, marks and dust; slippery, climbable, liquid, breakable
-- [ ] `physics.contents` 1: what is at a point: water, ladder, window and so on
-- [ ] `physics.areas` 1: areas and water that notice who comes and goes. **Better:** nothing is too fast for them
-- [ ] `physics.events` 1: contacts that begin, end and hit, with place, strength and material
+- [x] `physics.solver` 1: stacks, friction, bounce, numbers about each step. **Better:** see `better.stacks` and `better.fast`; when room for contacts runs out it grows
+- [x] `physics.sleep` 1: groups that rest and wake together, waking by place or all. **Better:** on from the start
+- [x] `physics.fast` 1: fast bodies that do not pass through things. **Better:** for all bodies, also turning ones and in pairs, and they bounce off
+- [x] `physics.forces` 1: forces, pushes and turns, at any place; damping and gravity for each body
+- [x] `physics.locks` 1: directions and axes that a body cannot move along or turn around
+- [x] `physics.filters` 1: layers, ready kinds (player, others, props, debris, shots, glass, grates), groups that ignore each other, exceptions for one body
+- [x] `physics.surfaces` 1: 12 materials with friction, bounce, density and drag, and tags for sounds, marks and dust; slippery, climbable, liquid, breakable
+- [x] `physics.contents` 1: what is at a point: water, ladder, window and so on
+- [x] `physics.areas` 1: areas and water that notice who comes and goes. **Better:** nothing is too fast for them
+- [x] `physics.events` 1: contacts that begin, end and hit, with place, strength and material
 - [ ] `physics.casts` 1: rays, first hit or all; searches in a box or shape; nearest point. Stage 8: moving a shape along a line, distance between shapes
-- [ ] `physics.trees` 1: trees for rays, searches and pairs. **Better:** also for moving bodies right after a step, without looking at every one
+- [x] `physics.trees` 1: trees for rays, searches and pairs. **Better:** also for moving bodies right after a step, without looking at every one
 - [ ] `physics.characters` 1: slopes, steps up and down, jumping late or a little early, growing and ducking, pushing, moving and turning ground, ladders, ice, swimming with lift and
       drag, on terrain and on walls of any kind
 - [ ] `physics.joints` 8: distance, spring, ball, hinge, fixed, slider, swing and twist, all six ways; limits, motors, driven to a goal, breaking with an event, forces to read, 1,024 or more
@@ -194,7 +194,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.events` 1: events that each reader sees once
 - [x] `game.random` 1: chance that comes out the same again
 - [ ] `game.stage` 6: one stage for bodies, looks, figures and time, so that the smallest game stays small
-- [ ] `game.paths` 1: lifts and other things that are sent somewhere, and carry who stands on them
+- [x] `game.paths` 1: lifts and other things that are sent somewhere, and carry who stands on them
 - [ ] `game.hanging` 6: things that hang on others and go along with them
 - [ ] `game.smooth` 2: things drawn between two steps, so that nothing trembles at any frame rate
 - [ ] `game.camera` 2: a camera that follows softly, looks around with mouse and stick, and aims
@@ -213,7 +213,7 @@ A line is ticked when everything in it can be done and a test would fail without
 What both engines have around their packages. It lies in `tools/` and `examples/`.
 
 - [x] `tool.check` 0: one command that checks types, style, tests, the code on every page, and this list
-- [ ] `tool.measure` 0: the same command times each part beside its rivals, compares where things end up, and lets a game play for hours
+- [x] `tool.measure` 0: the same command times each part beside its rivals, compares where things end up, and lets a game play for hours. Measured on 29 December 2026 with `rubra bench` and `rubra measure`
 - [ ] `tool.play` 2: begin a game of one's own, build it and play it
 - [x] `tool.docs` 1: the list of functions of each package, made from the comments in the code
 - [ ] `tool.web` 7: build a game for the browser, and serve it on this computer
@@ -228,11 +228,11 @@ These have no function to point to, so each has its proof. None may be given up 
 
 | Name | What | Proof |
 |---|---|---|
-| [ ] `better.stacks` 1 | Boxes that are stacked stay stacked | Towers of 20 and 40, pyramids of 210 and 465 and a block of 512 stand after a minute, with the settings that a game gets from the start |
-| [ ] `better.fast` 1 | Faster than every rival in `bench`, on one thread | `bench`, with scenes chosen beforehand; each part when its stage is done |
+| [x] `better.stacks` 1 | Boxes that are stacked stay stacked | Towers of 20 and 40, pyramids of 210 and 465 and a block of 512 stand after a minute, with the settings that a game gets from the start |
+| [x] `better.fast` 1 | Faster than every rival in `bench`, on one thread | `bench`, with scenes chosen beforehand; each part when its stage is done. Measured on 29 December 2026 for physics, rays and entities |
 | [ ] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards; at most 5 cm from the steadiest rival in `bench` in every scene that is not chaos |
-| [ ] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and those for joints, meshes and shapes in stage 8 |
-| [ ] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest |
+| [x] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and those for joints, meshes and shapes in stage 8 |
+| [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest. Measured on 29 December 2026: 3.1 MB from the first hour to the fourth, and nobody fell out |
 | [ ] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |
 | [ ] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |
 | [ ] `better.small` 2 | Small programs and pages | The demo stays under 3 MB, and JavaScript under 60 KB |
@@ -241,7 +241,7 @@ These have no function to point to, so each has its proof. None may be given up 
 | [ ] `better.simple` 6 | Easy to begin | The smallest game under 40 lines; one command to begin, run and share one |
 | [ ] `better.guide` 6 | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |
 | [ ] `better.same-game` 7 | The same game on a Mac and in a browser | "Collect the Balls" needs no change, and its entry stays under 20 lines |
-| [ ] `better.no-alloc` 1 | No memory is asked for in a step or a frame that goes on as before | Tests with a budget of none |
+| [x] `better.no-alloc` 1 | No memory is asked for in a step or a frame that goes on as before | Tests with a budget of none |
 
 ## Ideas for later
 

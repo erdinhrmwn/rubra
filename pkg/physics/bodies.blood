@@ -1,0 +1,146 @@
+/// Solid things: what they are, how heavy they are, and how they move.
+namespace rubra.physics
+
+/// Whether something can be pushed.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// It stays where it is, such as the ground.
+    Fixed
+    /// It goes its way with the speed that the game gives it, whatever is in that way, and takes along what
+    /// lies on it. Such as a lift.
+    Driven
+    /// It falls, and can be pushed.
+    Loose
+}
+
+/// Directions in which a body cannot be moved, and axes of the world that it cannot be turned around.
+@derive(Copy, Eq)
+pub struct Locks {
+    pub x: bool = false
+    pub y: bool = false
+    pub z: bool = false
+    pub turn_x: bool = false
+    pub turn_y: bool = false
+    pub turn_z: bool = false
+}
+
+priv const NO_LOCKS: Locks = Locks {}
+/// It never falls over, whatever pushes it. For figures that walk.
+pub const Locks.UPRIGHT: Locks = Locks { turn_x: true, turn_y: true, turn_z: true }
+/// It stays in the plane of `x` and `y`, for games that are seen from the side.
+pub const Locks.FLAT: Locks = Locks { z: true, turn_x: true, turn_y: true }
+
+/// A solid thing. Make one with `fixed`, `driven`, `loose` or `area`, and change what should be different:
+///
+///     Body { bounce: 0.6, ..rubra.physics.Body.loose(.Ball(0.5), math.Vec3.Y, 300.0) }
+@derive(Copy)
+pub struct Body {
+    pub kind: Kind
+    pub shape: Shape
+    pub position: math.Vec3
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    /// Metres per second.
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    /// Radians per second around each axis of the world.
+    pub spin: math.Vec3 = math.Vec3.ZERO
+    /// Kilograms. Only what is loose has a mass that counts.
+    pub mass: f32 = 0.0
+    /// How hard it is to turn around its own axes. `Shape.inertia` works it out.
+    pub inertia: math.Vec3 = math.Vec3.ZERO
+    pub friction: f32 = 0.5
+    /// How much of its speed it keeps when it bounces, from 0 to 1.
+    pub bounce: f32 = 0.0
+    /// What it is made of, for whoever asks. `made_of` sets the friction and the bounce that go with it.
+    pub material: Material = Material.PLAIN
+    pub filter: Filter = Filter.WORLD
+    pub locks: Locks = Locks {}
+    /// How much of its speed it loses in a second, as from the air. With 1 about two thirds.
+    pub drag: f32 = 0.0
+    /// The same for its spin.
+    pub spin_drag: f32 = 0.0
+    /// How strongly gravity pulls it: 0 for what floats, and less than 0 for what rises.
+    pub weightiness: f32 = 1.0
+    /// Whether everything goes right through it, such as a coin to pick up.
+    pub is_ghost: bool = false
+    /// Whether the world tells who is inside. See `World.entered`.
+    pub is_area: bool = false
+    /// Whatever the game wants to find again when it meets this body.
+    pub tag: u64 = 0
+}
+
+/// Something that nothing can push, such as the ground.
+pub fn Body.fixed(shape: Shape, position: math.Vec3) -> Body { Body { kind: .Fixed, shape, position } }
+
+/// Something that goes its way with `velocity`, such as a lift. See also `World.send`.
+pub fn Body.driven(shape: Shape, position: math.Vec3, velocity: math.Vec3 = math.Vec3.ZERO) -> Body {
+    Body { kind: .Driven, shape, position, velocity }
+}
+
+/// Something that falls and can be pushed. `density` is in kilograms per cubic metre: 1,000 is water.
+pub fn Body.loose(
+    shape: Shape,
+    position: math.Vec3,
+    density: f32,
+) -> Body requires density > 0.0 && shape.is_solid() {
+    Body { kind: .Loose, shape, position, ..Body.fixed(shape, position) }.with_mass(shape.volume() * density)
+}
+
+/// A place that everything goes through, and that notices who does. It tells about what is loose or driven,
+/// on layers that it meets.
+pub fn Body.area(shape: Shape, position: math.Vec3) -> Body {
+    Body { filter: Filter.AREA, is_ghost: true, is_area: true, ..Body.fixed(shape, position) }
+}
+
+/// Water to swim in, which is an area as well.
+pub fn Body.water(shape: Shape, position: math.Vec3) -> Body {
+    Body { filter: Filter.WATER, material: Material.WATER, ..Body.area(shape, position) }
+}
+
+/// The same body with another mass, spread as evenly as before.
+pub fn Body.with_mass(body: Body, mass: f32) -> Body requires mass > 0.0 {
+    Body { mass, inertia: body.shape.inertia(mass), ..body }
+}
+
+/// The same body made of something else: it slides, bounces and weighs like that.
+pub fn Body.made_of(body: Body, surfaces: Surfaces, material: Material) -> Body {
+    let surface = surfaces.of(material)
+    let same = Body { material, friction: surface.friction, bounce: surface.bounce, ..body }
+    if body.kind is .Loose { same.with_mass(body.shape.volume() * surface.density) } else { same }
+}
+
+/// How fast a point of the body moves that is at `at` in the world.
+pub fn Body.velocity_at(body: Body, at: math.Vec3) -> math.Vec3 {
+    body.velocity.add(body.spin.cross(at.sub(body.position)))
+}
+
+/// The place in the world of a point as the body sees it.
+pub fn Body.to_world(body: Body, point: math.Vec3) -> math.Vec3 {
+    body.position.add(body.rotation.mul_vec3(point))
+}
+
+/// The place in the world as the body sees it.
+pub fn Body.to_body(body: Body, at: math.Vec3) -> math.Vec3 {
+    body.rotation.conjugate().mul_vec3(at.sub(body.position))
+}
+
+/// The box around it.
+pub fn Body.bounds(body: Body) -> math.Aabb { body.shape.bounds(body.position, body.rotation) }
+
+/// Whether all about it are numbers that something can be worked out with.
+pub fn Body.is_finite(body: Body) -> bool {
+    body.position.is_finite() && body.rotation.is_finite() && is_calm(body.velocity) && is_calm(body.spin)
+}
+
+/// Faster than this and nothing can be worked out any more, as squares of it get too large.
+priv const FASTEST: f32 = 1.0e9
+
+priv fn is_calm(v: math.Vec3) -> bool {
+    let most = std.num.max(std.f32.abs(v.x), std.num.max(std.f32.abs(v.y), std.f32.abs(v.z)))
+    v.is_finite() && most < FASTEST
+}
+
+/// Whether two bodies touch each other at all.
+priv fn can_meet(a: Body, a_who: rubra.core.Entity, b: Body, b_who: rubra.core.Entity) -> bool {
+    if !a.filter.meets_with(b.filter) { return false }
+    a.filter.ignores != .Some(b_who) && b.filter.ignores != .Some(a_who)
+}

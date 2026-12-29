@@ -1,0 +1,1378 @@
+# rubra.physics
+
+Everything that a game can use. How to use it is on [its page](../../pkg/physics/README.md).
+Written by `rubra docs` from the comments in the code: change those, not this.
+
+## Visit
+
+```blood
+@derive(Copy, Eq, Hash, Show)
+pub struct Visit { pub area: rubra.core.Entity, pub guest: rubra.core.Entity }
+```
+
+Somebody in an area.
+
+## World.inside
+
+```blood
+pub fn World.inside(world: World, area: rubra.core.Entity, visit: rubra.core.Entity -> ())
+```
+
+Shows everyone who is in this area after the last step.
+
+## Kind
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// It stays where it is, such as the ground.
+    Fixed
+    /// It goes its way with the speed that the game gives it, whatever is in that way, and takes along what
+    /// lies on it. Such as a lift.
+    Driven
+    /// It falls, and can be pushed.
+    Loose
+}
+```
+
+Whether something can be pushed.
+
+## Locks
+
+```blood
+@derive(Copy, Eq)
+pub struct Locks {
+    pub x: bool = false
+    pub y: bool = false
+    pub z: bool = false
+    pub turn_x: bool = false
+    pub turn_y: bool = false
+    pub turn_z: bool = false
+}
+```
+
+Directions in which a body cannot be moved, and axes of the world that it cannot be turned around.
+
+## Locks.UPRIGHT
+
+```blood
+pub const Locks.UPRIGHT: Locks = Locks { turn_x: true, turn_y: true, turn_z: true }
+```
+
+It never falls over, whatever pushes it. For figures that walk.
+
+## Locks.FLAT
+
+```blood
+pub const Locks.FLAT: Locks = Locks { z: true, turn_x: true, turn_y: true }
+```
+
+It stays in the plane of `x` and `y`, for games that are seen from the side.
+
+## Body
+
+```blood
+@derive(Copy)
+pub struct Body {
+    pub kind: Kind
+    pub shape: Shape
+    pub position: math.Vec3
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    /// Metres per second.
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    /// Radians per second around each axis of the world.
+    pub spin: math.Vec3 = math.Vec3.ZERO
+    /// Kilograms. Only what is loose has a mass that counts.
+    pub mass: f32 = 0.0
+    /// How hard it is to turn around its own axes. `Shape.inertia` works it out.
+    pub inertia: math.Vec3 = math.Vec3.ZERO
+    pub friction: f32 = 0.5
+    /// How much of its speed it keeps when it bounces, from 0 to 1.
+    pub bounce: f32 = 0.0
+    /// What it is made of, for whoever asks. `made_of` sets the friction and the bounce that go with it.
+    pub material: Material = Material.PLAIN
+    pub filter: Filter = Filter.WORLD
+    pub locks: Locks = Locks {}
+    /// How much of its speed it loses in a second, as from the air. With 1 about two thirds.
+    pub drag: f32 = 0.0
+    /// The same for its spin.
+    pub spin_drag: f32 = 0.0
+    /// How strongly gravity pulls it: 0 for what floats, and less than 0 for what rises.
+    pub weightiness: f32 = 1.0
+    /// Whether everything goes right through it, such as a coin to pick up.
+    pub is_ghost: bool = false
+    /// Whether the world tells who is inside. See `World.entered`.
+    pub is_area: bool = false
+    /// Whatever the game wants to find again when it meets this body.
+    pub tag: u64 = 0
+}
+```
+
+A solid thing. Make one with `fixed`, `driven`, `loose` or `area`, and change what should be different:
+
+```blood
+Body { bounce: 0.6, ..rubra.physics.Body.loose(.Ball(0.5), math.Vec3.Y, 300.0) }
+```
+
+## Body.fixed
+
+```blood
+pub fn Body.fixed(shape: Shape, position: math.Vec3) -> Body
+```
+
+Something that nothing can push, such as the ground.
+
+## Body.driven
+
+```blood
+pub fn Body.driven(shape: Shape, position: math.Vec3, velocity: math.Vec3 = math.Vec3.ZERO) -> Body
+```
+
+Something that goes its way with `velocity`, such as a lift. See also `World.send`.
+
+## Body.loose
+
+```blood
+pub fn Body.loose(
+    shape: Shape,
+    position: math.Vec3,
+    density: f32,
+) -> Body requires density > 0.0 && shape.is_solid()
+```
+
+Something that falls and can be pushed. `density` is in kilograms per cubic metre: 1,000 is water.
+
+## Body.area
+
+```blood
+pub fn Body.area(shape: Shape, position: math.Vec3) -> Body
+```
+
+A place that everything goes through, and that notices who does. It tells about what is loose or driven,
+on layers that it meets.
+
+## Body.water
+
+```blood
+pub fn Body.water(shape: Shape, position: math.Vec3) -> Body
+```
+
+Water to swim in, which is an area as well.
+
+## Body.with_mass
+
+```blood
+pub fn Body.with_mass(body: Body, mass: f32) -> Body requires mass > 0.0
+```
+
+The same body with another mass, spread as evenly as before.
+
+## Body.made_of
+
+```blood
+pub fn Body.made_of(body: Body, surfaces: Surfaces, material: Material) -> Body
+```
+
+The same body made of something else: it slides, bounces and weighs like that.
+
+## Body.velocity_at
+
+```blood
+pub fn Body.velocity_at(body: Body, at: math.Vec3) -> math.Vec3
+```
+
+How fast a point of the body moves that is at `at` in the world.
+
+## Body.to_world
+
+```blood
+pub fn Body.to_world(body: Body, point: math.Vec3) -> math.Vec3
+```
+
+The place in the world of a point as the body sees it.
+
+## Body.to_body
+
+```blood
+pub fn Body.to_body(body: Body, at: math.Vec3) -> math.Vec3
+```
+
+The place in the world as the body sees it.
+
+## Body.bounds
+
+```blood
+pub fn Body.bounds(body: Body) -> math.Aabb
+```
+
+The box around it.
+
+## Body.is_finite
+
+```blood
+pub fn Body.is_finite(body: Body) -> bool
+```
+
+Whether all about it are numbers that something can be worked out with.
+
+## FAR
+
+```blood
+pub const FAR: f32 = 1.0e9
+```
+
+Nothing is this far away.
+
+## Hit
+
+```blood
+@derive(Copy)
+pub struct Hit {
+    pub entity: rubra.core.Entity
+    pub distance: f32
+    pub at: math.Vec3
+    /// The way out of the surface there.
+    pub normal: math.Vec3
+    pub material: Material
+    pub layers: u32
+    pub tag: u64
+    /// Whether it began inside. Then the distance is 0, and the normal looks back.
+    pub is_inside: bool
+}
+```
+
+What a ray hit, or a shape that was moved.
+
+## Nearest
+
+```blood
+@derive(Copy)
+pub struct Nearest {
+    pub entity: rubra.core.Entity
+    pub at: math.Vec3
+    /// The way out of the surface there.
+    pub normal: math.Vec3
+    /// Below 0 when the point is inside.
+    pub distance: f32
+    pub material: Material
+    pub layers: u32
+}
+```
+
+A place on a body that is nearest to some point.
+
+## Overlap
+
+```blood
+@derive(Copy)
+pub struct Overlap {
+    pub entity: rubra.core.Entity
+    pub at: math.Vec3
+    /// The way in which the shape would leave the body.
+    pub normal: math.Vec3
+    pub depth: f32
+    pub material: Material
+    pub layers: u32
+}
+```
+
+A body that a shape overlaps.
+
+## World.raycast
+
+```blood
+pub fn World.raycast(
+    world: World,
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = FAR,
+    search: Search = Search {},
+) -> Option<Hit>
+```
+
+The first thing that a ray from `from` in `direction` hits within `far` metres.
+
+```blood
+let shot = world.raycast(muzzle, forward, 200.0, rubra.physics.Search.SHOT)
+```
+
+## World.raycast_all
+
+```blood
+pub fn World.raycast_all(
+    world: World,
+    mut hits: Vec<Hit>,
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = FAR,
+    search: Search = Search {},
+)
+```
+
+Everything that a ray hits, the nearest first, into `hits`, which is emptied before.
+
+## World.in_box
+
+```blood
+pub fn World.in_box(
+    world: World,
+    area: math.Aabb,
+    visit: rubra.core.Entity -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone whose box touches `area`, which is quick and a little generous.
+
+## World.in_shape
+
+```blood
+pub fn World.in_shape(
+    world: World,
+    shape: Shape,
+    position: math.Vec3,
+    rotation: math.Quat,
+    visit: Overlap -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone who overlaps a shape at `position`, with the way out and how deep it is.
+
+## World.around
+
+```blood
+pub fn World.around(
+    world: World,
+    middle: math.Vec3,
+    radius: f32,
+    visit: Nearest -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone within `radius` of a place, such as around an explosion.
+
+## World.nearest
+
+```blood
+pub fn World.nearest(
+    world: World,
+    point: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Nearest>
+```
+
+The place on any body that is nearest to `point`, within `far` metres.
+
+## World.contents
+
+```blood
+pub fn World.contents(
+    world: World,
+    point: math.Vec3,
+    search: Search = Search { sees_ghosts: true },
+) -> u32
+```
+
+What is at a point, as the layers of everything there together: 0 for air, `WATER` in water, and so on.
+
+```blood
+let swims = world.contents(eyes) & rubra.physics.WATER != 0
+```
+
+## World.sweep
+
+```blood
+pub fn World.sweep(
+    world: World,
+    shape: Shape,
+    from: math.Vec3,
+    rotation: math.Quat,
+    direction: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Hit>
+```
+
+The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
+distance is how far it gets. One that overlaps something from the start gets nowhere.
+
+## Meeting
+
+```blood
+@derive(Copy)
+pub struct Meeting {
+    pub a: rubra.core.Entity
+    pub b: rubra.core.Entity
+    /// Where they touch, in the world.
+    pub at: math.Vec3
+    /// The way from `a` to `b`.
+    pub normal: math.Vec3
+    /// How fast they came together, in metres per second.
+    pub speed: f32
+    /// How hard they pushed in that step, in newton seconds.
+    pub push: f32
+    /// What each is made of at that place, for sounds, marks and dust.
+    pub material_a: Material
+    pub material_b: Material
+}
+```
+
+Two bodies that met or parted.
+
+## Contact
+
+```blood
+@derive(Copy)
+pub struct Contact {
+    pub a: rubra.core.Entity
+    pub b: rubra.core.Entity
+    pub at: math.Vec3
+    /// The way from `a` to `b`.
+    pub normal: math.Vec3
+    /// How far they are apart there, below 0 when they overlap.
+    pub gap: f32
+    /// How hard they push, in newton seconds for each step.
+    pub push: f32
+}
+```
+
+Two bodies that touch right now.
+
+## Numbers
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct Numbers {
+    pub bodies: u64
+    /// Bodies that move, or may begin to.
+    pub awake: u64
+    /// Pairs of bodies that touch.
+    pub touching: u64
+    /// Points at which they do.
+    pub contacts: u64
+    /// Pairs that are near enough to be looked at.
+    pub near: u64
+    /// Groups of loose bodies that touch each other, and rest and wake together.
+    pub groups: u64
+}
+```
+
+Numbers about a world, to see what it has to do.
+
+## World.contacts
+
+```blood
+pub fn World.contacts(world: World, visit: Contact -> ())
+```
+
+Shows every point at which two bodies touch after the last step.
+
+## World.touches
+
+```blood
+pub fn World.touches(world: World, one: rubra.core.Entity, other: rubra.core.Entity) -> bool
+```
+
+Whether two bodies touch after the last step.
+
+## World.numbers
+
+```blood
+pub fn World.numbers(mut world: World) -> Numbers
+```
+
+Numbers about the world after the last step.
+
+## SOLID
+
+```blood
+pub const SOLID: u32 = 1
+```
+
+Walls and floors.
+
+## WINDOW
+
+```blood
+pub const WINDOW: u32 = 2
+```
+
+Glass: shots stop at it, and eyes see through.
+
+## GRATE
+
+```blood
+pub const GRATE: u32 = 4
+```
+
+Bars and fences: people stop at them, and shots go through.
+
+## WATER
+
+```blood
+pub const WATER: u32 = 8
+```
+
+Water and other things to swim in.
+
+## PLAYER_WALL
+
+```blood
+pub const PLAYER_WALL: u32 = 16
+```
+
+Walls that only players meet, to keep them in the game.
+
+## OTHERS_WALL
+
+```blood
+pub const OTHERS_WALL: u32 = 32
+```
+
+Walls that only others meet, to keep them where they belong.
+
+## AREA
+
+```blood
+pub const AREA: u32 = 64
+```
+
+Areas that notice who comes.
+
+## HIT_BOX
+
+```blood
+pub const HIT_BOX: u32 = 128
+```
+
+Where somebody can be hit.
+
+## DEBRIS
+
+```blood
+pub const DEBRIS: u32 = 256
+```
+
+Bits and pieces that are in nobody's way.
+
+## MOVABLE
+
+```blood
+pub const MOVABLE: u32 = 512
+```
+
+People and things that can be moved.
+
+## LADDER
+
+```blood
+pub const LADDER: u32 = 1024
+```
+
+What can be climbed.
+
+## ONE_WAY
+
+```blood
+pub const ONE_WAY: u32 = 2048
+```
+
+Floors that hold only what comes from above, along their own `y`.
+
+## FIRST_OWN_LAYER
+
+```blood
+pub const FIRST_OWN_LAYER: u32 = 65536
+```
+
+The first of 16 layers that are left for the game.
+
+## EVERY_LAYER
+
+```blood
+pub const EVERY_LAYER: u32 = 0xFFFF_FFFF
+```
+
+Everything.
+
+## STOPS_THINGS
+
+```blood
+pub const STOPS_THINGS: u32 = SOLID | WINDOW | GRATE | MOVABLE | ONE_WAY
+```
+
+All that stops things.
+
+## STOPS_PLAYERS
+
+```blood
+pub const STOPS_PLAYERS: u32 = STOPS_THINGS | PLAYER_WALL
+```
+
+All that stops players.
+
+## STOPS_OTHERS
+
+```blood
+pub const STOPS_OTHERS: u32 = STOPS_THINGS | OTHERS_WALL
+```
+
+All that stops others.
+
+## STOPS_SHOTS
+
+```blood
+pub const STOPS_SHOTS: u32 = SOLID | WINDOW | MOVABLE | HIT_BOX
+```
+
+All that stops shots.
+
+## STOPS_SIGHT
+
+```blood
+pub const STOPS_SIGHT: u32 = SOLID | MOVABLE
+```
+
+All that nobody can see through.
+
+## own_layer
+
+```blood
+pub fn own_layer(number: u32) -> u32 requires number < 16
+```
+
+The layer of the game's own with this number, from 0 to 15. Join several with `|`.
+
+## Filter
+
+```blood
+@derive(Copy, Eq)
+pub struct Filter {
+    pub layers: u32 = SOLID
+    pub meets: u32 = EVERY_LAYER
+    /// Those of the same team go through each other, such as the limbs of one figure. 0 is no team.
+    pub team: u32 = 0
+    /// Somebody it goes through whatever the layers say.
+    pub ignores: Option<rubra.core.Entity> = .None
+}
+```
+
+Which layers a body is on, and which it meets. Two bodies meet when each is on a layer that the other
+meets, unless they are on the same team or one ignores the other.
+
+```blood
+Body { filter: rubra.physics.Filter.PLAYER, ..body }
+```
+
+## Filter.WORLD
+
+```blood
+pub const Filter.WORLD: Filter = Filter {}
+```
+
+Ground, walls, and everything that says nothing else.
+
+## Filter.PLAYER
+
+```blood
+pub const Filter.PLAYER: Filter = Filter {
+```
+
+Somebody who is played.
+
+## Filter.OTHERS
+
+```blood
+pub const Filter.OTHERS: Filter = Filter {
+```
+
+Somebody who is not.
+
+## Filter.PROP
+
+```blood
+pub const Filter.PROP: Filter = Filter {
+```
+
+Crates, barrels and the like.
+
+## Filter.DEBRIS
+
+```blood
+pub const Filter.DEBRIS: Filter = Filter { layers: DEBRIS, meets: SOLID | WINDOW | AREA | WATER }
+```
+
+Splinters and rubble, which are in nobody's way.
+
+## Filter.SHOT
+
+```blood
+pub const Filter.SHOT: Filter = Filter { layers: MOVABLE, meets: STOPS_SHOTS | AREA | WATER }
+```
+
+A ball or an arrow that was shot.
+
+## Filter.GLASS
+
+```blood
+pub const Filter.GLASS: Filter = Filter { layers: WINDOW }
+```
+
+A pane of glass.
+
+## Filter.GRATE
+
+```blood
+pub const Filter.GRATE: Filter = Filter { layers: GRATE }
+```
+
+Bars that let shots through.
+
+## Filter.PLAYER_WALL
+
+```blood
+pub const Filter.PLAYER_WALL: Filter = Filter { layers: PLAYER_WALL }
+```
+
+A wall for players alone.
+
+## Filter.OTHERS_WALL
+
+```blood
+pub const Filter.OTHERS_WALL: Filter = Filter { layers: OTHERS_WALL }
+```
+
+A wall for others alone.
+
+## Filter.AREA
+
+```blood
+pub const Filter.AREA: Filter = Filter { layers: AREA, meets: MOVABLE | HIT_BOX | DEBRIS }
+```
+
+An area.
+
+## Filter.WATER
+
+```blood
+pub const Filter.WATER: Filter = Filter { layers: WATER, meets: MOVABLE | HIT_BOX | DEBRIS }
+```
+
+Water.
+
+## Filter.LADDER
+
+```blood
+pub const Filter.LADDER: Filter = Filter { layers: LADDER, meets: MOVABLE | HIT_BOX }
+```
+
+Something to climb.
+
+## Filter.meets_with
+
+```blood
+pub fn Filter.meets_with(a: Filter, b: Filter) -> bool
+```
+
+Whether two of them meet, but for who ignores whom.
+
+## Search
+
+```blood
+@derive(Copy)
+pub struct Search {
+    /// Only what is on one of these layers.
+    pub layers: u32 = EVERY_LAYER
+    /// Only what meets one of these, so that a ray can stand for a body.
+    pub on: u32 = EVERY_LAYER
+    /// Not this one, such as whoever looks.
+    pub skip: Option<rubra.core.Entity> = .None
+    /// Nor anyone of this team. 0 is no team.
+    pub skip_team: u32 = 0
+    /// Whether areas and other ghosts are seen as well.
+    pub sees_ghosts: bool = false
+    /// Whether only what nothing can push is seen.
+    pub only_fixed: bool = false
+}
+```
+
+What a ray or a search sees.
+
+## Search.like
+
+```blood
+pub fn Search.like(filter: Filter) -> Search
+```
+
+A search that sees what a body with this filter would bump into.
+
+## Search.SHOT
+
+```blood
+pub const Search.SHOT: Search = Search { layers: STOPS_SHOTS }
+```
+
+A shot, which goes through bars and stops at glass.
+
+## Search.SIGHT
+
+```blood
+pub const Search.SIGHT: Search = Search { layers: STOPS_SIGHT }
+```
+
+A look, which goes through both.
+
+## World.push
+
+```blood
+pub fn World.push(mut world: World, entity: rubra.core.Entity, impulse: math.Vec3) -> bool
+```
+
+Pushes a loose body once, with `impulse` in newton seconds, in its middle. Returns whether there is one.
+
+## World.push_at
+
+```blood
+pub fn World.push_at(
+    mut world: World,
+    entity: rubra.core.Entity,
+    impulse: math.Vec3,
+    at: math.Vec3,
+) -> bool
+```
+
+The same at the place `at` in the world. Off its middle that also makes it spin.
+
+## World.turn
+
+```blood
+pub fn World.turn(mut world: World, entity: rubra.core.Entity, impulse: math.Vec3) -> bool
+```
+
+Turns a loose body once, with `impulse` in newton metre seconds around each axis of the world.
+
+## World.pull
+
+```blood
+pub fn World.pull(mut world: World, entity: rubra.core.Entity, force: math.Vec3) -> bool
+```
+
+Pulls a loose body during the next step, with `force` in newtons, in its middle. For a rocket that burns
+on call it before every step.
+
+## World.pull_at
+
+```blood
+pub fn World.pull_at(
+    mut world: World,
+    entity: rubra.core.Entity,
+    force: math.Vec3,
+    at: math.Vec3,
+) -> bool
+```
+
+The same at the place `at` in the world.
+
+## World.twist
+
+```blood
+pub fn World.twist(mut world: World, entity: rubra.core.Entity, torque: math.Vec3) -> bool
+```
+
+Twists a loose body during the next step, with `torque` in newton metres around each axis of the world.
+
+## World.follow_tree
+
+```blood
+pub fn World.follow_tree(
+    mut world: World,
+    tree: rubra.core.Tree,
+    seconds: f32,
+) requires seconds > 0.0
+```
+
+Brings everything that is driven to where a tree has it within the next step of `seconds`, so that it
+pushes what is in the way, and puts everything that is fixed there at once. Call it after
+`tree.update()`.
+
+## World.lead_tree
+
+```blood
+pub fn World.lead_tree(world: World, mut tree: rubra.core.Tree)
+```
+
+Puts everything that is loose where its body is, as far as it is in the tree and hangs on nothing there.
+What hangs on it goes along at the next `tree.update()`.
+
+## Travel
+
+```blood
+@derive(Copy)
+pub struct Travel {
+    /// Metres per second.
+    pub speed: f32 = 1.0
+    /// Seconds to stay at each stop.
+    pub wait: f32 = 0.0
+    /// Once, again from the first stop, or back the way it came.
+    pub repeats: rubra.core.Repeat = .Once
+}
+```
+
+How to go from stop to stop.
+
+## World.send
+
+```blood
+pub fn World.send(
+    mut world: World,
+    entity: rubra.core.Entity,
+    move stops: Vec<math.Vec3>,
+    how: Travel = Travel {},
+) -> bool requires how.speed > 0.0 && how.wait >= 0.0
+```
+
+Sends a driven body from stop to stop, whatever is in its way. It begins where it is. Returns whether
+there is such a body.
+
+```blood
+world.send(lift, [low, high].to_vec(), rubra.physics.Travel { speed: 2.0, repeats: .ToAndFro })
+```
+
+## World.halt
+
+```blood
+pub fn World.halt(mut world: World, entity: rubra.core.Entity) -> bool
+```
+
+Stops a body that was sent somewhere, right where it is.
+
+## World.travels
+
+```blood
+pub fn World.travels(world: World, entity: rubra.core.Entity) -> bool
+```
+
+Whether a body is still on its way to some stop.
+
+## Shape
+
+```blood
+@derive(Copy, Eq)
+pub enum Shape {
+    /// With this radius.
+    Ball(f32)
+    /// With half of the size along each side.
+    Box(math.Vec3)
+    /// A line along `y` that reaches `half` up and down, with `radius` around it.
+    Capsule { half: f32, radius: f32 }
+}
+```
+
+A shape around its middle.
+
+## Shape.is_solid
+
+```blood
+pub fn Shape.is_solid(shape: Shape) -> bool
+```
+
+Whether each side is at least a millimetre long.
+
+## Shape.reach
+
+```blood
+pub fn Shape.reach(shape: Shape) -> f32
+```
+
+From the middle to the point that is furthest from it.
+
+## Shape.volume
+
+```blood
+pub fn Shape.volume(shape: Shape) -> f32
+```
+
+Cubic metres.
+
+## Shape.inertia
+
+```blood
+pub fn Shape.inertia(shape: Shape, mass: f32) -> math.Vec3
+```
+
+How hard it is to turn around each of its own axes, with `mass` spread evenly.
+
+## Shape.bounds
+
+```blood
+pub fn Shape.bounds(shape: Shape, position: math.Vec3, rotation: math.Quat) -> math.Aabb
+```
+
+The box around a shape that is turned and placed.
+
+## World.wake
+
+```blood
+pub fn World.wake(mut world: World, entity: rubra.core.Entity) -> bool
+```
+
+Wakes a body, and on the next step everything that touches it.
+
+## World.wake_all
+
+```blood
+pub fn World.wake_all(mut world: World)
+```
+
+Wakes all bodies.
+
+## World.wake_in
+
+```blood
+pub fn World.wake_in(mut world: World, area: math.Aabb)
+```
+
+Wakes everything that touches a box, such as around an explosion.
+
+## World.put_to_sleep
+
+```blood
+pub fn World.put_to_sleep(mut world: World, entity: rubra.core.Entity) -> bool
+```
+
+Puts a loose body to rest right away, until something touches it. It wakes up again when it does not lie
+still. Returns whether there is one.
+
+## World.sleeps
+
+```blood
+pub fn World.sleeps(world: World, entity: rubra.core.Entity) -> bool
+```
+
+Whether a body has come to rest and is left alone.
+
+## World.group_of
+
+```blood
+pub fn World.group_of(mut world: World, entity: rubra.core.Entity) -> Option<u64>
+```
+
+Which group a loose body belongs to, as a number that all of the group share until somebody comes or goes.
+
+## MOST_SURFACES
+
+```blood
+pub const MOST_SURFACES: u64 = 65535
+```
+
+How many kinds of surface there can be.
+
+## Material
+
+```blood
+@derive(Copy, Eq, Hash, Show)
+pub struct Material { pub number: u16 }
+```
+
+Which surface something has, as a number in a list of `Surfaces`.
+
+## Material.PLAIN
+
+```blood
+pub const Material.PLAIN: Material = Material { number: 0 }
+```
+
+Whatever says nothing else.
+
+## Material.CONCRETE
+
+```blood
+pub const Material.CONCRETE: Material = Material { number: 1 }
+```
+
+Rough and heavy.
+
+## Material.METAL
+
+```blood
+pub const Material.METAL: Material = Material { number: 2 }
+```
+
+Smooth and very heavy, such as steel.
+
+## Material.WOOD
+
+```blood
+pub const Material.WOOD: Material = Material { number: 3 }
+```
+
+Lighter than water.
+
+## Material.DIRT
+
+```blood
+pub const Material.DIRT: Material = Material { number: 4 }
+```
+
+Swallows most of a hit.
+
+## Material.GRASS
+
+```blood
+pub const Material.GRASS: Material = Material { number: 5 }
+```
+
+The same, and softer.
+
+## Material.GLASS
+
+```blood
+pub const Material.GLASS: Material = Material { number: 6 }
+```
+
+Smooth, and breaks.
+
+## Material.FLESH
+
+```blood
+pub const Material.FLESH: Material = Material { number: 7 }
+```
+
+People and animals.
+
+## Material.WATER
+
+```blood
+pub const Material.WATER: Material = Material { number: 8 }
+```
+
+Slows down whoever is in it.
+
+## Material.ICE
+
+```blood
+pub const Material.ICE: Material = Material { number: 9 }
+```
+
+Hardly holds anybody.
+
+## Material.LEAVES
+
+```blood
+pub const Material.LEAVES: Material = Material { number: 10 }
+```
+
+Leaves and bushes.
+
+## Material.RUBBER
+
+```blood
+pub const Material.RUBBER: Material = Material { number: 11 }
+```
+
+Holds well and bounces.
+
+## Surface
+
+```blood
+@derive(Copy)
+pub struct Surface {
+    /// How well it holds, from 0 upwards. Two surfaces hold as well as the geometric mean of both.
+    pub friction: f32 = 0.5
+    /// How much of its speed something keeps that hits it, from 0 to 1. Of two surfaces the higher counts.
+    pub bounce: f32 = 0.0
+    /// Kilograms per cubic metre.
+    pub density: f32 = 1000.0
+    /// How much it slows down what is inside of it, per second.
+    pub drag: f32 = 0.0
+    /// How easily a shot goes through, from 0 to 1.
+    pub softness: f32 = 0.0
+    pub is_climbable: bool = false
+    pub is_slippery: bool = false
+    pub is_liquid: bool = false
+    pub is_breakable: bool = false
+    /// Whether shots leave marks on it.
+    pub keeps_marks: bool = true
+    /// Whether it is drawn at all.
+    pub is_drawn: bool = true
+    pub hit_sound: u16 = 0
+    pub scrape_sound: u16 = 0
+    pub step_sound: u16 = 0
+    pub mark: u16 = 0
+    pub dust: u16 = 0
+}
+```
+
+How a material behaves. The numbers at the end belong to the game: which sound, which mark, which dust.
+
+## Surfaces
+
+```blood
+pub struct Surfaces { priv all: Vec<Surface> }
+```
+
+Every kind of surface in a game. It begins with twelve.
+
+## Surfaces.new
+
+```blood
+pub fn Surfaces.new() -> Surfaces
+```
+
+The twelve usual materials, each with its own number for sounds, marks and dust.
+
+## Surfaces.len
+
+```blood
+pub fn Surfaces.len(surfaces: Surfaces) -> u64
+```
+
+How many there are.
+
+## Surfaces.add
+
+```blood
+pub fn Surfaces.add(mut surfaces: Surfaces, surface: Surface) -> Material requires is_sound(surface)
+```
+
+Adds a kind of the game's own, and returns its number.
+
+## Surfaces.of
+
+```blood
+pub fn Surfaces.of(surfaces: Surfaces, material: Material) -> Surface
+```
+
+How a material behaves. One that nobody added behaves like `PLAIN`.
+
+## Surfaces.set
+
+```blood
+pub fn Surfaces.set(
+    mut surfaces: Surfaces,
+    material: Material,
+    surface: Surface,
+) requires is_sound(surface)
+```
+
+Changes a kind for everything that is made of it from now on.
+
+## World
+
+```blood
+pub struct World {
+    /// Metres per second, each second. May be changed at any time.
+    pub gravity: math.Vec3
+    /// The materials of this world.
+    pub surfaces: Surfaces
+    /// Whether what has come to rest is left alone, which saves most of the work. Turn it off where slow
+    /// things should drift on for ever.
+    pub may_sleep: bool
+    /// Who began to touch whom in the last step, who no longer does, and who was hit hard. Read them after
+    /// each step and not once a frame, as a frame may have several steps or none.
+    pub began: Vec<Meeting>
+    pub ended: Vec<Meeting>
+    pub hits: Vec<Meeting>
+    /// Who came into an area in the last step, and who left one. What flew right through is among both.
+    pub entered: Vec<Visit>
+    pub left: Vec<Visit>
+    /// Who was taken out before the last step, as its place or its speed was no number any more. One such
+    /// body would soon spoil all others.
+    pub lost: Vec<rubra.core.Entity>
+
+    // Bodies by slot. Slots never change, and the first belongs to nobody: it fills the empty places of a
+    // batch.
+
+
+}
+```
+
+All bodies, and how they move.
+
+## World.new
+
+```blood
+pub fn World.new() -> World
+```
+
+A world without bodies, where things fall as on Earth.
+
+## World.len
+
+```blood
+pub fn World.len(world: World) -> u64
+```
+
+How many bodies there are.
+
+## World.has
+
+```blood
+pub fn World.has(world: World, entity: rubra.core.Entity) -> bool
+```
+
+Whether `entity` has a body.
+
+## World.body
+
+```blood
+pub fn World.body(world: World, entity: rubra.core.Entity) -> Option<view Body>
+```
+
+The body of `entity`, to read.
+
+## World.each
+
+```blood
+pub fn World.each(world: World, visit: (rubra.core.Entity, Body) -> ())
+```
+
+Shows all bodies.
+
+## World.add
+
+```blood
+pub fn World.add(mut world: World, entity: rubra.core.Entity, body: Body) requires is_complete(body)
+```
+
+Gives `entity` a body, in place of the one that it had.
+
+## World.remove
+
+```blood
+pub fn World.remove(mut world: World, entity: rubra.core.Entity) -> bool
+```
+
+Takes the body of `entity` out, and wakes whatever leaned on it. Returns whether there was one.
+
+## World.clear
+
+```blood
+pub fn World.clear(mut world: World)
+```
+
+Takes all bodies out.
+
+## World.edit
+
+```blood
+pub fn World.edit(mut world: World, entity: rubra.core.Entity, change: (mut Body) -> ()) -> bool
+```
+
+Changes the body of `entity`, such as its speed or its place, and wakes it and what leans on it. Returns
+whether there is one.
+
+```blood
+world.edit(ball, { mut b => b.velocity.y = 5.0 })
+```
+
+## World.step
+
+```blood
+pub fn World.step(mut world: World, seconds: f32) requires seconds > 0.0
+```
+
+Moves everything on by `seconds`, best the same each time and no more than 1/30.

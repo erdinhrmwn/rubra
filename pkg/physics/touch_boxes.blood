@@ -1,0 +1,314 @@
+/// Where two boxes touch.
+///
+/// Boxes are apart when some direction shows a gap between them: one of the six sides, or across an edge of
+/// each. Of all fifteen the one with the largest gap, or the least overlap, is how they touch.
+namespace rubra.physics
+
+/// A side counts as better than another when its gap is larger by this, so that the choice does not flicker.
+priv const FACE_LEAD: f32 = 0.001
+/// Sides hold steadier than edges, so an edge has to be better by this.
+priv const EDGE_LEAD: f32 = 0.005
+/// Edges that are more nearly in line than this have no direction across both.
+priv const LEAST_CROSSING: f32 = 0.0001
+/// A square cut by four lines has at most eight corners.
+priv const MOST_CORNERS: u64 = 8
+/// Features of the second box, so that they never pass for those of the first.
+priv const OF_SECOND: u32 = 0x1000
+priv const OF_EDGES: u32 = 0x2000
+
+/// How the second box is turned and placed as the first one sees it. `turn[i][j]` is how far along axis `i`
+/// of the first the axis `j` of the second goes.
+@derive(Copy)
+priv struct View { turn: [[f32; 3]; 3], flat: [[f32; 3]; 3], place: [f32; 3] }
+
+priv fn view_of(a: Pose, b: Pose) -> View {
+    let between = b.position.sub(a.position)
+    let turn = [
+        [a.x.dot(b.x), a.x.dot(b.y), a.x.dot(b.z)]
+        [a.y.dot(b.x), a.y.dot(b.y), a.y.dot(b.z)]
+        [a.z.dot(b.x), a.z.dot(b.y), a.z.dot(b.z)]
+    ]
+    let flat = turn
+    for i in 0..3 {
+        flat[i] = [std.f32.abs(turn[i][0]), std.f32.abs(turn[i][1]), std.f32.abs(turn[i][2])]
+    }
+    View { turn, flat, place: [between.dot(a.x), between.dot(a.y), between.dot(a.z)] }
+}
+
+/// The best side, from 0 to 5, and its gap. Or only the gap, when it is beyond `reach`.
+priv fn best_side(v: View, a: [f32; 3], b: [f32; 3], reach: f32) -> (Option<u64>, f32) {
+    let best = std.f32.NEG_INFINITY
+    let side: u64 = 0
+    for i in 0..3 {
+        let sizes = a[i] + b[0] * v.flat[i][0] + b[1] * v.flat[i][1] + b[2] * v.flat[i][2]
+        let gap = std.f32.abs(v.place[i]) - sizes
+        if gap > reach { return (.None, gap) }
+        if gap > best + FACE_LEAD {
+            best = gap
+            side = i
+        }
+    }
+    for j in 0..3 {
+        let sizes = b[j] + a[0] * v.flat[0][j] + a[1] * v.flat[1][j] + a[2] * v.flat[2][j]
+        let along = v.place[0] * v.turn[0][j] + v.place[1] * v.turn[1][j] + v.place[2] * v.turn[2][j]
+        let gap = std.f32.abs(along) - sizes
+        if gap > reach { return (.None, gap) }
+        if gap > best + FACE_LEAD {
+            best = gap
+            side = j + 3
+        }
+    }
+    (.Some(side), best)
+}
+
+/// The best pair of edges, from 0 to 8, and its gap. Nothing when no pair is better than `least`. Only the
+/// gap, when it is beyond `reach`.
+priv fn best_edges(
+    v: View,
+    a: [f32; 3],
+    b: [f32; 3],
+    least: f32,
+    reach: f32,
+) -> (Option<u64>, f32) {
+    let best = least
+    let found: Option<u64> = .None
+    for i in 0..3 {
+        let (i1, i2) = ((i + 1) % 3, (i + 2) % 3)
+        for j in 0..3 {
+            let squared = 1.0 - v.turn[i][j] * v.turn[i][j]
+            if squared < LEAST_CROSSING { continue }
+            let (j1, j2) = ((j + 1) % 3, (j + 2) % 3)
+            let away = std.f32.abs(v.place[i2] * v.turn[i1][j] - v.place[i1] * v.turn[i2][j])
+            let a_size = a[i1] * v.flat[i2][j] + a[i2] * v.flat[i1][j]
+            let b_size = b[j1] * v.flat[i][j2] + b[j2] * v.flat[i][j1]
+            let over = away - a_size - b_size
+            // Dividing by the length of the direction only makes it larger, so most are out before that.
+            if over < 0.0 && over <= best { continue }
+            let gap = over / std.f32.sqrt(squared)
+            if gap > reach { return (.None, gap) }
+            if gap > best {
+                best = gap
+                found = .Some(i * 3 + j)
+            }
+        }
+    }
+    (found, if found.is_some() { best } else { std.f32.NEG_INFINITY })
+}
+
+priv fn touch_boxes(a_half: math.Vec3, a: Pose, b_half: math.Vec3, b: Pose, reach: f32) -> Touch {
+    let v = view_of(a, b)
+    let a_sizes = [a_half.x, a_half.y, a_half.z]
+    let b_sizes = [b_half.x, b_half.y, b_half.z]
+    let (side, side_gap) = best_side(v, a_sizes, b_sizes, reach)
+    let .Some(face) = side else { return no_touch(side_gap) }
+    let (edges, edge_gap) = best_edges(v, a_sizes, b_sizes, side_gap + EDGE_LEAD, reach)
+    if edge_gap > reach { return no_touch(edge_gap) }
+    if edges is .Some(pair) { return touch_edges(a_half, a, b_half, b, pair, edge_gap) }
+    if face < 3 { return touch_sides(a_half, a, b_half, b, face, reach) }
+    let seen = flipped(touch_sides(b_half, b, a_half, a, face - 3, reach))
+    for i in 0..seen.count { seen.spots[i].feature += OF_SECOND }
+    seen
+}
+
+priv fn touch_edges(
+    a_half: math.Vec3,
+    a: Pose,
+    b_half: math.Vec3,
+    b: Pose,
+    pair: u64,
+    gap: f32,
+) -> Touch {
+    let (i, j) = (pair / 3, pair % 3)
+    let direction = axis_in(a, i).cross(axis_in(b, j)).normalize_or_zero()
+    let is_away = direction.dot(b.position.sub(a.position)) >= 0.0
+    let normal = if is_away { direction } else { direction.neg() }
+    let (a0, a1) = edge_towards(a_half, a, i, normal)
+    let (b0, b1) = edge_towards(b_half, b, j, normal.neg())
+    let near = math.closest_seg_seg(a0, a1, b0, b1)
+    let at = near.point_a.add(near.point_b).scale(0.5)
+    let spot = (at, gap, OF_EDGES + pair.to_u32())
+    touch_at(normal, [spot, spot], 1)
+}
+
+/// The edge along axis `i` that is furthest in the direction `towards`.
+priv fn edge_towards(half: math.Vec3, pose: Pose, i: u64, towards: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let middle = pose.position
+    for k in 0..3 {
+        if k == i { continue }
+        let axis = axis_in(pose, k)
+        middle = middle.add(axis.scale(std.f32.copysign(part_of(half, k), axis.dot(towards))))
+    }
+    let along = axis_in(pose, i).scale(part_of(half, i))
+    (middle.sub(along), middle.add(along))
+}
+
+/// Side `face` of the first box with the side of the second that looks at it most. That one is cut to what
+/// lies over the first, all in the plane of the first.
+priv fn touch_sides(
+    half: math.Vec3,
+    pose: Pose,
+    other_half: math.Vec3,
+    other: Pose,
+    face: u64,
+    reach: f32,
+) -> Touch {
+    let between = other.position.sub(pose.position)
+    let axis = axis_in(pose, face)
+    let normal = if axis.dot(between) < 0.0 { axis.neg() } else { axis }
+    let across = axis_in(pose, (face + 1) % 3)
+    let side = normal.cross(across)
+    let level = part_of(half, face)
+    let (wide, deep) = (part_of(half, (face + 1) % 3), part_of(half, (face + 2) % 3))
+
+    // The side of the other box, by its middle and its two directions, each as (u, v, height).
+    let facing = side_facing(other, normal)
+    let out = axis_in(other, facing)
+    let towards = -std.f32.copysign(part_of(other_half, facing), out.dot(normal))
+    let middle = in_plane(between.add(out.scale(towards)), across, side, normal)
+    let (k, l) = ((facing + 1) % 3, (facing + 2) % 3)
+    let one = in_plane(axis_in(other, k).scale(part_of(other_half, k)), across, side, normal)
+    let two = in_plane(axis_in(other, l).scale(part_of(other_half, l)), across, side, normal)
+
+    let corners: [Spot; 8] = [NO_SPOT; 8]
+    corners[0] = corner_at(middle.add(one).add(two), level, 1)
+    corners[1] = corner_at(middle.sub(one).add(two), level, 2)
+    corners[2] = corner_at(middle.sub(one).sub(two), level, 3)
+    corners[3] = corner_at(middle.add(one).sub(two), level, 4)
+    let count: u64 = 4
+    count = cut(mut corners, count, 1.0, 0.0, wide, 1)
+    count = cut(mut corners, count, -1.0, 0.0, wide, 2)
+    count = cut(mut corners, count, 0.0, 1.0, deep, 3)
+    count = cut(mut corners, count, 0.0, -1.0, deep, 4)
+
+    let kept: u64 = 0
+    let lowest = std.f32.INFINITY
+    for i in 0..count {
+        lowest = std.num.min(lowest, corners[i].gap)
+        if corners[i].gap > reach { continue }
+        corners[kept] = corners[i]
+        kept += 1
+    }
+    if kept == 0 { return no_touch(if count == 0 { reach } else { lowest }) }
+    let made = no_touch(0.0)
+    made.normal = normal
+    made.across = across
+    made.count = choose(mut made.spots, corners, kept)
+    settle_middle(mut made, pose.position.add(normal.scale(level)), side)
+    made
+}
+
+priv fn in_plane(v: math.Vec3, across: math.Vec3, side: math.Vec3, normal: math.Vec3) -> math.Vec3 {
+    math.Vec3 { x: v.dot(across), y: v.dot(side), z: v.dot(normal) }
+}
+
+priv fn corner_at(p: math.Vec3, level: f32, feature: u32) -> Spot {
+    Spot { u: p.x, v: p.y, gap: p.z - level, feature }
+}
+
+/// The side whose axis is closest to `normal`, whichever way it points.
+priv fn side_facing(pose: Pose, normal: math.Vec3) -> u64 {
+    let x = std.f32.abs(pose.x.dot(normal))
+    let y = std.f32.abs(pose.y.dot(normal))
+    let z = std.f32.abs(pose.z.dot(normal))
+    // The earlier one when two are as good, so that the choice does not flicker.
+    let lead: f32 = 0.0001
+    if x + lead >= y && x + lead >= z { 0 } else if y + lead >= z { 1 } else { 2 }
+}
+
+/// Keeps the part of a polygon where `u · by_u + v · by_v` is at most `most`, and returns how many corners it
+/// has then.
+priv fn cut(mut corners: [Spot; 8], count: u64, by_u: f32, by_v: f32, most: f32, line: u32) -> u64 {
+    let is_over = false
+    for i in 0..count {
+        if corners[i].u * by_u + corners[i].v * by_v > most { is_over = true }
+    }
+    if !is_over { return count }
+    let made: [Spot; 8] = [NO_SPOT; 8]
+    let kept: u64 = 0
+    for i in 0..count {
+        let here = corners[i]
+        let next = corners[if i + 1 == count { 0 } else { i + 1 }]
+        let here_over = here.u * by_u + here.v * by_v - most
+        let next_over = next.u * by_u + next.v * by_v - most
+        if here_over <= 0.0 && kept < MOST_CORNERS {
+            made[kept] = here
+            kept += 1
+        }
+        let crosses = here_over < 0.0 && next_over > 0.0 || here_over > 0.0 && next_over < 0.0
+        if !crosses || kept == MOST_CORNERS { continue }
+        let part = here_over / (here_over - next_over)
+        // Named after the line that cut, and the corner inside of it.
+        let inner = if here_over < 0.0 { here.feature } else { next.feature }
+        made[kept] = Spot {
+            u: here.u + (next.u - here.u) * part
+            v: here.v + (next.v - here.v) * part
+            gap: here.gap + (next.gap - here.gap) * part
+            feature: (inner * 8 + line) % OF_SECOND
+        }
+        kept += 1
+    }
+    corners = made
+    kept
+}
+
+/// Of up to eight corners, the four that hold steadiest: the deepest, the one furthest from it, and the ones
+/// that make the widest triangles on either side of these two. Returns how many there are.
+priv fn choose(mut spots: [Spot; 4], corners: [Spot; 8], count: u64) -> u64 {
+    if count <= MOST_POINTS {
+        for i in 0..count { spots[i] = corners[i] }
+        return count
+    }
+    let deepest: u64 = 0
+    for i in 1..count {
+        // A little deeper does not count, or the choice would flicker.
+        if corners[i].gap < corners[deepest].gap - 0.0005 { deepest = i }
+    }
+    let first = corners[deepest]
+    let furthest = deepest
+    let most: f32 = -1.0
+    for i in 0..count {
+        let (u, v) = (corners[i].u - first.u, corners[i].v - first.v)
+        if u * u + v * v > most {
+            most = u * u + v * v
+            furthest = i
+        }
+    }
+    let (along_u, along_v) = (corners[furthest].u - first.u, corners[furthest].v - first.v)
+    let (left, right) = (deepest, deepest)
+    let (widest, narrowest) = (0.0f32, 0.0f32)
+    for i in 0..count {
+        let area = along_u * (corners[i].v - first.v) - along_v * (corners[i].u - first.u)
+        if area > widest {
+            widest = area
+            left = i
+        }
+        if area < narrowest {
+            narrowest = area
+            right = i
+        }
+    }
+    let made: u64 = 0
+    for i in [deepest, furthest, left, right] {
+        if made > 0 && i == deepest { continue }
+        spots[made] = corners[i]
+        made += 1
+    }
+    made
+}
+
+/// Works out the middle of all spots, half way between the two surfaces, and sees them from there.
+priv fn settle_middle(mut made: Touch, on_side: math.Vec3, side: math.Vec3) {
+    let (u, v, gap) = (0.0f32, 0.0f32, 0.0f32)
+    let part = 1.0 / made.count.to_f32()
+    for i in 0..made.count {
+        u += made.spots[i].u * part
+        v += made.spots[i].v * part
+        gap += made.spots[i].gap * part
+    }
+    for i in 0..made.count {
+        made.spots[i].u -= u
+        made.spots[i].v -= v
+    }
+    let in_side = made.across.scale(u).add(side.scale(v))
+    made.middle = on_side.add(in_side).add(made.normal.scale(gap / 2.0))
+}

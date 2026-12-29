@@ -1,0 +1,291 @@
+/// Where two shapes touch: which way they push each other apart, and up to four points in that plane.
+namespace rubra.physics
+
+priv const MOST_POINTS: u64 = 4
+/// So long is a line between two things at least before it says which way is out.
+priv const HARDLY: f32 = 0.000001
+
+/// Where a body is and which way its own axes point.
+@derive(Copy)
+priv struct Pose { x: math.Vec3, y: math.Vec3, z: math.Vec3, position: math.Vec3 }
+
+/// A point in the plane between two bodies, seen from the middle of all of its points. `gap` is how far the
+/// two are apart there, below 0 when they overlap. `feature` names the corner or edge that it comes from.
+@derive(Copy)
+priv struct Spot { u: f32, v: f32, gap: f32, feature: u32 }
+
+/// How two bodies touch. `normal` points from the first to the second, and `across` lies in the plane.
+@derive(Copy)
+priv struct Touch {
+    normal: math.Vec3
+    across: math.Vec3
+    middle: math.Vec3
+    spots: [Spot; 4]
+    count: u64
+    /// Without spots: how far they are from each other at least.
+    apart: f32
+}
+
+priv const NO_SPOT: Spot = Spot { u: 0.0, v: 0.0, gap: 0.0, feature: 0 }
+
+priv fn no_touch(apart: f32) -> Touch {
+    let zero = math.Vec3.ZERO
+    Touch { normal: math.Vec3.Y, across: math.Vec3.X, middle: zero, spots: [NO_SPOT; 4], count: 0, apart }
+}
+
+priv fn pose_of(position: math.Vec3, rotation: math.Quat) -> Pose {
+    let m = rotation.to_mat3()
+    Pose { x: m.x_axis, y: m.y_axis, z: m.z_axis, position }
+}
+
+/// A direction of the body, seen from the world.
+@inline(always)
+priv fn outward(pose: Pose, v: math.Vec3) -> math.Vec3 {
+    pose.x.scale(v.x).add(pose.y.scale(v.y)).add(pose.z.scale(v.z))
+}
+
+/// A direction of the world, seen from the body.
+@inline(always)
+priv fn inward(pose: Pose, v: math.Vec3) -> math.Vec3 {
+    math.Vec3 { x: pose.x.dot(v), y: pose.y.dot(v), z: pose.z.dot(v) }
+}
+
+priv fn axis_in(pose: Pose, i: u64) -> math.Vec3 {
+    if i == 0 { pose.x } else if i == 1 { pose.y } else { pose.z }
+}
+
+/// Where `a` and `b` touch, or will when they come closer by `reach`.
+priv fn touch(a: Shape, a_pose: Pose, b: Shape, b_pose: Pose, reach: f32) -> Touch {
+    match a {
+        .Box(half) => match b {
+            .Box(other) => touch_boxes(half, a_pose, other, b_pose, reach)
+            .Ball(_) | .Capsule { .. } => touch_box_and_round(half, a_pose, b, b_pose, reach)
+        }
+        .Ball(_) | .Capsule { .. } => match b {
+            .Box(half) => flipped(touch_box_and_round(half, b_pose, a, a_pose, reach))
+            .Ball(_) | .Capsule { .. } => touch_round(a, a_pose, b, b_pose, reach)
+        }
+    }
+}
+
+/// The same seen from the other body.
+priv fn flipped(touch: Touch) -> Touch {
+    // The plane keeps its first direction, so the second one turns around with the normal.
+    let other = touch
+    other.normal = touch.normal.neg()
+    for i in 0..touch.count { other.spots[i].v = -touch.spots[i].v }
+    other
+}
+
+/// A direction in the plane across `normal`, which only depends on that.
+priv fn some_across(normal: math.Vec3) -> math.Vec3 {
+    let helper = if std.f32.abs(normal.x) > 0.6 { math.Vec3.Y } else { math.Vec3.X }
+    normal.cross(helper).normalize_or_zero()
+}
+
+/// A touch of one or two spots, which lie half way between the two surfaces.
+priv fn touch_at(normal: math.Vec3, spots: [(math.Vec3, f32, u32); 2], count: u64) -> Touch {
+    let made = no_touch(0.0)
+    made.normal = normal
+    made.across = some_across(normal)
+    let side = normal.cross(made.across)
+    let middle = if count == 1 { spots[0].0 } else { spots[0].0.add(spots[1].0).scale(0.5) }
+    made.middle = middle
+    made.count = count
+    for i in 0..count {
+        let (at, gap, feature) = spots[i]
+        let away = at.sub(middle)
+        made.spots[i] = Spot { u: away.dot(made.across), v: away.dot(side), gap, feature }
+    }
+    made
+}
+
+/// The line inside of something round. A ball has one without a length.
+priv fn core_line(shape: Shape, pose: Pose) -> (math.Vec3, math.Vec3, f32) {
+    match shape {
+        .Ball(radius) => (pose.position, pose.position, radius)
+        .Capsule { half, radius } => {
+            let along = pose.y.scale(half)
+            (pose.position.sub(along), pose.position.add(along), radius)
+        }
+        .Box(_) => (pose.position, pose.position, 0.0)
+    }
+}
+
+/// Balls and capsules with each other.
+priv fn touch_round(a: Shape, a_pose: Pose, b: Shape, b_pose: Pose, reach: f32) -> Touch {
+    let (a0, a1, a_radius) = core_line(a, a_pose)
+    let (b0, b1, b_radius) = core_line(b, b_pose)
+    let near = math.closest_seg_seg(a0, a1, b0, b1)
+    let between = near.point_b.sub(near.point_a)
+    let away = between.length()
+    let gap = away - a_radius - b_radius
+    if gap > reach { return no_touch(gap) }
+    // Lines that cross say nothing, and then any way across both is as good as another.
+    let normal = if away > HARDLY {
+        between.scale(1.0 / away)
+    } else {
+        a1.sub(a0).cross(b1.sub(b0)).try_normalize() ?? some_across(a_pose.y)
+    }
+    let sides = side_by_side(a0, a1, b0, b1)
+    if sides is .Some((low, high)) {
+        let along = a1.sub(a0)
+        let spots = [(math.Vec3.ZERO, 0.0f32, 0u32); 2]
+        let count: u64 = 0
+        for (part, feature) in [(low, 1u32), (high, 2)] {
+            let on_a = a0.add(along.scale(part))
+            let on_b = nearest_on_line(on_a, b0, b1)
+            let own_gap = on_b.sub(on_a).dot(normal) - a_radius - b_radius
+            if own_gap > reach { continue }
+            spots[count] = (on_a.add(normal.scale(a_radius + own_gap / 2.0)), own_gap, feature)
+            count += 1
+        }
+        if count == 2 { return touch_at(normal, spots, 2) }
+    }
+    let at = near.point_a.add(normal.scale(a_radius + gap / 2.0))
+    touch_at(normal, [(at, gap, 0), (at, gap, 0)], 1)
+}
+
+/// Lines closer to one direction than this, as the cosine of the angle between them, lie side by side.
+priv const ALONGSIDE: f32 = 0.98
+
+/// The part of the first line that lies beside the second, when two capsules rest along each other. They need
+/// two spots there, or the upper one rocks.
+priv fn side_by_side(a0: math.Vec3, a1: math.Vec3, b0: math.Vec3, b1: math.Vec3) -> Option<(f32, f32)> {
+    let (a_line, b_line) = (a1.sub(a0), b1.sub(b0))
+    let (a_long, b_long) = (a_line.length(), b_line.length())
+    if a_long < HARDLY || b_long < HARDLY { return .None }
+    if std.f32.abs(a_line.dot(b_line)) < ALONGSIDE * a_long * b_long { return .None }
+    let scale = 1.0 / (a_long * a_long)
+    let (from, to) = (b0.sub(a0).dot(a_line) * scale, b1.sub(a0).dot(a_line) * scale)
+    let low = std.num.max(std.num.min(from, to), 0.0)
+    let high = std.num.min(std.num.max(from, to), 1.0)
+    // Less than a tenth of the shorter one is as good as a point.
+    if (high - low) * a_long < 0.1 * std.num.min(a_long, b_long) { return .None }
+    .Some((low, high))
+}
+
+priv fn nearest_on_line(p: math.Vec3, from: math.Vec3, to: math.Vec3) -> math.Vec3 {
+    let line = to.sub(from)
+    let squared = line.length_sq()
+    if squared == 0.0 { return from }
+    from.add(line.scale(std.f32.clamp(p.sub(from).dot(line) / squared, 0.0, 1.0)))
+}
+
+/// How far `x` is beyond -`half` or `half`, with its sign.
+@inline(always)
+priv fn beyond(x: f32, half: f32) -> f32 {
+    if x > half { x - half } else if x < -half { x + half } else { 0.0 }
+}
+
+/// How far a point is from a box around the origin, and which way is out.
+priv fn out_of_box(half: math.Vec3, p: math.Vec3) -> (f32, math.Vec3) {
+    let off = math.Vec3 { x: beyond(p.x, half.x), y: beyond(p.y, half.y), z: beyond(p.z, half.z) }
+    let away = off.length()
+    if away > HARDLY { return (away, off.scale(1.0 / away)) }
+    // Inside of it, out through the nearest side.
+    let depth = half.sub(p.abs())
+    let x = std.f32.copysign(1.0, p.x)
+    let y = std.f32.copysign(1.0, p.y)
+    let z = std.f32.copysign(1.0, p.z)
+    if depth.x <= depth.y && depth.x <= depth.z { return (-depth.x, math.Vec3.new(x, 0.0, 0.0)) }
+    if depth.y <= depth.z { return (-depth.y, math.Vec3.new(0.0, y, 0.0)) }
+    (-depth.z, math.Vec3.new(0.0, 0.0, z))
+}
+
+/// The place on a line that is nearest to a box around the origin. Along the line half of the slope of the
+/// squared distance never falls, and it is straight between the places where the line crosses the planes of
+/// the sides. So those narrow it down to one straight piece.
+priv fn nearest_to_box(half: math.Vec3, from: math.Vec3, line: math.Vec3) -> math.Vec3 {
+    let (low, high) = (0.0f32, 1.0f32)
+    let low_slope = slope_at(half, from, line, low)
+    let high_slope = slope_at(half, from, line, high)
+    if low_slope >= 0.0 { return from }
+    if high_slope <= 0.0 { return from.add(line) }
+    for i in 0..6 {
+        let step = part_of(line, i / 2)
+        if step == 0.0 { continue }
+        let side = if i % 2 == 0 { part_of(half, i / 2) } else { -part_of(half, i / 2) }
+        let crossing = (side - part_of(from, i / 2)) / step
+        if crossing <= low || crossing >= high { continue }
+        let slope = slope_at(half, from, line, crossing)
+        if slope < 0.0 {
+            low = crossing
+            low_slope = slope
+        } else {
+            high = crossing
+            high_slope = slope
+        }
+    }
+    from.add(line.scale(low + (high - low) * low_slope / (low_slope - high_slope)))
+}
+
+priv fn slope_at(half: math.Vec3, from: math.Vec3, line: math.Vec3, part: f32) -> f32 {
+    let at = from.add(line.scale(part))
+    beyond(at.x, half.x) * line.x + beyond(at.y, half.y) * line.y + beyond(at.z, half.z) * line.z
+}
+
+/// A box with a ball or a capsule.
+priv fn touch_box_and_round(half: math.Vec3, box: Pose, round: Shape, pose: Pose, reach: f32) -> Touch {
+    let (end0, end1, radius) = core_line(round, pose)
+    let from = inward(box, end0.sub(box.position))
+    let to = inward(box, end1.sub(box.position))
+    let is_line = end0 != end1
+    let nearest = if is_line { nearest_to_box(half, from, to.sub(from)) } else { from }
+    let (away, out) = out_of_box(half, nearest)
+    if away - radius > reach { return no_touch(away - radius) }
+    if is_line && away <= HARDLY { return touch_pierced(half, box, from, to, radius) }
+
+    let normal = outward(box, out)
+    if is_line {
+        // Lying on a side it rests on both of its ends.
+        let (near0, out0) = out_of_box(half, from)
+        let (near1, out1) = out_of_box(half, to)
+        let is_flat = out0.dot(out) > ALONGSIDE && out1.dot(out) > ALONGSIDE
+        if is_flat && std.num.max(near0, near1) - radius <= reach {
+            let one = on_box(box, from, out, near0 - radius, radius, 1)
+            let other = on_box(box, to, out, near1 - radius, radius, 2)
+            return touch_at(normal, [one, other], 2)
+        }
+    }
+    let spot = on_box(box, nearest, out, away - radius, radius, 0)
+    touch_at(normal, [spot, spot], 1)
+}
+
+/// The spot below a place on the line of something round, half way between that and the box.
+priv fn on_box(
+    box: Pose,
+    p: math.Vec3,
+    out: math.Vec3,
+    gap: f32,
+    radius: f32,
+    feature: u32,
+) -> (math.Vec3, f32, u32) {
+    let at = p.sub(out.scale(radius + gap / 2.0))
+    (box.position.add(outward(box, at)), gap, feature)
+}
+
+/// The line inside of a capsule goes into the box. The way out is the direction in which all of the line has
+/// the least far to go: through a side, or across an edge.
+priv fn touch_pierced(half: math.Vec3, box: Pose, from: math.Vec3, to: math.Vec3, radius: f32) -> Touch {
+    let middle = from.add(to).scale(0.5)
+    let arm = to.sub(from).scale(0.5)
+    let best = std.f32.NEG_INFINITY
+    let out = math.Vec3.Y
+    for i in 0..6 {
+        let side = if i % 3 == 0 { math.Vec3.X } else if i % 3 == 1 { math.Vec3.Y } else { math.Vec3.Z }
+        let tried: Option<math.Vec3> = if i < 3 { .Some(side) } else { side.cross(arm).try_normalize() }
+        let .Some(axis) = tried else { continue }
+        let gap = std.f32.abs(middle.dot(axis)) - std.f32.abs(arm.dot(axis)) - half.dot(axis.abs())
+        if gap <= best + HARDLY { continue }
+        best = gap
+        out = if middle.dot(axis) < 0.0 { axis.neg() } else { axis }
+    }
+    let normal = outward(box, out)
+    let level = half.dot(out.abs()) + radius
+    let one = on_box(box, from, out, from.dot(out) - level, radius, 1)
+    let other = on_box(box, to, out, to.dot(out) - level, radius, 2)
+    if one.1 > 0.0 { return touch_at(normal, [other, other], 1) }
+    if other.1 > 0.0 { return touch_at(normal, [one, one], 1) }
+    touch_at(normal, [one, other], 2)
+}

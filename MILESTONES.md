@@ -2,13 +2,14 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stage 0 is nearly done, and stage 1 is under way.
+**Now:** stage 1 is built and measured. Four of its lines in PARITY.md are open.
 
-- **There:** the command `rubra` with `check`, `lint`, `test`, `pages`, `docs`, `bench` and `install`; the comparison with the rivals
-  in `bench/`; `rubra.core`, but for the bodies that go along with a tree.
-- **Left of stage 0:** `tool.measure`. `bench` measures the entities of Rubra beside a rival, and its physics as soon as `rubra.physics` can step a world. Where things
-  end up beside a rival, and hours of play, are missing as well.
-- **Next:** `rubra.physics`, then `rubra.character`.
+- **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; `rubra measure`, which plays for hours and looks where
+  things end up.
+- **Measured:** faster than every rival in all six scenes, with rays and with entities, on one thread. The numbers are on the pages of the packages.
+- **Left of stage 1:** `better.right`, as boxes end up 10.0 cm from the rival in the pyramid of 465 and 7.4 cm in the tower of 40, where 5 cm are allowed; and `physics.shapes`, `physics.casts`
+  and `physics.characters`, of which only the parts for stage 8 are missing.
+- **Next:** stage 2. `rubra.audio` (stage 5) and `rubra.model` (stage 3) are built and tested already, as they need nothing of it, but not measured.
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|

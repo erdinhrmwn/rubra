@@ -1,0 +1,451 @@
+/// Moves everyone who walks: looks at what is below, ahead and around, and gives their bodies the right
+/// speed.
+namespace rubra.character
+
+/// What is this close below the soles still holds.
+priv const CLOSE_BELOW: f32 = 0.05
+/// Seconds after a jump in which the ground does not count, as the feet are still near it.
+priv const TAKE_OFF: f32 = 0.15
+/// Seconds without ground until somebody falls. Shorter ones are only bumps.
+priv const BUMP: f32 = 0.08
+/// Rising faster than the way does by this much, in metres per second, somebody was thrown and leaves the
+/// ground.
+priv const THROWN: f32 = 2.0
+/// How much of the grip is left on ice: enough for a slope of 5 degrees, and no more.
+priv const ON_ICE: f32 = 0.03
+/// How fast eyes turn to where the feet go, per second.
+priv const TURN_RATE: f32 = 12.0
+/// As exact as anything has to be.
+priv const CLOSE: f32 = 0.005
+/// What is this near ahead is touched.
+priv const TOUCHES: f32 = 0.03
+/// What is lower than this is no stair but only uneven.
+priv const LEAST_STAIR: f32 = 0.01
+/// Nobody goes up stairs faster than this, in metres per second upwards.
+priv const MOST_CLIMB: f32 = 6.0
+/// Eyes are this far below the top of the head.
+priv const EYES_BELOW: f32 = 0.12
+/// People float with the mouth just above the water.
+priv const FLOATS_AT: f32 = 0.9
+/// How fast somebody slows down in water, per second.
+priv const WATER_DRAG: f32 = 2.5
+/// Slower than this nobody goes anywhere.
+priv const LEAST_SPEED: f32 = 0.01
+
+/// Moves everyone who walks. Call it right before each step of the world.
+pub fn walk(
+    mut walkers: rubra.core.Store<Walker>,
+    mut world: rubra.physics.World,
+    seconds: f32,
+) requires seconds > 0.0 {
+    for row in 0..walkers.len() {
+        let who = walkers.owner(row)
+        let .Some(body) = world.body(who) else { continue }
+        let mover = Mover { who, body: body.to_owned(), seconds }
+        go(mut walkers.rows[row], mut world, mut mover)
+    }
+}
+
+/// A body in this step.
+@derive(Copy)
+priv struct Mover { who: rubra.core.Entity, body: rubra.physics.Body, seconds: f32 }
+
+/// What a step makes of a body.
+@derive(Copy)
+priv struct Outcome { velocity: math.Vec3, weightiness: f32 }
+
+priv fn go(mut walker: Walker, mut world: rubra.physics.World, mut mover: Mover) {
+    let seconds = mover.seconds
+    walker.since_wish += seconds
+    walker.since_jump += seconds
+    walker.has_jumped = false
+    walker.is_on_stairs = false
+    let is_ducking = walker.height < walker.build.height
+    if walker.wants_to_duck != is_ducking { change_height(mut walker, mut world, mut mover) }
+
+    // Whoever was squeezed out of somewhere does not go on with the speed of that.
+    let velocity = mover.body.velocity
+    if walker.is_squeezed {
+        mover.body.velocity = towards(math.Vec3.ZERO, velocity, walker.build.run_speed)
+    }
+    look_around(mut walker, world, mover)
+    walker.is_squeezed = walker.is_under_ceiling && walker.ground.is_some()
+    let outcome = match walker.way {
+        .Swimming => swim(walker, world, mover)
+        .Climbing => climb(mut walker, mover)
+        .Walking => walk_on(mut walker, world, mover)
+        .Falling => fall(mut walker, mover)
+    }
+    walker.wants_to_let_go = false
+    turn_eyes(mut walker, seconds)
+
+    if walker.ground is .Some(ground) && ground.is_loose && walker.way is .Walking {
+        // Whoever stands on something weighs on it.
+        let _ = world.pull_at(ground.entity, world.gravity.scale(walker.build.mass), ground.at)
+    }
+    // Nothing to do for somebody who stands still: then the world may leave them alone.
+    let rotation = upright(walker.build.up, walker.facing)
+    // Between a lift and the ground somebody is held, or they would shoot out like a piece of soap.
+    let friction: f32 = if walker.is_squeezed { 1.0 } else { 0.0 }
+    let is_same = outcome.velocity == velocity && outcome.weightiness == mover.body.weightiness
+        && rotation == mover.body.rotation && friction == mover.body.friction
+    if is_same { return }
+    let _ = world.edit(mover.who, { mut body =>
+        body.velocity = outcome.velocity
+        body.weightiness = outcome.weightiness
+        body.rotation = rotation
+        body.friction = friction
+    })
+}
+
+/// What a ray or a shape of somebody meets: what their body would.
+priv fn search_of(mover: Mover) -> rubra.physics.Search {
+    rubra.physics.Search { skip: .Some(mover.who), ..rubra.physics.Search.like(mover.body.filter) }
+}
+
+priv fn flat(v: math.Vec3, up: math.Vec3) -> math.Vec3 { v.sub(up.scale(v.dot(up))) }
+
+/// Finds out how somebody gets along in this step.
+priv fn look_around(mut walker: Walker, world: rubra.physics.World, mover: Mover) {
+    let (up, middle) = (walker.build.up, mover.body.position)
+    let ghosts = rubra.physics.Search { sees_ghosts: true, ..search_of(mover) }
+    walker.at_feet = world.contents(middle.sub(up.scale(walker.height / 2.0 - TOUCHES)), ghosts)
+    walker.at_eyes = world.contents(middle.add(up.scale(walker.height / 2.0 - EYES_BELOW)), ghosts)
+    let at_middle = world.contents(middle, ghosts)
+
+    walker.ground = if walker.since_jump < TAKE_OFF { .None } else { ground_below(walker, world, mover) }
+    walker.since_ground = if walker.ground.is_some() { 0.0 } else { walker.since_ground + mover.seconds }
+    if walker.ground is .Some(ground) { walker.ride = ground.velocity }
+
+    let along = flat(walker.wish, up).normalize_or_zero()
+    walker.ahead = if along == math.Vec3.ZERO { .None } else { hit_ahead(walker, world, mover, along) }
+    let upwards = world.sweep(mover.body.shape, middle, mover.body.rotation, up, TOUCHES, search_of(mover))
+    walker.is_under_ceiling = upwards.is_some()
+
+    let is_in_water = at_middle & rubra.physics.WATER != 0
+    // Off a ladder by jumping, and nobody on the ground holds on to one that they do not go towards.
+    let is_free = walker.ground.is_none() || walker.way is .Climbing && along == math.Vec3.ZERO
+    let is_near = world.contents(middle, ghosts) | walker.at_feet
+    walker.climbs = if climbs_wall(walker, world) {
+        1.0
+    } else if is_near & rubra.physics.LADDER != 0 {
+        side_of_ladder(walker, world, mover, along)
+    } else {
+        0.0
+    }
+    let holds = walker.since_jump > TAKE_OFF && walker.climbs != 0.0 && (is_free || walker.climbs > 0.0)
+    walker.way = if holds {
+        .Climbing
+    } else if is_in_water {
+        .Swimming
+    } else if walker.ground.is_some() {
+        .Walking
+    } else {
+        .Falling
+    }
+}
+
+/// 1 when somebody goes towards the ladder that they are at, or stands still there, and -1 when they go away.
+priv fn side_of_ladder(
+    walker: Walker,
+    world: rubra.physics.World,
+    mover: Mover,
+    along: math.Vec3,
+) -> f32 {
+    let ladders = rubra.physics.Search { layers: rubra.physics.LADDER, sees_ghosts: true }
+    let middle = mover.body.position
+    let place = middle
+    for point in [middle, walker.feet(mover.body)] {
+        world.around(point, TOUCHES, { found =>
+            if world.body(found.entity) is .Some(ladder) { place = ladder.position }
+        }, ladders)
+    }
+    let there = flat(place.sub(middle), walker.build.up)
+    // Where the ladder hangs on a wall somebody may be a little past the middle of it and still go up.
+    if there.dot(along) < -walker.build.radius { -1.0 } else { 1.0 }
+}
+
+priv fn climbs_wall(walker: Walker, world: rubra.physics.World) -> bool {
+    let .Some(wall) = walker.ahead else { return false }
+    world.surfaces.of(wall.material).is_climbable
+}
+
+priv fn hit_ahead(
+    walker: Walker,
+    world: rubra.physics.World,
+    mover: Mover,
+    along: math.Vec3,
+) -> Option<rubra.physics.Hit> {
+    // A little higher, so that uneven ground is not in the way.
+    let from = mover.body.position.add(walker.build.up.scale(CLOSE_BELOW))
+    world.sweep(mover.body.shape, from, mover.body.rotation, along, TOUCHES, search_of(mover))
+}
+
+/// Finds what somebody stands on. A ball a little thinner than the body is let down, so that they can stand
+/// on an edge and do not catch on walls.
+priv fn ground_below(walker: Walker, world: rubra.physics.World, mover: Mover) -> Option<Ground> {
+    let build = walker.build
+    let thin = build.radius * 0.9
+    let spare = build.radius - thin
+    let lowest = mover.body.position.sub(build.up.scale(walker.height / 2.0 - build.radius))
+    // Whoever stood a moment ago goes down a stair and does not fall from it.
+    let stood = walker.since_ground < BUMP && walker.way is .Walking
+    let deep = if stood { std.num.max(build.stair, CLOSE_BELOW) } else { CLOSE_BELOW }
+    let down = build.up.neg()
+    let hit = world.sweep(.Ball(thin), lowest, math.Quat.IDENTITY, down, spare + deep, search_of(mover))
+    let .Some(found) = hit else { return .None }
+    let normal = level_at(world, mover, build.up, found)
+    if normal.dot(build.up) < std.f32.cos(build.steepest) { return .None }
+
+    let aside = flat(found.at.sub(mover.body.position), build.up).length()
+    let below = world.raycast(mover.body.position, down, walker.height / 2.0 + deep + CLOSE, search_of(mover))
+    let is_edge = aside > thin * 0.3 && below.is_none()
+    if is_edge && found.distance - spare > CLOSE_BELOW { return .None }
+
+    let .Some(under) = world.body(found.entity) else { return .None }
+    let is_loose = under.kind is .Loose
+    // Something loose would throw them about when it spins, such as a ball under their feet.
+    let spin = if is_loose { math.Vec3.ZERO } else { under.spin }
+    let arm = mover.body.position.sub(under.position)
+    let turned = math.Quat.IDENTITY.integrate(spin, mover.seconds).normalize_or_identity().mul_vec3(arm)
+    // Along the arc on which it goes, and not along its first direction, which would lead off a turntable.
+    let swing = turned.sub(arm).scale(1.0 / mover.seconds)
+    .Some(Ground {
+        entity: found.entity
+        at: found.at
+        normal
+        material: found.material
+        // On a slope the thinner ball has further to go straight down than it is thinner.
+        gap: found.distance - spare / std.num.max(normal.dot(build.up), 0.1)
+        velocity: under.velocity.add(swing)
+        turning: spin.dot(build.up)
+        is_edge
+        is_loose
+        is_slippery: world.surfaces.of(found.material).is_slippery
+    })
+}
+
+/// The surface right at a place where a ball touched. On an edge the ball only knows the way to its own
+/// middle.
+priv fn level_at(
+    world: rubra.physics.World,
+    mover: Mover,
+    up: math.Vec3,
+    hit: rubra.physics.Hit,
+) -> math.Vec3 {
+    let inwards = flat(hit.normal, up).normalize_or_zero().scale(-0.01)
+    let above = hit.at.add(inwards).add(up.scale(0.05))
+    let .Some(below) = world.raycast(above, up.neg(), 0.1, search_of(mover)) else { return hit.normal }
+    if below.is_inside || below.normal.dot(up) < hit.normal.dot(up) { hit.normal } else { below.normal }
+}
+
+/// The way from one speed to another, as far as `most` allows.
+priv fn towards(from: math.Vec3, to: math.Vec3, most: f32) -> math.Vec3 {
+    let change = to.sub(from)
+    let far = change.length()
+    if far <= most { to } else { from.add(change.scale(most / far)) }
+}
+
+priv fn walk_on(mut walker: Walker, world: rubra.physics.World, mover: Mover) -> Outcome {
+    let (build, seconds) = (walker.build, mover.seconds)
+    let .Some(ground) = walker.ground else { return fall(mut walker, mover) }
+    if walker.since_wish < build.early_jump { return jump_off(mut walker, mover) }
+
+    let relative = mover.body.velocity.sub(ground.velocity)
+    let grip = build.grip * (if ground.is_slippery { ON_ICE } else { 1.0 }) * seconds
+    let wish = flat(walker.wish, build.up)
+    let going = towards(flat(relative, build.up), wish, std.num.min(grip, push_limit(walker, world, mover)))
+    // Along the slope, neither into it nor off it.
+    let climb = -ground.normal.dot(going) / ground.normal.dot(build.up)
+    let rise = relative.dot(build.up)
+    if rise > std.num.max(climb, 0.0) + THROWN && !walker.is_on_stairs {
+        walker.since_jump = 0.0
+        return Outcome { velocity: mover.body.velocity, weightiness: 1.0 }
+    }
+    if ground.is_edge {
+        // Nobody stands there for long: it is like falling, but with a grip.
+        let velocity = ground.velocity.add(going).add(build.up.scale(rise))
+        return Outcome { velocity, weightiness: 1.0 }
+    }
+    let stairs = stairs_ahead(world, walker, mover, going)
+    let upwards = if stairs > 0.0 {
+        walker.is_on_stairs = true
+        stairs
+    } else {
+        // Down to where the soles belong, no faster than one walks down a stair.
+        let most = std.num.max(going.length(), 1.0) + 1.0
+        climb - std.f32.clamp(ground.gap / seconds, 0.0, most)
+    }
+    if ground.is_slippery {
+        // On ice everybody slides down a slope.
+        let pull = world.gravity.sub(ground.normal.scale(world.gravity.dot(ground.normal)))
+        going = going.add(flat(pull, build.up).scale(seconds))
+    }
+    Outcome { velocity: ground.velocity.add(going).add(build.up.scale(upwards)), weightiness: 0.0 }
+}
+
+/// How much the speed may change towards something loose, so that nobody pushes harder than they can.
+priv fn push_limit(walker: Walker, world: rubra.physics.World, mover: Mover) -> f32 {
+    let .Some(hit) = walker.ahead else { return std.f32.INFINITY }
+    let .Some(body) = world.body(hit.entity) else { return std.f32.INFINITY }
+    if !(body.kind is .Loose) { return std.f32.INFINITY }
+    walker.build.strength / walker.build.mass * mover.seconds
+}
+
+priv fn jump_off(mut walker: Walker, mover: Mover) -> Outcome {
+    let up = walker.build.up
+    let ride = walker.ride
+    walker.since_wish = LONG_AGO
+    walker.since_jump = 0.0
+    walker.since_ground = BUMP
+    walker.has_jumped = true
+    walker.way = .Falling
+    walker.ground = .None
+    // Along with what they stood on, as one jumps in a train.
+    let aside = flat(mover.body.velocity, up)
+    let upwards = std.num.max(ride.dot(up), 0.0) + walker.build.jump_speed
+    Outcome { velocity: aside.add(up.scale(upwards)), weightiness: 1.0 }
+}
+
+priv fn fall(mut walker: Walker, mover: Mover) -> Outcome {
+    let build = walker.build
+    let is_just_off = walker.since_ground < build.late_jump && walker.since_jump > TAKE_OFF
+    if is_just_off && walker.since_wish < build.early_jump { return jump_off(mut walker, mover) }
+
+    let velocity = mover.body.velocity
+    let ride = flat(walker.ride, build.up)
+    let relative = flat(velocity, build.up).sub(ride)
+    let wish = flat(walker.wish, build.up)
+    // Without a wish nobody brakes in the air.
+    let going = if wish == math.Vec3.ZERO {
+        relative
+    } else {
+        towards(relative, wish, build.air_grip * mover.seconds)
+    }
+    let rise = std.num.max(velocity.dot(build.up), -build.fall_speed)
+    if walker.wants_to_let_go && rise > 0.0 { rise = rise / 2.0 }
+    Outcome { velocity: ride.add(going).add(build.up.scale(rise)), weightiness: 1.0 }
+}
+
+/// Up and down a ladder: going towards it leads up, going away from it down, and a wish up or down there.
+priv fn climb(mut walker: Walker, mover: Mover) -> Outcome {
+    let build = walker.build
+    if walker.since_wish < build.early_jump { return jump_off(mut walker, mover) }
+    let wish = flat(walker.wish, build.up)
+    let upwards = walker.wish.dot(build.up)
+    if upwards == 0.0 { upwards = wish.length() * walker.climbs }
+    let rate = std.f32.clamp(upwards, -build.climb_speed, build.climb_speed)
+    // Down on the ground it is walking again.
+    if rate < 0.0 && walker.ground.is_some() { rate = 0.0 }
+    let aside = towards(flat(mover.body.velocity, build.up), wish, build.grip * mover.seconds)
+    Outcome { velocity: aside.add(build.up.scale(rate)), weightiness: 0.0 }
+}
+
+/// In water people are carried by what they are deep in it, slow down soon, and go where they want in all
+/// three directions.
+priv fn swim(walker: Walker, world: rubra.physics.World, mover: Mover) -> Outcome {
+    let (build, seconds) = (walker.build, mover.seconds)
+    let deep = depth_in_water(walker, world, mover)
+    let velocity = mover.body.velocity
+    // Lift is as large as the weight when they are in up to where people float.
+    let lift = world.gravity.scale(-deep / FLOATS_AT)
+    let long = walker.wish.length()
+    let wish = if long > build.swim_speed { walker.wish.scale(build.swim_speed / long) } else { walker.wish }
+    let drag = 1.0 - std.f32.exp(-WATER_DRAG * deep * seconds)
+    let slowed = velocity.add(wish.sub(velocity).scale(drag))
+    let can = build.air_grip * deep * seconds
+    let stroke = if long < LEAST_SPEED { slowed } else { towards(slowed, wish, can) }
+    Outcome { velocity: stroke.add(lift.scale(seconds)), weightiness: 1.0 }
+}
+
+/// The part of somebody that is in water, from 0 to 1.
+priv fn depth_in_water(walker: Walker, world: rubra.physics.World, mover: Mover) -> f32 {
+    let up = walker.build.up
+    let feet = walker.feet(mover.body)
+    let search = rubra.physics.Search { layers: rubra.physics.WATER, sees_ghosts: true }
+    let top = feet.add(up.scale(walker.height))
+    // Nothing but water is looked for, from above the head down to where it begins.
+    let .Some(surface) = world.raycast(top, up.neg(), walker.height, search) else { return 0.0 }
+    1.0 - surface.distance / walker.height
+}
+
+/// How fast somebody has to rise to get up the stair right ahead, in metres per second, or 0 if there is
+/// none.
+///
+/// The body is tried a stair higher, moved ahead, and let down again: what it then stands on, higher than
+/// now, is the next step. It rises evenly on the way there, so that nothing jumps in the picture.
+priv fn stairs_ahead(
+    world: rubra.physics.World,
+    walker: Walker,
+    mover: Mover,
+    going: math.Vec3,
+) -> f32 {
+    let build = walker.build
+    let speed = going.length()
+    if speed < LEAST_SPEED || build.stair < LEAST_STAIR { return 0.0 }
+    let along = going.scale(1.0 / speed)
+    let (body, search) = (mover.body, search_of(mover))
+    let ahead = build.radius + speed * mover.seconds
+    let raised = body.position.add(build.up.scale(LEAST_STAIR))
+    let in_the_way = world.sweep(body.shape, raised, body.rotation, along, ahead, search)
+    let .Some(riser) = in_the_way else { return 0.0 }
+    // A slope is walked up without help, and a loose thing is pushed.
+    if riser.normal.dot(build.up) > std.f32.cos(build.steepest) { return 0.0 }
+    if world.body(riser.entity) is .Some(on) && on.kind is .Loose { return 0.0 }
+
+    let above = world.sweep(body.shape, body.position, body.rotation, build.up, build.stair, search)
+    let room = if above is .Some(ceiling) { ceiling.distance } else { build.stair }
+    // Far enough over the edge that the sole stands on it, and not only touches it.
+    let over = riser.distance + build.radius / 2.0
+    let high = body.position.add(build.up.scale(room))
+    if world.sweep(body.shape, high, body.rotation, along, over, search) is .Some(wall) {
+        if wall.distance < riser.distance + LEAST_STAIR { return 0.0 }
+        over = wall.distance
+    }
+    let there = high.add(along.scale(over))
+    let below = world.sweep(body.shape, there, body.rotation, build.up.neg(), room, search)
+    let .Some(step) = below else { return 0.0 }
+    let level = level_at(world, mover, build.up, step)
+    if level.dot(build.up) < std.f32.cos(build.steepest) { return 0.0 }
+    // What it would stand on has to be a stair, and not something higher that only the round sole gets over.
+    let high_up = step.at.sub(walker.feet(body)).dot(build.up)
+    if high_up > build.stair + CLOSE { return 0.0 }
+    let rise = room - step.distance
+    if rise < LEAST_STAIR { return 0.0 }
+    let time = std.num.max(riser.distance / speed, mover.seconds * 2.0)
+    std.num.min(rise / time, MOST_CLIMB)
+}
+
+/// Ducks, or stands up when there is room. The soles stay where they are.
+priv fn change_height(mut walker: Walker, mut world: rubra.physics.World, mut mover: Mover) {
+    let build = walker.build
+    let height = if walker.wants_to_duck { build.ducked_height } else { build.height }
+    let shape = capsule_of(build, height)
+    let place = walker.feet(mover.body).add(build.up.scale(height / 2.0))
+    if height > walker.height {
+        let is_free = true
+        world.in_shape(shape, place, mover.body.rotation, { overlap =>
+            // The ground below is touched before and after.
+            if overlap.normal.dot(build.up) < 0.5 && overlap.depth > TOUCHES / 2.0 { is_free = false }
+        }, search_of(mover))
+        if !is_free { return }
+    }
+    walker.height = height
+    mover.body.shape = shape
+    mover.body.position = place
+    let _ = world.edit(mover.who, { mut body =>
+        body.shape = shape
+        body.position = place
+    })
+}
+
+priv fn turn_eyes(mut walker: Walker, seconds: f32) {
+    if walker.ground is .Some(ground) { walker.facing += ground.turning * seconds }
+    let wish = upright(walker.build.up, 0.0).conjugate().mul_vec3(walker.wish)
+    if !walker.turns_along || std.f32.hypot(wish.x, wish.z) < LEAST_SPEED { return }
+    let whole = 2.0 * std.f32.PI
+    let turn = std.f32.atan2(wish.x, wish.z) - walker.facing
+    // The shorter way round.
+    turn -= std.f32.round(turn / whole) * whole
+    walker.facing += turn * (1.0 - std.f32.exp(-TURN_RATE * seconds))
+}

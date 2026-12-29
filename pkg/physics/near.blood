@@ -1,0 +1,167 @@
+/// Which bodies are near each other. Every body has a box in the tree with some room around it, and only when
+/// it leaves that is anything looked for.
+namespace rubra.physics
+
+/// Contacts are looked for this far ahead, and further for what is fast.
+priv const REACH: f32 = 0.02
+/// The room around a body when it gets a new box.
+priv const ROOM: f32 = 0.08
+/// A fast body gets room for so many steps in the direction that it goes.
+priv const STEPS_AHEAD: f32 = 3.0
+
+/// Two bodies whose boxes in the tree touch.
+@derive(Copy)
+priv struct Link {
+    /// Their slots, the lower one first.
+    a: u32
+    b: u32
+    /// Where their patch is while they touch, or `NONE`.
+    patch: u32
+    /// Whether one of them is an area, which only notices.
+    is_visit: bool
+    /// They cannot touch before the ways of both together have come to this.
+    apart_until: f64
+}
+
+priv fn key_of(a: u32, b: u32) -> u64 { std.num.min(a, b).to_u64() << 32 | std.num.max(a, b).to_u64() }
+
+priv fn link_key(link: Link) -> u64 { link.a.to_u64() << 32 | link.b.to_u64() }
+
+/// Sees whether a body stays in its box in the tree during the next step, and gives it a new one if not.
+priv fn make_room(mut world: World, slot: u64, seconds: f32) {
+    let body: view Body = world.bodies[slot]
+    let state: view State = world.states[slot]
+    let box = bounds_of(body.shape, state.pose)
+    let velocity = if world.moves[slot] { body.velocity } else { math.Vec3.ZERO }
+    let fall = if state.is_loose { world.gravity.scale(body.weightiness * seconds) } else { math.Vec3.ZERO }
+    let going = velocity.add(fall)
+    let turning = body.spin.length() * state.reach * seconds
+    let needed = (velocity.length() + fall.length()) * seconds + turning + REACH
+    if slot < world.tree.seats.len() && world.tree.seats[slot].node != NO_CHILD {
+        let known = world.tree.boxes[slot]
+        if holds_box(known, swept(box, going.scale(seconds), turning + REACH)) {
+            world.states[slot].room = std.num.max(room_in(known, box), needed)
+            return
+        }
+    }
+    let new_box = swept(box, going.scale(seconds * STEPS_AHEAD), ROOM + REACH + turning)
+    put_box(mut world.tree, slot.to_u32(), new_box)
+    world.states[slot].room = std.num.max(room_in(new_box, box), needed)
+    mark_changed(mut world, slot)
+}
+
+/// The box around another one on its way, with some room on all sides.
+priv fn swept(box: math.Aabb, way: math.Vec3, around: f32) -> math.Aabb {
+    let (zero, room) = (math.Vec3.ZERO, math.Vec3.splat(around))
+    math.Aabb {
+        min: box.min.sub(room).add(way.min(zero))
+        max: box.max.add(room).add(way.max(zero))
+    }
+}
+
+priv fn mark_changed(mut world: World, slot: u64) {
+    if world.is_changed[slot] { return }
+    world.is_changed[slot] = true
+    world.changed.push(slot.to_u32())
+}
+
+/// How far a box may go in any direction before it leaves another one.
+priv fn room_in(outer: math.Aabb, inner: math.Aabb) -> f32 {
+    let below = inner.min.sub(outer.min)
+    let above = outer.max.sub(inner.max)
+    let least = below.min(above)
+    std.num.min(least.x, std.num.min(least.y, least.z))
+}
+
+priv fn bounds_of(shape: Shape, pose: Pose) -> math.Aabb {
+    let half = match shape {
+        .Ball(radius) => math.Vec3.splat(radius)
+        .Box(half) => {
+            let x = pose.x.abs().scale(half.x)
+            let y = pose.y.abs().scale(half.y)
+            x.add(y).add(pose.z.abs().scale(half.z))
+        }
+        .Capsule { half, radius } => pose.y.abs().scale(half).add(math.Vec3.splat(radius))
+    }
+    math.Aabb { min: pose.position.sub(half), max: pose.position.add(half) }
+}
+
+/// Finds out who is near whom, as far as that may have changed.
+priv fn find_near(mut world: World) {
+    if world.changed.is_empty() { return }
+    tidy_tree(mut world.tree)
+    let found = std.mem.take(mut world.found)
+    found.clear()
+    for slot in world.changed { find_partners(mut found, world, slot) }
+    found.sort_unstable()
+    world.found = move found
+    merge_links(mut world)
+    for slot in world.changed { world.is_changed[slot.to_u64()] = false }
+    world.changed.clear()
+}
+
+priv fn find_partners(mut found: Vec<u64>, world: World, slot: u32) {
+    let me = slot.to_u64()
+    if !world.states[me].is_there { return }
+    each_in_box(world.tree, world.tree.boxes[me], { other =>
+        if other == slot { return }
+        // When both have changed, only the lower one looks for the other.
+        if other < slot && world.is_changed[other.to_u64()] { return }
+        if belong_together(world, me, other.to_u64()) { found.push(key_of(slot, other)) }
+    })
+}
+
+/// Whether two bodies have anything to do with each other at all.
+priv fn belong_together(world: World, a: u64, b: u64) -> bool {
+    let (one, two): (view Body, view Body) = (world.bodies[a], world.bodies[b])
+    let is_visit = one.is_area && !two.is_area && !(two.kind is .Fixed) && !two.is_ghost
+        || two.is_area && !one.is_area && !(one.kind is .Fixed) && !one.is_ghost
+    let is_push = (one.kind is .Loose || two.kind is .Loose) && !one.is_ghost && !two.is_ghost
+    if !is_visit && !is_push { return false }
+    can_meet(one, world.owners[a], two, world.owners[b])
+}
+
+/// Makes the new list of links from the old one and what was found, both in order. The order does not
+/// depend on where anybody is: contacts that are worked on in a changing order shake a stack.
+priv fn merge_links(mut world: World) {
+    std.mem.swap(mut world.links, mut world.spare_links)
+    world.links.clear()
+    let at: u64 = 0
+    for i in 0..world.spare_links.len() {
+        let link = world.spare_links[i]
+        let key = link_key(link)
+        while at < world.found.len() && world.found[at] < key {
+            add_link(mut world, world.found[at])
+            at += 1
+        }
+        let is_found = at < world.found.len() && world.found[at] == key
+        if is_found { at += 1 }
+        let is_touched = world.is_changed[link.a.to_u64()] || world.is_changed[link.b.to_u64()]
+        // What changed was looked for, so what was not found is no longer near.
+        if is_found || !is_touched {
+            world.links.push(link)
+        } else {
+            part(mut world, link.patch)
+        }
+    }
+    while at < world.found.len() {
+        add_link(mut world, world.found[at])
+        at += 1
+    }
+}
+
+priv fn add_link(mut world: World, key: u64) {
+    let (a, b) = ((key >> 32).to_u32(), (key & 0xFFFF_FFFF).to_u32())
+    let is_visit = world.bodies[a.to_u64()].is_ghost || world.bodies[b.to_u64()].is_ghost
+    world.links.push(Link { a, b, patch: NONE, is_visit, apart_until: 0.0 })
+}
+
+/// Forgets who was near a body, as that is taken out or became something else.
+priv fn drop_links(mut world: World, slot: u64) {
+    let me = slot.to_u32()
+    for i in 0..world.links.len() {
+        let link = world.links[i]
+        if link.a == me || link.b == me { part(mut world, link.patch) }
+    }
+    world.links.retain({ link => link.a != me && link.b != me })
+}

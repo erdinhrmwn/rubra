@@ -1,0 +1,332 @@
+namespace rubra.physics
+
+priv const STEP: f32 = 1.0 / 60.0
+
+priv fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+priv fn abs(x: f32) -> f32 { std.f32.abs(x) }
+
+/// A world with a way to make entities for it.
+priv struct Scene { world: World, all: rubra.core.Entities }
+
+priv fn empty_scene() -> Scene { Scene { world: World.new(), all: rubra.core.Entities.new() } }
+
+/// On ground whose top is at 0.
+priv fn on_ground() -> Scene {
+    let s = empty_scene()
+    let _ = put_in(mut s, Body.fixed(.Box(vec(50.0, 1.0, 50.0)), math.Vec3.NEG_Y))
+    s
+}
+
+priv fn put_in(mut s: Scene, body: Body) -> rubra.core.Entity {
+    let e = s.all.spawn()
+    s.world.add(e, body)
+    e
+}
+
+/// A box with sides of a metre.
+priv fn crate_at(x: f32, y: f32, z: f32) -> Body {
+    Body.loose(.Box(math.Vec3.splat(0.5)), vec(x, y, z), 500.0)
+}
+
+priv fn play(mut s: Scene, steps: u64) {
+    for _ in 0..steps { s.world.step(STEP) }
+}
+
+priv fn of(s: Scene, e: rubra.core.Entity) -> Body {
+    let .Some(body) = s.world.body(e) else { return Body.fixed(.Ball(1.0), math.Vec3.splat(std.f32.NAN)) }
+    body
+}
+
+/// How far boxes sank and went aside at most, with nothing asleep.
+priv fn worst_after(places: Vec<math.Vec3>, steps: u64) -> (f32, f32) {
+    let s = on_ground()
+    s.world.may_sleep = false
+    let boxes = [ put_in(mut s, crate_at(p.x, p.y, p.z)) for p in places ]
+    play(mut s, steps)
+    let (sank, strayed) = (0.0f32, 0.0f32)
+    for i in 0..places.len() {
+        let away = of(s, boxes[i]).position.sub(places[i])
+        sank = std.num.max(sank, -away.y)
+        strayed = std.num.max(strayed, std.f32.hypot(away.x, away.z))
+    }
+    (sank, strayed)
+}
+
+priv fn tower(high: u64) -> Vec<math.Vec3> { [ vec(0.0, 0.5 + i.to_f32(), 0.0) for i in 0..high ] }
+
+/// `wide` boxes in the lowest row, and one less in each above, as in `bench`.
+priv fn pyramid(wide: u64) -> Vec<math.Vec3> {
+    let places: Vec<math.Vec3> = []
+    for level in 0..wide {
+        let row = wide - level
+        for i in 0..row {
+            let x = (i.to_f32() - (row - 1).to_f32() / 2.0) * 1.025
+            places.push(vec(x, 0.5 + level.to_f32() * 1.005, 0.0))
+        }
+    }
+    places
+}
+
+/// How far a tower sinks as its contacts are soft. A spring that swings `CONTACT_HERTZ` times a second
+/// gives way by g / ω² under each box that it carries, and by twice that between two that are equally
+/// heavy. The sum over all contacts of `high` boxes is this.
+priv fn sinks_by(high: u64) -> f32 {
+    let omega = 2.0 * std.f32.PI * CONTACT_HERTZ
+    9.81 / (omega * omega) * (high * (high - 1)).to_f32()
+}
+
+test "better.stacks: a tower of 20 stands for a minute" {
+    let (sank, strayed) = worst_after(tower(20), 3600)
+    // What leans by a twentieth of a box is seen.
+    assert abs(sank - sinks_by(20)) < 0.01 && strayed < 0.05
+}
+
+test "better.stacks: a tower of 40 stands for a minute" {
+    let (sank, strayed) = worst_after(tower(40), 3600)
+    assert abs(sank - sinks_by(40)) < 0.02 && strayed < 0.05
+}
+
+// A minute of the large ones is in `rubra measure`, as it takes longer than a test should.
+test "better.stacks: a pyramid of 210 comes to rest without help" {
+    let (sank, strayed) = worst_after(pyramid(20), 600)
+    // It begins with 5 mm between the rows, which close at once: 10 cm in all.
+    assert sank < 0.15 && strayed < 0.05
+}
+
+test "better.stacks: a block of 216 comes to rest without help" {
+    let places: Vec<math.Vec3> = []
+    for i in 0..216 {
+        let (x, y, z) = ((i % 6).to_f32(), (i / 36).to_f32(), (i / 6 % 6).to_f32())
+        places.push(vec((x - 2.5) * 1.05, 0.5 + y * 1.005, (z - 2.5) * 1.05))
+    }
+    let (sank, strayed) = worst_after(places, 600)
+    assert sank < 0.05 && strayed < 0.05
+}
+
+// As children build: no box lies right above the one below, and each is turned another way.
+test "better.stacks: a crooked tower of 12 stands for a minute" {
+    let chance = rubra.core.Random.new(11)
+    let s = on_ground()
+    s.world.may_sleep = false
+    let boxes: Vec<(rubra.core.Entity, math.Vec3)> = []
+    for i in 0..12 {
+        let aside = vec(chance.between(-0.1, 0.1), 0.5 + i.to_f32(), chance.between(-0.1, 0.1))
+        let rotation = math.Quat.from_rotation_y(chance.between(0.0, 6.0))
+        boxes.push((put_in(mut s, Body { rotation, ..crate_at(aside.x, aside.y, aside.z) }), aside))
+    }
+    play(mut s, 3600)
+    for (e, began) in boxes {
+        let away = of(s, e).position.sub(began)
+        // Soft contacts give way more on the side that carries more.
+        assert std.f32.hypot(away.x, away.z) < 0.1 && away.y > -sinks_by(12) - 0.02
+    }
+}
+
+test "physics.solver: a falling ball follows the formula from school" {
+    let s = empty_scene()
+    let ball = put_in(mut s, Body.loose(.Ball(0.5), vec(0.0, 100.0, 0.0), 1000.0))
+    play(mut s, 120)
+    // Half of 9.81 · 2² is 19.62. Small steps come to that times (1 + 1 / 480).
+    assert abs(of(s, ball).position.y - 80.38) < 0.05
+    assert abs(of(s, ball).velocity.y + 19.62) < 0.001
+}
+
+test "physics.solver: every shape comes to rest on the ground at the right height" {
+    let shapes: Vec<(Shape, f32)> = [
+        (.Ball(0.5), 0.5)
+        (.Box(vec(0.3, 0.7, 0.4)), 0.7)
+        (.Capsule { half: 0.5, radius: 0.3 }, 0.8)
+    ]
+    for (shape, height) in shapes {
+        let s = on_ground()
+        let e = put_in(mut s, Body.loose(shape, vec(0.0, height + 0.3, 0.0), 700.0))
+        play(mut s, 180)
+        assert abs(of(s, e).position.y - height) < 0.003
+    }
+}
+
+// The rivals test the same: restitution_rebound_matches_e_squared, zero_restitution_does_not_bounce.
+test "physics.solver: a bounce comes back as high as the square of the bounciness says" {
+    for bounce in [0.0f32, 0.3, 0.5, 0.8, 0.95] {
+        let s = on_ground()
+        let ball = put_in(mut s, Body { bounce, ..Body.loose(.Ball(0.2), vec(0.0, 2.2, 0.0), 1000.0) })
+        let has_touched = false
+        let highest: f32 = 0.0
+        for _ in 0..400 {
+            s.world.step(STEP)
+            let y = of(s, ball).position.y
+            if y < 0.25 { has_touched = true }
+            if has_touched { highest = std.num.max(highest, y) }
+        }
+        // Between two small steps a ball falls by up to 3 cm, which a bounce cannot know.
+        assert abs((highest - 0.2) / 2.0 - bounce * bounce) < 0.05
+    }
+}
+
+// resting_impulse_matches_gravity_for_any_warmstart_coefficient
+test "physics.solver: at rest the ground pushes as hard as the weight" {
+    let shapes = [Shape.Box(math.Vec3.splat(0.5)), Shape.Ball(0.5), Shape.Capsule { half: 0.1, radius: 0.4 }]
+    for shape in shapes {
+        let s = on_ground()
+        s.world.may_sleep = false
+        let e = put_in(mut s, Body.loose(shape, vec(0.0, 0.5, 0.0), 1000.0))
+        play(mut s, 300)
+        let push: f32 = 0.0
+        s.world.contacts({ contact => push += contact.push })
+        let weight = 9.81 * STEP * of(s, e).mass
+        assert abs(push - weight) < weight * 0.01
+    }
+}
+
+// friction_two_colliders_geometric_mean
+test "physics.solver: a box on a slope stays or slides as friction says" {
+    let cases = [(20.0f32, 0.5f32, 0.5f32), (40.0, 0.5, 0.5), (40.0, 1.0, 0.25), (20.0, 1.0, 0.25)]
+    for (degrees, one, other) in cases {
+        let s = empty_scene()
+        let angle = degrees * rubra.core.RADIANS_PER_DEGREE
+        // The ground stays level, and gravity leans.
+        s.world.gravity = vec(std.f32.sin(angle) * 9.81, -std.f32.cos(angle) * 9.81, 0.0)
+        let floor = Body.fixed(.Box(vec(50.0, 1.0, 50.0)), math.Vec3.NEG_Y)
+        let _ = put_in(mut s, Body { friction: one, ..floor })
+        let box = Body.loose(.Box(vec(0.5, 0.2, 0.5)), vec(0.0, 0.2, 0.0), 500.0)
+        let e = put_in(mut s, Body { friction: other, ..box })
+        play(mut s, 60)
+        let holds = std.f32.sqrt(one * other) * std.f32.cos(angle)
+        let expected = std.num.max(std.f32.sin(angle) - holds, 0.0) * 9.81
+        assert abs(of(s, e).velocity.x - expected) < 0.02
+    }
+}
+
+test "better.right: a crash without gravity keeps the momentum, and the turning as well" {
+    let shapes = [Shape.Box(vec(0.5, 0.3, 0.4)), Shape.Ball(0.4), Shape.Capsule { half: 0.4, radius: 0.2 }]
+    for one in shapes {
+        for other in shapes {
+            let s = empty_scene()
+            s.world.gravity = math.Vec3.ZERO
+            let left = Body.loose(one, vec(-2.0, 0.0, 0.0), 300.0)
+            let right = Body.loose(other, vec(2.0, 0.2, 0.1), 700.0)
+            let a = put_in(mut s, Body { velocity: vec(4.0, 0.2, 0.0), ..left })
+            let b = put_in(mut s, Body { velocity: vec(-3.0, 0.0, 0.1), ..right })
+            let before = momentum_of(s, a).add(momentum_of(s, b))
+            let turning = turning_of(s, a).add(turning_of(s, b))
+            for _ in 0..60 {
+                s.world.step(STEP)
+                if s.world.began.is_empty() { continue }
+                // Only in the crash itself: what spins freely keeps its spin, and not its turning.
+                let now = turning_of(s, a).add(turning_of(s, b))
+                assert now.distance(turning) < turning.length() * 0.02
+                turning = now
+                break
+            }
+            play(mut s, 30)
+            assert of(s, a).velocity.x < 3.9
+            assert momentum_of(s, a).add(momentum_of(s, b)).distance(before) < 0.001
+        }
+    }
+}
+
+priv fn momentum_of(s: Scene, e: rubra.core.Entity) -> math.Vec3 { of(s, e).velocity.scale(of(s, e).mass) }
+
+priv fn turning_of(s: Scene, e: rubra.core.Entity) -> math.Vec3 {
+    let body = of(s, e)
+    let own = body.rotation.conjugate().mul_vec3(body.spin).mul(body.inertia)
+    body.position.cross(momentum_of(s, e)).add(body.rotation.mul_vec3(own))
+}
+
+// Two equal balls trade their speeds, and one that is hit off its middle leaves along the line between both.
+test "better.right: billiard balls leave as on a table" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec3.ZERO
+    let ball = Body { bounce: 1.0, friction: 0.0, ..Body.loose(.Ball(0.5), math.Vec3.ZERO, 1000.0) }
+    let still = put_in(mut s, ball)
+    let start = vec(-5.0, 0.5, 0.0)
+    let shot = put_in(mut s, Body { position: start, velocity: vec(6.0, 0.0, 0.0), ..ball })
+    play(mut s, 120)
+    // They meet when the middles are 1 m apart: half a metre aside is 30 degrees.
+    let along = vec(std.f32.cos(std.f32.PI / 6.0), -0.5, 0.0)
+    let given = along.scale(6.0 * along.x)
+    assert of(s, still).velocity.distance(given) < 0.1
+    assert of(s, shot).velocity.distance(vec(6.0, 0.0, 0.0).sub(given)) < 0.1
+}
+
+// heavy_stack_stays_stable_with_extra_iterations
+test "physics.solver: a light box carries one that is two hundred times as heavy" {
+    let s = on_ground()
+    s.world.may_sleep = false
+    let light = put_in(mut s, Body.loose(.Box(math.Vec3.splat(0.5)), vec(0.0, 0.5, 0.0), 5.0))
+    let heavy = put_in(mut s, Body.loose(.Box(math.Vec3.splat(0.5)), vec(0.0, 1.5, 0.0), 1000.0))
+    play(mut s, 300)
+    assert of(s, heavy).position.y > 1.4 && of(s, heavy).velocity.length() < 0.1
+    assert of(s, light).position.y > 0.45
+}
+
+// thin_slab_settles_tilt_x, _z, _xz, _neg
+test "physics.solver: a thin slab that lands on its edge comes to lie flat" {
+    for (x, z) in [(0.1f32, 0.0f32), (0.0, 0.12), (0.15, 0.1), (-0.12, 0.08)] {
+        let s = on_ground()
+        let rotation = math.Quat.from_rotation_x(x).mul(math.Quat.from_rotation_z(z))
+        let slab = Body.loose(.Box(vec(1.0, 0.03, 1.0)), vec(0.0, 5.0, 0.0), 500.0)
+        let e = put_in(mut s, Body { rotation, ..slab })
+        for _ in 0..600 {
+            s.world.step(STEP)
+            assert of(s, e).position.y > -0.05
+        }
+        assert abs(of(s, e).position.y - 0.03) < 0.02 && of(s, e).velocity.length() < 0.05
+    }
+}
+
+test "physics.solver: a ball that spins on the spot slows down" {
+    let s = on_ground()
+    let ball = Body.loose(.Ball(0.5), vec(0.0, 0.5, 0.0), 500.0)
+    let e = put_in(mut s, Body { spin: vec(0.0, 10.0, 0.0), ..ball })
+    // It stands on a spot of 3% of its radius, which slows it by 0.5 · 9.81 · 0.015 / 0.1 = 0.74 each second.
+    play(mut s, 60)
+    assert abs(of(s, e).spin.y - 9.26) < 0.05
+    play(mut s, 780)
+    assert of(s, e).spin.length() < 0.01
+}
+
+test "physics.solver: numbers tell what the world has to do" {
+    let s = on_ground()
+    for p in tower(3) { let _ = put_in(mut s, crate_at(p.x, p.y, p.z)) }
+    let _ = put_in(mut s, crate_at(20.0, 0.5, 0.0))
+    play(mut s, 10)
+    let n = s.world.numbers()
+    assert n == Numbers { bodies: 5, awake: 4, touching: 4, contacts: 16, near: n.near, groups: 2 }
+    assert n.near >= 4
+}
+
+test "physics.solver: the same again gives exactly the same" {
+    let (a, b) = (pile_of(7), pile_of(7))
+    for i in 0..a.len() { assert a[i] == b[i] }
+}
+
+/// Where 60 bodies of all shapes end up that fall into a heap.
+priv fn pile_of(seed: u64) -> Vec<math.Vec3> {
+    let chance = rubra.core.Random.new(seed)
+    let s = on_ground()
+    let all: Vec<rubra.core.Entity> = []
+    for i in 0..60 {
+        let shape = if i % 3 == 0 {
+            Shape.Ball(chance.between(0.2, 0.5))
+        } else if i % 3 == 1 {
+            Shape.Box(vec(chance.between(0.2, 0.6), chance.between(0.2, 0.6), chance.between(0.2, 0.6)))
+        } else {
+            Shape.Capsule { half: chance.between(0.2, 0.6), radius: chance.between(0.15, 0.4) }
+        }
+        let place = vec(chance.between(-1.5, 1.5), 1.0 + i.to_f32() * 0.6, chance.between(-1.5, 1.5))
+        all.push(put_in(mut s, Body.loose(shape, place, 600.0)))
+    }
+    for _ in 0..600 {
+        s.world.step(STEP)
+        for e in all {
+            // A ball may roll off the ground, and nothing else may leave it.
+            let body = of(s, e)
+            let is_over_ground = std.num.max(abs(body.position.x), abs(body.position.z)) < 49.0
+            assert !is_over_ground || body.position.y > 0.1
+            assert body.velocity.length() < 40.0
+        }
+    }
+    [ of(s, e).position for e in all ]
+}

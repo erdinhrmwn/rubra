@@ -4,8 +4,11 @@
 ///     bench build       builds the rivals in other languages
 ///     bench             all of these:
 ///     bench physics
+///     bench rays
 ///     bench entities
 ///     bench sound
+///     bench ends        where boxes end up in Rubra and in the steadiest rival
+///     bench long        hours of a small game, to see that it stays whole and its memory comes to rest
 namespace bench
 
 /// Steps before the clock starts, and steps that are timed.
@@ -13,6 +16,10 @@ priv const WARM: u64 = 60
 priv const STEPS: u64 = 600
 /// Each time is the best of this many runs.
 priv const RUNS: u64 = 3
+/// All rays together only take some milliseconds, which is too short to be sure of with a few runs.
+priv const RAY_RUNS: u64 = 60
+/// Hours of game time that `long` plays.
+priv const HOURS: u64 = 4
 /// What has a box that sank further than this fell down, and what has one that strayed further leans.
 priv const FELL: f32 = 0.5
 priv const CROWDS: [u64; 2] = [10_000, 100_000]
@@ -28,6 +35,7 @@ pub fn main() -> u8 {
         match what {
             "all" => {
                 compare_physics()
+                compare_rays()
                 compare_entities()
                 compare_sounds()
                 0
@@ -36,6 +44,12 @@ pub fn main() -> u8 {
                 compare_physics()
                 0
             }
+            "rays" => {
+                compare_rays()
+                0
+            }
+            "ends" => if compare_ends() { 0 } else { 1 }
+            "long" => if play_long(HOURS) { 0 } else { 1 }
             "entities" => {
                 compare_entities()
                 0
@@ -51,32 +65,63 @@ pub fn main() -> u8 {
 }
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage, in bench/: ./bench [all | physics | entities | sound | build]")
+    std.sys.Stdio.eprintln("usage, in bench/: ./bench [all | physics | rays | entities | sound]")
+    std.sys.Stdio.eprintln("                  ./bench ends | long | build")
     2
 }
 
-priv fn compare_physics() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn compare_physics() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     say("## Physics\n")
-    say("Milliseconds for a step with nothing asleep. Rubra has no physics yet.\n")
-    say("| Scene | Engine | ms | Afterwards |\n|---|---|---:|---|")
+    say("Milliseconds for a step with nothing asleep, and how much longer than in Rubra.\n")
+    say("| Scene | Engine | ms | Delta | Afterwards |\n|---|---|---:|---:|---|")
     for scene in scenes() {
-        std.sys.write_text(SCENE_FILE, text_of(scene)) catch {
-            _ => {
-                std.sys.Stdio.eprintln("cannot write $SCENE_FILE")
-                return
+        let ours = in_rubra(scene.boxes)
+        say_row(scene, "Rubra", ours, ours)
+        if !has_written(SCENE_FILE, text_of(scene)) { return }
+        for rival in physics_rivals() {
+            if in_rival(rival) is .Some(theirs) {
+                say_row(scene, rival.name, theirs, ours)
+            } else {
+                say("| ${scene.name} | ${rival.name} | not built | | |")
             }
         }
-        for rival in physics_rivals() { say_row(scene, rival.name, in_rival(rival)) }
     }
 }
 
-priv fn say_row(scene: Scene, who: str, outcome: Option<Outcome>) needs { std.sys.Stdio } {
-    let .Some(o) = outcome else {
-        say("| ${scene.name} | $who | not built | |")
-        return
-    }
+priv fn say_row(scene: Scene, who: str, o: Outcome, ours: Outcome) needs { std.sys.Stdio } {
     let end = if scene.stacked { how_it_stands(o) } else { "a heap" }
-    say("| ${scene.name} | $who | ${fixed(o.ms, 3)} | $end |")
+    say("| ${scene.name} | $who | ${fixed(o.ms, 3)} | ${delta(o.ms, ours.ms)} | $end |")
+}
+
+priv fn has_written(path: str, text: str) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    std.sys.write_text(path, text) catch {
+        why => {
+            std.sys.Stdio.eprintln("cannot write $path: $why")
+            return false
+        }
+    }
+    true
+}
+
+priv fn compare_rays() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    say("\n## Rays\n")
+    say("Nanoseconds for a ray at 1,000 boxes right after a step in which all of them moved.\n")
+    say("| Engine | ns | Delta | Hits | Mean metres |\n|---|---:|---:|---:|---:|")
+    let (boxes, rays) = (heap(), rays_at_heap())
+    let ours = rays_in_rubra(boxes, rays)
+    say_rays("Rubra", ours, ours)
+    if !has_written(SCENE_FILE, places_as_text(boxes)) { return }
+    if !has_written(RAYS_FILE, text_of_rays(rays)) { return }
+    // How many parts a step has makes no difference to a ray, so Jolt is shown once.
+    let rivals = physics_rivals()
+    for rival in rivals[0..2] {
+        if rays_in_rival(rival) is .Some(theirs) { say_rays(rival.name, theirs, ours) }
+    }
+}
+
+priv fn say_rays(who: str, o: RaysOutcome, ours: RaysOutcome) needs { std.sys.Stdio } {
+    let mean = o.long / o.hits
+    say("| $who | ${fixed(o.ns, 1)} | ${delta(o.ns, ours.ns)} | ${fixed(o.hits, 0)} | ${fixed(mean, 2)} |")
 }
 
 priv fn compare_entities() needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
@@ -100,7 +145,7 @@ priv fn compare_entities() needs { std.sys.Clock, std.sys.Process, std.sys.Stdio
 
 priv fn compare_sounds() needs { std.sys.Process, std.sys.Stdio } {
     say("\n## Sound\n")
-    say("Nanoseconds for each sample of each of 64 sounds. Rubra has no sound yet.\n")
+    say("Nanoseconds for each sample of each of 64 sounds. `rubra.audio` is measured in stage 5.\n")
     say("| How they play | Kira 0.12.6 |\n|---|---:|")
     let theirs = time_kira() ?? Map.new()
     for way in WAYS { say("| $way | ${shown(theirs.lookup(way))} |") }

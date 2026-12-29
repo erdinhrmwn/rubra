@@ -1,0 +1,134 @@
+/// What a game is told about bodies that meet.
+namespace rubra.physics
+
+/// Slower than this, two bodies only touch and do not hit each other.
+priv const HIT_SPEED: f32 = 0.4
+
+/// Two bodies that met or parted.
+@derive(Copy)
+pub struct Meeting {
+    pub a: rubra.core.Entity
+    pub b: rubra.core.Entity
+    /// Where they touch, in the world.
+    pub at: math.Vec3
+    /// The way from `a` to `b`.
+    pub normal: math.Vec3
+    /// How fast they came together, in metres per second.
+    pub speed: f32
+    /// How hard they pushed in that step, in newton seconds.
+    pub push: f32
+    /// What each is made of at that place, for sounds, marks and dust.
+    pub material_a: Material
+    pub material_b: Material
+}
+
+/// Two bodies that touch right now.
+@derive(Copy)
+pub struct Contact {
+    pub a: rubra.core.Entity
+    pub b: rubra.core.Entity
+    pub at: math.Vec3
+    /// The way from `a` to `b`.
+    pub normal: math.Vec3
+    /// How far they are apart there, below 0 when they overlap.
+    pub gap: f32
+    /// How hard they push, in newton seconds for each step.
+    pub push: f32
+}
+
+/// Numbers about a world, to see what it has to do.
+@derive(Copy, Eq, Show)
+pub struct Numbers {
+    pub bodies: u64
+    /// Bodies that move, or may begin to.
+    pub awake: u64
+    /// Pairs of bodies that touch.
+    pub touching: u64
+    /// Points at which they do.
+    pub contacts: u64
+    /// Pairs that are near enough to be looked at.
+    pub near: u64
+    /// Groups of loose bodies that touch each other, and rest and wake together.
+    pub groups: u64
+}
+
+/// Shows every point at which two bodies touch after the last step.
+pub fn World.contacts(world: World, visit: Contact -> ()) {
+    for i in 1..world.patches.len() {
+        let patch: view Patch = world.patches[i]
+        if !patch.touches { continue }
+        let from = world.bodies[patch.a.to_u64()].position
+        let push = std.simd.f32x4.reduce_add(patch.push)
+        // Each spot has its part of all that the two pushed with.
+        let share = if push > 0.0 { patch.total / push } else { 0.0 }
+        for k in 0..patch.count.to_u64() {
+            visit(Contact {
+                a: world.owners[patch.a.to_u64()]
+                b: world.owners[patch.b.to_u64()]
+                at: from.add(spot_from_a(patch, k))
+                normal: three(patch.normal)
+                gap: std.simd.f32x4.lane(patch.gap, k)
+                push: std.simd.f32x4.lane(patch.push, k) * share
+            })
+        }
+    }
+}
+
+/// Whether two bodies touch after the last step.
+pub fn World.touches(world: World, one: rubra.core.Entity, other: rubra.core.Entity) -> bool {
+    let .Some(a) = slot_in(world, one) else { return false }
+    let .Some(b) = slot_in(world, other) else { return false }
+    let wanted = key_of(a.to_u32(), b.to_u32())
+    for link in world.links {
+        if link_key(link) != wanted { continue }
+        return link.patch != NONE && world.patches[link.patch.to_u64()].touches
+    }
+    false
+}
+
+/// Numbers about the world after the last step.
+pub fn World.numbers(mut world: World) -> Numbers {
+    let (touching, contacts): (u64, u64) = (0, 0)
+    for patch in world.patches {
+        if !patch.touches { continue }
+        touching += 1
+        contacts += patch.count.to_u64()
+    }
+    join_groups(mut world)
+    let (awake, groups): (u64, u64) = (0, 0)
+    for slot in 1..world.moves.len() {
+        if world.moves[slot] { awake += 1 }
+        if world.states[slot].is_loose && world.group[slot] == slot.to_u32() { groups += 1 }
+    }
+    Numbers { bodies: world.len(), awake, touching, contacts, near: world.links.len(), groups }
+}
+
+priv fn meeting_of(owners: Vec<rubra.core.Entity>, bodies: Vec<Body>, patch: Patch, speed: f32) -> Meeting {
+    let (a, b) = (patch.a.to_u64(), patch.b.to_u64())
+    Meeting {
+        a: owners[a]
+        b: owners[b]
+        at: bodies[a].position.add(three(patch.arm_a))
+        normal: three(patch.normal)
+        speed
+        push: patch.total
+        material_a: bodies[a].material
+        material_b: bodies[b].material
+    }
+}
+
+priv fn tell_ended(
+    mut ended: Vec<Meeting>,
+    owners: Vec<rubra.core.Entity>,
+    bodies: Vec<Body>,
+    patch: Patch,
+) {
+    ended.push(meeting_of(owners, bodies, patch, 0.0))
+}
+
+/// Two bodies push each other for the first time.
+priv fn tell_began(mut world: World, at: u64, speed: f32) {
+    let meeting = meeting_of(world.owners, world.bodies, world.patches[at], speed)
+    world.began.push(meeting)
+    if speed >= HIT_SPEED { world.hits.push(meeting) }
+}

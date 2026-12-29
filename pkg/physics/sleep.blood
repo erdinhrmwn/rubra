@@ -1,0 +1,207 @@
+/// Leaves bodies alone that have come to rest, until something touches them. Loose bodies that touch each
+/// other are a group, and rest and wake together.
+namespace rubra.physics
+
+/// Slower than this at every point of it, a body hardly moves.
+priv const STILL_SPEED: f32 = 0.25
+/// But it does move when it has come this far since it began to be slow. So a slow drift goes on.
+priv const STILL_WAY: f32 = 0.02
+priv const SECONDS_TO_SLEEP: f32 = 0.75
+/// Whether a group may rest is looked at only every so many steps, as that means looking at all of them.
+priv const STEPS_BETWEEN: u64 = 8
+
+/// Wakes a body, and on the next step everything that touches it.
+pub fn World.wake(mut world: World, entity: rubra.core.Entity) -> bool {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    wake(mut world, slot)
+    true
+}
+
+/// Wakes all bodies.
+pub fn World.wake_all(mut world: World) {
+    for slot in 1..world.bodies.len() {
+        if world.states[slot].is_loose { wake(mut world, slot) }
+    }
+}
+
+/// Wakes everything that touches a box, such as around an explosion.
+pub fn World.wake_in(mut world: World, area: math.Aabb) {
+    let found: Vec<u32> = []
+    each_in_box(world.tree, area, { slot => found.push(slot) })
+    for slot in found {
+        let at = slot.to_u64()
+        let bounds = bounds_of(world.bodies[at].shape, world.states[at].pose)
+        if world.states[at].is_loose && bounds.intersects(area) { wake(mut world, at) }
+    }
+}
+
+/// Puts a loose body to rest right away, until something touches it. It wakes up again when it does not lie
+/// still. Returns whether there is one.
+pub fn World.put_to_sleep(mut world: World, entity: rubra.core.Entity) -> bool {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    if !world.states[slot].is_loose { return false }
+    fall_asleep(mut world, slot)
+    true
+}
+
+/// Whether a body has come to rest and is left alone.
+pub fn World.sleeps(world: World, entity: rubra.core.Entity) -> bool {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    world.states[slot].sleeps
+}
+
+/// Which group a loose body belongs to, as a number that all of the group share until somebody comes or goes.
+pub fn World.group_of(mut world: World, entity: rubra.core.Entity) -> Option<u64> {
+    let .Some(slot) = slot_in(world, entity) else { return .None }
+    if !world.states[slot].is_loose { return .None }
+    join_groups(mut world)
+    .Some(head_of(mut world.group, slot))
+}
+
+priv fn wake(mut world: World, slot: u64) {
+    let body: view Body = world.bodies[slot]
+    let state: view State = world.states[slot]
+    // What is no number any more has to be looked at once more, as it is taken out then.
+    let moves = state.is_loose || is_on_its_way(body) || !body.is_finite()
+    if moves != world.moves[slot] { world.is_seated = false }
+    let place = body.position
+    world.moves[slot] = moves
+    // The solver reads how everybody moves, also of those who stand.
+    if !moves { world.motions[slot] = AT_REST }
+    world.states[slot].sleeps = false
+    world.states[slot].still = 0.0
+    world.states[slot].still_from = place
+}
+
+priv fn fall_asleep(mut world: World, slot: u64) {
+    world.states[slot].sleeps = true
+    world.moves[slot] = false
+    world.motions[slot] = AT_REST
+    world.bodies[slot].velocity = math.Vec3.ZERO
+    world.bodies[slot].spin = math.Vec3.ZERO
+    world.is_seated = false
+}
+
+/// Wakes what touches a body, as that is about to go.
+priv fn wake_neighbours(mut world: World, slot: u64) {
+    let me = slot.to_u32()
+    for i in 0..world.links.len() {
+        let link = world.links[i]
+        if link.patch == NONE || link.a != me && link.b != me { continue }
+        let other = if link.a == me { link.b } else { link.a }
+        if world.states[other.to_u64()].is_loose { wake(mut world, other.to_u64()) }
+    }
+}
+
+/// The first of a group.
+priv fn head_of(mut group: Vec<u32>, slot: u64) -> u64 {
+    let at = slot
+    while group[at].to_u64() != at {
+        // Every second one is hung higher up on the way, so that the next search is shorter.
+        group[at] = group[group[at].to_u64()]
+        at = group[at].to_u64()
+    }
+    at
+}
+
+/// Puts loose bodies that touch into one group. The ground joins nobody.
+priv fn join_groups(mut world: World) {
+    world.group.clear()
+    for slot in 0..world.bodies.len() { world.group.push(slot.to_u32()) }
+    for i in 0..world.links.len() {
+        let link = world.links[i]
+        if link.patch == NONE { continue }
+        if !world.states[link.a.to_u64()].is_loose || !world.states[link.b.to_u64()].is_loose { continue }
+        let one = head_of(mut world.group, link.a.to_u64())
+        let two = head_of(mut world.group, link.b.to_u64())
+        if one != two { world.group[std.num.max(one, two)] = std.num.min(one, two).to_u32() }
+    }
+}
+
+priv fn clear_marks(mut world: World) {
+    world.marks.clear()
+    for _ in 0..world.bodies.len() { world.marks.push(false) }
+}
+
+/// Wakes the groups of all who were touched, and lets them take part in this step.
+priv fn wake_poked(mut world: World, seconds: f32) {
+    if world.poked.is_empty() { return }
+    join_groups(mut world)
+    clear_marks(mut world)
+    for i in 0..world.poked.len() {
+        let head = head_of(mut world.group, world.poked[i].to_u64())
+        world.marks[head] = true
+        world.states[world.poked[i].to_u64()].is_poked = false
+    }
+    world.poked.clear()
+    for slot in 1..world.bodies.len() {
+        if !world.states[slot].sleeps || !world.marks[head_of(mut world.group, slot)] { continue }
+        wake(mut world, slot)
+        world.moving.push(slot.to_u32())
+        begin_step(mut world, slot, seconds)
+    }
+    // Those who come late are put in their places, as bodies are worked on in order.
+    world.moving.sort_unstable()
+}
+
+/// Puts groups to rest of which all bodies have hardly moved for a while.
+priv fn rest(mut world: World, seconds: f32) {
+    let is_any_ready = count_still(mut world, seconds)
+    if !is_any_ready || world.steps % STEPS_BETWEEN != 0 { return }
+
+    join_groups(mut world)
+    clear_marks(mut world)
+    // Marked is who keeps the others awake.
+    for i in 0..world.moving.len() {
+        let slot = world.moving[i].to_u64()
+        if !world.states[slot].is_loose || world.states[slot].still >= SECONDS_TO_SLEEP { continue }
+        let head = head_of(mut world.group, slot)
+        world.marks[head] = true
+    }
+    mark_carried(mut world)
+    for i in 0..world.moving.len() {
+        let slot = world.moving[i].to_u64()
+        if !world.states[slot].is_loose { continue }
+        let head = head_of(mut world.group, slot)
+        let is_kept_awake = world.marks[head]
+        if !is_kept_awake { fall_asleep(mut world, slot) }
+    }
+}
+
+/// Counts for how long each body has hardly moved, and returns whether any might rest.
+priv fn count_still(mut world: World, seconds: f32) -> bool {
+    let is_any_ready = false
+    for slot in world.moving {
+        let at = slot.to_u64()
+        if !world.states[at].is_loose { continue }
+        let place = world.bodies[at].position
+        let turning = world.bodies[at].spin.length() * world.states[at].reach
+        let speed = world.bodies[at].velocity.length() + turning
+        if speed < STILL_SPEED && place.distance(world.states[at].still_from) < STILL_WAY {
+            world.states[at].still += seconds
+            if world.states[at].still >= SECONDS_TO_SLEEP { is_any_ready = true }
+        } else {
+            world.states[at].still = 0.0
+            world.states[at].still_from = place
+        }
+    }
+    is_any_ready
+}
+
+/// Who touches something driven that is on its way does not rest, such as those on a lift.
+priv fn mark_carried(mut world: World) {
+    for i in 0..world.links.len() {
+        let link = world.links[i]
+        if link.patch == NONE { continue }
+        let (a, b) = (link.a.to_u64(), link.b.to_u64())
+        let other = if world.moves[a] && !world.states[a].is_loose {
+            b
+        } else if world.moves[b] && !world.states[b].is_loose {
+            a
+        } else {
+            continue
+        }
+        let head = head_of(mut world.group, other)
+        world.marks[head] = true
+    }
+}

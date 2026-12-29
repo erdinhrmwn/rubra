@@ -1,0 +1,98 @@
+/// Pushing bodies about.
+namespace rubra.physics
+
+/// Pushes a loose body once, with `impulse` in newton seconds, in its middle. Returns whether there is one.
+pub fn World.push(mut world: World, entity: rubra.core.Entity, impulse: math.Vec3) -> bool {
+    let .Some(slot) = loose_slot(world, entity) else { return false }
+    let more = impulse.scale(world.states[slot].inv_mass)
+    world.bodies[slot].velocity = world.bodies[slot].velocity.add(more)
+    wake(mut world, slot)
+    true
+}
+
+/// The same at the place `at` in the world. Off its middle that also makes it spin.
+pub fn World.push_at(
+    mut world: World,
+    entity: rubra.core.Entity,
+    impulse: math.Vec3,
+    at: math.Vec3,
+) -> bool {
+    let .Some(slot) = loose_slot(world, entity) else { return false }
+    let arm = at.sub(world.bodies[slot].position)
+    world.push(entity, impulse) && world.turn(entity, arm.cross(impulse))
+}
+
+/// Turns a loose body once, with `impulse` in newton metre seconds around each axis of the world.
+pub fn World.turn(mut world: World, entity: rubra.core.Entity, impulse: math.Vec3) -> bool {
+    let .Some(slot) = loose_slot(world, entity) else { return false }
+    let more = turned_under(world.states[slot], impulse)
+    world.bodies[slot].spin = world.bodies[slot].spin.add(more)
+    wake(mut world, slot)
+    true
+}
+
+/// Pulls a loose body during the next step, with `force` in newtons, in its middle. For a rocket that burns
+/// on call it before every step.
+pub fn World.pull(mut world: World, entity: rubra.core.Entity, force: math.Vec3) -> bool {
+    let .Some(slot) = loose_slot(world, entity) else { return false }
+    pull_on(mut world, slot, force, math.Vec3.ZERO)
+    true
+}
+
+/// The same at the place `at` in the world.
+pub fn World.pull_at(
+    mut world: World,
+    entity: rubra.core.Entity,
+    force: math.Vec3,
+    at: math.Vec3,
+) -> bool {
+    let .Some(slot) = loose_slot(world, entity) else { return false }
+    let arm = at.sub(world.bodies[slot].position)
+    world.pull(entity, force) && world.twist(entity, arm.cross(force))
+}
+
+/// Twists a loose body during the next step, with `torque` in newton metres around each axis of the world.
+pub fn World.twist(mut world: World, entity: rubra.core.Entity, torque: math.Vec3) -> bool {
+    let .Some(slot) = loose_slot(world, entity) else { return false }
+    pull_on(mut world, slot, math.Vec3.ZERO, torque)
+    true
+}
+
+priv fn pull_on(mut world: World, slot: u64, force: math.Vec3, torque: math.Vec3) {
+    if force.is_finite() && torque.is_finite() {
+        world.pulls.push(Pull { slot: slot.to_u32(), force, torque })
+    } else {
+        // Whatever is no number spoils only this body, which is taken out before the next step.
+        world.bodies[slot].velocity = math.Vec3.splat(std.f32.NAN)
+    }
+    wake(mut world, slot)
+}
+
+/// What pulls at a body during the next step.
+@derive(Copy)
+priv struct Pull { slot: u32, force: math.Vec3, torque: math.Vec3 }
+
+priv fn loose_slot(world: World, entity: rubra.core.Entity) -> Option<u64> {
+    let .Some(slot) = slot_in(world, entity) else { return .None }
+    if world.states[slot].is_loose { .Some(slot) } else { .None }
+}
+
+priv fn turned_under(state: State, turn: math.Vec3) -> math.Vec3 {
+    outward(state.pose, inward(state.pose, turn).mul(state.inv_inertia))
+}
+
+/// Adds what pulls at bodies to what gravity does to them in each small step.
+priv fn add_pulls(mut world: World, h: f32) {
+    for pull in world.pulls {
+        let slot = pull.slot.to_u64()
+        let state: view State = world.states[slot]
+        if !state.is_loose { continue }
+        let locks = world.bodies[slot].locks
+        let more = unlocked(pull.force.scale(state.inv_mass * h), locks.x, locks.y, locks.z)
+        let turn = turned_under(state, pull.torque).scale(h)
+        world.bases[slot].pull = world.bases[slot].pull + four(more)
+        world.bases[slot].twist = world.bases[slot].twist
+            + four(unlocked(turn, locks.turn_x, locks.turn_y, locks.turn_z))
+    }
+    world.pulls.clear()
+}

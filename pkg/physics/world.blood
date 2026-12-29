@@ -1,0 +1,482 @@
+/// All bodies of a game, and what happens to them in a step. The same bodies and the same steps always end up
+/// in the same places.
+namespace rubra.physics
+
+priv const EARTH: math.Vec3 = math.Vec3 { x: 0.0, y: -9.81, z: 0.0 }
+priv const NONE: u32 = 0xFFFF_FFFF
+
+/// What the world keeps about a body beside what the game sees.
+@derive(Copy)
+priv struct State {
+    is_there: bool
+    is_loose: bool
+    sleeps: bool
+    is_poked: bool
+    /// Seconds in which it has hardly moved, and where it was when they began.
+    still: f32
+    still_from: math.Vec3
+    pose: Pose
+    /// One over the mass and the inertia, or 0 for what nothing can move.
+    inv_mass: f32
+    inv_inertia: math.Vec3
+    reach: f32
+    /// No point of the body has come further than this since it was put in, and how far that may be after
+    /// this step.
+    way: f64
+    way_ahead: f64
+    /// How far it may still go before it leaves its box in the tree.
+    room: f32
+    /// Where it was when contacts were last looked at closely, and how often that has changed.
+    mark: math.Vec3
+    mark_turn: math.Quat
+    epoch: u32
+}
+
+/// All bodies, and how they move.
+pub struct World {
+    /// Metres per second, each second. May be changed at any time.
+    pub gravity: math.Vec3
+    /// The materials of this world.
+    pub surfaces: Surfaces
+    /// Whether what has come to rest is left alone, which saves most of the work. Turn it off where slow
+    /// things should drift on for ever.
+    pub may_sleep: bool
+    /// Who began to touch whom in the last step, who no longer does, and who was hit hard. Read them after
+    /// each step and not once a frame, as a frame may have several steps or none.
+    pub began: Vec<Meeting>
+    pub ended: Vec<Meeting>
+    pub hits: Vec<Meeting>
+    /// Who came into an area in the last step, and who left one. What flew right through is among both.
+    pub entered: Vec<Visit>
+    pub left: Vec<Visit>
+    /// Who was taken out before the last step, as its place or its speed was no number any more. One such
+    /// body would soon spoil all others.
+    pub lost: Vec<rubra.core.Entity>
+
+    // Bodies by slot. Slots never change, and the first belongs to nobody: it fills the empty places of a
+    // batch.
+    priv bodies: Vec<Body>
+    priv owners: Vec<rubra.core.Entity>
+    priv states: Vec<State>
+    priv stands: Vec<Stand>
+    /// Whether it moves by itself: loose and awake, or driven and on its way.
+    priv moves: Vec<bool>
+    priv motions: Vec<Motion>
+    priv bases: Vec<Base>
+    priv free: Vec<u32>
+    /// By the index of an entity.
+    priv slot_of: Vec<u32>
+    /// Slots of all that moves, in order.
+    priv moving: Vec<u32>
+
+    priv tree: BoxTree
+    /// Slots whose boxes in the tree have changed, so that they may be near somebody else.
+    priv changed: Vec<u32>
+    priv is_changed: Vec<bool>
+    priv links: Vec<Link>
+    priv spare_links: Vec<Link>
+    priv found: Vec<u64>
+    /// What touches. The first is nobody's and has no spots.
+    priv patches: Vec<Patch>
+    priv free_patches: Vec<u32>
+    /// Who has to wake up as somebody ran into them.
+    priv poked: Vec<u32>
+
+    priv seats: Vec<Seats>
+    priv is_seated: bool
+    priv taken: Vec<u64>
+    priv batches: Vec<Batch>
+    priv grips: Vec<Grip>
+    priv group: Vec<u32>
+    priv marks: Vec<bool>
+    priv visits: Vec<Visit>
+    priv trips: Vec<Trip>
+    priv pulls: Vec<Pull>
+    /// The gravity of the last step. When it changes, everything has to wake up.
+    priv felt: math.Vec3
+    priv steps: u64
+    /// How many of `ended` belong to the last step.
+    priv told: u64
+}
+
+/// A world without bodies, where things fall as on Earth.
+pub fn World.new() -> World {
+    let world = World {
+        gravity: EARTH
+        surfaces: Surfaces.new()
+        may_sleep: true
+        began: []
+        ended: []
+        hits: []
+        entered: []
+        left: []
+        lost: []
+        bodies: []
+        owners: []
+        states: []
+        stands: []
+        moves: []
+        motions: []
+        bases: []
+        free: []
+        slot_of: []
+        moving: []
+        tree: no_boxes()
+        changed: []
+        is_changed: []
+        links: []
+        spare_links: []
+        found: []
+        patches: [NO_PATCH]
+        free_patches: []
+        poked: []
+        seats: []
+        is_seated: false
+        taken: []
+        batches: []
+        grips: []
+        group: []
+        marks: []
+        visits: []
+        trips: []
+        pulls: []
+        felt: EARTH
+        steps: 0
+        told: 0
+    }
+    let nobody = rubra.core.Entity { index: NONE, generation: NONE }
+    let _ = new_slot(mut world, nobody, Body.fixed(.Ball(1.0), math.Vec3.ZERO))
+    world.states[0].is_there = false
+    world
+}
+
+/// How many bodies there are.
+pub fn World.len(world: World) -> u64 { world.bodies.len() - world.free.len() - 1 }
+
+/// Whether `entity` has a body.
+pub fn World.has(world: World, entity: rubra.core.Entity) -> bool { slot_in(world, entity).is_some() }
+
+/// The body of `entity`, to read.
+pub fn World.body(world: World, entity: rubra.core.Entity) -> Option<view Body> {
+    let .Some(slot) = slot_in(world, entity) else { return .None }
+    world.bodies.get_view(slot)
+}
+
+/// Shows all bodies.
+pub fn World.each(world: World, visit: (rubra.core.Entity, Body) -> ()) {
+    for slot in 1..world.bodies.len() {
+        if world.states[slot].is_there { visit(world.owners[slot], world.bodies[slot]) }
+    }
+}
+
+/// Gives `entity` a body, in place of the one that it had.
+pub fn World.add(mut world: World, entity: rubra.core.Entity, body: Body) requires is_complete(body) {
+    let _ = world.remove(entity)
+    let slot = new_slot(mut world, entity, body)
+    let at = entity.index.to_u64()
+    while world.slot_of.len() <= at { world.slot_of.push(NONE) }
+    world.slot_of[at] = slot.to_u32()
+    settle_in(mut world, slot)
+}
+
+/// Whether a body has all that it needs to be put in.
+priv fn is_complete(body: Body) -> bool {
+    let is_heavy = !(body.kind is .Loose) || body.mass > 0.0 && body.shape.is_solid()
+    is_heavy && body.friction >= 0.0 && body.bounce >= 0.0 && body.drag >= 0.0 && body.spin_drag >= 0.0
+}
+
+/// Takes the body of `entity` out, and wakes whatever leaned on it. Returns whether there was one.
+pub fn World.remove(mut world: World, entity: rubra.core.Entity) -> bool {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    wake_neighbours(mut world, slot)
+    drop_links(mut world, slot)
+    drop_trip(mut world, slot)
+    take_box(mut world.tree, slot.to_u32())
+    world.slot_of[entity.index.to_u64()] = NONE
+    world.states[slot].is_there = false
+    world.states[slot].is_loose = false
+    world.moves[slot] = false
+    world.motions[slot] = AT_REST
+    world.free.push(slot.to_u32())
+    true
+}
+
+/// Takes all bodies out.
+pub fn World.clear(mut world: World) {
+    for slot in 1..world.bodies.len() {
+        if world.states[slot].is_there { let _ = world.remove(world.owners[slot]) }
+    }
+}
+
+/// Changes the body of `entity`, such as its speed or its place, and wakes it and what leans on it. Returns
+/// whether there is one.
+///
+///     world.edit(ball, { mut b => b.velocity.y = 5.0 })
+pub fn World.edit(mut world: World, entity: rubra.core.Entity, change: (mut Body) -> ()) -> bool {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    let before = world.bodies[slot]
+    change(mut world.bodies[slot])
+    let now = world.bodies[slot]
+    assert is_complete(now)
+    let is_same_thing = now.kind == before.kind && now.shape == before.shape && now.filter == before.filter
+        && now.is_ghost == before.is_ghost && now.is_area == before.is_area
+    if !is_same_thing {
+        wake_neighbours(mut world, slot)
+        drop_links(mut world, slot)
+        settle_in(mut world, slot)
+        return true
+    }
+    weigh_in(mut world, slot)
+    if now.friction != before.friction || now.bounce != before.bounce { change_surface(mut world, slot) }
+    if now.position == before.position && now.rotation == before.rotation { return true }
+    wake_neighbours(mut world, slot)
+    let turned = angle_between(now.rotation, before.rotation) * world.states[slot].reach
+    world.states[slot].way += (now.position.distance(before.position) + turned).to_f64()
+    world.states[slot].pose = pose_of(now.position, now.rotation)
+    world.stands[slot] = stand_of(world.states[slot], now.locks)
+    if now.is_finite() { make_room(mut world, slot, 0.0) }
+    true
+}
+
+/// Lets what a body touches already feel that it holds or bounces in another way now.
+priv fn change_surface(mut world: World, slot: u64) {
+    let me = slot.to_u32()
+    for link in world.links {
+        if link.patch == NONE || link.a != me && link.b != me { continue }
+        let (one, other) = (world.bodies[link.a.to_u64()], world.bodies[link.b.to_u64()])
+        world.patches[link.patch.to_u64()].friction = std.f32.sqrt(one.friction * other.friction)
+        world.patches[link.patch.to_u64()].bounce = std.num.max(one.bounce, other.bounce)
+    }
+}
+
+/// Works out everything that follows from a body that is new, or became something else.
+priv fn settle_in(mut world: World, slot: u64) {
+    let body = world.bodies[slot]
+    world.states[slot].is_there = true
+    // Nobody is linked to it yet, so its way begins anew, whatever became of who had the slot before.
+    world.states[slot].way = 0.0
+    world.states[slot].reach = body.shape.reach()
+    world.states[slot].epoch = world.states[slot].epoch.wrapping_add(1)
+    world.states[slot].pose = pose_of(body.position, body.rotation)
+    world.motions[slot] = AT_REST
+    weigh_in(mut world, slot)
+    take_box(mut world.tree, slot.to_u32())
+    if body.is_finite() { make_room(mut world, slot, 0.0) }
+}
+
+/// Works out how easily a body moves, and wakes it.
+priv fn weigh_in(mut world: World, slot: u64) {
+    let body: view Body = world.bodies[slot]
+    let is_loose = body.kind is .Loose
+    let nothing = math.Vec3.ZERO
+    world.states[slot].is_loose = is_loose
+    world.states[slot].inv_mass = if is_loose { 1.0 / body.mass } else { 0.0 }
+    world.states[slot].inv_inertia = if is_loose { over_each(body.inertia) } else { nothing }
+    world.stands[slot] = stand_of(world.states[slot], body.locks)
+    wake(mut world, slot)
+}
+
+priv fn over_each(v: math.Vec3) -> math.Vec3 {
+    math.Vec3 { x: one_over(v.x), y: one_over(v.y), z: one_over(v.z) }
+}
+
+priv fn one_over(x: f32) -> f32 { if x > 0.0 { 1.0 / x } else { 0.0 } }
+
+priv fn is_on_its_way(body: Body) -> bool {
+    body.kind is .Driven && (body.velocity != math.Vec3.ZERO || body.spin != math.Vec3.ZERO)
+}
+
+priv fn slot_in(world: World, entity: rubra.core.Entity) -> Option<u64> {
+    let at = entity.index.to_u64()
+    if at >= world.slot_of.len() || world.slot_of[at] == NONE { return .None }
+    let slot = world.slot_of[at].to_u64()
+    if world.owners[slot] == entity { .Some(slot) } else { .None }
+}
+
+priv fn new_slot(mut world: World, entity: rubra.core.Entity, body: Body) -> u64 {
+    if world.free.try_pop() is .Some(slot) {
+        world.bodies[slot.to_u64()] = body
+        world.owners[slot.to_u64()] = entity
+        return slot.to_u64()
+    }
+    let pose = pose_of(math.Vec3.ZERO, math.Quat.IDENTITY)
+    let state = State {
+        is_there: false
+        is_loose: false
+        sleeps: false
+        is_poked: false
+        still: 0.0
+        still_from: math.Vec3.ZERO
+        pose
+        inv_mass: 0.0
+        inv_inertia: math.Vec3.ZERO
+        reach: 0.0
+        way: 0.0
+        way_ahead: 0.0
+        room: -1.0
+        mark: math.Vec3.ZERO
+        mark_turn: math.Quat.IDENTITY
+        epoch: 0
+    }
+    world.bodies.push(body)
+    world.owners.push(entity)
+    world.states.push(state)
+    world.stands.push(stand_of(state, Locks {}))
+    world.moves.push(false)
+    world.motions.push(AT_REST)
+    world.bases.push(NO_BASE)
+    world.is_changed.push(false)
+    // Lists that hold each body once at most, so that a step never has to ask for more.
+    let count = world.bodies.len()
+    keep_ready(mut world.poked, count)
+    keep_ready(mut world.moving, count)
+    keep_ready(mut world.changed, count)
+    keep_ready(mut world.group, count)
+    world.bodies.len() - 1
+}
+
+priv fn keep_ready(mut list: Vec<u32>, count: u64) {
+    if list.cap() < count { list.reserve(count * 2 - list.len()) }
+}
+
+/// Moves everything on by `seconds`, best the same each time and no more than 1/30.
+pub fn World.step(mut world: World, seconds: f32) requires seconds > 0.0 {
+    world.began.clear()
+    world.hits.clear()
+    // Who parted since the last step, as somebody was taken out, is told together with those of this one.
+    world.ended.drop_front(world.told)
+    world.steps += 1
+    if world.gravity != world.felt {
+        world.felt = world.gravity
+        world.wake_all()
+    }
+    go_on_trips(mut world, seconds)
+    gather_moving(mut world)
+    take_out_lost(mut world)
+    for i in 0..world.moving.len() { begin_step(mut world, world.moving[i].to_u64(), seconds) }
+    find_near(mut world)
+    for i in 0..world.links.len() { meet(mut world, i, seconds) }
+    wake_poked(mut world, seconds)
+
+    let h = seconds / SUBSTEPS.to_f32()
+    if !world.is_seated { seat_all(mut world) }
+    if !world.pulls.is_empty() { add_pulls(mut world, h) }
+    lay_out_all(mut world, h)
+    solve_all(mut world.batches, mut world.grips, mut world.motions, mut world.bases, world.moving, h)
+    for i in 0..world.moving.len() { end_step(mut world, world.moving[i].to_u64()) }
+    carry_back(mut world)
+    if world.may_sleep { rest(mut world, seconds) }
+    notice_visits(mut world)
+    world.told = world.ended.len()
+}
+
+priv fn take_out_lost(mut world: World) {
+    world.lost.clear()
+    for slot in world.moving {
+        if !world.bodies[slot.to_u64()].is_finite() { world.lost.push(world.owners[slot.to_u64()]) }
+    }
+    if world.lost.is_empty() { return }
+    for i in 0..world.lost.len() { let _ = world.remove(world.lost[i]) }
+    gather_moving(mut world)
+}
+
+priv fn gather_moving(mut world: World) {
+    world.moving.clear()
+    for slot in 1..world.moves.len() {
+        if world.moves[slot] { world.moving.push(slot.to_u32()) }
+    }
+}
+
+/// How far a body may come from where it was last looked at before its contacts are looked at closely again.
+priv const DRIFT: f32 = 0.0005
+
+/// Gets a body ready for the small steps.
+priv fn begin_step(mut world: World, slot: u64, seconds: f32) {
+    let body: view Body = world.bodies[slot]
+    let state = world.states[slot]
+    let velocity = unlocked(body.velocity, body.locks.x, body.locks.y, body.locks.z)
+    let spin = unlocked(body.spin, body.locks.turn_x, body.locks.turn_y, body.locks.turn_z)
+    let zero = same(0.0)
+    world.motions[slot] = Motion { velocity: four(velocity), spin: four(spin), moved: zero, turned: zero }
+
+    let h = seconds / SUBSTEPS.to_f32()
+    let base = NO_BASE
+    let fall: f32 = 0.0
+    if state.is_loose {
+        let pull = world.gravity.scale(body.weightiness)
+        fall = pull.length() * seconds
+        base = Base {
+            pull: four(unlocked(pull.scale(h), body.locks.x, body.locks.y, body.locks.z))
+            keep: same(1.0 / (1.0 + body.drag * h))
+            spin_keep: same(1.0 / (1.0 + body.spin_drag * h))
+            is_loose: true
+            ..NO_BASE
+        }
+    }
+    world.bases[slot] = base
+
+    // A turn by an angle moves a point by no more than that times how far it is from the middle.
+    let most = (velocity.length() + fall + spin.length() * state.reach) * seconds
+    world.states[slot].way_ahead = state.way + most.to_f64()
+    if state.room < most + REACH { make_room(mut world, slot, seconds) }
+
+    let turned = angle_between(body.rotation, state.mark_turn) * state.reach
+    let strayed = body.position.distance(state.mark) + turned
+    if strayed > DRIFT {
+        world.states[slot].mark = body.position
+        world.states[slot].mark_turn = body.rotation
+        world.states[slot].epoch = state.epoch.wrapping_add(1)
+    }
+}
+
+priv fn unlocked(v: math.Vec3, x: bool, y: bool, z: bool) -> math.Vec3 {
+    math.Vec3 { x: if x { 0.0 } else { v.x }, y: if y { 0.0 } else { v.y }, z: if z { 0.0 } else { v.z } }
+}
+
+/// The angle from one turn to another, for small ones.
+priv fn angle_between(p: math.Quat, q: math.Quat) -> f32 {
+    // The first three numbers are as long as the sine of half the angle.
+    let x = p.w * q.x - p.x * q.w + p.z * q.y - p.y * q.z
+    let y = p.w * q.y - p.y * q.w + p.x * q.z - p.z * q.x
+    let z = p.w * q.z - p.z * q.w + p.y * q.x - p.x * q.y
+    2.0 * std.f32.sqrt(x * x + y * y + z * z)
+}
+
+/// Carries the outcome of the small steps back to a body.
+priv fn end_step(mut world: World, slot: u64) {
+    let motion = world.motions[slot]
+    let moved = three(motion.moved)
+    let turned = three(motion.turned)
+    let state = world.states[slot]
+    let angle = turned.length()
+
+    let position = world.bodies[slot].position.add(moved)
+    world.bodies[slot].position = position
+    world.bodies[slot].velocity = three(motion.velocity)
+    world.bodies[slot].spin = three(motion.spin)
+    if angle > 0.0 {
+        let rotation = turned_by(world.bodies[slot].rotation, turned, angle)
+        world.bodies[slot].rotation = rotation
+        state.pose = pose_of(position, rotation)
+    } else {
+        state.pose.position = position
+    }
+    let come = moved.length() + angle * state.reach
+    state.way += come.to_f64()
+    state.room -= come
+    world.states[slot] = state
+    world.stands[slot] = stand_of(state, world.bodies[slot].locks)
+    // Pushed further than it could know: what looks for it would not find it.
+    if state.room < 0.0 { make_room(mut world, slot, 0.0) }
+}
+
+/// `q` turned around `by`, which is `angle` long.
+priv fn turned_by(q: math.Quat, by: math.Vec3, angle: f32) -> math.Quat {
+    let half = angle / 2.0
+    // For the small turns of a step the first terms of the series are as exact as a float can be.
+    let is_small = half < 0.1
+    let squared = half * half
+    let part = if is_small { 0.5 - squared / 12.0 } else { std.f32.sin(half) / angle }
+    let w = if is_small { 1.0 - squared / 2.0 + squared * squared / 24.0 } else { std.f32.cos(half) }
+    math.Quat { x: by.x * part, y: by.y * part, z: by.z * part, w }.mul(q).normalize_or_identity()
+}

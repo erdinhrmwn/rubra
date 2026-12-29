@@ -1574,3 +1574,12 @@ pub fn Tree.position(tree: Tree, entity: Entity) -> Option<math.Vec3>
 ```
 
 Only its place there.
+
+## Tree.rotation
+
+```blood
+pub fn Tree.rotation(tree: Tree, entity: Entity) -> Option<math.Quat>
+```
+
+Which way it is turned there. What hangs on something that is stretched more to one side than to another
+gets skewed as well, which no turn can say, and is left out here.

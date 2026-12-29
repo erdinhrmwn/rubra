@@ -1,0 +1,218 @@
+/// Somebody who walks. Their body is a loose capsule that never tips over, so it pushes what is in the way
+/// and is pushed itself. This says how fast it should go.
+namespace rubra.character
+
+/// How somebody is made. As it is, an adult of 1.75 m and 75 kg.
+@derive(Copy)
+pub struct Build {
+    /// Metres from the soles to the top of the head.
+    pub height: f32 = 1.75
+    /// The same while ducking.
+    pub ducked_height: f32 = 1.1
+    pub radius: f32 = 0.3
+    /// Kilograms.
+    pub mass: f32 = 75.0
+    /// Metres per second. Only `steer` decides how fast somebody goes: these two are there to be passed to
+    /// it.
+    pub walk_speed: f32 = 1.45
+    pub run_speed: f32 = 4.6
+    pub jump_speed: f32 = 5.0
+    pub climb_speed: f32 = 1.5
+    pub swim_speed: f32 = 1.5
+    /// Nobody falls faster than this.
+    pub fall_speed: f32 = 55.0
+    /// Steeper ground than this does not hold, in radians.
+    pub steepest: f32 = 0.87
+    /// Fixed things that are no higher than this are walked up like a stair, and down like one.
+    pub stair: f32 = 0.32
+    /// How fast the speed can change on the ground and in the air, in metres per second each second.
+    pub grip: f32 = 28.0
+    pub air_grip: f32 = 7.0
+    /// Newtons with which loose things are pushed at most.
+    pub strength: f32 = 600.0
+    /// Seconds after the edge of the ground in which a jump still works, and seconds before the ground in
+    /// which it is remembered.
+    pub late_jump: f32 = 0.1
+    pub early_jump: f32 = 0.12
+    /// Which way is up, for a planet or for walking on walls. Gravity is that of the world.
+    pub up: math.Vec3 = math.Vec3.Y
+    pub filter: rubra.physics.Filter = rubra.physics.Filter.PLAYER
+}
+
+/// The body of somebody who stands at `feet`.
+pub fn Build.body_at(build: Build, feet: math.Vec3) -> rubra.physics.Body requires is_possible(build) {
+    let shape = capsule_of(build, build.height)
+    let place = feet.add(build.up.scale(build.height / 2.0))
+    let body = rubra.physics.Body.loose(shape, place, 1.0).with_mass(build.mass)
+    rubra.physics.Body {
+        rotation: upright(build.up, 0.0)
+        locks: rubra.physics.Locks.UPRIGHT
+        filter: build.filter
+        // Legs hold by themselves, and nothing that is brushed against may slow anybody down.
+        friction: 0.0
+        ..body
+    }
+}
+
+priv fn is_possible(build: Build) -> bool {
+    let is_tall = build.height > 2.0 * build.radius && build.ducked_height > 2.0 * build.radius
+    is_tall && build.radius > 0.0 && build.mass > 0.0 && build.stair >= 0.0
+}
+
+priv fn capsule_of(build: Build, height: f32) -> rubra.physics.Shape {
+    .Capsule { half: height / 2.0 - build.radius, radius: build.radius }
+}
+
+/// Turned so that the head is up and the eyes look towards `facing`.
+priv fn upright(up: math.Vec3, facing: f32) -> math.Quat {
+    math.Quat.from_rotation_arc(math.Vec3.Y, up).mul(math.Quat.from_rotation_y(facing))
+}
+
+/// What somebody stands on.
+@derive(Copy)
+pub struct Ground {
+    pub entity: rubra.core.Entity
+    pub at: math.Vec3
+    pub normal: math.Vec3
+    pub material: rubra.physics.Material
+    /// How far the soles are above it.
+    pub gap: f32
+    /// How fast it goes along under them.
+    pub velocity: math.Vec3
+    /// How fast it turns them, in radians per second.
+    pub turning: f32
+    /// Whether they only hang on its edge, with nothing below their middle.
+    pub is_edge: bool
+    /// Whether it gives way when somebody stands on it.
+    pub is_loose: bool
+    pub is_slippery: bool
+}
+
+/// How somebody gets along.
+@derive(Copy, Eq, Show)
+pub enum Way {
+    Walking
+    Falling
+    Climbing
+    Swimming
+}
+
+/// Somebody who walks, with what they want and what came of it. Keep them in a `Store`, next to their
+/// bodies in the world.
+@derive(Copy)
+pub struct Walker {
+    pub build: Build
+    priv wish: math.Vec3
+    priv facing: f32
+    priv turns_along: bool
+    priv wants_to_duck: bool
+    priv wants_to_let_go: bool
+    /// Seconds since a jump was asked for, since they stood on something, and since they jumped.
+    priv since_wish: f32
+    priv since_ground: f32
+    priv since_jump: f32
+    priv height: f32
+    priv way: Way
+    priv ground: Option<Ground>
+    priv ahead: Option<rubra.physics.Hit>
+    /// How fast the ground went that they stood on last.
+    priv ride: math.Vec3
+    /// Whether going on leads up or down a ladder: 1, -1, or 0 where there is none.
+    priv climbs: f32
+    priv is_under_ceiling: bool
+    /// Whether something comes down on them.
+    priv is_squeezed: bool
+    priv is_on_stairs: bool
+    priv has_jumped: bool
+    priv at_feet: u32
+    priv at_eyes: u32
+}
+
+/// Longer ago than anything that is asked for.
+priv const LONG_AGO: f32 = 1000.0
+
+/// Somebody who stands still and looks towards `facing`, in radians around the way up from `+z`.
+pub fn Walker.new(build: Build, facing: f32 = 0.0) -> Walker requires is_possible(build) {
+    Walker {
+        build
+        wish: math.Vec3.ZERO
+        facing
+        turns_along: true
+        wants_to_duck: false
+        wants_to_let_go: false
+        since_wish: LONG_AGO
+        since_ground: LONG_AGO
+        since_jump: LONG_AGO
+        height: build.height
+        way: .Walking
+        ground: .None
+        ahead: .None
+        ride: math.Vec3.ZERO
+        climbs: 0.0
+        is_under_ceiling: false
+        is_squeezed: false
+        is_on_stairs: false
+        has_jumped: false
+        at_feet: 0
+        at_eyes: 0
+    }
+}
+
+/// Goes along `wish`, in metres per second, until told otherwise. What points up or down counts only while
+/// swimming and climbing. The eyes turn to where it goes, unless `look` said otherwise.
+pub fn Walker.steer(mut walker: Walker, wish: math.Vec3) { walker.wish = wish }
+
+/// Looks towards `facing` from now on, whatever way it goes. For games in which the mouse turns the head.
+pub fn Walker.look(mut walker: Walker, facing: f32) {
+    walker.facing = facing
+    walker.turns_along = false
+}
+
+/// Jumps, if it stands on something, did so a moment ago, or will in a moment. Lets go of a ladder.
+pub fn Walker.jump(mut walker: Walker) { walker.since_wish = 0.0 }
+
+/// Ends a jump early, for games in which holding the key longer jumps higher. Call it when the key is let go.
+pub fn Walker.end_jump(mut walker: Walker) { walker.wants_to_let_go = true }
+
+/// Ducks, or stands up again as soon as there is room for the head.
+pub fn Walker.duck(mut walker: Walker, wants: bool) { walker.wants_to_duck = wants }
+
+/// How it gets along right now.
+pub fn Walker.way(walker: Walker) -> Way { walker.way }
+
+/// What it stands on, if it does.
+pub fn Walker.ground(walker: Walker) -> Option<Ground> { walker.ground }
+
+/// Whether it stands or goes on something. A bump of a few hundredths of a second does not count as falling.
+pub fn Walker.is_standing(walker: Walker) -> bool {
+    walker.way is .Walking && walker.since_ground < BUMP && walker.since_jump >= TAKE_OFF
+}
+
+/// What it leans against or pushes, right ahead of where it wants to go.
+pub fn Walker.ahead(walker: Walker) -> Option<rubra.physics.Hit> { walker.ahead }
+
+/// Whether its head touches something above.
+pub fn Walker.is_under_ceiling(walker: Walker) -> bool { walker.is_under_ceiling }
+
+/// Whether it goes up a stair right now.
+pub fn Walker.is_on_stairs(walker: Walker) -> bool { walker.is_on_stairs }
+
+/// Whether it jumped in the last step, such as for a sound.
+pub fn Walker.has_jumped(walker: Walker) -> bool { walker.has_jumped }
+
+/// Metres from the soles to the top of the head, which is less while ducking.
+pub fn Walker.height(walker: Walker) -> f32 { walker.height }
+
+/// Which way it looks, in radians around the way up from `+z`.
+pub fn Walker.facing(walker: Walker) -> f32 { walker.facing }
+
+/// What is at the soles, as layers such as `rubra.physics.WATER`.
+pub fn Walker.at_feet(walker: Walker) -> u32 { walker.at_feet }
+
+/// What is at the eyes. Under water that is where somebody runs out of breath.
+pub fn Walker.at_eyes(walker: Walker) -> u32 { walker.at_eyes }
+
+/// Where the soles of a walker are whose body is this one.
+pub fn Walker.feet(walker: Walker, body: rubra.physics.Body) -> math.Vec3 {
+    body.position.sub(walker.build.up.scale(walker.height / 2.0))
+}

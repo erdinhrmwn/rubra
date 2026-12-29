@@ -1,0 +1,489 @@
+/// The inner loop: pushes and friction at every contact, over and over in small steps.
+///
+/// Contacts are soft springs that are solved in small steps, and begin with the pushes of the step before.
+/// Everything that stays the same during a step is worked out once, and lies in the order in which it is
+/// read.
+namespace rubra.physics
+
+/// Smaller steps in each step. More of them make stacks stiffer, and take longer.
+priv const SUBSTEPS: u64 = 4
+/// How often contacts swing in a second, and how strongly that is damped. They creep back and never swing.
+/// Stiffer ones let a tower sink less, but at 45 a pyramid never comes to rest.
+priv const CONTACT_HERTZ: f32 = 30.0
+priv const CONTACT_DAMPING: f32 = 10.0
+/// What overlaps is pushed apart no faster than this.
+priv const PUSH_SPEED: f32 = 3.0
+/// Two bodies on their way to each other may overlap by this much at the end of a small step. If they would
+/// by more, their contacts are solved again, up to so many times.
+priv const SLIP: f32 = 0.01
+priv const MOST_STOPS: u64 = 12
+/// A patch that is still open goes over its spots so often each time: at high speed what one spot leaves to
+/// the next is still a lot.
+priv const SWEEPS_WHEN_OPEN: u64 = 4
+/// Slower than this nothing bounces.
+priv const BOUNCE_SPEED: f32 = 1.0
+
+/// How a body moves while a step is solved, and how far it has moved and turned since that began.
+@derive(Copy)
+priv struct Motion { velocity: simd<f32, 4>, spin: simd<f32, 4>, moved: simd<f32, 4>, turned: simd<f32, 4> }
+
+priv const AT_REST: Motion = Motion { velocity: ZEROS, spin: ZEROS, moved: ZEROS, turned: ZEROS }
+priv const ZEROS: simd<f32, 4> = std.simd.f32x4.splat(0.0)
+priv const ONES: simd<f32, 4> = std.simd.f32x4.splat(1.0)
+
+/// What a body gets in each small step besides the pushes of others: gravity, forces, and drag.
+@derive(Copy)
+priv struct Base {
+    /// How fast it was right after that, before anybody pushed.
+    velocity: simd<f32, 4>
+    spin: simd<f32, 4>
+    pull: simd<f32, 4>
+    twist: simd<f32, 4>
+    keep: simd<f32, 4>
+    spin_keep: simd<f32, 4>
+    is_loose: bool
+}
+
+priv const NO_BASE: Base = Base {
+    velocity: ZEROS
+    spin: ZEROS
+    pull: ZEROS
+    twist: ZEROS
+    keep: ONES
+    spin_keep: ONES
+    is_loose: false
+}
+
+/// How fast four bodies move and turn.
+@derive(Copy)
+priv struct Speeds { velocity: Wide, spin: Wide }
+
+@inline(always)
+priv fn speeds_in(motions: [Motion], slots: [u32; 4]) -> Speeds {
+    let p: view Motion = motions[slots[0].to_u64()]
+    let q: view Motion = motions[slots[1].to_u64()]
+    let r: view Motion = motions[slots[2].to_u64()]
+    let s: view Motion = motions[slots[3].to_u64()]
+    Speeds {
+        velocity: beside(p.velocity, q.velocity, r.velocity, s.velocity)
+        spin: beside(p.spin, q.spin, r.spin, s.spin)
+    }
+}
+
+@inline(always)
+priv fn put_speeds(mut motions: [Motion], slots: [u32; 4], speeds: Speeds) {
+    let (v, w) = (speeds.velocity, speeds.spin)
+    let velocities = exchanged(v.x, v.y, v.z, same(0.0))
+    let spins = exchanged(w.x, w.y, w.z, same(0.0))
+    put_speed(mut motions, slots[0], velocities.0, spins.0)
+    put_speed(mut motions, slots[1], velocities.1, spins.1)
+    put_speed(mut motions, slots[2], velocities.2, spins.2)
+    put_speed(mut motions, slots[3], velocities.3, spins.3)
+}
+
+@inline(always)
+priv fn put_speed(mut motions: [Motion], slot: u32, velocity: simd<f32, 4>, spin: simd<f32, 4>) {
+    motions[slot.to_u64()].velocity = velocity
+    motions[slot.to_u64()].spin = spin
+}
+
+/// How far four bodies have come since the step began, and how they have turned.
+@inline(always)
+priv fn ways_in(motions: [Motion], slots: [u32; 4]) -> Speeds {
+    let p: view Motion = motions[slots[0].to_u64()]
+    let q: view Motion = motions[slots[1].to_u64()]
+    let r: view Motion = motions[slots[2].to_u64()]
+    let s: view Motion = motions[slots[3].to_u64()]
+    Speeds {
+        velocity: beside(p.moved, q.moved, r.moved, s.moved)
+        spin: beside(p.turned, q.turned, r.turned, s.turned)
+    }
+}
+
+/// How fast two bodies part in the middle of their patch, and for each metre along `across` and `side`.
+@inline(always)
+priv fn along_normal(
+    a: Speeds,
+    b: Speeds,
+    normal: Wide,
+    across: Wide,
+    side: Wide,
+    lever_a: Wide,
+    lever_b: Wide,
+) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    let turning = minus(b.spin, a.spin)
+    let parting = dot(normal, minus(b.velocity, a.velocity)) + dot(lever_b, b.spin) - dot(lever_a, a.spin)
+    (parting, same(0.0) - dot(side, turning), dot(across, turning))
+}
+
+/// Runs all the small steps of `h` seconds.
+priv fn solve_all(
+    mut batches: Vec<Batch>,
+    mut grips: Vec<Grip>,
+    mut motions: Vec<Motion>,
+    mut bases: Vec<Base>,
+    moving: Vec<u32>,
+    h: f32,
+) {
+    begin_first(mut motions, mut bases, moving)
+    for batch in batches { start_warm(batch, grips, mut motions) }
+    for round in 0..SUBSTEPS {
+        if round > 0 { begin_next(mut motions, mut bases, moving) }
+        for batch in batches { push_springs(batch, mut grips, mut motions, h) }
+        stop_fast(batches, mut grips, mut motions, h)
+        go_on(mut motions, moving, h)
+        for batch in mut batches { push_calmly(mut batch, mut grips, mut motions, h) }
+        // After all pushes, or a box that lands flat would be dragged aside by the corner that comes first.
+        for batch in mut batches { rub(mut batch, grips, mut motions) }
+    }
+    for batch in batches {
+        if batch.bounces { rebound(batch, mut grips, mut motions) }
+    }
+}
+
+priv fn begin_first(mut motions: [Motion], mut bases: [Base], moving: [u32]) {
+    for slot in moving {
+        let base: view Base = bases[slot.to_u64()]
+        if !base.is_loose { continue }
+        let velocity = fma(motions[slot.to_u64()].velocity, base.keep, base.pull)
+        let spin = fma(motions[slot.to_u64()].spin, base.spin_keep, base.twist)
+        motions[slot.to_u64()].velocity = velocity
+        motions[slot.to_u64()].spin = spin
+        bases[slot.to_u64()].velocity = velocity
+        bases[slot.to_u64()].spin = spin
+    }
+}
+
+/// Begins a small step with all the pushes that the one before ended with.
+///
+/// What others changed about a body in a small step is exactly what all of their pushes together do to it, as
+/// arms and normals stay the same. So it is enough to do that once more, and no contact has to be looked at.
+priv fn begin_next(mut motions: [Motion], mut bases: [Base], moving: [u32]) {
+    for slot in moving {
+        let base: view Base = bases[slot.to_u64()]
+        if !base.is_loose { continue }
+        let now: view Motion = motions[slot.to_u64()]
+        let (pushed, turned) = (now.velocity - base.velocity, now.spin - base.spin)
+        let velocity = fma(now.velocity, base.keep, base.pull)
+        let spin = fma(now.spin, base.spin_keep, base.twist)
+        motions[slot.to_u64()].velocity = velocity + pushed
+        motions[slot.to_u64()].spin = spin + turned
+        bases[slot.to_u64()].velocity = velocity
+        bases[slot.to_u64()].spin = spin
+    }
+}
+
+priv fn go_on(mut motions: [Motion], moving: [u32], h: f32) {
+    let long = same(h)
+    for slot in moving {
+        let now: view Motion = motions[slot.to_u64()]
+        let moved = fma(now.velocity, long, now.moved)
+        let turned = fma(now.spin, long, now.turned)
+        motions[slot.to_u64()].moved = moved
+        motions[slot.to_u64()].turned = turned
+    }
+}
+
+/// v + a · p + b · q + c · r
+@inline(always)
+priv fn plus_three(
+    v: Wide,
+    a: Wide,
+    p: simd<f32, 4>,
+    b: Wide,
+    q: simd<f32, 4>,
+    c: Wide,
+    r: simd<f32, 4>,
+) -> Wide {
+    plus_times(plus_times(plus_times(v, a, p), b, q), c, r)
+}
+
+/// Pushes `b` with `by` and with tips around `across` and `side`, and `a` the other way.
+@inline(always)
+priv fn push_apart(
+    batch: Batch,
+    mut a: Speeds,
+    mut b: Speeds,
+    by: simd<f32, 4>,
+    tip_u: simd<f32, 4>,
+    tip_v: simd<f32, 4>,
+) {
+    let push = times(batch.normal, by)
+    let zero = same(0.0)
+    a.velocity = minus(a.velocity, each_times(push, batch.give_a))
+    b.velocity = plus(b.velocity, each_times(push, batch.give_b))
+    // A push at u tips around -side, and one at v around across.
+    let (less, less_v) = (zero - by, zero - tip_v)
+    a.spin = plus_three(a.spin, batch.turn_a.0, less, batch.twist_a.2, tip_u, batch.twist_a.1, less_v)
+    let less_u = zero - tip_u
+    b.spin = plus_three(b.spin, batch.turn_b.0, by, batch.twist_b.2, less_u, batch.twist_b.1, tip_v)
+}
+
+/// Rubs `b` along `across` and `side` and around the normal, and `a` the other way.
+@inline(always)
+priv fn rub_along(
+    batch: Batch,
+    mut a: Speeds,
+    mut b: Speeds,
+    by_u: simd<f32, 4>,
+    by_v: simd<f32, 4>,
+    twist: simd<f32, 4>,
+) {
+    let push = plus_times(times(batch.across, by_u), batch.side, by_v)
+    let zero = same(0.0)
+    a.velocity = minus(a.velocity, each_times(push, batch.give_a))
+    b.velocity = plus(b.velocity, each_times(push, batch.give_b))
+    let (less_u, less_v, less) = (zero - by_u, zero - by_v, zero - twist)
+    a.spin = plus_three(a.spin, batch.turn_a.1, less_u, batch.turn_a.2, less_v, batch.twist_a.0, less)
+    b.spin = plus_three(b.spin, batch.turn_b.1, by_u, batch.turn_b.2, by_v, batch.twist_b.0, twist)
+}
+
+/// Begins with the pushes of the step before.
+priv fn start_warm(batch: Batch, grips: [Grip], mut motions: [Motion]) {
+    let zero = same(0.0)
+    let (push, tip_u, tip_v) = (zero, zero, zero)
+    for i in batch.first..batch.first + batch.count {
+        push = push + grips[i].push
+        tip_u = fma(grips[i].push, grips[i].u, tip_u)
+        tip_v = fma(grips[i].push, grips[i].v, tip_v)
+    }
+    let (a, b) = (speeds_in(motions, batch.a), speeds_in(motions, batch.b))
+    push_apart(batch, mut a, mut b, push, tip_u, tip_v)
+    rub_along(batch, mut a, mut b, batch.rub.0, batch.rub.1, batch.rub.2)
+    put_speeds(mut motions, batch.a, a)
+    put_speeds(mut motions, batch.b, b)
+}
+
+/// Pushes with springs, which also drive apart what overlaps.
+priv fn push_springs(batch: Batch, mut grips: [Grip], mut motions: [Motion], h: f32) {
+    let zero = same(0.0)
+    let (a, b) = (speeds_in(motions, batch.a), speeds_in(motions, batch.b))
+    let (parting, tipping_u, tipping_v) = along_normal(
+        a,
+        b,
+        batch.normal,
+        batch.across,
+        batch.side,
+        batch.lever_a.0,
+        batch.lever_b.0,
+    )
+    let (sum, tip_u, tip_v) = (zero, zero, zero)
+    let often = same(1.0 / h)
+    let least = same(-PUSH_SPEED)
+    for _ in 0..batch.sweeps {
+        for i in batch.first..batch.first + batch.count {
+            let grip: view Grip = grips[i]
+            let gap = grip.gap + fma(grip.u, batch.opened.1, fma(grip.v, batch.opened.2, batch.opened.0))
+            let speed = fma(grip.u, tipping_u, fma(grip.v, tipping_v, parting))
+            // Where the gap is open they may close it in this step, but no more.
+            let is_open = gap > zero
+            let bias = pick(is_open, gap * often, larger(batch.rate * gap, least))
+            let share = pick(is_open, same(1.0), batch.share)
+            let keep = pick(is_open, zero, batch.keep)
+            let before = grip.push
+            let push = larger(before - fma(grip.mass * share, speed + bias, keep * before), zero)
+            let more = push - before
+            parting = fma(more, grip.lifts, parting)
+            tipping_u = fma(more, grip.tips_u, tipping_u)
+            tipping_v = fma(more, grip.tips_v, tipping_v)
+            sum = sum + more
+            tip_u = fma(more, grip.u, tip_u)
+            tip_v = fma(more, grip.v, tip_v)
+            // Until they meet they may still speed up, and it is the speed of the meeting that bounces.
+            let closing = pick(grip.most_push > zero, grip.closing, larger(grip.closing, zero - speed))
+            let most = larger(grip.most_push, push)
+            grips[i].push = push
+            grips[i].closing = closing
+            grips[i].most_push = most
+        }
+    }
+    push_apart(batch, mut a, mut b, sum, tip_u, tip_v)
+    put_speeds(mut motions, batch.a, a)
+    put_speeds(mut motions, batch.b, b)
+}
+
+/// How the gaps of a batch have changed since the step began, to the second order: a turn takes a point
+/// along an arc. For a body that turned by t, a point at r moves along the normal n by r · (n × t + (t·n t
+/// - t·t n) / 2).
+@inline(always)
+priv fn opened_by(batch: Batch, motions: [Motion]) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    let (a, b) = (ways_in(motions, batch.a), ways_in(motions, batch.b))
+    let (by_a, by_b) = (arc_of(batch.normal, a.spin), arc_of(batch.normal, b.spin))
+    let moved = dot(batch.normal, minus(b.velocity, a.velocity))
+    let more = minus(by_b, by_a)
+    (
+        moved + dot(batch.arm_b, by_b) - dot(batch.arm_a, by_a),
+        dot(batch.across, more),
+        dot(batch.side, more),
+    )
+}
+
+@inline(always)
+priv fn arc_of(normal: Wide, turned: Wide) -> Wide {
+    let half = same(0.5)
+    let straight = cross(normal, turned)
+    let along = dot(turned, normal) * half
+    let inwards = same(0.0) - dot(turned, turned) * half
+    plus_times(plus_times(straight, turned, along), normal, inwards)
+}
+
+/// Pushes without springs, which takes out the speed that they added.
+priv fn push_calmly(mut batch: Batch, mut grips: [Grip], mut motions: [Motion], h: f32) {
+    let zero = same(0.0)
+    // The next small step begins with the same gaps, so they are worked out only here.
+    batch.opened = opened_by(batch, motions)
+    let (a, b) = (speeds_in(motions, batch.a), speeds_in(motions, batch.b))
+    let (parting, tipping_u, tipping_v) = along_normal(
+        a,
+        b,
+        batch.normal,
+        batch.across,
+        batch.side,
+        batch.lever_a.0,
+        batch.lever_b.0,
+    )
+    let (sum, tip_u, tip_v) = (zero, zero, zero)
+    let often = same(1.0 / h)
+    for _ in 0..batch.sweeps {
+        for i in batch.first..batch.first + batch.count {
+            let grip: view Grip = grips[i]
+            let gap = grip.gap + fma(grip.u, batch.opened.1, fma(grip.v, batch.opened.2, batch.opened.0))
+            let speed = fma(grip.u, tipping_u, fma(grip.v, tipping_v, parting))
+            let before = grip.push
+            let push = larger(before - grip.mass * fma(larger(gap, zero), often, speed), zero)
+            let more = push - before
+            parting = fma(more, grip.lifts, parting)
+            tipping_u = fma(more, grip.tips_u, tipping_u)
+            tipping_v = fma(more, grip.tips_v, tipping_v)
+            sum = sum + more
+            tip_u = fma(more, grip.u, tip_u)
+            tip_v = fma(more, grip.v, tip_v)
+            let most = larger(grip.most_push, push)
+            grips[i].push = push
+            grips[i].most_push = most
+        }
+    }
+    push_apart(batch, mut a, mut b, sum, tip_u, tip_v)
+    put_speeds(mut motions, batch.a, a)
+    put_speeds(mut motions, batch.b, b)
+}
+
+/// One round does not stop fast things: each spot that is held turns the body and lets the next one go on.
+/// What is left of a high speed then carries small things right through each other.
+priv fn stop_fast(batches: [Batch], mut grips: [Grip], mut motions: [Motion], h: f32) {
+    for _ in 0..MOST_STOPS {
+        let is_done = true
+        for batch in batches {
+            if !batch.is_apart || !runs_on(batch, grips, motions, h) { continue }
+            push_springs(batch, mut grips, mut motions, h)
+            is_done = false
+        }
+        if is_done { return }
+    }
+}
+
+/// Whether any two of a batch would still run into each other.
+priv fn runs_on(batch: Batch, grips: [Grip], motions: [Motion], h: f32) -> bool {
+    let zero = same(0.0)
+    let (a, b) = (speeds_in(motions, batch.a), speeds_in(motions, batch.b))
+    let (parting, tipping_u, tipping_v) = along_normal(
+        a,
+        b,
+        batch.normal,
+        batch.across,
+        batch.side,
+        batch.lever_a.0,
+        batch.lever_b.0,
+    )
+    for i in batch.first..batch.first + batch.count {
+        let grip: view Grip = grips[i]
+        let gap = grip.gap + fma(grip.u, batch.opened.1, fma(grip.v, batch.opened.2, batch.opened.0))
+        let speed = fma(grip.u, tipping_u, fma(grip.v, tipping_v, parting))
+        // What overlaps already is for the springs, and only more of it is too much.
+        let is_over = (fma(speed, same(h), larger(gap, zero)) < same(-SLIP)) & (grip.mass > zero)
+        if std.simd.boolx4.any(is_over) { return true }
+    }
+    false
+}
+
+/// Friction, as strong as all the pushes of a patch together allow. It takes no part in the springs: friction
+/// that answers to them would rock a tall stack until it falls.
+priv fn rub(mut batch: Batch, grips: [Grip], mut motions: [Motion]) {
+    let zero = same(0.0)
+    let (push, hold) = (zero, zero)
+    for i in batch.first..batch.first + batch.count {
+        push = push + grips[i].push
+        hold = fma(grips[i].push, grips[i].away, hold)
+    }
+    batch.total = batch.total + push
+    let most = batch.friction * push
+    let most_twist = batch.friction * hold
+    let (a, b) = (speeds_in(motions, batch.a), speeds_in(motions, batch.b))
+
+    let turning = dot(batch.normal, minus(b.spin, a.spin))
+    let twist = larger(smaller(batch.rub.2 - batch.twist_mass * turning, most_twist), zero - most_twist)
+
+    let sliding = minus(b.velocity, a.velocity)
+    let speed_u = dot(batch.across, sliding) + dot(batch.lever_b.1, b.spin) - dot(batch.lever_a.1, a.spin)
+    let speed_v = dot(batch.side, sliding) + dot(batch.lever_b.2, b.spin) - dot(batch.lever_a.2, a.spin)
+    let u = batch.rub.0 - batch.slide_mass.0 * speed_u
+    let v = batch.rub.1 - batch.slide_mass.1 * speed_v
+    let long = std.simd.f32x4.sqrt(fma(u, u, v * v))
+    // More than it can hold: it slides on, and friction pulls as hard as it can against that.
+    let part = pick(long > most, most * over(long), same(1.0))
+    let (new_u, new_v) = (u * part, v * part)
+
+    rub_along(batch, mut a, mut b, new_u - batch.rub.0, new_v - batch.rub.1, twist - batch.rub.2)
+    batch.rub = (new_u, new_v, twist)
+    put_speeds(mut motions, batch.a, a)
+    put_speeds(mut motions, batch.b, b)
+}
+
+/// Gives back the speed that bouncy things keep.
+priv fn rebound(batch: Batch, mut grips: [Grip], mut motions: [Motion]) {
+    let zero = same(0.0)
+    let (a, b) = (speeds_in(motions, batch.a), speeds_in(motions, batch.b))
+    let (parting, tipping_u, tipping_v) = along_normal(
+        a,
+        b,
+        batch.normal,
+        batch.across,
+        batch.side,
+        batch.lever_a.0,
+        batch.lever_b.0,
+    )
+    let (sum, tip_u, tip_v) = (zero, zero, zero)
+    for i in batch.first..batch.first + batch.count {
+        let grip: view Grip = grips[i]
+        let does = (batch.bounce > zero) & (grip.closing >= same(BOUNCE_SPEED)) & (grip.most_push > zero)
+        let speed = fma(grip.u, tipping_u, fma(grip.v, tipping_v, parting))
+        let before = grip.push
+        let wanted = larger(before - grip.mass * (speed - batch.bounce * grip.closing), zero)
+        let push = pick(does, wanted, before)
+        let more = push - before
+        parting = fma(more, grip.lifts, parting)
+        tipping_u = fma(more, grip.tips_u, tipping_u)
+        tipping_v = fma(more, grip.tips_v, tipping_v)
+        sum = sum + more
+        tip_u = fma(more, grip.u, tip_u)
+        tip_v = fma(more, grip.v, tip_v)
+        grips[i].push = push
+    }
+    push_apart(batch, mut a, mut b, sum, tip_u, tip_v)
+    put_speeds(mut motions, batch.a, a)
+    put_speeds(mut motions, batch.b, b)
+}
+
+/// How stiff a contact is in small steps of `h` seconds.
+@derive(Copy)
+priv struct Spring { rate: f32, share: f32, keep: f32 }
+
+/// The soft contacts of Erin Catto's "Soft Constraints": a spring worked out for the end of the step, so that
+/// it never swings up however stiff it is.
+priv fn spring_of(hertz: f32, h: f32) -> Spring {
+    let omega = 2.0 * std.f32.PI * hertz
+    let damping = 2.0 * CONTACT_DAMPING + h * omega
+    let stiffness = h * omega * damping
+    let keep = 1.0 / (1.0 + stiffness)
+    Spring { rate: omega / damping, share: stiffness * keep, keep }
+}
