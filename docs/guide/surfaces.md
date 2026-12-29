@@ -92,6 +92,28 @@ window.picture.sun(math.Vec3.new(-std.f32.sin(turn) * aside, -std.f32.cos(down),
 
 A picture of a sky stands still. For a day that passes take a sky from colours, as [`rubra.draw`](../../pkg/draw/README.md#light) has it, and move the sun.
 
+## When memory gets tight
+
+A JPG is small as a file, and unpacked it takes four bytes for each dot on the card. **KTX2 stays packed there, and takes a quarter.** The program `ktx` of [KTX-Software](https://github.com/KhronosGroup/KTX-Software/releases) makes such files, with all smaller sizes in them:
+
+```bash
+ktx create --format ASTC_4x4_SRGB_BLOCK --generate-mipmap --astc-quality thorough --zstd 18 wall_diff_1k.jpg wall_diff_1k.ktx2
+ktx create --format ASTC_4x4_UNORM_BLOCK --assign-tf linear --generate-mipmap --astc-quality thorough --zstd 18 wall_arm_1k.jpg wall_arm_1k.ktx2
+```
+
+The first line is for colours and skies. **The second is for bumps and `arm`**, as those are numbers and no colours. In the game only the ending of the name changes.
+
+| Two surfaces and a sky, on an M5 | JPG | KTX2 |
+|---|---:|---:|
+| Memory of the whole program | 242 MB | 138 MB |
+| Reading the files | 36 ms | 12 ms |
+| Size of the files | 3.1 MB | 9.6 MB |
+
+Nobody sees a difference. The files are larger, so for a browser JPG or WebP may be the better choice. ASTC is for Macs and phones. Cards in Windows computers want BC7, which takes two steps: `ktx create --format R8G8B8_SRGB --encode uastc`, and
+then `ktx transcode --target bc7 --zstd 18`. **The file of the first step alone is refused**, and so is any other that says "Basis" or "UASTC". Where a card does not take a form, Rubra unpacks it, and nothing is saved.
+
+Keep the JPG, as a packed picture cannot be changed any more. In stage 14 `tool.packing` does all of this by itself.
+
 ## Try this
 
 Put a ball beside the crate, with a material of `metal: 1.0` and `roughness: 0.05`. You see that the sky is right when its clouds are in the ball.
