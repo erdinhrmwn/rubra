@@ -193,6 +193,19 @@ grid.around(math.Vec2.X, 3.0, { _ => found += 1 })
 
 The grid is flat and has no edges. What it finds are numbers in the list that it was filled with.
 
+### Read files, and remember something
+
+A game names its files, and never says where they are. The packages for each system bring the service `Files`, and a test keeps them in memory.
+
+<!-- at hand: x: u64; needs: rubra.core.Files -->
+```blood
+let level = rubra.core.Files.read("levels/first.toml") catch { rubra.core.FileProblem { .. } => return }
+rubra.core.Files.keep("record", [3, 120]) catch { rubra.core.FileProblem { .. } => return }
+let record = rubra.core.Files.recall("record") catch { rubra.core.FileProblem { .. } => return }
+```
+
+A name goes down through folders and nowhere else: one with `/` at the beginning, `..` or `:` is refused, as a level from a stranger may only name what belongs to the game.
+
 ### Name a colour
 
 ```blood

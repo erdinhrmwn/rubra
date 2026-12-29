@@ -1,0 +1,155 @@
+/// Files as a game sees them: its own by their name, and what it wants to remember.
+///
+/// A game never says where they are. On a Mac they lie in a folder or in an `.app`, in a browser beside the
+/// page. The packages for each system know that, and a test keeps them in memory.
+namespace rubra.core
+
+/// The longest name of a file, in bytes.
+priv const LONGEST_NAME: u64 = 200
+
+/// Why something could not be read or kept, for a person.
+pub struct FileProblem {
+    /// The name that was asked for.
+    pub file: str
+    pub why: str
+}
+
+/// What a game needs of files. The packages for each system bring it, and `MemoryFiles` is for tests.
+///
+/// A name goes down through folders with `/`, such as `"models/crate.glb"`. Whoever brings this service
+/// refuses each name that `check_name` refuses.
+pub service Files {
+    /// The bytes of a file that came with the game.
+    fn read(name: str) -> Vec<u8> fails { FileProblem }
+    /// A number that is another one after the file was saved again, and 0 while there is none.
+    fn stamp(name: str) -> u64
+    /// The names of all files in a folder that came with the game, with the folder before them, in order.
+    fn list(folder: str) -> Vec<str>
+    /// What was kept under this name, or nothing when nothing was.
+    fn recall(name: str) -> Option<Vec<u8>> fails { FileProblem }
+    /// Remembers bytes for the next time the game runs. When the computer stops in the middle of it, what was
+    /// there before is still there.
+    fn keep(name: str, bytes: [u8]) fails { FileProblem }
+    /// Forgets what was kept under this name. It is no mistake when nothing was.
+    fn forget(name: str) fails { FileProblem }
+}
+
+/// Refuses a name that could lead out of the folder of a game. Levels come from strangers, and may only name
+/// what belongs to the game.
+pub fn check_name(name: str) fails { FileProblem } {
+    if name.is_empty() { fail FileProblem { file: "", why: "a file needs a name" } }
+    if name.len() > LONGEST_NAME {
+        fail FileProblem { file: name.clone(), why: "its name is longer than $LONGEST_NAME letters" }
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == ':' || c == '\\' || c < ' ' || c == 127 {
+            fail FileProblem { file: name.clone(), why: "its name has a sign in it that no name may have" }
+        }
+    }
+    for part in name.split("/") {
+        if part.is_empty() || part == "." || part == ".." {
+            let why = "its name may only go down into folders, such as \"models/crate.glb\""
+            fail FileProblem { file: name.clone(), why }
+        }
+    }
+}
+
+/// Files that are only there while a program runs, for tests.
+///
+///     let files = rubra.core.MemoryFiles.new()
+///     files.put("levels/first.toml", level)
+///     provide { rubra.core.Files.Memory(files) } { play() }
+///     files.close()
+@derive(Copy)
+pub struct MemoryFiles { priv box: u64 }
+
+priv struct Shelf { game: Vec<Filed>, kept: Vec<Filed>, saves: u64, is_full: bool }
+
+priv struct Filed { name: str, bytes: Vec<u8>, stamp: u64 }
+
+/// No files at all yet.
+pub fn MemoryFiles.new() -> MemoryFiles {
+    MemoryFiles { box: std.hot.box_new_shared(Shelf { game: [], kept: [], saves: 0, is_full: false }) }
+}
+
+/// Puts a file there as if it came with the game, or saves it again.
+pub fn MemoryFiles.put(files: MemoryFiles, name: str, bytes: [u8]) {
+    std.hot.with_box_mut<Shelf, ()>(files.box, { mut shelf =>
+        shelf.saves += 1
+        file_away(mut shelf.game, name, bytes, shelf.saves)
+    })
+}
+
+/// Puts something there as if the game had kept it, such as half of a save.
+pub fn MemoryFiles.put_kept(files: MemoryFiles, name: str, bytes: [u8]) {
+    std.hot.with_box_mut<Shelf, ()>(files.box, { mut shelf => file_away(mut shelf.kept, name, bytes, 0) })
+}
+
+/// What the game has kept under this name.
+pub fn MemoryFiles.kept(files: MemoryFiles, name: str) -> Option<Vec<u8>> {
+    std.hot.with_box<Shelf, Option<Vec<u8>>>(files.box, { shelf => bytes_of(shelf.kept, name) })
+}
+
+/// Lets each `keep` fail from now on, as on a disk that is full, or lets it work again.
+pub fn MemoryFiles.set_full(files: MemoryFiles, is_full: bool) {
+    std.hot.with_box_mut<Shelf, ()>(files.box, { mut shelf => shelf.is_full = is_full })
+}
+
+/// Takes the files away. Nothing may ask for them afterwards.
+pub fn MemoryFiles.close(files: MemoryFiles) { std.hot.box_drop<Shelf>(files.box) }
+
+priv fn file_away(mut all: Vec<Filed>, name: str, bytes: [u8], stamp: u64) {
+    let one = Filed { name: name.clone(), bytes: bytes.to_vec(), stamp }
+    if all.find_index({ one => one.name == name }) is .Some(at) {
+        all[at] = move one
+        return
+    }
+    all.push(move one)
+}
+
+priv fn bytes_of(all: Vec<Filed>, name: str) -> Option<Vec<u8>> {
+    let .Some(at) = all.find_index({ one => one.name == name }) else { return .None }
+    .Some(all[at].bytes.clone())
+}
+
+/// The service for files, out of memory.
+pub layer Files.Memory(files: MemoryFiles): Files {
+    fn read(name: str) -> Vec<u8> fails { FileProblem } {
+        check_name(name)?
+        let found = std.hot.with_box<Shelf, Option<Vec<u8>>>(files.box, { shelf =>
+            bytes_of(shelf.game, name)
+        })
+        if found is .Some(bytes) { return bytes }
+        fail FileProblem { file: name.clone(), why: "there is no such file" }
+    }
+    fn stamp(name: str) -> u64 {
+        std.hot.with_box<Shelf, u64>(files.box, { shelf =>
+            let .Some(at) = shelf.game.find_index({ one => one.name == name }) else { return 0 }
+            shelf.game[at].stamp
+        })
+    }
+    fn list(folder: str) -> Vec<str> {
+        let names = std.hot.with_box<Shelf, Vec<str>>(files.box, { shelf =>
+            [ one.name.clone() for one in shelf.game if one.name.starts_with("$folder/") ]
+        })
+        names.sort()
+        names
+    }
+    fn recall(name: str) -> Option<Vec<u8>> fails { FileProblem } {
+        check_name(name)?
+        files.kept(name)
+    }
+    fn keep(name: str, bytes: [u8]) fails { FileProblem } {
+        check_name(name)?
+        let is_full = std.hot.with_box<Shelf, bool>(files.box, { shelf => shelf.is_full })
+        if is_full { fail FileProblem { file: name.clone(), why: "there is no room left" } }
+        files.put_kept(name, bytes)
+    }
+    fn forget(name: str) fails { FileProblem } {
+        check_name(name)?
+        std.hot.with_box_mut<Shelf, ()>(files.box, { mut shelf =>
+            shelf.kept.retain({ one => one.name != name })
+        })
+    }
+}

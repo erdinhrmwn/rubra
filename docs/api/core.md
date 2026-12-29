@@ -671,6 +671,162 @@ pub fn Events.next_frame<T>(mut events: Events<T>)
 Forgets what was there a frame ago. Call it once a frame, in any place: what happened after a system had
 its turn is still there when its next one comes.
 
+## FileProblem
+
+```blood
+pub struct FileProblem {
+    /// The name that was asked for.
+    pub file: str
+    pub why: str
+}
+```
+
+Why something could not be read or kept, for a person.
+
+## Files
+
+```blood
+pub service Files {
+    /// The bytes of a file that came with the game.
+    fn read(name: str) -> Vec<u8> fails { FileProblem }
+    /// A number that is another one after the file was saved again, and 0 while there is none.
+    fn stamp(name: str) -> u64
+    /// The names of all files in a folder that came with the game, with the folder before them, in order.
+    fn list(folder: str) -> Vec<str>
+    /// What was kept under this name, or nothing when nothing was.
+    fn recall(name: str) -> Option<Vec<u8>> fails { FileProblem }
+    /// Remembers bytes for the next time the game runs. When the computer stops in the middle of it, what was
+    /// there before is still there.
+    fn keep(name: str, bytes: [u8]) fails { FileProblem }
+    /// Forgets what was kept under this name. It is no mistake when nothing was.
+    fn forget(name: str) fails { FileProblem }
+}
+```
+
+What a game needs of files. The packages for each system bring it, and `MemoryFiles` is for tests.
+
+A name goes down through folders with `/`, such as `"models/crate.glb"`. Whoever brings this service
+refuses each name that `check_name` refuses.
+
+## check_name
+
+```blood
+pub fn check_name(name: str) fails { FileProblem }
+```
+
+Refuses a name that could lead out of the folder of a game. Levels come from strangers, and may only name
+what belongs to the game.
+
+## MemoryFiles
+
+```blood
+@derive(Copy)
+pub struct MemoryFiles { priv box: u64 }
+```
+
+Files that are only there while a program runs, for tests.
+
+```blood
+let files = rubra.core.MemoryFiles.new()
+files.put("levels/first.toml", level)
+provide { rubra.core.Files.Memory(files) } { play() }
+files.close()
+```
+
+## MemoryFiles.new
+
+```blood
+pub fn MemoryFiles.new() -> MemoryFiles
+```
+
+No files at all yet.
+
+## MemoryFiles.put
+
+```blood
+pub fn MemoryFiles.put(files: MemoryFiles, name: str, bytes: [u8])
+```
+
+Puts a file there as if it came with the game, or saves it again.
+
+## MemoryFiles.put_kept
+
+```blood
+pub fn MemoryFiles.put_kept(files: MemoryFiles, name: str, bytes: [u8])
+```
+
+Puts something there as if the game had kept it, such as half of a save.
+
+## MemoryFiles.kept
+
+```blood
+pub fn MemoryFiles.kept(files: MemoryFiles, name: str) -> Option<Vec<u8>>
+```
+
+What the game has kept under this name.
+
+## MemoryFiles.set_full
+
+```blood
+pub fn MemoryFiles.set_full(files: MemoryFiles, is_full: bool)
+```
+
+Lets each `keep` fail from now on, as on a disk that is full, or lets it work again.
+
+## MemoryFiles.close
+
+```blood
+pub fn MemoryFiles.close(files: MemoryFiles)
+```
+
+Takes the files away. Nothing may ask for them afterwards.
+
+## Files.Memory
+
+```blood
+pub layer Files.Memory(files: MemoryFiles): Files {
+    fn read(name: str) -> Vec<u8> fails { FileProblem } {
+        check_name(name)?
+        let found = std.hot.with_box<Shelf, Option<Vec<u8>>>(files.box, { shelf =>
+            bytes_of(shelf.game, name)
+        })
+        if found is .Some(bytes) { return bytes }
+        fail FileProblem { file: name.clone(), why: "there is no such file" }
+    }
+    fn stamp(name: str) -> u64 {
+        std.hot.with_box<Shelf, u64>(files.box, { shelf =>
+            let .Some(at) = place_of_file(shelf.game, name) else { return 0 }
+            shelf.game[at].stamp
+        })
+    }
+    fn list(folder: str) -> Vec<str> {
+        let names = std.hot.with_box<Shelf, Vec<str>>(files.box, { shelf =>
+            [ one.name.clone() for one in shelf.game if one.name.starts_with("$folder/") ]
+        })
+        names.sort()
+        names
+    }
+    fn recall(name: str) -> Option<Vec<u8>> fails { FileProblem } {
+        check_name(name)?
+        files.kept(name)
+    }
+    fn keep(name: str, bytes: [u8]) fails { FileProblem } {
+        check_name(name)?
+        let is_full = std.hot.with_box<Shelf, bool>(files.box, { shelf => shelf.is_full })
+        if is_full { fail FileProblem { file: name.clone(), why: "there is no room left" } }
+        files.put_kept(name, bytes)
+    }
+    fn forget(name: str) fails { FileProblem } {
+        check_name(name)?
+        std.hot.with_box_mut<Shelf, ()>(files.box, { mut shelf =>
+            shelf.kept.retain({ one => one.name != name })
+        })
+    }
+}
+```
+
+The service for files, out of memory.
+
 ## Bounds
 
 ```blood
