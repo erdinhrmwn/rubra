@@ -1,0 +1,65 @@
+# What can be made with Rubra
+
+Whole programs, from a few lines to a small open world. Each shows something that the others do not, and says from which stage of the [roadmap](../ROADMAP.md) on it can be made.
+
+**Only the first table is planned.** It stands in [PARITY.md](../PARITY.md), and those programs will be here. Everything below it is an idea to pick from: for a first game of one's own, or for a day on which
+one wants to see whether a part of Rubra is any good.
+
+No game is said to be possible before 6a, even when all of its parts are there: until then there are no menus, no levels and no saved games.
+
+## Planned
+
+| | What it is | From stage |
+|---|---|---:|
+| The smallest ones | A picture without a window, a window, physics alone, and a game to begin from: `show.smallest` | 6a |
+| [Collect the Balls](balls/README.md) | Three levels against the clock, with lifts and a pit | 6a |
+| Coins | Walk about and pick up coins, in one file | 6a |
+| Breakout | A flat game with sharp text, a paddle and bricks | 6a |
+| The demo | One scene for each thing that Rubra can do: `show.features` | 8 |
+
+## Flat games
+
+| | What one does | What it shows | From stage |
+|---|---|---|---:|
+| **Rooftops** | Run and jump from roof to roof, slide down walls, and drop through awnings | `physics2d.characters`, `physics2d.one-way`, `draw2d.tiles`, `game.levels` | 6a |
+| **Night shift** | Hold out for ten minutes while hundreds come from all sides | `game.columns`, `draw2d.sprites`, `draw2d.particles`, `core.neighbours` | 6a |
+| **Three in a row** | Swap stones until three match, and watch the rest fall down | `core.springs`, `core.easing`, `draw2d.masks`, `ui.basics` | 6a |
+| **Catapult** | Throw stones at a castle made of planks | `physics2d.solver`, `physics2d.joints`, `draw2d.camera` | 6a |
+| **The pass** | Build towers beside a road before the next wave comes | `nav.flow`, `ui.context-menus`, `game.saves` | 9 |
+| **Paper theatre** | Tell a short story with figures of paper, in the light of a lamp | `draw2d.bones`, `draw2d.lights`, `ui.languages` | 16 |
+
+## Games in 3D
+
+| | What one does | What it shows | From stage |
+|---|---|---|---:|
+| **Marble** | Roll a ball over narrow bridges without falling | `physics.surfaces`, `game.camera-walls`, `game.levels` | 6a |
+| **Demolition** | Bring a tower down with three balls | `physics.solver`, `physics.sleep`, `draw.particles` | 6a |
+| **Shooting range** | Hit targets that pop up, for points and time | `draw.in-hand`, `game.camera-shake`, `draw.decals`, `core.raw-mouse` | 6c |
+| **Dust road** | Race against one's own best lap | `physics.vehicles`, `draw.terrain`, `core.replays` | 8 |
+| **Puppets** | Throw puppets down stairs, and see how they land | `physics.ragdolls`, `physics.joints`, `draw.lamp-shadows` | 8 |
+| **Market day** | Get through a crowd without bumping into anybody | `nav.mesh`, `nav.flocks`, `game.gait` | 9 |
+| **The island** | Walk and drive over 2 by 2 km, through day and night | `game.streaming`, `draw.weather`, `draw.grass`, `better.large` | 18 |
+
+## No games at all
+
+| | What it does | What it shows | From stage |
+|---|---|---|---:|
+| **Bounce** | Prints how high a ball bounces, for a lesson in physics | `physics.bodies`, `core.steps` | 1 |
+| **Turntable** | Turns a model from a file, and lets it walk | `model.gltf`, `model.movements`, `game.camera` | 3 |
+| **Postcard** | Makes a picture of a scene without a window, for tests or a book | `draw.software`, `sys.offscreen` | 2 |
+| **Sound box** | Makes sounds from waves with sliders, and writes them into a file | `audio.made`, `audio.effects`, `ui.basics` | 6a |
+| **Look in here** | Shows whatever model is dropped onto the window | `core.desktop`, `model.gltf`, `ui.basics` | 6a |
+
+## Where to begin
+
+- **Today:** Bounce, Postcard and Turntable need only what is finished.
+- **As a first game after 6a:** Marble. It has one figure that is only a ball, needs few models, and is fun with a single level.
+- **As a first flat game:** Three in a row. It needs no physics and no levels, so all of the work goes into how it feels.
+- **To put Rubra under strain:** Night shift for many things at once, and Demolition for stacks.
+
+Whoever wants to sell a game later should finish a small one first. The island is the last in its table for a good reason.
+
+## When one of them is made
+
+It gets a folder here with a page like [that of Collect the Balls](balls/README.md): the rules, what it proves, and when it is done. The rules know no window, so that a test can play them. When it needs a
+detour around something in Rubra, that is worth more than the game: it goes into the notes for the next lines of PARITY.md.

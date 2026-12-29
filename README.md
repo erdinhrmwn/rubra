@@ -36,6 +36,7 @@ rubra bench
 | [docs/structure.md](docs/structure.md), [docs/style.md](docs/style.md) | where everything is, and how code is written |
 | [docs/website.md](docs/website.md) | what the website will be |
 | [docs/package-page.md](docs/package-page.md) | what such a page has to say |
+| [examples/](examples/README.md) | what can be made with it, from which stage on |
 | [AGENTS.md](AGENTS.md) | for coding agents |
 
 ## Licence
