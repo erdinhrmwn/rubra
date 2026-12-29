@@ -14,9 +14,9 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
 | 1. It stands | 0, 1 | The towers and pyramids of `bench` stay up, in less time than in the fastest rival there, on one thread | done |
-| 2. A game on the Mac | 2 to 6 | The game "Collect the Balls", in few lines | begun |
+| 2. A game on the Mac | 2 to 6a | The game "Collect the Balls", in few lines | begun |
 | 3. The same game in a browser | 7 | It plays there without a change to the game | not begun |
-| 4. All that a game needs | 8, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 18 | not begun |
+| 4. All that a game needs | 6b, 6c, 8, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 18 | not begun |
 | 5. For everyone to see | 12 | The website, with games that run in it. It can come right after milestone 3 | not begun |
 | 6. Other systems | 10, 11 | The demo runs on real Linux and Windows machines, and on real phones | not begun |
 | 7. Made by sight, and given away | 13 to 15 | A level made in the editor, in an `.app` that opens on another Mac. Stage 13 can come right after milestone 2, and 14 and 15 after milestone 3 | not begun |
@@ -34,7 +34,9 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 - [x] 3. Models: 29 December 2026, the commit after `6747256`. Not tested: cards that lack BC or ASTC, how long reading files takes, and feet in curves
 - [ ] 4. 2D
 - [ ] 5. Sound
-- [ ] 6. Games
+- [ ] 6a. Games
+- [ ] 6b. What an editor builds on
+- [ ] 6c. Shooters, and tools for developers
 - [ ] 7. Browser
 - [ ] 8. More physics
 - [ ] 9. Ways

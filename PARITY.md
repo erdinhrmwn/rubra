@@ -1,11 +1,13 @@
 # What Rubra has to have
 
 Every feature of a complete game engine, with the stage that brings it. The list was made from the public functions of two engines and not from memory, and each function belongs to a line.
-It is fixed, so that it says at any time how much is left. It grew three times, on 29 December 2026 and with the yes of whoever leads the project: by what makes games easier to build and to give
-away, by what large worlds in 3D need, and by what shooters need. Neither of the two engines has that.
+It is fixed, so that it says at any time how much is left. It grew four times, on 29 December 2026 and with the yes of whoever leads the project: by what makes games easier to build and to give
+away, by what large worlds in 3D need, by what shooters need, and by what players who see or hear badly and games that stop at once need. Neither of the two engines has that.
+
+**It is closed now**, until the first game that is made with Rubra is finished. What that game lacks says best what else belongs here.
 
 How to read a line: `[ ]` is not there yet, and `[x]` is there and tested. Then come its name, and the number of the stage in [ROADMAP.md](ROADMAP.md) that brings it.
-**Better** is what goes beyond what is usual.
+A letter after the number is a part of the stage: 6a comes before 6b. **Better** is what goes beyond what is usual.
 
 Which package a line belongs to is on the page of that package, in `pkg/`.
 
@@ -16,7 +18,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `core.rectangles` 1: rectangles in whole and broken numbers: inside, overlap, common part
 - [x] `core.keys` 2: 82 keys: down, pressed, released, repeated; shift, control, alt and command; shortcuts; the same by hand for tests
 - [x] `core.mouse` 2: place, way, wheel, 5 buttons, 11 pointers, hiding and locking
-- [ ] `core.raw-mouse` 6: the way of the mouse as the mouse tells it, without what the system adds for fast moves, for a game that asks for it
+- [ ] `core.raw-mouse` 6c: the way of the mouse as the mouse tells it, without what the system adds for fast moves, for a game that asks for it
 - [x] `core.gamepads` 2: 4 gamepads with names, buttons, sticks, dead zone and rumble
 - [x] `core.touch` 2: 10 fingers with numbers of their own
 - [x] `core.gestures` 2: tap, double tap, hold, drag, swipes in four directions, pinch with size and angle
@@ -24,14 +26,14 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `core.window` 2: title, size, full screen, sharp displays, being asked to close, a picture of the screen
 - [x] `core.time` 1: time, frames, a wished frame rate, a clock by hand for tests
 - [x] `core.steps` 1: steps of a fixed length with a limit, and how far between two of them
-- [ ] `core.desktop` 6: clipboard, dialogs for opening and saving that do not stop the game, dropped files, opening links safely, the folder for data
-- [ ] `core.replays` 6: recorded input that plays a game again, as bytes. **Better:** also the right stick, triggers, gamepads 2 to 4, touch and text
+- [ ] `core.desktop` 6a: clipboard, dialogs for opening and saving that do not stop the game, dropped files, opening links safely, the folder for data
+- [ ] `core.replays` 6c: recorded input that plays a game again, as bytes. **Better:** also the right stick, triggers, gamepads 2 to 4, touch and text
 - [x] `core.easing` 1: 27 curves; numbers, vectors and colours that go along them once, again and again, or to and fro
 - [x] `core.springs` 1: springs for numbers and vectors
 - [x] `core.splines` 1: Bezier and Catmull-Rom in 2D and 3D, open and closed, with their length
 - [x] `core.tree` 1: things that hang on others: placing, moving to another parent, removing with all below
 - [x] `core.neighbours` 1: a grid that finds what is in a box, around a point, and in pairs
-- [ ] `core.codes` 6: deflate, zlib, zstd, base64 for links, SHA-256, codes to share a level or a save
+- [ ] `core.codes` 6a: deflate, zlib, zstd, base64 for links, SHA-256, codes to share a level or a save
 - [ ] `core.background` 8: work beside the game, such as reading and unpacking a file, that is handed over when it is done and never holds up a frame
 
 ## Physics in 3D
@@ -65,7 +67,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `physics.cloth` 8: cloth and rope with wind, folds, pins, also pinned to bodies, against shapes, terrain and the world
 - [ ] `physics.snapshots` 8: the whole world as bytes, going back to it, and a sum to compare two worlds
 - [ ] `physics.threads` 8: groups solved on several threads with the same outcome. **Better:** also inside one large pile
-- [ ] `physics.debug` 6: outlines of bodies, contacts and joints
+- [ ] `physics.debug` 6c: outlines of bodies, contacts and joints
 - [ ] `physics.vehicles` 8: cars and others on wheels, with springs, motor, brakes, steering and tyres that slip
 
 ## Physics in 2D
@@ -116,7 +118,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `draw.grass` 18: grass over wide land that bends in the wind and gives way to who walks there
 - [ ] `draw.weather` 18: day, night, rain, snow and mist that go over into one another, with sky, light and wet ground
 - [x] `draw.picking` 2: rays against balls, boxes, triangles and whole meshes through a tree; boxes and balls against each other
-- [ ] `draw.in-hand` 6: what the player holds in first person, with a lens of its own, in the light of the world and never through a wall
+- [ ] `draw.in-hand` 6c: what the player holds in first person, with a lens of its own, in the light of the world and never through a wall
 - [x] `draw.software` 2: the same picture worked out on the CPU, for tests
 
 ## Models
@@ -129,8 +131,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `model.detail` 3: simpler meshes made without cracks, and changing between them without flicker
 - [x] `model.packed-meshes` 3: meshopt, reading and writing, with its three filters
 - [x] `model.packed-textures` 3: KTX2 with BC3, BC7 and ASTC, reading and writing, on the card or unpacked
-- [ ] `model.states` 6: movements as states, with rules for when one gives way to another, how long that takes, and movements that are mixed by one or two values such as speed and way
-- [ ] `model.holding` 6: things that hang on a bone, such as a weapon in a hand or a hat, with a place and turn of their own, and the other hand that reaches for them
+- [ ] `model.states` 6c: movements as states, with rules for when one gives way to another, how long that takes, and movements that are mixed by one or two values such as speed and way
+- [ ] `model.holding` 6c: things that hang on a bone, such as a weapon in a hand or a hat, with a place and turn of their own, and the other hand that reaches for them
 
 ## Drawing in 2D
 - [ ] `draw2d.camera` 4: a camera with place, turn and size
@@ -174,22 +176,23 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `audio.thread` 5: mixed on a thread of its own on every system, and loudspeakers that come and go. **Better:** no gaps at 44,100 samples a second
 
 ## Interface
-- [ ] `ui.basics` 6: panels, labels, buttons, checkboxes, sliders, steppers, progress, tooltips
-- [ ] `ui.looks` 6: three styles, sizes, any font
-- [ ] `ui.layout` 6: rows and columns
-- [ ] `ui.text-boxes` 6: one line and many: marking, copy, cut, paste, wrapping, undo, letters being composed
-- [ ] `ui.scrolling` 6: parts that scroll
-- [ ] `ui.windows` 6: windows that hold back what is behind, and things that pop up
-- [ ] `ui.dropdowns` 6: choosing one of many
-- [ ] `ui.tabs` 6: tabs
-- [ ] `ui.split-panes` 6: panes with a border to drag
-- [ ] `ui.context-menus` 6: menus at the pointer
-- [ ] `ui.colour-picker` 6: a colour picker, also by number
-- [ ] `ui.long-lists` 6: lists of any length
-- [ ] `ui.outlines` 6: trees that open and close
-- [ ] `ui.gamepad` 6: all of it with keys or a gamepad
-- [ ] `ui.anchors` 6: things that hold on to an edge, a corner or the middle, for screens of every shape, and that keep clear of notches and round corners
-- [ ] `ui.languages` 6: texts from a table for each language, with numbers and plurals, changed while the game runs, and a message for each text that is missing
+- [ ] `ui.basics` 6a: panels, labels, buttons, checkboxes, sliders, steppers, progress, tooltips
+- [ ] `ui.looks` 6a: three styles, sizes, any font
+- [ ] `ui.layout` 6a: rows and columns
+- [ ] `ui.text-boxes` 6b: one line and many: marking, copy, cut, paste, wrapping, undo, letters being composed
+- [ ] `ui.scrolling` 6a: parts that scroll
+- [ ] `ui.windows` 6a: windows that hold back what is behind, and things that pop up
+- [ ] `ui.dropdowns` 6b: choosing one of many
+- [ ] `ui.tabs` 6b: tabs
+- [ ] `ui.split-panes` 6b: panes with a border to drag
+- [ ] `ui.context-menus` 6b: menus at the pointer
+- [ ] `ui.colour-picker` 6b: a colour picker, also by number
+- [ ] `ui.long-lists` 6b: lists of any length
+- [ ] `ui.outlines` 6b: trees that open and close
+- [ ] `ui.gamepad` 6a: all of it with keys or a gamepad
+- [ ] `ui.anchors` 6b: things that hold on to an edge, a corner or the middle, for screens of every shape, and that keep clear of notches and round corners
+- [ ] `ui.languages` 6b: texts from a table for each language, with numbers and plurals, changed while the game runs, and a message for each text that is missing
+- [ ] `ui.for-everyone` 6b: subtitles for what is said and heard, with who or what it is, and colours to choose for those who mix some up. Nothing is said by its colour alone
 
 ## Finding ways
 - [ ] `nav.grid` 9: the shortest way over a grid
@@ -211,7 +214,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `sys.android` 11: Android
 - [ ] `sys.ios-services` 17: buying things inside of the game, adverts and notices on iPhone and iPad
 - [ ] `sys.android-services` 17: the same on Android
-- [ ] `sys.umbrella` 6: one package that ties the usual ones together, and a game that begins with them listed. They cannot be handed on under one name, which Blood does not allow to games
+- [ ] `sys.umbrella` 6a: one package that ties the usual ones together, and a game that begins with them listed. They cannot be handed on under one name, which Blood does not allow to games
 
 ## What a game is built with
 - [x] `game.entities` 1: entities, and stores of components that are found at once
@@ -219,26 +222,26 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.systems` 1: systems in an order that they ask for, and a message when that is impossible
 - [x] `game.events` 1: events that each reader sees once
 - [x] `game.random` 1: chance that comes out the same again
-- [ ] `game.stage` 6: one stage for bodies, looks, figures and time, so that the smallest game stays small
+- [ ] `game.stage` 6a: one stage for bodies, looks, figures and time, so that the smallest game stays small
 - [x] `game.paths` 1: lifts and other things that are sent somewhere, and carry who stands on them
-- [ ] `game.hanging` 6: things that hang on others and go along with them
+- [ ] `game.hanging` 6a: things that hang on others and go along with them
 - [x] `game.smooth` 2: things drawn between two steps, so that nothing trembles at any frame rate
 - [x] `game.camera` 2: a camera that follows softly, looks around with mouse and stick, and aims
 - [x] `game.camera-walls` 2: a camera that comes nearer when a wall is in the way
-- [ ] `game.camera-shake` 6: kicks from shots that come back softly, shaking from blasts by distance, and swaying with the steps. The same at any frame rate, and players can turn it down or off
+- [ ] `game.camera-shake` 6c: kicks from shots that come back softly, shaking from blasts by distance, and swaying with the steps. The same at any frame rate, and players can turn it down or off
 - [x] `game.gait` 3: standing, walking, running and falling mixed by the real speed, so that feet do not slide
 - [x] `game.actions` 2: actions such as "jump" in place of keys, which players can change, and what each is called on the device in use
-- [ ] `game.levels` 6: levels from files with kinds, paths, areas, points and data of the game, and messages that name the line
-- [ ] `game.reload` 6: levels that begin anew as soon as their file is saved
-- [ ] `game.ids` 6: every thing in a level file has an id that stays, so that what points to it still does after it was renamed or moved
-- [ ] `game.level-parts` 6: a level in several files, one for each square of the land, with ids that are there only once in all of them
-- [ ] `game.prefabs` 6: things made once and placed many times, each with changes of its own, also inside of one another. Changing the first one changes all
-- [ ] `game.properties` 6: what can be set on a component, with name, kind, limits and usual value, said once beside the component. Levels are checked by it, and the editor shows it
-- [ ] `game.saves` 6: saved games that survive a crash while writing, fall back to the one before, and know their version
-- [ ] `game.settings` 6: volumes, text size, full screen and keys that are remembered
-- [ ] `game.menus` 6: ready menus for start, pause, settings and keys, with pages of the game's own among them
+- [ ] `game.levels` 6a: levels from files with kinds, paths, areas, points and data of the game, and messages that name the line
+- [ ] `game.reload` 6a: levels that begin anew as soon as their file is saved
+- [ ] `game.ids` 6b: every thing in a level file has an id that stays, so that what points to it still does after it was renamed or moved
+- [ ] `game.level-parts` 6b: a level in several files, one for each square of the land, with ids that are there only once in all of them
+- [ ] `game.prefabs` 6b: things made once and placed many times, each with changes of its own, also inside of one another. Changing the first one changes all
+- [ ] `game.properties` 6b: what can be set on a component, with name, kind, limits and usual value, said once beside the component. Levels are checked by it, and the editor shows it
+- [ ] `game.saves` 6a: saved games that survive a crash while writing, fall back to the one before, and know their version
+- [ ] `game.settings` 6a: volumes, text size, full screen and keys that are remembered
+- [ ] `game.menus` 6a: ready menus for start, pause, settings and keys, with pages of the game's own among them
 - [ ] `game.sheet` 4: text, bars and pictures over the game, in a few words
-- [ ] `game.developer` 6: for whoever makes the game: pause, single steps, slow motion, and how long each part of a frame took, as a graph
+- [ ] `game.developer` 6c: for whoever makes the game: pause, single steps, slow motion, and how long each part of a frame took, as a graph
 - [ ] `game.feet` 8: feet that stand on slopes and stairs, with hips that follow
 - [ ] `game.streaming` 18: the squares of a large world come before somebody gets there and go behind them, within the memory that the game allows
 - [ ] `game.far-people` 18: people who are far away go on with their day in few and simple steps, and are where they should be when somebody comes near
@@ -254,9 +257,9 @@ What both engines have around their packages. It lies in `tools/` and `examples/
 - [x] `tool.docs` 1: the list of functions of each package, made from the comments in the code
 - [ ] `tool.web` 7: build a game for the browser, and serve it on this computer
 - [ ] `tool.site` 12: the website, made from what the repository says
-- [ ] `show.smallest` 6: the smallest programs: a picture without a window, a window, physics alone, and a game to begin from
+- [ ] `show.smallest` 6a: the smallest programs: a picture without a window, a window, physics alone, and a game to begin from
 - [ ] `show.features` 8: one demo with a scene for each thing that Rubra can do
-- [ ] `show.games` 6: whole games: "Collect the Balls", a small collecting game, and Breakout
+- [ ] `show.games` 6a: whole games: "Collect the Balls", a small collecting game, and Breakout
 
 ## Making games and giving them away
 
@@ -266,6 +269,8 @@ What neither of the two engines had. It lies in `tools/`.
 - [ ] `tool.export-web` 7: one command packs the page of a game into a zip that a host for games takes as it is
 - [ ] `tool.export-desktop` 10: the same for Windows and Linux, as something that players can start without installing Blood
 - [ ] `tool.export-phones` 11: the same for the App Store and the Play Store, signed
+- [ ] `tool.crash-notes` 13: when a game stops at once, a file on the computer of the player says where in the game, on which system and in which version. It names no person and is sent by
+      nobody but the player, who is shown where it lies
 - [ ] `tool.import` 14: pictures, models and sounds in the folder of a game are made ready by themselves, only those that changed, with settings that are kept beside them. Models come as glTF or OBJ; whatever
       else there is goes through Blender first
 - [ ] `tool.atlas` 14: many small pictures packed into a few large ones, without a change to the game
@@ -294,8 +299,8 @@ These have no function to point to, so each has its proof. None may be given up 
 | [ ] `better.small-pages` 7 | Small pages in the browser | JavaScript stays under 60 KB |
 | [ ] `better.sound-at-once` 5 | Sound plays within 0.1 seconds, and comes back after the lid was shut | Measured on a real loudspeaker |
 | [x] `better.hidden` 2 | A hidden window costs nothing | Memory stays flat for ten minutes. Measured on 29 December 2026: 76 MB after half a minute and 65 MB after ten, with 1.5 seconds of work in all |
-| [ ] `better.simple` 6 | Easy to begin | The smallest game under 40 lines; one command to begin, run and share one |
-| [ ] `better.guide` 6 | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |
+| [ ] `better.simple` 6a | Easy to begin | The smallest game under 40 lines; one command to begin, run and share one |
+| [ ] `better.guide` 6a | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |
 | [ ] `better.same-game` 7 | The same game on a Mac and in a browser | "Collect the Balls" needs no change, and its entry stays under 20 lines |
 | [x] `better.no-alloc` 1 | No memory is asked for in a step or a frame that goes on as before | Tests with a budget of none |
 | [ ] `better.large` 18 | A large world runs as smoothly as a small one | An island of 2 by 2 km is crossed from end to end, walking and driving, without a loading screen. No frame takes longer than 16 milliseconds, and memory comes to rest |

@@ -14,4 +14,4 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 6 | `ui.basics`, `ui.looks`, `ui.layout`, `ui.text-boxes`, `ui.scrolling`, `ui.windows`, `ui.dropdowns`, `ui.tabs`, `ui.split-panes`, `ui.context-menus`, `ui.colour-picker`, `ui.long-lists`, `ui.outlines`, `ui.gamepad`, `ui.anchors`, `ui.languages`, `game.menus`, `game.settings` |
+| 6 | `ui.basics`, `ui.looks`, `ui.layout`, `ui.text-boxes`, `ui.scrolling`, `ui.windows`, `ui.dropdowns`, `ui.tabs`, `ui.split-panes`, `ui.context-menus`, `ui.colour-picker`, `ui.long-lists`, `ui.outlines`, `ui.gamepad`, `ui.anchors`, `ui.languages`, `ui.for-everyone`, `game.menus`, `game.settings` |

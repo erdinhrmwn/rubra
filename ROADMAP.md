@@ -95,25 +95,28 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 | 3. Models | `model`, with bones, morphs and levels of detail | the models of the demo look right, and 10,000 broken files do no harm | 5 to 7 |
 | 4. 2D | `draw2d` with text and fonts, `physics2d` | Breakout with sharp text, and tall stacks stand | 9 to 14 |
 | 5. Sound | `audio` with all five formats, mixed on a thread of its own | the decoders give the samples of the reference decoders | 6 to 8 |
-| 6. Games | `scene` with prefabs, ids that stay and levels in several files, `ui` for every screen and language, `saves`, `game`, states for movements, tools for developers, starter, guide. For shooters also things in the hand, kicks of the camera and the mouse without what the system adds | "Collect the Balls" on Rubra, shorter than now, and a prefab whose change reaches all its copies. In first person a weapon is held, shot and never goes through a wall | 5 to 7, and more for what was added |
+| 6a. Games | `scene`, `ui` with menus, `saves`, `game`, starter, guide | "Collect the Balls" on Rubra, shorter than now | 5 to 7 |
+| 6b. What an editor builds on | prefabs, ids that stay, properties and levels in several files in `scene`, and `ui` with its other widgets, for every screen, language and player | a prefab whose change reaches all its copies, and a level in four files whose things point to each other | open |
+| 6c. Shooters, and tools for developers | things in the hand, kicks of the camera, the mouse without what the system adds, states for movements, replays, outlines, pause and single steps | in first person a weapon is held, shot and never goes through a wall, and a replay ends where the game did | open |
 | 7. Browser | `web` with WebGPU and WebGL, and a zip to give away | the same game there | 3 to 5 |
 | 8. More physics | joints, hulls, meshes, terrain, ragdolls, shapes to hit for each limb, cloth, threads, vehicles. For 3D also shadows of lamps, reflections, feet on slopes, pictures that are let go of, and work beside the game | the tests that follow those of the rivals for joints pass, a car drives over the terrain, and memory comes to rest while pictures come and go | 10 to 15, and more for what was added |
 | 9. Ways | `nav`, with the width of those who walk, and crowds | 200 people cross a square and nobody gets stuck | 2 to 4 |
 | 10. Linux and Windows | `vulkan`, `linux`, `windows`, without C, and packages to give away | the demo runs on real machines | 6 to 10 |
 | 11. Phones | `ios`, `android`, and packages for their stores | the demo runs on real phones | open |
 | 12. Website | `site`, made by the one command from what the repository says, see [docs/website.md](docs/website.md). Can come right after stage 7 | the first page plays on a desk and a phone, all pages work with the keyboard, and no word is kept in two places | 5 to 8 |
-| 13. Giving away | an `.app` for the Mac, signed and checked by Apple | "Collect the Balls" is downloaded on another Mac and opens without a warning | open |
+| 13. Giving away | an `.app` for the Mac, signed and checked by Apple, and notes for when a game stops at once | "Collect the Balls" is downloaded on another Mac and opens without a warning, and one that is made to stop leaves a note there | open |
 | 14. Assets | pictures, models and sounds that are made ready by themselves, packed for each system | a changed picture is in the game after the next build, and nothing else was made anew | open |
 | 15. Editor | a program in `tools/` made with `ui` and `scene`: the level, its things, prefabs, undo, and the files that are also written by hand | a level of "Collect the Balls" is made without opening its file, and saving it again without a change leaves the file as it was | open |
 | 16. Flat figures and light | bones and lamps in `draw2d` | a flat figure walks and turns without gaps, and lamps throw shadows, beside the same scene in a rival | open |
 | 17. Services of phones | buying, adverts and notices in `ios` and `android` | each of the three works on a real iPhone and a real Android phone, with the test accounts of the stores | open |
 | 18. Large worlds | squares of land that come and go, in `scene`, `draw`, `nav` and `saves`: far things in groups, what is hidden left out, far shadows, grass, weather, people far away, brushes for land in the editor | an island of 2 by 2 km is crossed without a loading screen, no frame takes longer than 16 milliseconds, and memory comes to rest | open |
 
-In all about 65 to 105 hours for stages 0 to 12, without phones and without what was added on 29 December 2026. After stage 6 whole games can be made on a Mac, and after stage 7 also for a
+In all about 65 to 105 hours for stages 0 to 12, without phones and without what was added on 29 December 2026. After stage 6a whole games can be made on a Mac, and after stage 7 also for a
 browser.
 
-The numbers are names, and not always the order. Stage 13 can come right after 6, and 14 right after 7. Then come 15 and 16, and 17 needs 11. Stage 18 needs 8, 9, 14 and 15, and begins only when a small game is finished. Ids that stay, prefabs and `game.properties` are in
-stage 6 and not with the editor, as the files of levels would have to change again otherwise. So is `game.level-parts`, which only stage 18 needs. Blood cannot tell types apart while a program runs, so the editor only knows what
+The numbers are names, and not always the order. Stages 7, 8 and 13 can come right after 6a, and 14 right after 7. Then come 15, which needs 6b, and 16, and 17 needs 11. Stage 18 needs 8, 9, 14 and 15, and begins only when a small game is finished. Ids that stay, prefabs and `game.properties` are in
+stage 6b and not with the editor, as the files of levels would have to change again otherwise. So is `game.level-parts`, which only stage 18 needs. For the same reason 6a already settles how all four are written
+in these files, and refuses with a clear message what only 6b can read. Blood cannot tell types apart while a program runs, so the editor only knows what
 `game.properties` says.
 
 ## Risks
@@ -129,4 +132,4 @@ stage 6 and not with the editor, as the files of levels would have to change aga
 | It is open which files flat figures with bones come from, as common formats have licences of their own | certain | look at the formats and their licences before stage 16 |
 | The editor grows without end | likely | it has the five lines of stage 15 in PARITY.md, the one for land in stage 18, and no more |
 | A large world is empty, as filling it takes far longer than drawing it | likely | the island is small and plain, and no larger world is promised |
-| The list of features grows faster than it is worked off | somewhat | PARITY.md is fixed. It grew three times, on 29 December 2026, and what was added comes after the stages that were there, where that is possible |
+| The list of features grows faster than it is worked off | somewhat | PARITY.md is closed until the first game that is made with Rubra is finished. It grew four times, on 29 December 2026, and what was added comes after the stages that were there, where that is possible |
