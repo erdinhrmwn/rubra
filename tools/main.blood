@@ -1,0 +1,159 @@
+/// The one command to work with. Build it once with
+///
+///     blood build tools.main -o rubra && ./rubra install
+///
+/// From then on it is `rubra`, in any folder of the project, and `rubra --help` lists what it can do.
+namespace tools
+
+/// Work on Rubra: check it, measure it, and write what is made from its code.
+@derive(cli.Command)
+@cli.Command(name: "rubra")
+pub enum Task {
+    /// Check everything: types, style, pages, the list of features, and all tests.
+    Check
+    /// Check only how the code is written and whether the lists made from it are up to date.
+    Lint
+    /// Run all tests, or those whose name has this text.
+    Test {
+        @cli.Command(positional: true, default: "", help: "Such as physics.solver")
+        text: str
+    }
+    /// Compile every piece of Blood on the pages.
+    Pages
+    /// Write docs/api from the comments in the code.
+    Docs
+    /// Time Rubra beside its rivals. The first time, `build` makes the rivals.
+    Bench {
+        @cli.Command(positional: true, default: "all", help: "build, all, or what bench/README.md lists")
+        what: str
+    }
+    /// Make `rubra` work without `./`, by a link in a folder where programs are looked for.
+    Install {
+        @cli.Command(positional: true, default: "", help: "The folder. Without it: ~/.local/bin")
+        folder: str
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let task = cli.parse_self<Task>() catch { problem => return cli.report(problem) }
+        let way = way_to_project() catch { Stop { why } => return complain(why) }
+        // All paths begin in the folder of the project. A program cannot change its folder, but it can start
+        // itself again in another one.
+        if way != "." { return again_in(way) }
+        do(task) catch { Stop { why } => return complain(why) }
+        0
+    }
+}
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("rubra: $why")
+    1
+}
+
+/// Runs the same task in the folder of the project.
+priv fn again_in(folder: str) -> u8 needs { std.sys.Host } {
+    let program = std.sys.Fs.resolve("$folder/rubra") catch {
+        why => return complain("cannot start again: $why")
+    }
+    let words: Vec<str> = [program]
+    for word in std.os.args() { words.push(word.clone()) }
+    let command = shown(command_of(words))
+    command.cwd = folder.clone()
+    let done = std.sys.Process.run_status(command) catch {
+        why => return complain("cannot run ${words[0]}: $why")
+    }
+    if done.status is .Code(0) { 0 } else { 1 }
+}
+
+priv fn do(task: Task) needs { std.sys.Host } fails { Stop } {
+    match task {
+        .Check => check()?
+        .Lint => lint()?
+        .Test(text) => run_tests(text)?
+        .Pages => check_pages()?
+        .Docs => write_api()?
+        .Bench(what) => bench(what)?
+        .Install(folder) => install(folder)?
+    }
+}
+
+priv fn check() needs { std.sys.Host } fails { Stop } {
+    blood(["check"])?
+    lint()?
+    check_pages()?
+    run_tests("")?
+    say("All checks passed.")
+}
+
+priv fn lint() needs { std.sys.Host } fails { Stop } {
+    check_style()?
+    check_languages()?
+    check_parity()?
+    check_api()?
+    lint_blood()?
+}
+
+priv fn run_tests(text: str) needs { std.sys.Host } fails { Stop } {
+    if text.is_empty() { blood(["test"])? } else { blood(["test", "-k", text.clone()])? }
+}
+
+/// Blood gives advice as well, such as on large structs that are copied on purpose. That is only counted.
+priv fn lint_blood() needs { std.sys.Host } fails { Stop } {
+    let command = command_of([blood_name(), "lint"])
+    let done = std.sys.Process.run_status(command) catch {
+        why => fail Stop { why: "cannot run Blood: $why" }
+    }
+    let advice: u64 = 0
+    for line in "${done.stdout}\n${done.stderr}".lines() {
+        if line.contains(": advice lint[") {
+            advice += 1
+        } else if !line.trim().is_empty() {
+            say(line)
+        }
+    }
+    if !(done.status is .Code(0)) { fail Stop { why: "blood lint found something" } }
+    say("lint: $advice pieces of advice, which `blood lint` shows")
+}
+
+/// Builds the comparison in `bench/` and runs it there. It is a workspace of its own, as the rivals do not
+/// pass these checks. A workspace only reaches what is below it, so this one gets a copy of the packages.
+priv fn bench(what: str) needs { std.sys.Host } fails { Stop } {
+    for path in files_below("pkg") {
+        if !path.ends_with(".blood") || path.ends_with("_tests.blood") { continue }
+        let copy = "bench/rivals/rubra/$path"
+        make_folder(std.path.parent(copy) ?? ".")?
+        write(copy, read(path)?)?
+    }
+    run_in("bench", [blood_name(), "build", "bench.main", "-o", "bench"])?
+    run_in("bench", ["./bench", what.clone()])?
+}
+
+/// Puts a link to `./rubra` where the shell looks for programs. It stays right when that is built again.
+priv fn install(wanted: str) needs { std.sys.Host } fails { Stop } {
+    let folder = if wanted.is_empty() { "${home()?}/.local/bin" } else { wanted.clone() }
+    let program = std.sys.Fs.resolve("rubra") catch {
+        _ => fail Stop { why: "build it first: blood build tools.main -o rubra" }
+    }
+    let link = "$folder/rubra"
+    if exists(link) {
+        let target = std.sys.Fs.read_link(link) ?? ""
+        if target != program { fail Stop { why: "$link is already there, and is something else" } }
+        say("$link is there already")
+        return
+    }
+    make_folder(folder)?
+    std.sys.Fs.symlink(program, link) catch { why => fail Stop { why: "cannot make $link: $why" } }
+    say("$link now starts $program")
+    let path = std.sys.Env.var("PATH") ?? ""
+    if !path.split(":").contains(folder) {
+        say("Your shell does not look in $folder yet. Add it to PATH.")
+    }
+}
+
+priv fn home() -> str needs { std.sys.Env } fails { Stop } {
+    let .Some(folder) = std.sys.Env.var("HOME") else {
+        fail Stop { why: "name a folder, as HOME is not set" }
+    }
+    folder
+}

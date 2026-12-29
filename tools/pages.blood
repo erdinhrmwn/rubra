@@ -1,0 +1,136 @@
+/// Compiles every piece of Blood on the pages, so that what they say always works.
+///
+/// A piece that begins with `namespace` is a whole program, and is run as well. One with functions or types
+/// is used as it is. Any other is put into a function, after what the page calls "at hand" in a comment like
+///
+///     <!-- at hand: mut world: rubra.physics.World, crate: rubra.core.Entity -->
+///
+/// which holds for all pieces below it.
+namespace tools
+
+/// Inside of the workspace, as Blood wants it, and taken away again.
+priv const PIECES: str = "dist/pages/all"
+priv const AT_HAND: str = "<!-- at hand: "
+
+/// Code from a page, the line where it begins, and the name it gets.
+priv struct Piece {
+    page: str
+    line: u64
+    name: str
+    code: str
+    at_hand: str
+}
+
+priv fn check_pages() needs { std.sys.Host } fails { Stop } {
+    let pieces: Vec<Piece> = []
+    for path in files_below(".") {
+        let is_page = path == "README.md" || path.starts_with("pkg/") || path.starts_with("docs/guide/")
+        if is_page && path.ends_with(".md") { pieces.append_move(pieces_of(path, read(path)?)) }
+    }
+    if pieces.is_empty() {
+        say("pages: no Blood on them yet")
+        return
+    }
+    make_folder(PIECES)?
+    write("$PIECES/package.blood", package_of_pieces()?)?
+    for piece in pieces { write("$PIECES/${piece.name}.blood", source_of(piece))? }
+
+    let is_good = says_yes(["check", PIECES, "--all-errors"], pieces)?
+    for piece in pieces {
+        if !is_good || !is_program(piece) { continue }
+        is_good = says_yes(["run", "pages.${piece.name}.main"], pieces)?
+    }
+    std.sys.Fs.remove_tree(PIECES) catch { _ => fail Stop { why: "cannot take $PIECES away" } }
+    if !is_good { fail Stop { why: "code on a page does not work" } }
+    say("pages: ${pieces.len()} pieces of code work")
+}
+
+/// A package that may use every package of Rubra that exists.
+priv fn package_of_pieces() -> str needs { std.sys.Fs } fails { Stop } {
+    let deps: Vec<str> = ["        Dep { name: \"math\", source: .Blood }"]
+    for name in names_in("pkg") {
+        if exists("pkg/$name/package.blood") { deps.push("        Dep { name: \"rubra.$name\" }") }
+    }
+    let list = std.text.join(deps, "\n")
+    "Package {\n    name: \"pages\"\n    version: \"0.1.0-dev\"\n    deps: [\n$list\n    ]\n}\n"
+}
+
+/// Asks Blood something, and when it says no, shows that with the pages that the code comes from.
+priv fn says_yes(words: Vec<str>, pieces: Vec<Piece>) -> bool needs { std.sys.Host } fails { Stop } {
+    let all: Vec<str> = [blood_name()]
+    for word in words { all.push(word.clone()) }
+    let command = command_of(all)
+    command.stderr = .MergeStdout
+    let done = std.sys.Process.run_status(command) catch {
+        why => fail Stop { why: "cannot run Blood: $why" }
+    }
+    if done.status is .Code(0) { return true }
+    let text = done.stdout.clone()
+    for piece in pieces { text = text.replace("$PIECES/${piece.name}.blood", "${piece.page}:${piece.line}") }
+    say(text)
+    false
+}
+
+/// The pieces of Blood in a page.
+priv fn pieces_of(page: str, text: str) -> Vec<Piece> {
+    let found: Vec<Piece> = []
+    let code: Option<str> = .None
+    let at_hand = ""
+    let begun: u64 = 0
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        let .Some(so_far) = code.clone() else {
+            if line.starts_with(AT_HAND) { at_hand = line.replace(AT_HAND, "").replace(" -->", "") }
+            if line == "```blood" {
+                code = .Some("")
+                begun = i + 2
+            }
+            continue
+        }
+        if line == "```" {
+            let name = name_of(page, begun)
+            let hand = at_hand.clone()
+            found.push(Piece { page: page.clone(), line: begun, name, code: so_far, at_hand: hand })
+            code = .None
+            continue
+        }
+        code = .Some("$so_far$line\n")
+    }
+    found
+}
+
+/// A name for a file and a namespace, such as `pkg_physics_readme_12`.
+priv fn name_of(page: str, line: u64) -> str {
+    let small = std.text.lower(page.replace(".md", ""))
+    let out = ""
+    for i in 0..small.len() {
+        let c = small.byte(i)
+        out.push(if is_small_letter(c) || is_digit(c) { small[i..i + 1] } else { "_" })
+    }
+    "${out}_$line"
+}
+
+priv fn is_program(piece: Piece) -> bool { piece.code.starts_with("namespace ") }
+
+/// The whole file for a piece.
+priv fn source_of(piece: Piece) -> str {
+    let home = "namespace pages.${piece.name}\n"
+    if is_program(piece) {
+        let end = piece.code.find("\n") ?? piece.code.len()
+        return "$home${piece.code[std.num.min(end + 1, piece.code.len())..]}"
+    }
+    if has_declarations(piece.code) { return "$home\n${piece.code}" }
+    let out = "$home\npriv fn piece(${piece.at_hand}) {\n"
+    for line in piece.code.lines() { out.push(if line.is_empty() { "\n" } else { "    $line\n" }) }
+    "$out    ()\n}\n"
+}
+
+priv fn has_declarations(code: str) -> bool {
+    for line in code.lines() {
+        for word in ["pub ", "priv ", "fn ", "test ", "@"] {
+            if line.starts_with(word) { return true }
+        }
+    }
+    false
+}

@@ -1,0 +1,204 @@
+/// Who is near whom on a flat world: a grid that finds what is in a box or around a point, and all pairs that
+/// overlap, without looking at everyone.
+namespace rubra.core
+
+/// What covers more cells than this is kept apart and looked at each time.
+priv const MOST_CELLS: i64 = 16
+/// Buckets for each thing in the grid, so that few cells share one.
+priv const ROOMY: u64 = 2
+priv const LEAST_BUCKETS: u64 = 16
+
+/// The bounds of something, from its smallest to its largest numbers. Its sides belong to it.
+@derive(Copy, Eq)
+pub struct Bounds { pub low: math.Vec2, pub high: math.Vec2 }
+
+/// Bounds from the middle and half of the size.
+pub fn Bounds.around(middle: math.Vec2, half: math.Vec2) -> Bounds {
+    Bounds { low: middle.sub(half), high: middle.add(half) }
+}
+
+/// Whether two of them share at least a point.
+pub fn Bounds.touches(a: Bounds, b: Bounds) -> bool {
+    a.low.x <= b.high.x && b.low.x <= a.high.x && a.low.y <= b.high.y && b.low.y <= a.high.y
+}
+
+/// The cells that something covers.
+@derive(Copy)
+priv struct Cells { left: i64, bottom: i64, right: i64, top: i64 }
+
+/// Something in one of its cells.
+@derive(Copy)
+priv struct Seat { x: i32, y: i32, item: u32 }
+
+/// A grid over the whole plane. It has no edges, and its room grows by itself.
+pub struct Grid {
+    priv size: f32
+    priv items: Vec<Bounds>
+    priv cells: Vec<Cells>
+    /// What covers too many cells.
+    priv large: Vec<u32>
+    /// All seats, sorted by bucket, and where each bucket begins.
+    priv seats: Vec<Seat>
+    priv starts: Vec<u32>
+}
+
+/// A grid with cells of `size` along each side. About as large as most of the things is best.
+pub fn Grid.new(size: f32) -> Grid requires size > 0.0 && size < std.f32.INFINITY {
+    Grid { size, items: [], cells: [], large: [], seats: [], starts: [] }
+}
+
+/// How many things are in it.
+pub fn Grid.len(grid: Grid) -> u64 { grid.items.len() }
+
+/// How many of them are kept apart, as they cover too many cells. When that is not only a few, larger cells
+/// are faster.
+pub fn Grid.large(grid: Grid) -> u64 { grid.large.len() }
+
+/// Puts all of `items` in, in place of what was there before. From then on each goes by its number in this
+/// list. Once the grid has grown large enough, that asks for no memory.
+pub fn Grid.fill(mut grid: Grid, items: [Bounds]) {
+    grid.items.clear()
+    grid.cells.clear()
+    grid.large.clear()
+    grid.starts.clear()
+    let buckets = buckets_for(items.len() * ROOMY)
+    for _ in 0..=buckets { grid.starts.push(0) }
+
+    // Counted first, so that every bucket knows where it begins.
+    let seats: u32 = 0
+    for i in 0..items.len() {
+        assert items[i].low.is_finite() && items[i].high.is_finite()
+        let cells = cells_of(items[i], grid.size)
+        grid.items.push(items[i])
+        grid.cells.push(cells)
+        if count_of(cells) > MOST_CELLS {
+            grid.large.push(i.to_u32())
+            continue
+        }
+        for y in cells.bottom..=cells.top {
+            for x in cells.left..=cells.right {
+                grid.starts[bucket_of(grid.starts, x, y)] += 1
+                seats += 1
+            }
+        }
+    }
+    let sum: u32 = 0
+    for at in 0..grid.starts.len() {
+        sum += grid.starts[at]
+        grid.starts[at] = sum
+    }
+
+    grid.seats.truncate(seats.to_u64())
+    while grid.seats.len() < seats.to_u64() { grid.seats.push(Seat { x: 0, y: 0, item: 0 }) }
+    // Backwards, so that each bucket ends up in the order of the list.
+    for back in 1..=items.len() {
+        let i = items.len() - back
+        let cells = grid.cells[i]
+        if count_of(cells) > MOST_CELLS { continue }
+        for y in cells.bottom..=cells.top {
+            for x in cells.left..=cells.right {
+                let bucket = bucket_of(grid.starts, x, y)
+                grid.starts[bucket] -= 1
+                let seat = Seat { x: x.to_i32(), y: y.to_i32(), item: i.to_u32() }
+                grid.seats[grid.starts[bucket].to_u64()] = seat
+            }
+        }
+    }
+}
+
+/// Shows everything whose bounds touch `area`, each once.
+pub fn Grid.in_box(grid: Grid, area: Bounds, visit: u32 -> ()) {
+    if grid.items.is_empty() || !area.low.is_finite() || !area.high.is_finite() { return }
+    let wanted = cells_of(area, grid.size)
+    // A search over more cells than there are things is faster without the grid.
+    if count_of(wanted) > grid.items.len().to_i64() {
+        for i in 0..grid.items.len() {
+            if grid.items[i].touches(area) { visit(i.to_u32()) }
+        }
+        return
+    }
+    for i in grid.large {
+        if grid.items[i.to_u64()].touches(area) { visit(i) }
+    }
+    for y in wanted.bottom..=wanted.top {
+        for x in wanted.left..=wanted.right { search_cell(grid, area, wanted, x, y, visit) }
+    }
+}
+
+priv fn search_cell(grid: Grid, area: Bounds, wanted: Cells, x: i64, y: i64, visit: u32 -> ()) {
+    let bucket = bucket_of(grid.starts, x, y)
+    for at in grid.starts[bucket]..grid.starts[bucket + 1] {
+        let seat = grid.seats[at.to_u64()]
+        if seat.x.to_i64() != x || seat.y.to_i64() != y { continue }
+        let i = seat.item.to_u64()
+        // Of all cells that it shares with the search, only the first counts.
+        let is_first = x == std.num.max(grid.cells[i].left, wanted.left)
+            && y == std.num.max(grid.cells[i].bottom, wanted.bottom)
+        if is_first && grid.items[i].touches(area) { visit(seat.item) }
+    }
+}
+
+/// Shows everything whose bounds hold `point`.
+pub fn Grid.at(grid: Grid, point: math.Vec2, visit: u32 -> ()) {
+    grid.in_box(Bounds { low: point, high: point }, visit)
+}
+
+/// Shows everything whose bounds come closer to `middle` than `radius`.
+pub fn Grid.around(grid: Grid, middle: math.Vec2, radius: f32, visit: u32 -> ()) {
+    if !(radius >= 0.0) { return }
+    grid.in_box(Bounds.around(middle, math.Vec2.splat(radius)), { i =>
+        let bounds = grid.items[i.to_u64()]
+        let nearest = middle.clamp(bounds.low, bounds.high)
+        if nearest.distance_sq(middle) <= radius * radius { visit(i) }
+    })
+}
+
+/// Shows all pairs whose bounds touch, the lower number first, each once.
+pub fn Grid.pairs(grid: Grid, visit: (u32, u32) -> ()) { grid.pairs_of({ _ => true }, visit) }
+
+/// The same, but only pairs with at least one that `counts`. Leaving walls out saves all pairs of walls.
+pub fn Grid.pairs_of(grid: Grid, counts: u32 -> bool, visit: (u32, u32) -> ()) {
+    for i in 0..grid.items.len() {
+        let one = i.to_u32()
+        if !counts(one) { continue }
+        grid.in_box(grid.items[i], { other =>
+            if other == one { return }
+            // When both count, this pair comes up twice, and only the lower one shows it.
+            if other < one {
+                if !counts(other) { visit(other, one) }
+            } else {
+                visit(one, other)
+            }
+        })
+    }
+}
+
+/// The next power of two, so that finding a bucket needs no division.
+priv fn buckets_for(wanted: u64) -> u64 {
+    let count = LEAST_BUCKETS
+    while count < wanted { count *= 2 }
+    count
+}
+
+priv fn cells_of(bounds: Bounds, size: f32) -> Cells {
+    Cells {
+        left: cell_at(bounds.low.x, size)
+        bottom: cell_at(bounds.low.y, size)
+        right: cell_at(bounds.high.x, size)
+        top: cell_at(bounds.high.y, size)
+    }
+}
+
+/// Far out all share the last cell, which is slower and still right.
+priv fn cell_at(x: f32, size: f32) -> i64 { std.f32.floor(std.f32.clamp(x / size, -1.0e9, 1.0e9)).to_i64() }
+
+priv fn count_of(cells: Cells) -> i64 {
+    std.num.max(cells.right - cells.left + 1, 0) * std.num.max(cells.top - cells.bottom + 1, 0)
+}
+
+/// Which bucket a cell is in. The two primes spread neighbours far apart.
+@overflow(wrap)
+priv fn bucket_of(starts: Vec<u32>, x: i64, y: i64) -> u64 {
+    let mixed = x.to_u64() * 0x9E37_79B9_7F4A_7C15 ^ y.to_u64() * 0xC2B2_AE3D_27D4_EB4F
+    (mixed >> 32) & (starts.len() - 2)
+}

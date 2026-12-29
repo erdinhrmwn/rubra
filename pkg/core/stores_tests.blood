@@ -1,0 +1,140 @@
+namespace rubra.core
+
+test "game.entities: an old handle reaches neither the component nor the one of who came later" {
+    let entities = Entities.new()
+    let names: Store<str> = Store.new()
+    let first = entities.spawn()
+    assert names.insert(first, "first")
+    assert entities.despawn(first)
+    // It forgot to take the component out, and still nothing goes wrong.
+    let second = entities.spawn()
+    assert second.index == first.index && !names.has(second)
+    assert names.insert(second, "second") && names.len() == 1
+    assert !names.has(first) && !names.insert(first, "ghost") && !names.remove(first)
+    assert names.get(second) is .Some(name) && name == "second"
+}
+
+test "game.entities: a component is read, changed, replaced and taken away by its entity" {
+    let entities = Entities.new()
+    let points: Store<u64> = Store.new()
+    let (a, b, c) = (entities.spawn(), entities.spawn(), entities.spawn())
+    for (who, worth) in [(a, 1u64), (b, 2), (c, 3)] { assert points.insert(who, worth) }
+    assert points.edit(b, { mut p => p += 10 }) && points.insert(c, 30)
+    assert points.remove(a) && !points.remove(a) && !points.edit(a, { mut p => p = 0 })
+    assert points.len() == 2
+    assert points.get(b) is .Some(p) && p == 12
+    assert points.get(c) is .Some(q) && q == 30
+    for row in 0..points.len() { assert points.row(points.owner(row)) == .Some(row) }
+}
+
+// With a plain map as the judge.
+test "game.entities: a store agrees with a plain map through thousands of random changes" {
+    let chance = Random.new(3)
+    let entities = Entities.new()
+    let store: Store<u64> = Store.new()
+    let vectors = Vec3Store.new()
+    let map: Map<Entity, u64> = Map.new()
+    let known: Vec<Entity> = []
+    for turn in 0..4000 {
+        let what = chance.below(4)
+        if what == 0 || known.is_empty() {
+            known.push(entities.spawn())
+            continue
+        }
+        let who = known[chance.below(known.len())]
+        if what == 1 && entities.contains(who) {
+            map.insert(who, turn)
+            assert store.insert(who, turn)
+            assert vectors.insert(who, math.Vec3.splat(turn.to_f32()))
+        }
+        if what >= 2 {
+            let was_there = map.remove(who).is_some()
+            assert store.remove(who) == was_there && vectors.remove(who) == was_there
+            if what == 3 { let _ = entities.despawn(who) }
+        }
+    }
+    assert store.len() == map.len() && vectors.len() == map.len() && map.len() > 100
+    for who in known {
+        let expected = map.lookup(who)
+        assert store.row(who).is_some() == expected.is_some()
+        if store.row(who) is .Some(row) { assert expected == .Some(store.rows[row]) }
+        if vectors.row(who) is .Some(row) { assert vectors.at(row).y == (expected ?? 0).to_f32() }
+    }
+}
+
+test "game.entities: what is lined up belongs to the same entities, also after some come and go" {
+    let chance = Random.new(5)
+    let entities = Entities.new()
+    let places: Store<u64> = Store.new()
+    let speeds: Store<u64> = Store.new()
+    let moving = Group.new()
+    let all: Vec<Entity> = []
+    for i in 0..200 {
+        let e = entities.spawn()
+        all.push(e)
+        assert places.insert(e, i)
+        if i % 3 == 0 { assert speeds.insert(e, i) }
+    }
+    for _ in 0..50 {
+        let who = all[chance.below(all.len())]
+        if !speeds.remove(who) { assert speeds.insert(who, who.index.to_u64()) }
+        let count = moving.align(mut places, mut speeds)
+        assert count == speeds.len()
+        for i in 0..count { assert places.owner(i) == speeds.owner(i) && places.rows[i] == speeds.rows[i] }
+    }
+    let before = places.owners.version()
+    let _ = moving.align(mut places, mut speeds)
+    assert places.owners.version() == before
+}
+
+test "game.columns: vectors in columns follow a rule as single ones would, and the rest stays" {
+    let entities = Entities.new()
+    let places = Vec3Store.new()
+    let speeds = Vec3Store.new()
+    let moving = Group.new()
+    for i in 0..101 {
+        let e = entities.spawn()
+        assert places.insert(e, math.Vec3.new(i.to_f32(), 1.0, 2.0))
+        if i % 2 == 1 { assert speeds.insert(e, math.Vec3.new(0.5, i.to_f32(), -1.0)) }
+    }
+    let count = moving.align(mut places, mut speeds)
+    assert count == 50
+    places.update_with(speeds, count, { place, speed => place.add(speed.scale(2.0)) })
+    for row in 0..places.len() {
+        let i = places.owner(row).index.to_f32()
+        let expected = if row < count {
+            math.Vec3.new(i + 1.0, 1.0 + 2.0 * i, 0.0)
+        } else {
+            math.Vec3.new(i, 1.0, 2.0)
+        }
+        assert places.at(row) == expected
+    }
+}
+
+test "game.columns: adding in bulk gives what adding one by one gives, for any length" {
+    for count in 0..14 {
+        let to = [ math.Vec3.new(i.to_f32(), 2.0, 3.0) for i in 0..count ]
+        let from = [ math.Vec3.new(1.0, i.to_f32(), -1.0) for i in 0..count ]
+        let expected = [ to[i].add(from[i].scale(0.5)) for i in 0..count ]
+        add_scaled(mut to.items.slice_mut(0, count), from, 0.5)
+        for i in 0..count { assert to[i] == expected[i] }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn go_on(mut places: Vec3Store, mut speeds: Vec3Store, mut moving: Group) -> u64 {
+    let count = moving.align(mut places, mut speeds)
+    places.update_with(speeds, count, { place, speed => place.add(speed) })
+    count
+}
+
+test "better.no-alloc: moving what is lined up asks for no memory" {
+    let entities = Entities.new()
+    let (places, speeds, moving) = (Vec3Store.new(), Vec3Store.new(), Group.new())
+    for _ in 0..100 {
+        let e = entities.spawn()
+        assert places.insert(e, math.Vec3.ZERO) && speeds.insert(e, math.Vec3.ONE)
+    }
+    for _ in 0..3 { assert go_on(mut places, mut speeds, mut moving) == 100 }
+    assert places.at(99) == math.Vec3.splat(3.0)
+}

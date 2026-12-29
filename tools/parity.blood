@@ -1,0 +1,154 @@
+/// Keeps PARITY.md true: no feature gets lost, and nothing is ticked without a proof.
+namespace tools
+
+/// Lines about the project as a whole, which belong to no package.
+priv const FOR_ALL: [str; 3] = ["tool.", "show.", "better."]
+/// Lists of names that each have to belong to a line. They are only on the computers of those who made them.
+priv const LISTS: str = "notes/parity"
+/// How a line that no test can prove says what proved it.
+priv const MEASURED: str = "Measured on "
+
+/// A line of PARITY.md.
+priv struct Feature {
+    name: str
+    stage: u64
+    is_done: bool
+    text: str
+}
+
+/// A feature that the page of a package says is missing.
+priv struct Missing {
+    page: str
+    name: str
+    stage: u64
+}
+
+priv fn check_parity() needs { std.sys.Host } fails { Stop } {
+    let features = features_of(read("PARITY.md")?)
+    let missing: Vec<Missing> = []
+    for package in names_in("pkg") {
+        let page = "pkg/$package/README.md"
+        missing.append_move(missing_on(page, read(page)?))
+    }
+    let problems: Vec<str> = []
+    let lists = names_in(LISTS)
+    if lists.is_empty() { say("parity: skipped the lists of names, as there is no $LISTS here") }
+    for name in lists {
+        let file = "$LISTS/$name"
+        problems.append_move(names_without_line(file, read(file)?, features))
+    }
+    problems.append_move(problems_of(features, missing, tests_of_all()?))
+    for problem in problems { say("PARITY.md: $problem") }
+    if !problems.is_empty() { fail Stop { why: "${problems.len()} things wrong with the list of features" } }
+
+    let done: u64 = 0
+    for feature in features {
+        if feature.is_done { done += 1 }
+    }
+    say("parity: $done of ${features.len()} lines are done, and each has its proof")
+}
+
+/// The names of all tests, each on a line.
+priv fn tests_of_all() -> str needs { std.sys.Fs } fails { Stop } {
+    let names = ""
+    for folder in ["pkg", "tools"] {
+        for path in files_below(folder) {
+            if !path.ends_with("_tests.blood") { continue }
+            for line in read(path)?.lines() {
+                if line.starts_with("test \"") { names.push("$line\n") }
+            }
+        }
+    }
+    names
+}
+
+/// The lines that begin like "- [ ] `core.keys` 2: ..." or "| [x] `better.fast` 1 | ...".
+priv fn features_of(text: str) -> Vec<Feature> {
+    let found: Vec<Feature> = []
+    for line in text.lines() {
+        let is_open = line.starts_with("- [ ] `") || line.starts_with("| [ ] `")
+        let is_done = line.starts_with("- [x] `") || line.starts_with("| [x] `")
+        if !is_open && !is_done { continue }
+        let rest: str = line[7..]
+        let name = name_with_dashes(rest)
+        let after: str = rest[std.num.min(name.len() + 2, rest.len())..]
+        let .Some(stage) = number_at(after) else { continue }
+        found.push(Feature { name: name.clone(), stage, is_done, text: line.clone() })
+    }
+    found
+}
+
+/// The rows "| 3 | `a.b`, `a.c` |" below "What is missing" on the page of a package.
+priv fn missing_on(page: str, text: str) -> Vec<Missing> {
+    let found: Vec<Missing> = []
+    let is_there = false
+    for line in text.lines() {
+        if line.starts_with("## ") { is_there = line == "## What is missing" }
+        if !is_there || !line.starts_with("| ") { continue }
+        let .Some(stage) = number_at(line[2..]) else { continue }
+        let words = line.split("`")
+        // Every second part stands between two of these marks.
+        for i in 0..words.len() / 2 {
+            found.push(Missing { page: page.clone(), name: words[i * 2 + 1].clone(), stage })
+        }
+    }
+    found
+}
+
+/// Names on such a list that no line of PARITY.md covers, each line only once.
+priv fn names_without_line(file: str, text: str, features: Vec<Feature>) -> Vec<str> {
+    let known: Set<str> = Set.new()
+    for feature in features { known.insert(feature.name.clone()) }
+    let problems: Vec<str> = []
+    for line in text.lines() {
+        if line.starts_with("#") || line.is_empty() { continue }
+        let name = name_with_dashes(line)
+        if known.insert(name.clone()) { problems.push("$file has `$name`, which is on no line") }
+    }
+    problems
+}
+
+priv fn problems_of(features: Vec<Feature>, missing: Vec<Missing>, tests: str) -> Vec<str> {
+    let problems: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for feature in features {
+        let name = feature.name.clone()
+        if !seen.insert(name.clone()) { problems.push("`$name` is there twice") }
+        let pages = [ m.page.clone() for m in missing if m.name == name ]
+        let is_wanted = !feature.is_done && !FOR_ALL.any({ beginning => name.starts_with(beginning) })
+        if is_wanted && pages.len() != 1 {
+            problems.push("`$name` is missing, and ${pages.len()} pages of packages say so in place of one")
+        }
+        if !is_wanted && !pages.is_empty() { problems.push("`$name` does not belong on ${pages[0]}") }
+        if feature.is_done && !tests.contains("\"$name: ") && !feature.text.contains(MEASURED) {
+            problems.push("`$name` is ticked, without a test of that name and without \"$MEASURED\"")
+        }
+    }
+    for m in missing {
+        let stages = [ f.stage for f in features if f.name == m.name ]
+        if stages.is_empty() { problems.push("${m.page} lists `${m.name}`, which is on no line") }
+        if stages.len() == 1 && stages[0] != m.stage {
+            problems.push("${m.page} has `${m.name}` in stage ${m.stage}, and not in ${stages[0]}")
+        }
+    }
+    problems
+}
+
+/// A name such as `physics.height-fields`.
+priv fn name_with_dashes(text: str) -> str {
+    let end: u64 = 0
+    while end < text.len() && (is_part_of_name(text.byte(end)) || text.byte(end) == '-') { end += 1 }
+    text[0..end]
+}
+
+/// The whole number that a text begins with.
+priv fn number_at(text: str) -> Option<u64> {
+    let end: u64 = 0
+    while end < text.len() && is_digit(text.byte(end)) { end += 1 }
+    if end == 0 { return .None }
+    let number = std.num.parse_u64(text[0..end]) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(number)
+}

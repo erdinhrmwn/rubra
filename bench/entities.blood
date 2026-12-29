@@ -1,0 +1,151 @@
+/// How fast entities and their components are in Rubra. The same work is in `bevy/src/main.rs`.
+///
+/// Half of the entities have a speed. "loop" and "bulk" move those on, "spawn" makes all of them, "find"
+/// looks each up by its entity in a scattered order, and "change" takes a component away and gives it back.
+namespace bench
+
+priv const PACE: f32 = 0.016
+priv const SPEED: math.Vec3 = math.Vec3 { x: 0.5, y: 1.0, z: -0.5 }
+priv const REPEATS: u64 = 5
+/// So many entities are moved on in all, however many there are at once.
+priv const MOVES: u64 = 100_000_000
+
+/// Components in lists.
+priv struct Lists {
+    entities: rubra.core.Entities
+    all: Vec<rubra.core.Entity>
+    places: rubra.core.Store<math.Vec3>
+    speeds: rubra.core.Store<math.Vec3>
+    moving: rubra.core.Group
+}
+
+/// Components with all x, all y and all z apart.
+priv struct Columns {
+    entities: rubra.core.Entities
+    all: Vec<rubra.core.Entity>
+    places: rubra.core.Vec3Store
+    speeds: rubra.core.Vec3Store
+    moving: rubra.core.Group
+}
+
+/// Nanoseconds for each entity, by the kind of work.
+priv fn time_lists(count: u64) -> Map<str, f64> needs { std.sys.Clock } {
+    let took: Map<str, f64> = Map.new()
+    let c = lists_of(count)
+    let rounds = MOVES / count
+    let half = count / 2
+    move_by_loop(mut c)
+    took.insert("loop", best_of(rounds * half, { => for _ in 0..rounds { move_by_loop(mut c) } }))
+    took.insert("bulk", best_of(rounds * half, { => for _ in 0..rounds { move_in_bulk(mut c) } }))
+    took.insert("spawn", best_of(count, { =>
+        let made = lists_of(count)
+        let _ = made.places.len().black_box()
+    }))
+    let sum: f32 = 0.0
+    took.insert("find", best_of(count, { =>
+        for i in 0..count {
+            if c.places.row(c.all[i * 7919 % count]) is .Some(row) { sum += c.places.rows[row].y }
+        }
+    }))
+    let _ = sum.black_box()
+    took.insert("change", best_of(half, { =>
+        for i in 0..half { let _ = c.speeds.remove(c.all[i * 2]) }
+        for i in 0..half { let _ = c.speeds.insert(c.all[i * 2], SPEED) }
+    }))
+    took
+}
+
+/// The same with columns, which have no work in bulk of their own.
+priv fn time_columns(count: u64) -> Map<str, f64> needs { std.sys.Clock } {
+    let took: Map<str, f64> = Map.new()
+    let c = columns_of(count)
+    let rounds = MOVES / count
+    let half = count / 2
+    move_columns(mut c)
+    took.insert("loop", best_of(rounds * half, { => for _ in 0..rounds { move_columns(mut c) } }))
+    took.insert("spawn", best_of(count, { =>
+        let made = columns_of(count)
+        let _ = made.places.len().black_box()
+    }))
+    let sum: f32 = 0.0
+    took.insert("find", best_of(count, { =>
+        for i in 0..count {
+            if c.places.row(c.all[i * 7919 % count]) is .Some(row) { sum += c.places.y[row] }
+        }
+    }))
+    let _ = sum.black_box()
+    took.insert("change", best_of(half, { =>
+        for i in 0..half { let _ = c.speeds.remove(c.all[i * 2]) }
+        for i in 0..half { let _ = c.speeds.insert(c.all[i * 2], SPEED) }
+    }))
+    took
+}
+
+/// Nanoseconds for each of `count`, the best of a few times.
+priv fn best_of(count: u64, work: () -> ()) -> f64 needs { std.sys.Clock } {
+    let best = std.u64.MAX
+    for _ in 0..REPEATS {
+        let from = std.sys.Clock.now()
+        work()
+        best = std.num.min(best, std.sys.Clock.now() - from)
+    }
+    best.to_f64() / count.to_f64()
+}
+
+priv fn lists_of(count: u64) -> Lists {
+    let c = Lists {
+        entities: rubra.core.Entities.new()
+        all: []
+        places: rubra.core.Store.new()
+        speeds: rubra.core.Store.new()
+        moving: rubra.core.Group.new()
+    }
+    for i in 0..count {
+        let e = c.entities.spawn()
+        c.all.push(e)
+        let _ = c.places.insert(e, math.Vec3.new(i.to_f32(), 0.0, 0.0))
+        if i % 2 == 0 { let _ = c.speeds.insert(e, SPEED) }
+    }
+    c
+}
+
+priv fn columns_of(count: u64) -> Columns {
+    let c = Columns {
+        entities: rubra.core.Entities.new()
+        all: []
+        places: rubra.core.Vec3Store.new()
+        speeds: rubra.core.Vec3Store.new()
+        moving: rubra.core.Group.new()
+    }
+    for i in 0..count {
+        let e = c.entities.spawn()
+        c.all.push(e)
+        let _ = c.places.insert(e, math.Vec3.new(i.to_f32(), 0.0, 0.0))
+        if i % 2 == 0 { let _ = c.speeds.insert(e, SPEED) }
+    }
+    c
+}
+
+priv fn move_by_loop(mut c: Lists) {
+    let count = c.moving.align(mut c.places, mut c.speeds)
+    move_all(mut c.places.rows.items.slice_mut(0, count), c.speeds.rows.view_of()[0..count])
+}
+
+priv fn move_all(mut places: [math.Vec3], speeds: [math.Vec3]) {
+    if places.len() != speeds.len() { return }
+    for i in 0..places.len() {
+        places[i].x += speeds[i].x * PACE
+        places[i].y += speeds[i].y * PACE
+        places[i].z += speeds[i].z * PACE
+    }
+}
+
+priv fn move_in_bulk(mut c: Lists) {
+    let count = c.moving.align(mut c.places, mut c.speeds)
+    rubra.core.add_scaled(mut c.places.rows.items.slice_mut(0, count), c.speeds.rows, PACE)
+}
+
+priv fn move_columns(mut c: Columns) {
+    let count = c.moving.align(mut c.places, mut c.speeds)
+    c.places.update_with(c.speeds, count, { place, speed => place.add(speed.scale(PACE)) })
+}

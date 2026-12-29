@@ -1,0 +1,190 @@
+/// Going from one value to another along a curve, for doors, menus, cameras and fading.
+namespace rubra.core
+
+/// What can be mixed: with a part of 0 it is the first, with 1 the second, and between that some of both.
+pub trait Mix {
+    /// Some of `a` and some of `b`.
+    fn mix(a: Self, b: Self, part: f32) -> Self;
+}
+
+impl Mix for f32 {
+    fn mix(a: Self, b: Self, part: f32) -> Self { std.f32.lerp(a, b, part) }
+}
+
+impl Mix for math.Vec2 {
+    fn mix(a: Self, b: Self, part: f32) -> Self { a.lerp(b, part) }
+}
+
+impl Mix for math.Vec3 {
+    fn mix(a: Self, b: Self, part: f32) -> Self { a.lerp(b, part) }
+}
+
+impl Mix for math.Quat {
+    fn mix(a: Self, b: Self, part: f32) -> Self { a.slerp(b, part) }
+}
+
+/// Colours are mixed as the eye sees them, so that half way between two looks like half way.
+impl Mix for Colour {
+    fn mix(a: Self, b: Self, part: f32) -> Self {
+        Colour {
+            r: mix_bytes(a.r, b.r, part)
+            g: mix_bytes(a.g, b.g, part)
+            b: mix_bytes(a.b, b.b, part)
+            a: mix_bytes(a.a, b.a, part)
+        }
+    }
+}
+
+/// Some curves go a little past the end, which a byte cannot.
+priv fn mix_bytes(a: u8, b: u8, part: f32) -> u8 {
+    (std.f32.clamp(std.f32.lerp(a.to_f32(), b.to_f32(), part), 0.0, FULL) + 0.5).to_u8()
+}
+
+/// How strongly a way bends away from an even one.
+@derive(Copy, Eq, Show)
+pub enum Bend {
+    /// From gentle to strong.
+    Sine
+    Quadratic
+    Cubic
+    Quartic
+    Quintic
+    Exponential
+    /// Like a quarter of a circle.
+    Circular
+    /// Goes a little too far and comes back.
+    Back
+    /// Swings about the end like a rubber band.
+    Elastic
+    /// Bounces off the end like a ball.
+    Bounce
+}
+
+/// How something gets from 0 to 1.
+@derive(Copy, Eq, Show)
+pub enum Ease {
+    /// At the same speed all the way.
+    Linear
+    /// Slow at the beginning, such as something heavy that starts to fall.
+    In(Bend)
+    /// Slow at the end, which suits most things that a player waits for.
+    Out(Bend)
+    /// Slow at both ends.
+    InOut(Bend)
+}
+
+/// How far it has come after `part` of the time. Before the beginning that is 0, and after the end 1.
+pub fn Ease.at(ease: Ease, part: f32) -> f32 {
+    if !(part > 0.0) { return 0.0 }
+    if part >= 1.0 { return 1.0 }
+    match ease {
+        .Linear => part
+        .In(bend) => slow_start(bend, part)
+        .Out(bend) => 1.0 - slow_start(bend, 1.0 - part)
+        .InOut(bend) => if part < 0.5 {
+            slow_start(bend, part * 2.0) / 2.0
+        } else {
+            1.0 - slow_start(bend, 2.0 - part * 2.0) / 2.0
+        }
+    }
+}
+
+/// Going slowly at first. The other two ways are this one mirrored.
+priv fn slow_start(bend: Bend, t: f32) -> f32 {
+    // How far `Back` goes too far: a tenth of the way.
+    let too_far: f32 = 1.70158
+    match bend {
+        .Sine => 1.0 - std.f32.cos(t * std.f32.PI / 2.0)
+        .Quadratic => t * t
+        .Cubic => t * t * t
+        .Quartic => t * t * t * t
+        .Quintic => t * t * t * t * t
+        .Exponential => std.f32.exp2(10.0 * t - 10.0)
+        .Circular => 1.0 - std.f32.sqrt(1.0 - t * t)
+        .Back => t * t * ((too_far + 1.0) * t - too_far)
+        .Elastic => -std.f32.exp2(10.0 * t - 10.0) * std.f32.sin((t * 10.0 - 10.75) * std.f32.PI * 2.0 / 3.0)
+        .Bounce => 1.0 - bounce_at(1.0 - t)
+    }
+}
+
+/// Four arcs of the same curve, each half as wide and a quarter as high as the one before.
+priv fn bounce_at(t: f32) -> f32 {
+    let steep: f32 = 7.5625
+    let widths: f32 = 2.75
+    if t < 1.0 / widths { return steep * t * t }
+    let (middle, low) = if t < 2.0 / widths {
+        (1.5 / widths, 0.75f32)
+    } else if t < 2.5 / widths {
+        (2.25 / widths, 0.9375f32)
+    } else {
+        (2.625 / widths, 0.984375f32)
+    }
+    steep * (t - middle) * (t - middle) + low
+}
+
+/// What happens at the end of the way.
+@derive(Copy, Eq, Show)
+pub enum Repeat {
+    /// It stays there.
+    Once
+    /// It begins again from the start.
+    Again
+    /// It goes back, and so on.
+    ToAndFro
+}
+
+/// Something on its way from one value to another.
+///
+///     let door = rubra.core.Tween { from: 0.0, to: 2.0, seconds: 0.4, ease: .Out(.Cubic) }
+///     let height = door.step(clock.seconds)
+@derive(Copy)
+pub struct Tween<T> {
+    pub from: T
+    pub to: T
+    /// How long one way takes.
+    pub seconds: f32
+    pub ease: Ease = .Linear
+    pub repeats: Repeat = .Once
+    /// Seconds since it set out.
+    pub passed: f32 = 0.0
+}
+
+/// Goes on by `seconds`, and returns where it is then.
+pub fn Tween.step<T: Mix>(mut tween: Tween<T>, seconds: f32) -> T {
+    if seconds > 0.0 { tween.passed += seconds }
+    // Large numbers lose their small digits, so what goes on for ever is counted from its last round.
+    let round = tween.seconds * 2.0
+    if !(tween.repeats is .Once) && tween.passed > round && round > 0.0 {
+        tween.passed = std.f32.rem_euclid(tween.passed, round)
+    }
+    tween.value()
+}
+
+/// How far along the way it is, from 0 to 1, before the curve.
+pub fn Tween.progress<T>(tween: Tween<T>) -> f32 {
+    if tween.seconds <= 0.0 { return 1.0 }
+    let ways = tween.passed / tween.seconds
+    match tween.repeats {
+        .Once => std.f32.clamp(ways, 0.0, 1.0)
+        .Again => std.f32.fract(ways)
+        .ToAndFro => 1.0 - std.f32.abs(std.f32.rem_euclid(ways, 2.0) - 1.0)
+    }
+}
+
+/// Where it is now.
+pub fn Tween.value<T: Mix>(tween: Tween<T>) -> T {
+    tween.from.mix(tween.to, tween.ease.at(tween.progress()))
+}
+
+/// Whether it has arrived for good.
+pub fn Tween.is_done<T>(tween: Tween<T>) -> bool {
+    tween.repeats is .Once && tween.passed >= tween.seconds
+}
+
+/// Whether it is on its way back, which only happens to and fro.
+pub fn Tween.goes_back<T>(tween: Tween<T>) -> bool {
+    tween.repeats is .ToAndFro && std.f32.rem_euclid(tween.passed, tween.seconds * 2.0) >= tween.seconds
+}
+
+/// Sets out once more.
+pub fn Tween.reset<T>(mut tween: Tween<T>) { tween.passed = 0.0 }

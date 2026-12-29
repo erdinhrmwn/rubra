@@ -1,0 +1,216 @@
+# rubra.core
+
+What every other package stands on: entities and their components, systems, events, time in fixed steps, chance that repeats, and the small sums of a game.
+A program that only plays sounds or reads a model can do without it.
+
+## Smallest example
+
+Two coins hang in the air, and one of them has a speed. It prints `1 falls`.
+
+```blood
+namespace falling
+
+priv struct World {
+    entities: rubra.core.Entities
+    heights: rubra.core.Store<f32>
+    speeds: rubra.core.Store<f32>
+    moving: rubra.core.Group
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let w = World {
+        entities: rubra.core.Entities.new()
+        heights: rubra.core.Store.new()
+        speeds: rubra.core.Store.new()
+        moving: rubra.core.Group.new()
+    }
+    let coin = w.entities.spawn()
+    let _ = w.heights.insert(coin, 10.0)
+    let _ = w.speeds.insert(coin, -2.0)
+    let _ = w.heights.insert(w.entities.spawn(), 10.0)
+
+    let count = w.moving.align(mut w.heights, mut w.speeds)
+    for i in 0..count { w.heights.rows[i] += w.speeds.rows[i] }
+    std.sys.Stdio.write_out("$count falls\n")?
+}
+```
+
+## What it can do
+
+### Keep what things are like
+
+An `Entity` is only a number. What it is like is in a `Store` for each kind of component, and a game keeps its stores in one struct. An old handle never reaches who came later:
+the generation in it is another one.
+
+<!-- at hand: mut entities: rubra.core.Entities, mut health: rubra.core.Store<f32> -->
+```blood
+let crate = entities.spawn()
+let _ = health.insert(crate, 100.0)
+let _ = health.edit(crate, { mut points => points -= 25.0 })
+if health.get(crate) is .Some(points) && points <= 0.0 {
+    let _ = health.remove(crate)
+    let _ = entities.despawn(crate)
+}
+```
+
+`despawn` does not know the stores. Take the components out as well, or they stay until the place is used again.
+
+### Go through thousands of things
+
+Line two stores up with a `Group`, and go through both like through two plain lists. A store can be in line with one other. Vectors in a `Vec3Store` are faster still, with the rule
+given to `update_with`; a loop of one's own over its columns is slower.
+
+<!-- at hand: mut places: rubra.core.Vec3Store, mut speeds: rubra.core.Vec3Store, mut moving: rubra.core.Group, seconds: f32 -->
+```blood
+let count = moving.align(mut places, mut speeds)
+places.update_with(speeds, count, { place, speed => place.add(speed.scale(seconds)) })
+```
+
+### Run systems in the right order
+
+```blood
+priv struct Game { score: u64 }
+
+priv fn count(mut game: Game) { game.score += 1 }
+priv fn double(mut game: Game) { game.score *= 2 }
+
+priv fn systems() -> rubra.core.Systems<Game> fails { rubra.core.NoOrder } {
+    let all: rubra.core.Systems<Game> = rubra.core.Systems.new()
+    all.add("double", double, ["count"])
+    all.add("count", count)
+    all.prepare()?
+    all
+}
+```
+
+`prepare` refuses a name that nobody has, one that two have, and systems that wait for each other, and says which.
+
+### Tell others what happened
+
+Every system keeps a `Reader` of its own, and sees each event once. `next_frame` forgets what is a whole frame old. Who reads less often than that is told how many it missed.
+
+<!-- at hand: mut hits: rubra.core.Events<u64>, mut reader: rubra.core.Reader -->
+```blood
+hits.send(5)
+let points: u64 = 0
+let missed = hits.read(mut reader, { worth => points += worth })
+hits.next_frame()
+```
+
+### Go on in steps of a fixed length
+
+The `Clock` is told what time it is, so that a test can say any time. `Steps` turns that into steps that are all equally long, and `between` says where to draw.
+
+<!-- at hand: mut clock: rubra.core.Clock, mut steps: rubra.core.Steps, now: f64 -->
+```blood
+clock.tick(now)
+for _ in 0..steps.advance(clock.seconds) {
+    // Move the world on by steps.step here.
+}
+let part = steps.between()
+```
+
+### Throw dice
+
+```blood
+let dice = rubra.core.Random.new(7)
+let eyes = dice.below(6) + 1
+let aside = dice.between(-0.2, 0.2)
+```
+
+The same seed gives the same numbers. It is no good for secrets.
+
+### Move something softly
+
+A `Tween` goes from one value to another in a given time, along one of 31 curves. A `Spring` follows a goal that may move at any time. Both work with numbers, vectors and, for the
+`Tween`, turns and colours.
+
+```blood
+let door = rubra.core.Tween { from: 0.0f32, to: 2.0, seconds: 0.4, ease: .Out(.Cubic) }
+let height = door.step(1.0 / 60.0)
+
+let zoom = rubra.core.Spring.new(1.0f32, 200.0)
+zoom.target = 2.0
+let now = zoom.step(1.0 / 60.0)
+```
+
+A long frame cannot make a spring explode: one long step gives the same as many short ones.
+
+### Follow a way through points
+
+```blood
+let way = rubra.core.Spline { points: [math.Vec3.ZERO, math.Vec3.X, math.Vec3.ONE].to_vec(), is_closed: true }
+let place = way.at(0.25)
+let metres = way.length()
+```
+
+Each stretch between two points counts as much as any other, so where points are closer together it goes slower.
+
+### Hang things on others
+
+<!-- at hand: mut tree: rubra.core.Tree, arm: rubra.core.Entity, sword: rubra.core.Entity -->
+```blood
+let _ = tree.put(arm, rubra.core.Placing.at(math.Vec3.new(0.0, 1.4, 0.0)))
+let _ = tree.put(sword, rubra.core.Placing.at(math.Vec3.X), .Some(arm))
+let _ = tree.edit(arm, { mut p => p.rotation = math.Quat.from_rotation_z(0.5) })
+tree.update()
+let tip = tree.position(sword)
+```
+
+Places in the world are those of the last `update`.
+
+### Find who is near
+
+```blood
+let grid = rubra.core.Grid.new(2.0)
+let bounds = [rubra.core.Bounds.around(math.Vec2.ZERO, math.Vec2.splat(0.5))].to_vec()
+grid.fill(bounds)
+let found: u64 = 0
+grid.around(math.Vec2.X, 3.0, { _ => found += 1 })
+```
+
+The grid is flat and has no edges. What it finds are numbers in the list that it was filled with.
+
+### Name a colour
+
+```blood
+let warning = rubra.core.Colour.RED.fade(0.5)
+let teal = rubra.core.Colour.from_wheel(180.0, 1.0, 0.6)
+let light = teal.to_light()
+```
+
+## Limits
+
+- 4,294,967,295 entities at once, and as many generations of each.
+- A `Grid` finds everything within 1,000,000,000 cells of the middle quickly, and what is further out slowly.
+- `add_scaled` and `update_with` work with numbers of 32 bits: beyond 16 km from the middle a place is only right to a millimetre.
+
+## How fast it is
+
+Nanoseconds for each entity, on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26. `rubra bench entities` measures it again. The delta is how much longer Bevy takes than the
+faster of `Store` and `Vec3Store`; below 10% it is close to a draw.
+
+| Entities | Work | `Store` | `Vec3Store` | Bevy 0.20.1 | Delta |
+|---:|---|---:|---:|---:|---:|
+| 10,000 | move those that have a speed | 0.31 | 0.18 | 0.24 | +30% |
+| 10,000 | the same with `add_scaled` | 0.13 | | 0.18 | +42% |
+| 10,000 | make one with its components | 7.57 | 9.47 | 12.74 | +68% |
+| 10,000 | find one by its entity | 1.59 | 1.30 | 2.33 | +79% |
+| 10,000 | take a component away and give it back | 4.37 | 7.67 | 41.40 | +848% |
+| 100,000 | move those that have a speed | 0.31 | 0.25 | 0.28 | +10% |
+| 100,000 | the same with `add_scaled` | 0.22 | | 0.26 | +14% |
+| 100,000 | make one with its components | 6.57 | 8.00 | 11.09 | +69% |
+| 100,000 | find one by its entity | 2.35 | 2.11 | 3.54 | +67% |
+| 100,000 | take a component away and give it back | 4.76 | 7.88 | 41.79 | +778% |
+
+## What it needs
+
+No other package of Rubra. Of Blood's own packages: `math`.
+
+## What is missing
+
+| Stage | |
+|---:|---|
+| 1 | `core.tree`: bodies that go along with the tree, which comes with the package for physics |
+| 2 | `core.window` |
+| 6 | `core.desktop` |

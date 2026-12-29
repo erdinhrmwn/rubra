@@ -1,0 +1,155 @@
+namespace rubra.core
+
+priv fn near(place: Option<math.Vec3>, x: f32, y: f32, z: f32) -> bool {
+    let .Some(p) = place else { return false }
+    p.distance(math.Vec3.new(x, y, z)) < 0.0001
+}
+
+test "core.tree: what hangs on something goes along, turns along and grows along" {
+    let entities = Entities.new()
+    let tree = Tree.new()
+    let (arm, hand, sword) = (entities.spawn(), entities.spawn(), entities.spawn())
+    assert tree.put(arm, Placing.at(math.Vec3.new(10.0, 0.0, 0.0)))
+    assert tree.put(hand, Placing.at(math.Vec3.X), .Some(arm))
+    assert tree.put(sword, Placing.at(math.Vec3.X), .Some(hand))
+    tree.update()
+    assert near(tree.position(sword), 12.0, 0.0, 0.0)
+
+    let quarter = math.Quat.from_rotation_z(std.f32.PI / 2.0)
+    assert tree.edit(arm, { mut p => p.rotation = quarter })
+    assert tree.edit(hand, { mut p => p.scale = math.Vec3.splat(3.0) })
+    tree.update()
+    // Up from the arm by 1, and then by 1 that is three times as long.
+    assert near(tree.position(sword), 10.0, 4.0, 0.0)
+}
+
+test "core.tree: it may be hung elsewhere, but never on what hangs on it" {
+    let entities = Entities.new()
+    let tree = Tree.new()
+    let all = [ entities.spawn() for _ in 0..4 ]
+    // The last one is put in first, so that the order has to change.
+    for i in [3u64, 2, 1, 0] { assert tree.put(all[i], Placing.at(math.Vec3.X)) }
+    for i in 1..4 { assert tree.hang(all[i], .Some(all[i - 1])) }
+    tree.update()
+    assert near(tree.position(all[3]), 4.0, 0.0, 0.0)
+    assert !tree.hang(all[0], .Some(all[3])) && !tree.hang(all[1], .Some(all[1]))
+    assert tree.hang(all[3], .Some(all[0])) && tree.parent(all[3]) == .Some(all[0])
+    tree.update()
+    assert near(tree.position(all[3]), 2.0, 0.0, 0.0) && near(tree.position(all[2]), 3.0, 0.0, 0.0)
+    assert tree.hang(all[2], .None) && !tree.hangs_on(all[2], all[0])
+    tree.update()
+    assert near(tree.position(all[2]), 1.0, 0.0, 0.0)
+    assert !tree.put(entities.spawn(), Placing.SAME, .Some(entities.spawn()))
+}
+
+test "core.tree: taking one out frees what hung on it, or takes it along" {
+    let entities = Entities.new()
+    let tree = Tree.new()
+    let all = [ entities.spawn() for _ in 0..7 ]
+    // Two hang on each: 1 and 2 on 0, 3 and 4 on 1, 5 and 6 on 2.
+    for i in 0..7 {
+        let parent = if i == 0 { Option<Entity>.None } else { Option.Some(all[(i - 1) / 2]) }
+        assert tree.put(all[i], Placing.at(math.Vec3.X), parent)
+    }
+    assert tree.below(all[0]).len() == 6 && tree.below(all[5]).is_empty()
+    let gone = tree.remove_all_below(all[1])
+    assert gone.len() == 3 && gone[0] == all[1] && gone.contains(all[3]) && gone.contains(all[4])
+    assert tree.len() == 4 && !tree.has(all[4]) && tree.has(all[6])
+    assert tree.remove(all[2]) && !tree.remove(all[2]) && tree.parent(all[6]) == .None
+    tree.update()
+    assert near(tree.position(all[6]), 1.0, 0.0, 0.0) && tree.placing(all[2]) == .None
+    assert tree.remove_all_below(all[2]).is_empty()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn turn_and_update(mut tree: Tree, who: Entity) {
+    let _ = tree.edit(who, { mut p => p.position.x += 1.0 })
+    tree.update()
+}
+
+test "better.no-alloc: moving things in a tree asks for no memory" {
+    let entities = Entities.new()
+    let tree = Tree.new()
+    let top = entities.spawn()
+    assert tree.put(top, Placing.SAME)
+    for _ in 0..50 { assert tree.put(entities.spawn(), Placing.SAME, .Some(top)) }
+    tree.update()
+    for _ in 0..3 { turn_and_update(mut tree, top) }
+    assert near(tree.position(top), 3.0, 0.0, 0.0)
+}
+
+priv fn random_bounds(count: u64) -> Vec<Bounds> {
+    let chance = Random.new(count)
+    let all: Vec<Bounds> = []
+    for i in 0..count {
+        let middle = math.Vec2.new(chance.between(-40.0, 40.0), chance.between(-40.0, 40.0))
+        // Every 20th is far larger than a cell.
+        let most: f32 = if i % 20 == 0 { 20.0 } else { 1.5 }
+        all.push(Bounds.around(middle, math.Vec2.new(chance.between(0.0, most), chance.between(0.0, most))))
+    }
+    all
+}
+
+test "core.neighbours: a search finds each thing that is there once, and nothing else" {
+    let items = random_bounds(300)
+    let grid = Grid.new(2.0)
+    grid.fill(items)
+    assert grid.len() == 300 && grid.large() > 0 && grid.large() < 30
+    let chance = Random.new(4)
+    for turn in 0..200 {
+        let middle = math.Vec2.new(chance.between(-45.0, 45.0), chance.between(-45.0, 45.0))
+        let area = Bounds.around(middle, math.Vec2.splat(chance.between(0.0, 6.0)))
+        let radius = chance.between(0.0, 6.0)
+        let (in_box, around, at): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+        grid.in_box(area, { i => in_box.push(i) })
+        grid.around(middle, radius, { i => around.push(i) })
+        grid.at(middle, { i => at.push(i) })
+        let (true_box, true_around, true_at): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+        for i in 0..items.len() {
+            let away = middle.clamp(items[i].low, items[i].high).distance(middle)
+            if items[i].touches(area) { true_box.push(i.to_u32()) }
+            if away <= radius { true_around.push(i.to_u32()) }
+            if away == 0.0 { true_at.push(i.to_u32()) }
+        }
+        in_box.sort()
+        around.sort()
+        at.sort()
+        assert in_box == true_box && around == true_around && at == true_at
+    }
+}
+
+test "core.neighbours: all pairs that touch are found once, also with only some that count" {
+    let items = random_bounds(200)
+    let grid = Grid.new(2.0)
+    grid.fill(items)
+    let (all, some): (Vec<(u32, u32)>, Vec<(u32, u32)>) = ([], [])
+    grid.pairs({ a, b => all.push((a, b)) })
+    grid.pairs_of({ i => i % 3 == 0 }, { a, b => some.push((a, b)) })
+    let (count, count_some): (u64, u64) = (0, 0)
+    for b in 0..items.len() {
+        for a in 0..b {
+            let pair = (a.to_u32(), b.to_u32())
+            if !items[a].touches(items[b]) { continue }
+            count += 1
+            assert all.any({ p => p.0 == pair.0 && p.1 == pair.1 })
+            if a % 3 != 0 && b % 3 != 0 { continue }
+            count_some += 1
+            assert some.any({ p => p.0 == pair.0 && p.1 == pair.1 })
+        }
+    }
+    assert all.len() == count && some.len() == count_some && count > count_some
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fill_again(mut grid: Grid, items: Vec<Bounds>) { grid.fill(items) }
+
+test "better.no-alloc: filling a grid again asks for no memory, and an empty one is empty" {
+    let items = random_bounds(100)
+    let grid = Grid.new(1.0)
+    grid.fill(items)
+    fill_again(mut grid, items)
+    assert grid.len() == 100
+    let none: Vec<Bounds> = []
+    grid.fill(none)
+    grid.in_box(items[0], { _ => assert false })
+}

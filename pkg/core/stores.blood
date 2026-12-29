@@ -1,0 +1,112 @@
+/// What the entities of a game are like. A game has one store for each kind of component, all in one struct,
+/// so that nothing is looked up by its type while the game runs.
+namespace rubra.core
+
+/// Anything that keeps a row for each of some entities, and can be lined up with another one by a `Group`.
+pub trait Rows {
+    /// Who owns which row.
+    fn owners(all: Self) -> view Owners;
+    /// Lets two rows change places.
+    fn swap_rows(mut all: Self, one: u64, two: u64);
+}
+
+/// The components of one kind, side by side. `rows` can be gone through and changed, while who owns a row
+/// changes only through `insert` and `remove`.
+pub struct Store<T> {
+    /// One for each entity that has this component, in no order that lasts.
+    pub rows: Vec<T>
+    priv owners: Owners
+}
+
+/// A store in which nobody has anything.
+pub fn Store.new<T>() -> Store<T> { Store { rows: [], owners: no_owners() } }
+
+impl<T> Rows for Store<T> {
+    fn owners(all: Self) -> view Owners { all.owners }
+    fn swap_rows(mut all: Self, one: u64, two: u64) {
+        if one == two { return }
+        all.rows.swap(one, two)
+        swap_owners(mut all.owners, one, two)
+    }
+}
+
+/// How many entities have this component.
+pub fn Store.len<T>(all: Store<T>) -> u64 { all.rows.len() }
+
+/// Where the component of `entity` is in `rows`, until the next one comes or goes.
+@inline(always)
+pub fn Store.row<T>(all: Store<T>, entity: Entity) -> Option<u64> { all.owners.row(entity) }
+
+/// Whose component is in this row.
+pub fn Store.owner<T>(all: Store<T>, row: u64) -> Entity { all.owners.at(row) }
+
+/// Whether `entity` has this component.
+pub fn Store.has<T>(all: Store<T>, entity: Entity) -> bool { all.owners.row(entity).is_some() }
+
+/// The component of `entity`, to read.
+pub fn Store.get<T>(all: Store<T>, entity: Entity) -> Option<view T> {
+    let .Some(row) = all.owners.row(entity) else { return .None }
+    all.rows.get_view(row)
+}
+
+/// Changes the component of `entity`, and returns whether it has one.
+///
+///     world.health.edit(player, { mut points => points -= 10 })
+pub fn Store.edit<T>(mut all: Store<T>, entity: Entity, change: (mut T) -> ()) -> bool {
+    let .Some(row) = all.owners.row(entity) else { return false }
+    change(mut all.rows[row])
+    true
+}
+
+/// Gives `entity` a component, in place of the one that it had. Returns whether that was possible: it is not
+/// when the entity is gone and another one has its place.
+pub fn Store.insert<T>(mut all: Store<T>, entity: Entity, move value: T) -> bool {
+    match claim_row(mut all.owners, entity) {
+        .Gone => return false
+        .Known(row) => all.rows[row] = move value
+        .Added => all.rows.push(move value)
+    }
+    true
+}
+
+/// Takes the component of `entity` away, and returns whether there was one.
+pub fn Store.remove<T>(mut all: Store<T>, entity: Entity) -> bool {
+    let .Some(row) = all.owners.row(entity) else { return false }
+    let last = all.rows.len() - 1
+    if row != last { all.rows.swap(row, last) }
+    all.rows.truncate(last)
+    drop_owner(mut all.owners, row)
+    true
+}
+
+/// Two kinds of components that are often used together, such as places and speeds. Once they are lined up, a
+/// system goes through both like through two plain lists, and nothing is looked up.
+///
+///     let count = world.poisoned.align(mut world.health, mut world.poison)
+///     for i in 0..count { world.health.rows[i] -= world.poison.rows[i] }
+///
+/// Lining a store up with one takes it out of line with any other, so each store belongs in one group.
+pub struct Group { priv first: u64, priv second: u64, priv count: u64, priv is_known: bool }
+
+/// A group for two stores. Keep it beside them.
+pub fn Group.new() -> Group { Group { first: 0, second: 0, count: 0, is_known: false } }
+
+/// Moves what belongs to entities that have both to the front of either store, in the same order, and returns
+/// how many those are. While nothing came or went since the last call, that costs nothing.
+pub fn Group.align<A: Rows, B: Rows>(mut group: Group, mut a: A, mut b: B) -> u64 {
+    let is_same = group.first == a.owners().version && group.second == b.owners().version
+    if group.is_known && is_same { return group.count }
+    let count: u64 = 0
+    // What is swapped further back was looked at already and has no partner.
+    for i in 0..b.owners().len() {
+        let .Some(row) = a.owners().row(b.owners().at(i)) else { continue }
+        a.swap_rows(row, count)
+        b.swap_rows(i, count)
+        count += 1
+    }
+    group.first = a.owners().version
+    group.second = b.owners().version
+    group.count = count
+    group.is_known = true
+    count
+}

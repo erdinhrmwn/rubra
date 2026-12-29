@@ -1,0 +1,113 @@
+# Rubra
+
+A complete game engine of modular packages in pure Blood. A game takes only the packages that it needs.
+
+[PARITY.md](PARITY.md) lists every feature that it has to have, so that none is forgotten. The engines that it has to beat are in [bench](bench/README.md).
+
+## What it has to beat
+
+Measured on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26, one thread and nothing asleep. Milliseconds for a step:
+
+| Scene | Rapier 0.36.1 | Jolt 5.7.0 | Jolt, 2 parts |
+|---|---:|---:|---:|
+| Pyramid of 210 boxes | 0.118 | 0.179 | 0.335 |
+| Pyramid of 465 boxes | 0.273 | 0.488, falls | 0.856 |
+| Block of 512 boxes | 0.216 | 0.276 | 0.540 |
+| Tower of 20 boxes | 0.008 | 0.011, falls | 0.018 |
+| Tower of 40 boxes | 0.014 | 0.022, falls | 0.035, falls |
+| Heap of 1,000 boxes | 0.358 | 0.802 | 1.211 |
+
+"Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
+about large scenes on all cores.
+
+Bevy has no physics of its own, so it is measured by its entities. Times change by some percent from run to run, so a delta below 10% is close to a draw. [bench](bench/README.md)
+measures this again.
+
+## Rules
+
+1. **Pure Blood.** No C, no Objective-C. The system's libraries are called from Blood, and only by the packages for one system. JavaScript
+   only for what a browser gives to nobody else.
+2. **Packages do one thing** and name what they need. Only the packages for one system reach files, network or time.
+3. **One source for each shader**, the built-in lighting included.
+4. **Files are never trusted.** Every reader limits each part and the sum, and is tested with broken files whose checksums are put right.
+5. **No claim without a measurement** that anyone can repeat with one command, beside the rivals, also when Rubra loses.
+6. **A feature counts when a test would fail without it** and a game or the demo uses it. The test has the name of its line in PARITY.md in its own. "It stays finite" is no test of a stack.
+7. **Simple to use.** The smallest game stays under 40 lines.
+8. **Code looks as [docs/style.md](docs/style.md) says**, and lies where [docs/structure.md](docs/structure.md) says.
+9. **Each package has a page**, begun before its code and finished with it, after [the outline](docs/package-page.md). `check` compiles every piece of Blood on it.
+10. What comes from others keeps its licence and its name. Whole codecs may be adapted from projects under MIT or Apache-2.0, with their notice.
+
+## Packages
+
+`rubra.physics` lies in `pkg/physics`, as
+[docs/structure.md](docs/structure.md) says. Each package has [a page of its own](docs/package-page.md) with its lines of PARITY.md. No line is on two
+pages. "Needs" is what it needs once
+complete, and "first" the stage that begins it.
+
+| Package | What | Needs | First |
+|---|---|---|---:|
+| [`rubra.core`](pkg/core/README.md) | entities, stores, systems, events, fixed steps, random, easing, splines, trees of things | nothing | 1 |
+| [`rubra.input`](pkg/input/README.md) | keys, mouse, gamepads, touch, gestures, text, actions, replays | core | 2 |
+| [`rubra.saves`](pkg/saves/README.md) | saved games, packing, codes to share | core | 6 |
+| [`rubra.physics`](pkg/physics/README.md) | bodies in 3D, joints, shapes, meshes, terrain, ragdolls, cloth, rays and searches | core | 1 |
+| [`rubra.character`](pkg/character/README.md) | figures that walk, climb, jump and swim | core, physics | 1 |
+| [`rubra.physics2d`](pkg/physics2d/README.md) | bodies in 2D, joints, tiles, rays, characters | core | 4 |
+| [`rubra.shader`](pkg/shader/README.md) | one language for shaders, for every graphics system and the CPU | nothing | 2 |
+| [`rubra.draw`](pkg/draw/README.md) | the picture in 3D: lights, shadows, materials, sky, fog, particles, trails, decals, terrain | core, shader | 2 |
+| [`rubra.draw2d`](pkg/draw2d/README.md) | shapes, paths, sprites, tiles, text and fonts, masks, effects over the picture | core, shader | 4 |
+| [`rubra.camera`](pkg/camera/README.md) | cameras that follow, look around, aim and keep out of walls | core, input, physics | 2 |
+| [`rubra.model`](pkg/model/README.md) | glTF and OBJ, bones, movements, faces, levels of detail, compressed meshes and pictures | core | 3 |
+| [`rubra.audio`](pkg/audio/README.md) | mixer, music, 3D sound, buses, effects, five file formats | nothing | 5 |
+| [`rubra.ui`](pkg/ui/README.md) | ready menus, and widgets for tools and editors | core, input, draw2d | 6 |
+| [`rubra.nav`](pkg/nav/README.md) | ways over land and grids, crowds, flocks | core | 9 |
+| [`rubra.scene`](pkg/scene/README.md) | the stage of a game, and levels from files | core, physics, character, camera, draw, model | 2 |
+| [`rubra.headless`](pkg/headless/README.md) | a window that is not there, for tests | core, input, draw, draw2d, audio | 2 |
+| [`rubra.metal`](pkg/metal/README.md) | the picture through Metal, shared by macOS and iOS | core, shader, draw, draw2d | 2 |
+| [`rubra.vulkan`](pkg/vulkan/README.md) | the picture through Vulkan, shared by Linux, Windows and Android | core, shader, draw, draw2d | 10 |
+| [`rubra.mac`](pkg/mac/README.md) | window, loudspeaker, gamepads and files on macOS | metal, input, audio | 2 |
+| [`rubra.web`](pkg/web/README.md) | the same in a browser | shader, draw, draw2d, input, audio | 7 |
+| [`rubra.linux`](pkg/linux/README.md) | the same on Linux | vulkan, input, audio | 10 |
+| [`rubra.windows`](pkg/windows/README.md) | the same on Windows | vulkan, input, audio | 10 |
+| [`rubra.ios`](pkg/ios/README.md) | the same on iPhone and iPad | metal, input, audio | 11 |
+| [`rubra.android`](pkg/android/README.md) | the same on Android | vulkan, input, audio | 11 |
+| [`rubra.game`](pkg/game/README.md) | what a usual game needs of several packages at once | the usual ones | 6 |
+
+A package takes no other one along that a game may not want. So `rubra.draw` knows nothing of physics, and the packages for the systems nothing of stages, menus or saves: `rubra.core` says
+what a system has to offer, such as files and a window, and each system offers it. `rubra.game` ties them together for those who want that.
+
+A package cannot hand on another one, as a trial with Blood 0.0.26 showed. So a game lists each package that it uses, and the command writes that list when it begins one.
+
+## Stages
+
+A stage is done when what stands under "done when" was measured, **every line of [PARITY.md](PARITY.md) with its number is ticked, and
+the pages of its packages say how to use what was built**. What stands in PARITY.md beyond this table counts too.
+
+Hours are of work by Claude, without the time for trying things by hand. They are guesses, and are corrected after each stage.
+
+| Stage | What | Done when | Hours |
+|---|---|---|---:|
+| 0. Foundation | workspace, one command, checks, Rubra and its rivals in `bench` | one command prints the table above, and `check` refuses a ticked line without a test, a page whose Blood does not compile, and what [docs/style.md](docs/style.md) marks as checked | 1 |
+| 1. Core and physics | `core`, `character`, and `physics`: bodies in 3D with areas, layers, lifts and characters. Rays through a tree and not past every body | all scenes stand, faster than its rivals in `bench` on one thread, rays included | 5 to 8 |
+| 2. Shader and picture | `input`, `camera`, `shader`, `draw`, `headless`, `metal`, `mac`: lights, materials, shadows in layers, transparency, particles, culling | 30 lights, 5,000 particles and 100 figures at 120 fps | 9 to 14 |
+| 3. Models | `model`, with bones, morphs and levels of detail | the models of the demo look right, and 10,000 broken files do no harm | 5 to 7 |
+| 4. 2D | `draw2d` with text and fonts, `physics2d` | Breakout with sharp text, and tall stacks stand | 9 to 14 |
+| 5. Sound | `audio` with all five formats, mixed on a thread of its own | the decoders give the samples of the reference decoders | 6 to 8 |
+| 6. Games | `scene`, `ui`, `saves`, `game`, starter, guide | "Collect the Balls" on Rubra, shorter than now | 5 to 7 |
+| 7. Browser | `web` with WebGPU and WebGL | the same game there | 3 to 5 |
+| 8. More physics | joints, hulls, meshes, terrain, ragdolls, cloth, threads | the tests that follow those of the rivals for joints pass | 10 to 15 |
+| 9. Ways | `nav`, with the width of those who walk, and crowds | 200 people cross a square and nobody gets stuck | 2 to 4 |
+| 10. Linux and Windows | `vulkan`, `linux`, `windows`, without C | the demo runs on real machines | 6 to 10 |
+| 11. Phones | `ios`, `android` | the demo runs on real phones | open |
+| 12. Website | `site`, made by the one command from what the repository says, see [docs/website.md](docs/website.md). Can come right after stage 7 | the first page plays on a desk and a phone, all pages work with the keyboard, and no word is kept in two places | 5 to 8 |
+
+In all about 65 to 105 hours without phones. After stage 6 whole games can be made on a Mac, and after stage 7 also for a browser.
+
+## Risks
+
+| Risk | How likely | What then |
+|---|---|---|
+| Blood changes under it, with a release almost every day | certain | the version is pinned, and raised only between stages |
+| No C on Linux and Windows. Vulkan and Win32 are plain functions, but sound on Windows is COM, which has not been called from Blood here | likely to cost time | a small trial before stage 10. Vulkan also needs SPIR-V, which has to be written or made by a library of the system |
+| Linux, Windows and phones cannot be tested on this Mac | certain | needs machines, virtual ones or a build service, which is for Erdin to decide |
+| Rubra is faster in one scene and slower in others | likely | the table lists all scenes, chosen before the work on speed begins |
+| The list of features grows faster than it is worked off | somewhat | PARITY.md is fixed |

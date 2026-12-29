@@ -1,0 +1,249 @@
+# What Rubra has to have
+
+Every feature of a complete game engine, with the stage that brings it. The list was made from the public functions of two engines and not from memory, and each function belongs to a line.
+It is fixed, so that it says at any time how much is left.
+
+How to read a line: `[ ]` is not there yet, and `[x]` is there and tested. Then come its name, and the number of the stage in [ROADMAP.md](ROADMAP.md) that brings it.
+**Better** is what goes beyond what is usual.
+
+Which package a line belongs to is on the page of that package, in `pkg/`.
+
+A line is ticked when everything in it can be done and a test would fail without it. Leaving something out takes a reason, written on the line, and the yes of whoever leads the project.
+
+## Core
+- [x] `core.colours` 1: colours with tint, fade, HSV and linear light; 23 named ones; degrees and radians
+- [x] `core.rectangles` 1: rectangles in whole and broken numbers: inside, overlap, common part
+- [ ] `core.keys` 2: 82 keys: down, pressed, released, repeated; shift, control, alt and command; shortcuts; the same by hand for tests
+- [ ] `core.mouse` 2: place, way, wheel, 5 buttons, 11 pointers, hiding and locking
+- [ ] `core.gamepads` 2: 4 gamepads with names, buttons, sticks, dead zone and rumble
+- [ ] `core.touch` 2: 10 fingers with numbers of their own
+- [ ] `core.gestures` 2: tap, double tap, hold, drag, swipes in four directions, pinch with size and angle
+- [ ] `core.text-input` 2: letters of all languages, text that is still being composed, strict UTF-8
+- [ ] `core.window` 2: title, size, full screen, sharp displays, being asked to close, a picture of the screen
+- [x] `core.time` 1: time, frames, a wished frame rate, a clock by hand for tests
+- [x] `core.steps` 1: steps of a fixed length with a limit, and how far between two of them
+- [ ] `core.desktop` 6: clipboard, dialogs for opening and saving that do not stop the game, dropped files, opening links safely, the folder for data
+- [ ] `core.replays` 6: recorded input that plays a game again, as bytes. **Better:** also the right stick, triggers, gamepads 2 to 4, touch and text
+- [x] `core.easing` 1: 27 curves; numbers, vectors and colours that go along them once, again and again, or to and fro
+- [x] `core.springs` 1: springs for numbers and vectors
+- [x] `core.splines` 1: Bezier and Catmull-Rom in 2D and 3D, open and closed, with their length
+- [ ] `core.tree` 1: things that hang on others: placing, moving to another parent, removing with all below
+- [x] `core.neighbours` 1: a grid that finds what is in a box, around a point, and in pairs
+- [ ] `core.codes` 6: deflate, zlib, zstd, base64 for links, SHA-256, codes to share a level or a save
+
+## Physics in 3D
+- [ ] `physics.bodies` 1: loose, fixed and driven bodies; mass, place, turn and speeds, to read and to change
+- [ ] `physics.shapes` 1: ball, box and capsule. Stage 8: cylinder and tapered capsule. **Better:** up to four contacts also for cylinders and capsules on flat sides
+- [ ] `physics.hulls` 8: convex hulls from points or a mesh, wedge, prism, octahedron; 64 corners. **Better:** full faces in contact
+- [ ] `physics.compounds` 8: 16 shapes in one body. **Better:** a middle of mass of its own, so that lopsided things tip over
+- [ ] `physics.meshes` 8: ground and walls from triangles, without bumps at the edges between them. **Better:** a floor and two walls at once
+- [ ] `physics.height-fields` 8: uneven ground from heights
+- [ ] `physics.terrain` 8: bodies, balls and capsules on the terrain that is drawn. **Better:** whole faces and not only corners
+- [ ] `physics.solver` 1: stacks, friction, bounce, numbers about each step. **Better:** see `better.stacks` and `better.fast`; when room for contacts runs out it grows
+- [ ] `physics.sleep` 1: groups that rest and wake together, waking by place or all. **Better:** on from the start
+- [ ] `physics.fast` 1: fast bodies that do not pass through things. **Better:** for all bodies, also turning ones and in pairs, and they bounce off
+- [ ] `physics.forces` 1: forces, pushes and turns, at any place; damping and gravity for each body
+- [ ] `physics.locks` 1: directions and axes that a body cannot move along or turn around
+- [ ] `physics.filters` 1: layers, ready kinds (player, others, props, debris, shots, glass, grates), groups that ignore each other, exceptions for one body
+- [ ] `physics.surfaces` 1: 12 materials with friction, bounce, density and drag, and tags for sounds, marks and dust; slippery, climbable, liquid, breakable
+- [ ] `physics.contents` 1: what is at a point: water, ladder, window and so on
+- [ ] `physics.areas` 1: areas and water that notice who comes and goes. **Better:** nothing is too fast for them
+- [ ] `physics.events` 1: contacts that begin, end and hit, with place, strength and material
+- [ ] `physics.casts` 1: rays, first hit or all; searches in a box or shape; nearest point. Stage 8: moving a shape along a line, distance between shapes
+- [ ] `physics.trees` 1: trees for rays, searches and pairs. **Better:** also for moving bodies right after a step, without looking at every one
+- [ ] `physics.characters` 1: slopes, steps up and down, jumping late or a little early, growing and ducking, pushing, moving and turning ground, ladders, ice, swimming with lift and
+      drag, on terrain and on walls of any kind
+- [ ] `physics.joints` 8: distance, spring, ball, hinge, fixed, slider, swing and twist, all six ways; limits, motors, driven to a goal, breaking with an event, forces to read, 1,024 or more
+- [ ] `physics.ragdolls` 8: a body of ten limbs or of one's own, following a movement, falling, hit at one limb, and back to a pose
+- [ ] `physics.cloth` 8: cloth and rope with wind, folds, pins, also pinned to bodies, against shapes, terrain and the world
+- [ ] `physics.snapshots` 8: the whole world as bytes, going back to it, and a sum to compare two worlds
+- [ ] `physics.threads` 8: groups solved on several threads with the same outcome. **Better:** also inside one large pile
+- [ ] `physics.debug` 6: outlines of bodies, contacts and joints
+
+## Physics in 2D
+- [ ] `physics2d.bodies` 4: as in 3D, with one angle
+- [ ] `physics2d.shapes` 4: circle, box, capsule, polygon with 8 corners and round edges, compound
+- [ ] `physics2d.chains-tiles` 4: lines of ground, open and closed, one or both sides; tiles joined into such lines; a material for each tile
+- [ ] `physics2d.one-way` 4: platforms to jump up through and drop down from
+- [ ] `physics2d.solver` 4: stacks, contacts that are kept, events. **Better:** small steps, and stacks as steady as in 3D
+- [ ] `physics2d.trees` 4: trees for fixed, driven and loose bodies
+- [ ] `physics2d.casts` 4: rays, circles and shapes along a line, points, searches, distances
+- [ ] `physics2d.areas` 4: areas, water, and contacts that begin, end and hit
+- [ ] `physics2d.moving` 4: moving a shape that slides, stops, passes or bounces, with any direction as up
+- [ ] `physics2d.joints` 4: distance, spring, hinge, slider, weld, wheel, motor, rope, and pairs that ignore each other; limits, motors, breaking
+- [ ] `physics2d.characters` 4: slopes, snapping to the ground, ducking, jumping late or early, higher when held, sliding and jumping off walls, slipping round corners, moving platforms
+- [ ] `physics2d.snapshots` 4: the whole world as bytes, going back, and a sum
+- [ ] `physics2d.debug` 4: outlines
+
+## Drawing in 3D
+- [ ] `draw.meshes` 2: meshes kept on the card, changed and removed, and cubes, planes and balls at once. **Better:** everything is kept on the card by itself
+- [ ] `draw.mesh-making` 2: cube, plane, ball, cylinder, cone, ring, land from a picture, sky dome
+- [ ] `draw.instances` 2: many of one mesh with places and tints of their own
+- [ ] `draw.figures` 3: figures with 64 bones, bent on the card, also in shadows and with shaders of the game. **Better:** each in its own pose
+- [ ] `draw.lights` 2: sun, point and spot lights, 16 at once. **Better:** at least 30, worked out for each pixel
+- [ ] `draw.materials` 2: plain, rough and metal (GGX), clear coat, light through skin, glow. **Better:** right brightness on every kind of screen
+- [ ] `draw.maps` 2: maps for normals, roughness and metal, dark corners and glow, with directions worked out when a mesh has none
+- [ ] `draw.shadows` 2: soft shadows, two layers by distance, softer further off. **Better:** they do not shimmer, and things are put in by themselves
+- [ ] `draw.sky` 2: skies from colours with sun, stars and northern lights, and skies of the game's own
+- [ ] `draw.surroundings` 2: light and reflections from the sky. **Better:** blurred on rough things
+- [ ] `draw.fog` 2: by distance in three ways, by height, mixed with the sky
+- [ ] `draw.states` 2: what covers what, which side is seen, see-through and glowing things. **Better:** see-through things are sorted by themselves
+- [ ] `draw.shaders` 2: shaders of the game in WGSL, moving corners as well, with values, pictures, depth and the surroundings, for all systems from one source
+- [ ] `draw.ready-shaders` 2: water with waves, leaves in the wind, layered rock
+- [ ] `draw.cameras` 2: free, around something, first and third person; wide or without perspective; from the world to the screen and back
+- [ ] `draw.billboards` 2: pictures that face the camera
+- [ ] `draw.lines` 2: lines, grids, rays, outlines of boxes, balls and meshes
+- [ ] `draw.culling` 2: what is out of sight is left out, for boxes, balls and models. **Better:** by itself, for the eye and for the sun
+- [ ] `draw.particles` 2: bursts and streams with speed, size, colour, drag and gravity, bouncing off the world. **Better:** made into pictures on the card
+- [ ] `draw.trails` 2: ribbons behind things
+- [ ] `draw.decals` 2: marks on ground and walls that fade, also from a hit with the colour of its material
+- [ ] `draw.terrain` 8: land from heights or a picture: in parts, height and slope anywhere, rays, changing it
+- [ ] `draw.scatter` 8: trees and stones spread over land, by height, slope and distance
+- [ ] `draw.picking` 2: rays against balls, boxes, triangles and whole meshes through a tree; boxes and balls against each other
+- [ ] `draw.software` 2: the same picture worked out on the CPU, for tests
+
+## Models
+- [ ] `model.gltf` 3: GLB with several meshes and materials, pictures, clear coat, reflection strength and glow strength. **Better:** also see-through, cut-out and two-sided
+- [ ] `model.obj` 3: OBJ
+- [ ] `model.bones` 3: skins, also without the card
+- [ ] `model.movements` 3: all movements of a file, in steps, straight and curved; fading from one to another, layers for parts of the body
+- [ ] `model.morphs` 3: changing shapes, such as faces, 16 for each part, also moved by movements
+- [ ] `model.reaching` 3: arms and legs that reach a place, chains, looking at something
+- [ ] `model.detail` 3: simpler meshes made without cracks, and changing between them without flicker
+- [ ] `model.packed-meshes` 3: meshopt, reading and writing, with its three filters
+- [ ] `model.packed-textures` 3: KTX2 with BC3, BC7 and ASTC, reading and writing, on the card or unpacked
+
+## Drawing in 2D
+- [ ] `draw2d.camera` 4: a camera with place, turn and size
+- [ ] `draw2d.shapes` 4: pixels, lines, thick and dashed lines, curves, rectangles, round corners, colour runs, circles, rings, slices, ellipses, polygons
+- [ ] `draw2d.touching` 4: whether shapes, points and lines touch
+- [ ] `draw2d.paths` 4: paths from lines, curves and arcs, moved and turned; filled in two ways; outlines with ends, corners and dashes; even edges
+- [ ] `draw2d.pictures` 4: making pictures from colours, checks, runs and three kinds of noise; pixels, blur, normals from heights, reading and writing PNG
+- [ ] `draw2d.textures` 4: pictures on the card: changing parts, smoothing, repeating, smaller copies, sharp at an angle, right colours
+- [ ] `draw2d.nine-patches` 4: frames that grow without stretching their corners
+- [ ] `draw2d.sprites` 4: sheets, movements with events for frames, once, again and to and fro; states that change by rules
+- [ ] `draw2d.tiles` 4: maps of tiles, solid ones, sliding along them, only drawn where seen
+- [ ] `draw2d.particles` 4: as in 3D, bouncing off the world
+- [ ] `draw2d.trails` 4: ribbons
+- [ ] `draw2d.targets` 4: drawing into pictures, smooth, with bright light and with depth
+- [ ] `draw2d.masks` 4: masks of any shape, inside or outside, and cutting to a rectangle
+- [ ] `draw2d.blending` 4: normal, add, multiply, already multiplied, screen, subtract
+- [ ] `draw2d.fonts` 4: a small font inside, TrueType, collections, CFF; other fonts for letters that one lacks
+- [ ] `draw2d.sharp-text` 4: letters that stay sharp at any size
+- [ ] `draw2d.text-layout` 4: lines that wrap, four ways to align, kerning, joined letters, marks, right to left
+- [ ] `draw2d.shaders` 4: shaders of the game, many at once, that see the picture behind them and the depth, on the card and on the CPU
+- [ ] `draw2d.effects` 4: all 16: none, bloom in two ways (three passes), screen lines, colour fringes, vignette and grading, ripples, edges, AgX tone, tilt blur, corner and contact shadow, mist,
+      sharpening, reflections, smoothing
+- [ ] `draw2d.software` 4: the same picture worked out on the CPU, for tests
+
+## Sound
+- [ ] `audio.wav` 5: WAV with 8 to 32 bits and floats, 1 to 8 channels
+- [ ] `audio.flac` 5: FLAC. **Better:** also as music
+- [ ] `audio.qoa` 5: QOA, reading as it plays, and writing
+- [ ] `audio.ogg` 5: Ogg Vorbis as it plays, going to any place, loops from the file. **Better:** right sides with 7 and 8 channels
+- [ ] `audio.mp3` 5: MP3 as it plays, without gaps, going to any place. **Better:** not fooled by rubbish before the music
+- [ ] `audio.voices` 5: 32 sounds at once: volume, side, speed, pause, stop. **Better:** more than 32 when a game asks for it
+- [ ] `audio.priorities` 5: which sound gives way when there are too many
+- [ ] `audio.music` 5: 16 pieces at once, pieces that start together, loop points, fading, from one into the next, going to a time
+- [ ] `audio.buses` 5: volumes for music, effects, surroundings and all
+- [ ] `audio.ducking` 5: music that steps back for effects, by itself or when told
+- [ ] `audio.effects` 5: gain, low and high pass, sharp low pass, high shelf, echo, room, chorus, soft limit, for a bus or for all
+- [ ] `audio.places` 5: sounds in the world: distance in three ways, side, pitch when moving, dull behind walls
+- [ ] `audio.made` 5: eight ready effects, and one's own from waves and noise
+- [ ] `audio.thread` 5: mixed on a thread of its own on every system, and loudspeakers that come and go. **Better:** no gaps at 44,100 samples a second
+
+## Interface
+- [ ] `ui.basics` 6: panels, labels, buttons, checkboxes, sliders, steppers, progress, tooltips
+- [ ] `ui.looks` 6: three styles, sizes, any font
+- [ ] `ui.layout` 6: rows and columns
+- [ ] `ui.text-boxes` 6: one line and many: marking, copy, cut, paste, wrapping, undo, letters being composed
+- [ ] `ui.scrolling` 6: parts that scroll
+- [ ] `ui.windows` 6: windows that hold back what is behind, and things that pop up
+- [ ] `ui.dropdowns` 6: choosing one of many
+- [ ] `ui.tabs` 6: tabs
+- [ ] `ui.split-panes` 6: panes with a border to drag
+- [ ] `ui.context-menus` 6: menus at the pointer
+- [ ] `ui.colour-picker` 6: a colour picker, also by number
+- [ ] `ui.long-lists` 6: lists of any length
+- [ ] `ui.outlines` 6: trees that open and close
+- [ ] `ui.gamepad` 6: all of it with keys or a gamepad
+
+## Finding ways
+- [ ] `nav.grid` 9: the shortest way over a grid
+- [ ] `nav.flow` 9: one map of ways for a whole crowd
+- [ ] `nav.flocks` 9: seeking, fleeing, arriving, chasing, dodging, and moving as a flock
+- [ ] `nav.mesh` 9: where one can walk, from triangles or terrain with obstacles, with costs for kinds of ground. **Better:** the width and height of who walks, and found through a tree
+- [ ] `nav.path` 9: ways with corners cut, rays over the mesh, sliding along its edge. **Better:** no silent limit on its size, and people keep clear of each other
+
+## Systems
+- [ ] `sys.metal` 2: the picture through Metal, for macOS and later iOS. **Better:** without Objective-C
+- [ ] `sys.mac` 2: window, loudspeaker, gamepads, dialogs and clipboard on macOS. **Better:** without Objective-C
+- [ ] `sys.offscreen` 2: pictures without a window, with sums to compare them
+- [ ] `sys.web` 7: browser with WebGPU and WebGL 2, sound, gamepads, touch, storage, files, links. Left out: a third way without either
+- [ ] `sys.vulkan` 10: the picture through Vulkan
+- [ ] `sys.linux` 10: Linux with Wayland and X11
+- [ ] `sys.windows` 10: Windows, through Vulkan
+- [ ] `sys.ios` 11: iPhone and iPad
+- [ ] `sys.android` 11: Android
+- [ ] `sys.umbrella` 6: one package that ties the usual ones together, and a game that begins with them listed. They cannot be handed on under one name, which Blood does not allow to games
+
+## What a game is built with
+- [x] `game.entities` 1: entities, and stores of components that are found at once
+- [x] `game.columns` 1: vectors kept in columns, for thousands of things
+- [x] `game.systems` 1: systems in an order that they ask for, and a message when that is impossible
+- [x] `game.events` 1: events that each reader sees once
+- [x] `game.random` 1: chance that comes out the same again
+- [ ] `game.stage` 6: one stage for bodies, looks, figures and time, so that the smallest game stays small
+- [ ] `game.paths` 1: lifts and other things that are sent somewhere, and carry who stands on them
+- [ ] `game.hanging` 6: things that hang on others and go along with them
+- [ ] `game.smooth` 2: things drawn between two steps, so that nothing trembles at any frame rate
+- [ ] `game.camera` 2: a camera that follows softly, looks around with mouse and stick, and aims
+- [ ] `game.camera-walls` 2: a camera that comes nearer when a wall is in the way
+- [ ] `game.gait` 3: standing, walking, running and falling mixed by the real speed, so that feet do not slide
+- [ ] `game.actions` 2: actions such as "jump" in place of keys, which players can change, and what each is called on the device in use
+- [ ] `game.levels` 6: levels from files with kinds, paths, areas, points and data of the game, and messages that name the line
+- [ ] `game.reload` 6: levels that begin anew as soon as their file is saved
+- [ ] `game.saves` 6: saved games that survive a crash while writing, fall back to the one before, and know their version
+- [ ] `game.settings` 6: volumes, text size, full screen and keys that are remembered
+- [ ] `game.menus` 6: ready menus for start, pause, settings and keys, with pages of the game's own among them
+- [ ] `game.sheet` 4: text, bars and pictures over the game, in a few words
+
+## Tools and examples
+
+What both engines have around their packages. It lies in `tools/` and `examples/`.
+
+- [x] `tool.check` 0: one command that checks types, style, tests, the code on every page, and this list
+- [ ] `tool.measure` 0: the same command times each part beside its rivals, compares where things end up, and lets a game play for hours
+- [ ] `tool.play` 2: begin a game of one's own, build it and play it
+- [x] `tool.docs` 1: the list of functions of each package, made from the comments in the code
+- [ ] `tool.web` 7: build a game for the browser, and serve it on this computer
+- [ ] `tool.site` 12: the website, made from what the repository says
+- [ ] `show.smallest` 6: the smallest programs: a picture without a window, a window, physics alone, and a game to begin from
+- [ ] `show.features` 8: one demo with a scene for each thing that Rubra can do
+- [ ] `show.games` 6: whole games: "Collect the Balls", a small collecting game, and Breakout
+
+## How well it works
+
+These have no function to point to, so each has its proof. None may be given up for speed or for a feature.
+
+| Name | What | Proof |
+|---|---|---|
+| [ ] `better.stacks` 1 | Boxes that are stacked stay stacked | Towers of 20 and 40, pyramids of 210 and 465 and a block of 512 stand after a minute, with the settings that a game gets from the start |
+| [ ] `better.fast` 1 | Faster than every rival in `bench`, on one thread | `bench`, with scenes chosen beforehand; each part when its stage is done |
+| [ ] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards; at most 5 cm from the steadiest rival in `bench` in every scene that is not chaos |
+| [ ] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and those for joints, meshes and shapes in stage 8 |
+| [ ] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest |
+| [ ] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |
+| [ ] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |
+| [ ] `better.small` 2 | Small programs and pages | The demo stays under 3 MB, and JavaScript under 60 KB |
+| [ ] `better.sound-at-once` 5 | Sound plays within 0.1 seconds, and comes back after the lid was shut | Measured on a real loudspeaker |
+| [ ] `better.hidden` 2 | A hidden window costs nothing | Memory stays flat for ten minutes |
+| [ ] `better.simple` 6 | Easy to begin | The smallest game under 40 lines; one command to begin, run and share one |
+| [ ] `better.guide` 6 | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |
+| [ ] `better.same-game` 7 | The same game on a Mac and in a browser | "Collect the Balls" needs no change, and its entry stays under 20 lines |
+| [ ] `better.no-alloc` 1 | No memory is asked for in a step or a frame that goes on as before | Tests with a budget of none |
+
+## Ideas for later
+
+Ideas, and no promise. Each needs the user's yes before it gets a stage: people with needs, memory and gossip; worlds that load in parts; feet that follow slopes; vehicles; pause, single
+steps and slow motion for developers; an `.app` to give away; a visual editor; playing together online.

@@ -1,0 +1,136 @@
+/// Vectors with all x, all y and all z apart, for going through thousands of them.
+namespace rubra.core
+
+/// Vectors of one kind, such as places or speeds. A `Store` keeps the three numbers of a vector together,
+/// which is best for reaching a few. Here the processor works on four vectors at once.
+pub struct Vec3Store {
+    /// The columns, by row.
+    pub x: Vec<f32>
+    pub y: Vec<f32>
+    pub z: Vec<f32>
+    priv owners: Owners
+}
+
+/// A store in which nobody has a vector.
+pub fn Vec3Store.new() -> Vec3Store { Vec3Store { x: [], y: [], z: [], owners: no_owners() } }
+
+impl Rows for Vec3Store {
+    fn owners(all: Self) -> view Owners { all.owners }
+    fn swap_rows(mut all: Self, one: u64, two: u64) {
+        if one == two { return }
+        all.x.swap(one, two)
+        all.y.swap(one, two)
+        all.z.swap(one, two)
+        swap_owners(mut all.owners, one, two)
+    }
+}
+
+/// How many entities have a vector here.
+pub fn Vec3Store.len(all: Vec3Store) -> u64 { all.x.len() }
+
+/// Where the vector of `entity` is, until the next one comes or goes.
+@inline(always)
+pub fn Vec3Store.row(all: Vec3Store, entity: Entity) -> Option<u64> { all.owners.row(entity) }
+
+/// Whose vector is in this row.
+pub fn Vec3Store.owner(all: Vec3Store, row: u64) -> Entity { all.owners.at(row) }
+
+/// Whether `entity` has a vector here.
+pub fn Vec3Store.has(all: Vec3Store, entity: Entity) -> bool { all.owners.row(entity).is_some() }
+
+/// The vector in this row.
+pub fn Vec3Store.at(all: Vec3Store, row: u64) -> math.Vec3 {
+    math.Vec3.new(all.x[row], all.y[row], all.z[row])
+}
+
+/// Puts another vector in this row.
+pub fn Vec3Store.set(mut all: Vec3Store, row: u64, value: math.Vec3) {
+    all.x[row] = value.x
+    all.y[row] = value.y
+    all.z[row] = value.z
+}
+
+/// Gives `entity` a vector, like `Store.insert`.
+pub fn Vec3Store.insert(mut all: Vec3Store, entity: Entity, value: math.Vec3) -> bool {
+    match claim_row(mut all.owners, entity) {
+        .Gone => return false
+        .Known(row) => all.set(row, value)
+        .Added => {
+            all.x.push(value.x)
+            all.y.push(value.y)
+            all.z.push(value.z)
+        }
+    }
+    true
+}
+
+/// Takes the vector of `entity` away, like `Store.remove`.
+pub fn Vec3Store.remove(mut all: Vec3Store, entity: Entity) -> bool {
+    let .Some(row) = all.owners.row(entity) else { return false }
+    let last = all.x.len() - 1
+    all.set(row, all.at(last))
+    all.x.truncate(last)
+    all.y.truncate(last)
+    all.z.truncate(last)
+    drop_owner(mut all.owners, row)
+    true
+}
+
+/// Makes each of the first `count` vectors into what `rule` says of it and of the one in the same row of
+/// `other`. Line the two up first, or the rows belong to different entities.
+///
+///     let count = world.moving.align(mut world.places, mut world.speeds)
+///     world.places.update_with(world.speeds, count, { place, speed => place.add(speed.scale(seconds)) })
+///
+/// It is several times as fast as a loop of one's own over `x`, `y` and `z`, as the compiler knows here that
+/// all six columns are long enough.
+pub fn Vec3Store.update_with(
+    mut all: Vec3Store,
+    other: Vec3Store,
+    count: u64,
+    rule: (math.Vec3, math.Vec3) -> math.Vec3,
+) {
+    let from_x = other.x.view_of()[0..count]
+    let from_y = other.y.view_of()[0..count]
+    let from_z = other.z.view_of()[0..count]
+    let x = all.x.items.slice_mut(0, count)
+    let y = all.y.items.slice_mut(0, count)
+    let z = all.z.items.slice_mut(0, count)
+    for i in 0..count {
+        let partner = math.Vec3.new(from_x[i], from_y[i], from_z[i])
+        let changed = rule(math.Vec3.new(x[i], y[i], z[i]), partner)
+        x[i] = changed.x
+        y[i] = changed.y
+        z[i] = changed.z
+    }
+}
+
+/// Adds `from[i]` · `by` to each `to[i]`, such as speeds times seconds to places. When one list is shorter,
+/// what is left of the other stays as it is.
+///
+/// Four vectors are twelve numbers, which fill three registers. A plain loop sorts x, y and z apart and
+/// together again, which takes twice as long.
+pub fn add_scaled(mut to: [math.Vec3], from: [math.Vec3], by: f32) {
+    let count = std.num.min(to.len(), from.len())
+    let factor = std.simd.f32x4.splat(by)
+    let whole = count / 4
+    for block in 0..whole {
+        let i = block * 4
+        let (a, b, c, d) = (to[i], to[i + 1], to[i + 2], to[i + 3])
+        let (e, f, g, h) = (from[i], from[i + 1], from[i + 2], from[i + 3])
+        let p = sum_of_four([a.x, a.y, a.z, b.x], [e.x, e.y, e.z, f.x], factor)
+        let q = sum_of_four([b.y, b.z, c.x, c.y], [f.y, f.z, g.x, g.y], factor)
+        let r = sum_of_four([c.z, d.x, d.y, d.z], [g.z, h.x, h.y, h.z], factor)
+        to[i] = math.Vec3.new(p[0], p[1], p[2])
+        to[i + 1] = math.Vec3.new(p[3], q[0], q[1])
+        to[i + 2] = math.Vec3.new(q[2], q[3], r[0])
+        to[i + 3] = math.Vec3.new(r[1], r[2], r[3])
+    }
+    for i in whole * 4..count { to[i] = to[i].add(from[i].scale(by)) }
+}
+
+@inline(always)
+priv fn sum_of_four(to: [f32; 4], from: [f32; 4], factor: simd<f32, 4>) -> [f32; 4] {
+    let more = std.simd.f32x4.from_array(from)
+    std.simd.f32x4.to_array(std.simd.f32x4.fma(more, factor, std.simd.f32x4.from_array(to)))
+}

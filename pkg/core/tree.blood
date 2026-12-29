@@ -1,0 +1,232 @@
+/// Things that hang on others, such as a sword in a hand and the hand on an arm. Each is placed as seen from
+/// what it hangs on, and goes along when that moves.
+namespace rubra.core
+
+/// Where something is, which way it is turned and how large it is, as seen from what it hangs on.
+@derive(Copy, Eq)
+pub struct Placing {
+    pub position: math.Vec3 = math.Vec3.ZERO
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    pub scale: math.Vec3 = math.Vec3.ONE
+}
+
+/// Right where the other one is.
+pub const Placing.SAME: Placing = Placing {}
+
+/// Somewhere else, neither turned nor resized.
+pub fn Placing.at(position: math.Vec3) -> Placing { Placing { position } }
+
+/// The same as a matrix.
+pub fn Placing.to_mat4(placing: Placing) -> math.Mat4 {
+    math.Mat4.from_scale_rotation_translation(placing.scale, placing.rotation, placing.position)
+}
+
+/// Everything that is placed. Its entities are those of the game, so that a body, a model and a place in the
+/// tree can belong to the same one.
+pub struct Tree {
+    priv owners: Owners
+    priv placings: Vec<Placing>
+    /// By row, like the two above. Nobody for what hangs on nothing.
+    priv parents: Vec<Option<Entity>>
+    priv in_world: Vec<math.Mat4>
+    /// Rows in which each comes after what it hangs on, and the row of that. So a single pass finds the
+    /// places of all.
+    priv order: Vec<Hanging>
+    /// Whether that order is out of date, and whether the places are.
+    priv is_unsorted: bool
+    priv is_moved: bool
+}
+
+@derive(Copy)
+priv struct Hanging { row: u32, parent: u32 }
+
+/// Nothing is placed yet.
+pub fn Tree.new() -> Tree {
+    Tree {
+        owners: no_owners()
+        placings: []
+        parents: []
+        in_world: []
+        order: []
+        is_unsorted: false
+        is_moved: false
+    }
+}
+
+/// How many things are placed.
+pub fn Tree.len(tree: Tree) -> u64 { tree.placings.len() }
+
+/// Whether `entity` is placed.
+pub fn Tree.has(tree: Tree, entity: Entity) -> bool { tree.owners.row(entity).is_some() }
+
+/// Places `entity`, on `parent` or on nothing. Returns whether that was possible: `parent` has to be there,
+/// and must not hang on `entity` itself.
+pub fn Tree.put(
+    mut tree: Tree,
+    entity: Entity,
+    placing: Placing,
+    parent: Option<Entity> = .None,
+) -> bool {
+    if parent is .Some(p) && (!tree.has(p) || tree.hangs_on(p, entity)) { return false }
+    match claim_row(mut tree.owners, entity) {
+        .Gone => return false
+        .Known(row) => {
+            tree.placings[row] = placing
+            tree.parents[row] = parent
+        }
+        .Added => {
+            tree.placings.push(placing)
+            tree.parents.push(parent)
+            tree.in_world.push(math.Mat4.IDENTITY)
+        }
+    }
+    tree.is_unsorted = true
+    tree.is_moved = true
+    true
+}
+
+/// Whether `entity` is `other`, or hangs on it over any number of others.
+pub fn Tree.hangs_on(tree: Tree, entity: Entity, other: Entity) -> bool {
+    let at: Option<Entity> = .Some(entity)
+    while at is .Some(here) {
+        if here == other { return true }
+        at = tree.parent(here)
+    }
+    false
+}
+
+/// Hangs `entity` on something else, or on nothing. What it is placed at stays, so that it is seen from
+/// there from now on. Returns whether that was possible, like `put`.
+pub fn Tree.hang(mut tree: Tree, entity: Entity, parent: Option<Entity>) -> bool {
+    let .Some(placing) = tree.placing(entity) else { return false }
+    tree.put(entity, placing, parent)
+}
+
+/// What `entity` hangs on.
+pub fn Tree.parent(tree: Tree, entity: Entity) -> Option<Entity> {
+    let .Some(row) = tree.owners.row(entity) else { return .None }
+    tree.parents[row]
+}
+
+/// Where `entity` is, as seen from what it hangs on.
+pub fn Tree.placing(tree: Tree, entity: Entity) -> Option<Placing> {
+    let .Some(row) = tree.owners.row(entity) else { return .None }
+    .Some(tree.placings[row])
+}
+
+/// Changes where `entity` is, and returns whether it is placed at all.
+///
+///     tree.edit(door, { mut p => p.rotation = math.Quat.from_rotation_y(angle) })
+pub fn Tree.edit(mut tree: Tree, entity: Entity, change: (mut Placing) -> ()) -> bool {
+    let .Some(row) = tree.owners.row(entity) else { return false }
+    change(mut tree.placings[row])
+    tree.is_moved = true
+    true
+}
+
+/// Takes `entity` out. What hung on it hangs on nothing then, and stays where it is as seen from there.
+pub fn Tree.remove(mut tree: Tree, entity: Entity) -> bool {
+    let .Some(row) = tree.owners.row(entity) else { return false }
+    for i in 0..tree.parents.len() {
+        if tree.parents[i] == .Some(entity) { tree.parents[i] = .None }
+    }
+    drop_placing(mut tree, row)
+    true
+}
+
+/// Takes `entity` out together with all that hangs on it, and returns who that was, itself first.
+pub fn Tree.remove_all_below(mut tree: Tree, entity: Entity) -> Vec<Entity> {
+    if !tree.has(entity) { return [] }
+    let gone = [entity].to_vec()
+    gone.append_move(tree.below(entity))
+    for one in gone {
+        if tree.owners.row(one) is .Some(row) { drop_placing(mut tree, row) }
+    }
+    gone
+}
+
+/// Everything that hangs on `entity`, over any number of others, each after what it hangs on.
+pub fn Tree.below(mut tree: Tree, entity: Entity) -> Vec<Entity> {
+    sort_tree(mut tree)
+    let found: Vec<Entity> = []
+    let .Some(top) = tree.owners.row(entity) else { return found }
+    let is_below = Vec.filled<bool>(tree.placings.len(), false)
+    is_below[top] = true
+    for hanging in tree.order {
+        if hanging.parent == NO_ROW || !is_below[hanging.parent.to_u64()] { continue }
+        let row = hanging.row.to_u64()
+        is_below[row] = true
+        found.push(tree.owners.at(row))
+    }
+    found
+}
+
+/// Works out where everything is in the world. Call it once a frame, after all have moved. While nothing
+/// moved, that costs nothing.
+pub fn Tree.update(mut tree: Tree) {
+    if !tree.is_moved { return }
+    sort_tree(mut tree)
+    for hanging in tree.order {
+        let row = hanging.row.to_u64()
+        let own = tree.placings[row].to_mat4()
+        tree.in_world[row] = if hanging.parent == NO_ROW {
+            own
+        } else {
+            tree.in_world[hanging.parent.to_u64()].mul(own)
+        }
+    }
+    tree.is_moved = false
+}
+
+/// Where `entity` was in the world at the last `update`, with its turn and its size.
+pub fn Tree.in_world(tree: Tree, entity: Entity) -> Option<math.Mat4> {
+    let .Some(row) = tree.owners.row(entity) else { return .None }
+    .Some(tree.in_world[row])
+}
+
+/// Only its place there.
+pub fn Tree.position(tree: Tree, entity: Entity) -> Option<math.Vec3> {
+    let .Some(matrix) = tree.in_world(entity) else { return .None }
+    .Some(matrix.transform_point3(math.Vec3.ZERO))
+}
+
+priv fn drop_placing(mut tree: Tree, row: u64) {
+    let last = tree.placings.len() - 1
+    tree.placings.swap(row, last)
+    tree.parents.swap(row, last)
+    tree.in_world.swap(row, last)
+    tree.placings.truncate(last)
+    tree.parents.truncate(last)
+    tree.in_world.truncate(last)
+    drop_owner(mut tree.owners, row)
+    tree.is_unsorted = true
+    tree.is_moved = true
+}
+
+/// Brings the rows into an order in which each comes after what it hangs on.
+priv fn sort_tree(mut tree: Tree) {
+    if !tree.is_unsorted { return }
+    tree.is_unsorted = false
+    tree.order.clear()
+    let is_in = Vec.filled<bool>(tree.placings.len(), false)
+    // The way up from a row to the first that is in already, which then goes in backwards.
+    let way: Vec<u64> = []
+    for first in 0..tree.placings.len() {
+        let row = first
+        while !is_in[row] {
+            is_in[row] = true
+            way.push(row)
+            row = parent_row(tree, row) ?? row
+        }
+        while way.try_pop() is .Some(next) {
+            let parent = parent_row(tree, next)
+            let above = if parent is .Some(p) { p.to_u32() } else { NO_ROW }
+            tree.order.push(Hanging { row: next.to_u32(), parent: above })
+        }
+    }
+}
+
+priv fn parent_row(tree: Tree, row: u64) -> Option<u64> {
+    let .Some(parent) = tree.parents[row] else { return .None }
+    tree.owners.row(parent)
+}

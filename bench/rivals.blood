@@ -1,0 +1,152 @@
+/// Rivals in other languages. Each is a program that is given the same scene or as many entities.
+namespace bench
+
+priv const SCENE_FILE: str = "dist/scene.txt"
+priv const JOLT: str = "rivals/jolt"
+/// All of Jolt in one file, which its makers support, and which lets the compiler see everything at once.
+priv const ALL_OF_JOLT: str = "dist/jolt.cpp"
+
+/// What came of a scene.
+@derive(Copy)
+priv struct Outcome {
+    /// For one step.
+    ms: f64
+    /// How far any box sank.
+    sank: f32
+    /// How far any box went sideways.
+    strayed: f32
+}
+
+/// How to build a rival, and the program that comes of it.
+priv struct Rival {
+    name: str
+    build: Vec<str>
+    program: str
+    /// What it is told besides the scene.
+    also: Vec<str>
+}
+
+/// Those that step a scene.
+priv fn physics_rivals() -> Vec<Rival> {
+    [rust_rival("Rapier 0.36.1", "rapier"), jolt("Jolt 5.7.0", "1"), jolt("Jolt, 2 parts", "2")]
+}
+
+priv fn bevy() -> Rival { rust_rival("Bevy 0.20.1", "bevy") }
+
+priv fn kira() -> Rival { rust_rival("Kira 0.12.6", "kira") }
+
+/// With the settings of its own "Distribution" build, for this processor. It comes with one part to a
+/// step, in which tall towers fall.
+priv fn jolt(name: str, parts: str) -> Rival {
+    let options = "-std=c++17 -O3 -DNDEBUG -mcpu=native -flto -ffp-contract=on -fno-exceptions -fno-rtti -w"
+    let build: Vec<str> = ["clang++"]
+    for option in options.split(" ") { build.push(option.clone()) }
+    let files = ["-I", JOLT, ALL_OF_JOLT, "jolt/main.cpp", "-o", "dist/jolt-rival"]
+    for word in files { build.push(word.clone()) }
+    Rival { name: name.clone(), build, program: "dist/jolt-rival", also: [parts.clone()] }
+}
+
+priv fn rust_rival(name: str, folder: str) -> Rival {
+    Rival {
+        name: name.clone()
+        build: ["cargo", "build", "--release", "--locked", "--quiet", "--manifest-path", "$folder/Cargo.toml"]
+        program: "$folder/target/release/$folder-rival"
+        also: []
+    }
+}
+
+/// Builds all of them. Returns whether that went well.
+priv fn build_rivals() -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let well = true
+    write_all_of_jolt() catch {
+        why => {
+            std.sys.Stdio.eprintln("cannot read $JOLT or write $ALL_OF_JOLT: $why")
+            well = false
+        }
+    }
+    let all = physics_rivals()
+    all.push(bevy())
+    all.push(kira())
+    let built: Set<str> = Set.new()
+    for rival in all {
+        if !built.insert(rival.program.clone()) { continue }
+        std.sys.Stdio.eprintln("building ${rival.name}")
+        if said_by(rival.build) is .None { well = false }
+    }
+    well
+}
+
+priv fn write_all_of_jolt() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sources: Vec<str> = []
+    add_sources(mut sources, "Jolt")?
+    sources.sort()
+    let lines = [ "#include <$path>" for path in sources ]
+    std.sys.write_text(ALL_OF_JOLT, "#include <Jolt/Jolt.h>\n${std.text.join(lines, "\n")}\n")?
+}
+
+/// Every C++ file below a folder of Jolt.
+priv fn add_sources(mut sources: Vec<str>, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list("$JOLT/$folder")? {
+        let path = "$folder/${entry.name}"
+        if path.ends_with(".cpp") {
+            sources.push(path)
+        } else if !entry.name.contains(".") {
+            add_sources(mut sources, path)?
+        }
+    }
+}
+
+/// Lets a rival step the scene that lies in `SCENE_FILE`.
+priv fn in_rival(rival: Rival) -> Option<Outcome> needs { std.sys.Process, std.sys.Stdio } {
+    let words: Vec<str> = [rival.program.clone(), SCENE_FILE, "$WARM", "$STEPS", "$RUNS"]
+    for word in rival.also { words.push(word.clone()) }
+    let .Some(text) = said_by(words) else { return .None }
+    let n = text.trim().split(" ")
+    if n.len() != 3 { return .None }
+    let .Some(ms) = number(n[0]) else { return .None }
+    let .Some(sank) = number(n[1]) else { return .None }
+    let .Some(strayed) = number(n[2]) else { return .None }
+    .Some(Outcome { ms, sank: sank.to_f32(), strayed: strayed.to_f32() })
+}
+
+/// Nanoseconds for each entity in Bevy, by the kind of work.
+priv fn time_bevy(count: u64) -> Option<Map<str, f64>> needs { std.sys.Process, std.sys.Stdio } {
+    times_of([bevy().program, "$count"])
+}
+
+/// Nanoseconds for each sample of a sound in Kira, by how the sounds play.
+priv fn time_kira() -> Option<Map<str, f64>> needs { std.sys.Process, std.sys.Stdio } {
+    times_of([kira().program])
+}
+
+/// What a program writes in lines like "loop 0.25".
+priv fn times_of(words: Vec<str>) -> Option<Map<str, f64>> needs { std.sys.Process, std.sys.Stdio } {
+    let .Some(text) = said_by(words) else { return .None }
+    let took: Map<str, f64> = Map.new()
+    for line in text.lines() {
+        let parts = line.split(" ")
+        if parts.len() != 2 { continue }
+        if number(parts[1]) is .Some(nanos) { took.insert(parts[0].clone(), nanos) }
+    }
+    .Some(took)
+}
+
+/// What a program writes, or nothing when it cannot be run or fails, which is told.
+priv fn said_by(words: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Stdio } {
+    let command = std.sys.command(words[0])
+    for word in words[1..] { std.sys.arg(mut command, word) }
+    command.stderr = .Inherit
+    let done = std.sys.Process.run_status(command) catch {
+        why => {
+            std.sys.Stdio.eprintln("cannot run ${words[0]}: $why")
+            return .None
+        }
+    }
+    if done.status is .Code(0) { return .Some(done.stdout) }
+    std.sys.Stdio.eprintln("${words[0]} failed")
+    .None
+}
+
+priv fn number(word: str) -> Option<f64> {
+    .Some(std.num.parse_f64(word) catch { _ => return .None })
+}

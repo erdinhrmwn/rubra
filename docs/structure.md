@@ -1,0 +1,58 @@
+# Where everything is
+
+What is marked with * is not there yet. The stage that brings it is in [ROADMAP.md](../ROADMAP.md).
+
+```text
+rubra/
+├── README.md            what Rubra is, and how to begin
+├── ROADMAP.md           why, the rules, the packages, the stages
+├── MILESTONES.md        how far it is
+├── PARITY.md            what it has to have, line by line
+├── AGENTS.md            for coding agents. CLAUDE.md only loads it
+├── CHANGELOG.md*        what changed for games, from the first version on
+├── LICENSE*             not chosen yet
+├── workspace.blood      names all packages, and the version of Blood
+│
+├── pkg/                 the engine: 25 packages, each in a folder of its own
+│   ├── core/            the package `rubra.core`
+│   │   ├── README.md    its page
+│   │   ├── package.blood
+│   │   ├── NAME.blood*  one subject in a file
+│   │   ├── NAME_tests.blood*
+│   │   └── examples/*   one small program for each thing it can do, where a page needs more than a few lines
+│   └── input/ physics/ draw/ game/ …   the others, each the same way
+│
+├── examples/*           whole programs: the smallest ones, one demo of all features, and games
+├── games/*              games of whoever uses this folder. Git ignores it
+├── tools/               the one command, `rubra`
+├── bench/               the rivals, and how far they are apart
+│   └── rivals/          copies of their sources. Git ignores it
+├── notes/               what only matters on one computer. Git ignores it
+├── deps/*               fonts and other files made by others, each with its licence
+├── site/*               the website, see [website.md](website.md)
+├── docs/
+│   ├── structure.md     this page
+│   ├── style.md         how code is written
+│   ├── package-page.md  what the page of a package says
+│   ├── website.md       what the website will be
+│   ├── guide/*          how to make a game, page by page
+│   └── api/*            the functions of each package, made from the comments
+└── dist/*               whatever is built. Git ignores it
+```
+
+## Rules
+
+- **A folder in `pkg/` is a package.** `pkg/physics` is the package `rubra.physics`. Its files say `namespace rubra.physics`, and a game writes `rubra.physics.World`. The folder leaves out
+  `rubra`, as everything here is that already. Blood's own guide would have `pkg/rubra/physics`; `check`, `lint`, tests and games work the same without it, tried with 0.0.26.
+- **Folders inside of a package have its namespace and no manifest.** They come when three or more files belong together, such as `physics/joints/`.
+- **One subject in a file, and about 400 lines at most.** What games see comes first. No file is called `utils`, `common` or `misc`.
+- **Tests lie beside the code.** `solver.blood` is tested by `solver_tests.blood`. What takes longer than a second goes into `soak` of the command.
+- **Files for tests** lie in `testdata/` of their package, small, with a note on where they come from.
+- **Dependencies go one way**, as the table of packages says. A game may name any package, and none of them knows about a game.
+- **Only the packages for one system reach files, network and time**, and call the libraries of that system.
+- **Nothing that is made is kept in Git**, but for `docs/api/`, so that it can be read on GitHub. `check` refuses it when it is out of date.
+
+## One package cannot hand on another
+
+Tried with Blood 0.0.26: a game that names only `rubra` cannot use `rubra.physics`. It has to list each package that it uses. So the command writes that list when it begins a game, and
+the package `rubra.game` holds what needs several of them at once.
