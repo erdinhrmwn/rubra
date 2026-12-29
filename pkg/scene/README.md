@@ -14,4 +14,4 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 6 | `game.stage`, `game.hanging`, `game.levels`, `game.reload` |
+| 6 | `game.stage`, `game.hanging`, `game.levels`, `game.reload`, `game.ids`, `game.prefabs`, `game.properties` |

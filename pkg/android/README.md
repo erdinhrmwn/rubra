@@ -15,3 +15,4 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 | Stage | |
 |---:|---|
 | 11 | `sys.android` |
+| 17 | `sys.android-services` |

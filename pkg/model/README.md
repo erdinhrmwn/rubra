@@ -240,3 +240,11 @@ Standing a figure, bending a mesh again and reaching ask for no memory. Reading 
 ## What it needs
 
 [`rubra.core`](../core/README.md) of Rubra, for `Placing`. Of Blood's own packages: `math`.
+
+## What is missing
+
+Each name is a line of [PARITY.md](../../PARITY.md).
+
+| Stage | |
+|---:|---|
+| 6 | `model.states` |

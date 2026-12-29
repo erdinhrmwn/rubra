@@ -1,7 +1,8 @@
 # What Rubra has to have
 
 Every feature of a complete game engine, with the stage that brings it. The list was made from the public functions of two engines and not from memory, and each function belongs to a line.
-It is fixed, so that it says at any time how much is left.
+It is fixed, so that it says at any time how much is left. It grew once, on 29 December 2026 and with the yes of whoever leads the project: by what makes games easier to build and to give
+away, which neither of the two engines has.
 
 How to read a line: `[ ]` is not there yet, and `[x]` is there and tested. Then come its name, and the number of the stage in [ROADMAP.md](ROADMAP.md) that brings it.
 **Better** is what goes beyond what is usual.
@@ -115,6 +116,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `model.detail` 3: simpler meshes made without cracks, and changing between them without flicker
 - [x] `model.packed-meshes` 3: meshopt, reading and writing, with its three filters
 - [x] `model.packed-textures` 3: KTX2 with BC3, BC7 and ASTC, reading and writing, on the card or unpacked
+- [ ] `model.states` 6: movements as states, with rules for when one gives way to another, how long that takes, and movements that are mixed by one or two values such as speed and way
 
 ## Drawing in 2D
 - [ ] `draw2d.camera` 4: a camera with place, turn and size
@@ -138,6 +140,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `draw2d.effects` 4: all 16: none, bloom in two ways (three passes), screen lines, colour fringes, vignette and grading, ripples, edges, AgX tone, tilt blur, corner and contact shadow, mist,
       sharpening, reflections, smoothing
 - [ ] `draw2d.software` 4: the same picture worked out on the CPU, for tests
+- [ ] `draw2d.bones` 16: flat figures with bones: pictures that hang on them or bend with them, clothes to change, reaching, and movements that fade into one another
+- [ ] `draw2d.lights` 16: lamps in a flat world, with shadows behind walls and tiles, and maps for normals
 
 ## Sound
 - [ ] `audio.wav` 5: WAV with 8 to 32 bits and floats, 1 to 8 channels
@@ -170,6 +174,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `ui.long-lists` 6: lists of any length
 - [ ] `ui.outlines` 6: trees that open and close
 - [ ] `ui.gamepad` 6: all of it with keys or a gamepad
+- [ ] `ui.anchors` 6: things that hold on to an edge, a corner or the middle, for screens of every shape, and that keep clear of notches and round corners
+- [ ] `ui.languages` 6: texts from a table for each language, with numbers and plurals, changed while the game runs, and a message for each text that is missing
 
 ## Finding ways
 - [ ] `nav.grid` 9: the shortest way over a grid
@@ -188,6 +194,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `sys.windows` 10: Windows, through Vulkan
 - [ ] `sys.ios` 11: iPhone and iPad
 - [ ] `sys.android` 11: Android
+- [ ] `sys.ios-services` 17: buying things inside of the game, adverts and notices on iPhone and iPad
+- [ ] `sys.android-services` 17: the same on Android
 - [ ] `sys.umbrella` 6: one package that ties the usual ones together, and a game that begins with them listed. They cannot be handed on under one name, which Blood does not allow to games
 
 ## What a game is built with
@@ -206,10 +214,14 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.actions` 2: actions such as "jump" in place of keys, which players can change, and what each is called on the device in use
 - [ ] `game.levels` 6: levels from files with kinds, paths, areas, points and data of the game, and messages that name the line
 - [ ] `game.reload` 6: levels that begin anew as soon as their file is saved
+- [ ] `game.ids` 6: every thing in a level file has an id that stays, so that what points to it still does after it was renamed or moved
+- [ ] `game.prefabs` 6: things made once and placed many times, each with changes of its own, also inside of one another. Changing the first one changes all
+- [ ] `game.properties` 6: what can be set on a component, with name, kind, limits and usual value, said once beside the component. Levels are checked by it, and the editor shows it
 - [ ] `game.saves` 6: saved games that survive a crash while writing, fall back to the one before, and know their version
 - [ ] `game.settings` 6: volumes, text size, full screen and keys that are remembered
 - [ ] `game.menus` 6: ready menus for start, pause, settings and keys, with pages of the game's own among them
 - [ ] `game.sheet` 4: text, bars and pictures over the game, in a few words
+- [ ] `game.developer` 6: for whoever makes the game: pause, single steps, slow motion, and how long each part of a frame took, as a graph
 
 ## Tools and examples
 
@@ -224,6 +236,24 @@ What both engines have around their packages. It lies in `tools/` and `examples/
 - [ ] `show.smallest` 6: the smallest programs: a picture without a window, a window, physics alone, and a game to begin from
 - [ ] `show.features` 8: one demo with a scene for each thing that Rubra can do
 - [ ] `show.games` 6: whole games: "Collect the Balls", a small collecting game, and Breakout
+
+## Making games and giving them away
+
+What neither of the two engines had. It lies in `tools/`.
+
+- [ ] `tool.export-mac` 13: one command makes an `.app` with name, icon and version, signed and checked by Apple, that opens on another Mac without a warning
+- [ ] `tool.export-web` 7: one command packs the page of a game into a zip that a host for games takes as it is
+- [ ] `tool.export-desktop` 10: the same for Windows and Linux, as something that players can start without installing Blood
+- [ ] `tool.export-phones` 11: the same for the App Store and the Play Store, signed
+- [ ] `tool.import` 14: pictures, models and sounds in the folder of a game are made ready by themselves, only those that changed, with settings that are kept beside them. Models come as glTF or OBJ; whatever
+      else there is goes through Blender first
+- [ ] `tool.atlas` 14: many small pictures packed into a few large ones, without a change to the game
+- [ ] `tool.packing` 14: pictures and sounds packed in the way that suits each system
+- [ ] `tool.editor-view` 15: the level in a window: looking around, choosing, moving, turning and sizing things, with a grid to snap to
+- [ ] `tool.editor-things` 15: a tree of all things, and what can be set on the chosen one, from `game.properties`
+- [ ] `tool.editor-prefabs` 15: making, placing and changing prefabs, and seeing what differs from the first one
+- [ ] `tool.editor-undo` 15: every change can be undone and done again
+- [ ] `tool.editor-files` 15: levels are saved to the same files that are written by hand, in the same order, so that Git shows only what was changed
 
 ## How well it works
 
@@ -249,5 +279,9 @@ These have no function to point to, so each has its proof. None may be given up 
 
 ## Ideas for later
 
-Ideas, and no promise. Each needs the user's yes before it gets a stage: people with needs, memory and gossip; worlds that load in parts; feet that follow slopes; vehicles; pause, single
-steps and slow motion for developers; an `.app` to give away; a visual editor; playing together online.
+Ideas, and no promise. Each needs the user's yes before it gets a stage: people with needs, memory and gossip; worlds that load in parts; feet that follow slopes; vehicles.
+
+Playing together online comes only when a game needs it. Its safety has to be looked at on its own, as Blood's TLS was not checked by outsiders yet.
+
+Left out on purpose, as they cost much and few small games need them: light that bounces between things, games and shaders put together from boxes and lines, glasses for virtual reality,
+and consoles.

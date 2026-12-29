@@ -95,15 +95,25 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 | 3. Models | `model`, with bones, morphs and levels of detail | the models of the demo look right, and 10,000 broken files do no harm | 5 to 7 |
 | 4. 2D | `draw2d` with text and fonts, `physics2d` | Breakout with sharp text, and tall stacks stand | 9 to 14 |
 | 5. Sound | `audio` with all five formats, mixed on a thread of its own | the decoders give the samples of the reference decoders | 6 to 8 |
-| 6. Games | `scene`, `ui`, `saves`, `game`, starter, guide | "Collect the Balls" on Rubra, shorter than now | 5 to 7 |
-| 7. Browser | `web` with WebGPU and WebGL | the same game there | 3 to 5 |
+| 6. Games | `scene` with prefabs and ids that stay, `ui` for every screen and language, `saves`, `game`, states for movements, tools for developers, starter, guide | "Collect the Balls" on Rubra, shorter than now, and a prefab whose change reaches all its copies | 5 to 7, and more for what was added |
+| 7. Browser | `web` with WebGPU and WebGL, and a zip to give away | the same game there | 3 to 5 |
 | 8. More physics | joints, hulls, meshes, terrain, ragdolls, cloth, threads | the tests that follow those of the rivals for joints pass | 10 to 15 |
 | 9. Ways | `nav`, with the width of those who walk, and crowds | 200 people cross a square and nobody gets stuck | 2 to 4 |
-| 10. Linux and Windows | `vulkan`, `linux`, `windows`, without C | the demo runs on real machines | 6 to 10 |
-| 11. Phones | `ios`, `android` | the demo runs on real phones | open |
+| 10. Linux and Windows | `vulkan`, `linux`, `windows`, without C, and packages to give away | the demo runs on real machines | 6 to 10 |
+| 11. Phones | `ios`, `android`, and packages for their stores | the demo runs on real phones | open |
 | 12. Website | `site`, made by the one command from what the repository says, see [docs/website.md](docs/website.md). Can come right after stage 7 | the first page plays on a desk and a phone, all pages work with the keyboard, and no word is kept in two places | 5 to 8 |
+| 13. Giving away | an `.app` for the Mac, signed and checked by Apple | "Collect the Balls" is downloaded on another Mac and opens without a warning | open |
+| 14. Assets | pictures, models and sounds that are made ready by themselves, packed for each system | a changed picture is in the game after the next build, and nothing else was made anew | open |
+| 15. Editor | a program in `tools/` made with `ui` and `scene`: the level, its things, prefabs, undo, and the files that are also written by hand | a level of "Collect the Balls" is made without opening its file, and saving it again without a change leaves the file as it was | open |
+| 16. Flat figures and light | bones and lamps in `draw2d` | a flat figure walks and turns without gaps, and lamps throw shadows, beside the same scene in a rival | open |
+| 17. Services of phones | buying, adverts and notices in `ios` and `android` | each of the three works on a real iPhone and a real Android phone, with the test accounts of the stores | open |
 
-In all about 65 to 105 hours without phones. After stage 6 whole games can be made on a Mac, and after stage 7 also for a browser.
+In all about 65 to 105 hours for stages 0 to 12, without phones and without what was added on 29 December 2026. After stage 6 whole games can be made on a Mac, and after stage 7 also for a
+browser.
+
+The numbers are names, and not always the order. Stage 13 can come right after 6, and 14 right after 7. Then come 15 and 16, and 17 needs 11. Ids that stay, prefabs and `game.properties` are in
+stage 6 and not with the editor, as the files of levels would have to change again otherwise. Blood cannot tell types apart while a program runs, so the editor only knows what
+`game.properties` says.
 
 ## Risks
 
@@ -113,4 +123,8 @@ In all about 65 to 105 hours without phones. After stage 6 whole games can be ma
 | No C on Linux and Windows. Vulkan and Win32 are plain functions, but sound on Windows is COM, which has not been called from Blood here | likely to cost time | a small trial before stage 10. Vulkan also needs SPIR-V, which has to be written or made by a library of the system |
 | Linux, Windows and phones cannot be tested on this Mac | certain | needs machines, virtual ones or a build service, which is for Erdin to decide |
 | Rubra is faster in one scene and slower in others | likely | the table lists all scenes, chosen before the work on speed begins |
-| The list of features grows faster than it is worked off | somewhat | PARITY.md is fixed |
+| An `.app` without a warning needs a paid account at Apple, and the stores need accounts as well | certain | Erdin decides before stages 11 and 13 |
+| Buying and adverts on phones may only be offered to Swift, Java or closed libraries, which the first rule refuses | likely | a small trial before stage 17, and then Erdin decides on an exception or leaves them out |
+| It is open which files flat figures with bones come from, as common formats have licences of their own | certain | look at the formats and their licences before stage 16 |
+| The editor grows without end | likely | it has the five lines of PARITY.md and no more |
+| The list of features grows faster than it is worked off | somewhat | PARITY.md is fixed. It grew once, on 29 December 2026 |

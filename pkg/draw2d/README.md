@@ -15,3 +15,4 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 | Stage | |
 |---:|---|
 | 4 | `draw2d.camera`, `draw2d.shapes`, `draw2d.touching`, `draw2d.paths`, `draw2d.pictures`, `draw2d.textures`, `draw2d.nine-patches`, `draw2d.sprites`, `draw2d.tiles`, `draw2d.particles`, `draw2d.trails`, `draw2d.targets`, `draw2d.masks`, `draw2d.blending`, `draw2d.fonts`, `draw2d.sharp-text`, `draw2d.text-layout`, `draw2d.effects`, `draw2d.software`, `game.sheet` |
+| 16 | `draw2d.bones`, `draw2d.lights` |

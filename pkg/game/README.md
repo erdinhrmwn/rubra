@@ -14,4 +14,4 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 6 | `sys.umbrella` |
+| 6 | `sys.umbrella`, `game.developer` |
