@@ -1,0 +1,97 @@
+# Surfaces and skies
+
+At the end of this page your crate stands on real grass, beside a wall of bricks and under a sky with clouds.
+
+Both of these places have hundreds of surfaces and skies under CC0, so nobody has to be named:
+
+| | Surfaces | Skies |
+|---|---|---|
+| [Poly Haven](https://polyhaven.com) | [Textures](https://polyhaven.com/textures) | [HDRIs](https://polyhaven.com/hdris), about 800 |
+| [ambientCG](https://ambientcg.com) | [Materials](https://ambientcg.com/list?type=material) | yes, not tried here |
+
+## A surface
+
+A surface is several pictures of the same place: its colour, its bumps, how rough it is, and where dirt and shade gather. Take them as **JPG and in 1K**. That is enough for a wall or a floor, and larger ones
+only fill the memory.
+
+From Poly Haven take three files of a texture, and put them into `games/first/looks/`:
+
+| File | What it is |
+|---|---|
+| `…_diff_1k.jpg`, or `…_diffuse_1k.jpg` | The colour |
+| `…_nor_gl_1k.jpg` | The bumps. **`gl` and not `dx`**, or light comes from below |
+| `…_arm_1k.jpg` | Shade, roughness and metal in one, laid out as Rubra wants it |
+
+This makes a material of them, with their names in the order of the table. `often` says how many times it is repeated along each side:
+
+```blood
+/// A material from three files of Poly Haven, or nothing when one of them cannot be used.
+pub fn surface(
+    mut picture: rubra.draw.Picture,
+    names: [str],
+    often: f32,
+) -> Option<rubra.draw.MaterialId> needs { std.sys.Fs, std.sys.Stdio } {
+    let images: Vec<rubra.draw.ImageId> = []
+    for name in names {
+        let bytes = std.sys.Fs.read("games/first/looks/$name") catch { _ => {
+            std.sys.Stdio.eprintln("there is no $name")
+            return .None
+        } }
+        let image = picture.keep_file(bytes) catch { wrong => {
+            std.sys.Stdio.eprintln("$name: ${wrong.why}")
+            return .None
+        } }
+        images.push(image)
+    }
+    let scale = math.Vec2.splat(often)
+    let looks = rubra.model.Material {
+        colour_picture: .Some(rubra.model.PictureUse { picture: 0, scale })
+        bumps_picture: .Some(rubra.model.PictureUse { picture: 1, scale })
+        metal_and_roughness_picture: .Some(rubra.model.PictureUse { picture: 2, scale })
+        shade_picture: .Some(rubra.model.PictureUse { picture: 2, scale })
+    }
+    .Some(picture.keep_material(looks, images))
+}
+```
+
+Make the material once, before the loop, such as with `surface(mut window.picture, ["wall_diff_1k.jpg", "wall_nor_gl_1k.jpg", "wall_arm_1k.jpg"], 1.0)`. Hand it to `plane`, `cube` or `ball` as the last argument, with white as the
+colour. On a ground of 40 metres 12 times is right for grass, and 14 times for paving stones.
+
+ambientCG packs a ZIP with one file for each thing. Take `Color`, `NormalGL`, `Roughness` and `AmbientOcclusion`: four pictures in place of three, the third for `metal_and_roughness_picture` and the fourth for `shade_picture`. Then
+**say `metal: 0.0`** in the material, as its picture of roughness would count as metal otherwise.
+
+## A sky
+
+Rubra takes a picture that is twice as wide as it is high, with straight up at its top. It does not read `.hdr` and `.exr`. Poly Haven has a "Tonemapped JPG" of each sky, which is 8,192 dots wide and has 20 MB. A quarter of that is
+enough, and on a Mac this makes it:
+
+```bash
+sips -Z 2048 -s format jpeg -s formatOptions 85 sky_large.jpg --out sky.jpg
+```
+
+Those with `puresky` in their name have no houses or hills in them. Before the loop, with a file in `games/first/looks/`:
+
+<!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
+```blood
+let bytes = std.sys.Fs.read("games/first/looks/sky.jpg") catch { _ => return }
+let sky = window.picture.keep_file(bytes) catch { _ => return }
+window.picture.sky = .Own(sky)
+```
+
+Everything is lit by it, and whatever shines shows it.
+
+**Let the sun shine from where it stands in the picture**, or shadows point at it. Look where it is in the JPG, as a part of its width and of its height, and put that into `x` and `y`. In "Kloofendal 48d Partly Cloudy" it is 0.6 and 0.23:
+
+<!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
+```blood
+let (x, y) = (0.6f32, 0.23f32)
+let (turn, down) = ((x - 0.5) * 2.0 * std.f32.PI, y * std.f32.PI)
+let aside = std.f32.sin(down)
+window.picture.sun(math.Vec3.new(-std.f32.sin(turn) * aside, -std.f32.cos(down), std.f32.cos(turn) * aside))
+```
+
+A picture of a sky stands still. For a day that passes take a sky from colours, as [`rubra.draw`](../../pkg/draw/README.md#light) has it, and move the sun.
+
+## Try this
+
+Put a ball beside the crate, with a material of `metal: 1.0` and `roughness: 0.05`. You see that the sky is right when its clouds are in the ball.

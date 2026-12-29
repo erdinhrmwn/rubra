@@ -8,7 +8,7 @@ All of these tools are free. Take one when you need it, and not all of them at o
 |---|---|---|
 | Houses, furniture, crates, carts | [Sculta](https://github.com/wrong-nebula/sculta): shapes written as text | GLB |
 | Wood, dirt and wear on a model | [TextureCraft](https://github.com/storytold/texturecraft) | GLB with its pictures |
-| A material of your own | [MaterialCraft](https://github.com/storytold/materialcraft) | PNG, through TextureCraft |
+| Grass, bricks and skies | [A page of their own](surfaces.md). For one that nobody has: [MaterialCraft](https://github.com/storytold/materialcraft) | JPG, or PNG through TextureCraft |
 | People | [Ara 3D Gen](https://ara3dgen.com): body, clothes, bones, faces and 260 movements, in a browser or from the terminal. [Grab3D](https://grab3d.com/tools/character-mixer/) for simple, round ones | GLB |
 | Animals and monsters | [A page of their own](creatures.md) | GLB |
 | People that neither can make | [Blender](https://www.blender.org) with [MPFB](https://github.com/makehumancommunity/mpfb2) | GLB |
