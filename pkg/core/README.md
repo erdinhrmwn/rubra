@@ -57,10 +57,10 @@ if health.get(crate) is .Some(points) && points <= 0.0 {
 
 ### Go through thousands of things
 
-Line two stores up with a `Group`, and go through both like through two plain lists. A store can be in line with one other. Vectors in a `Vec3Store` are faster still, with the rule
-given to `update_with`; a loop of one's own over its columns is slower.
+Line two stores up with a `Group`, and go through both like through two plain lists. A store can be in line with one other. The fastest way is to give the rule to `update_with`, which
+takes less than half as long as a loop of one's own. A `Vec3Store` has it as well, and keeps all x, all y and all z apart for whoever needs them like that.
 
-<!-- at hand: mut places: rubra.core.Vec3Store, mut speeds: rubra.core.Vec3Store, mut moving: rubra.core.Group, seconds: f32 -->
+<!-- at hand: mut places: rubra.core.Store<math.Vec3>, mut speeds: rubra.core.Store<math.Vec3>, mut moving: rubra.core.Group, seconds: f32 -->
 ```blood
 let count = moving.align(mut places, mut speeds)
 places.update_with(speeds, count, { place, speed => place.add(speed.scale(seconds)) })
@@ -193,18 +193,19 @@ that takes than the way of Rubra beside it, and below 0 it is shorter. Below 10%
 
 | Entities | Work | Bevy 0.20.1 | At its fastest | `Store` | Delta | `Vec3Store` | Delta |
 |---:|---|---:|---:|---:|---:|---:|---:|
-| 10,000 | move those that have a speed | 0.24 | 0.13 | 0.31 | -58% | 0.19 | -30% |
-| 10,000 | the same in bulk, here with `add_scaled` | 0.18 | 0.13 | 0.13 | 0% | | |
-| 10,000 | make one with its components | 13.20 | 9.21 | 7.57 | +22% | 9.40 | -2% |
-| 10,000 | find one by its entity | 2.49 | 2.49 | 1.47 | +69% | 1.38 | +80% |
-| 10,000 | take a component away and give it back | 41.27 | 25.52 | 4.67 | +446% | 8.01 | +219% |
-| 100,000 | move those that have a speed | 0.28 | 0.23 | 0.31 | -26% | 0.25 | -8% |
+| 10,000 | move those that have a speed, with `update_with` | 0.24 | 0.13 | 0.13 | 0% | 0.19 | -30% |
+| 10,000 | the same in bulk, here with `add_scaled` | 0.18 | 0.13 | 0.13 | -3% | | |
+| 10,000 | make one with its components | 13.31 | 9.35 | 7.64 | +22% | 9.41 | -1% |
+| 10,000 | find one by its entity | 2.55 | 2.55 | 1.45 | +76% | 1.32 | +93% |
+| 10,000 | take a component away and give it back | 40.69 | 25.65 | 4.60 | +458% | 7.93 | +223% |
+| 100,000 | move those that have a speed, with `update_with` | 0.28 | 0.23 | 0.23 | 0% | 0.25 | -8% |
 | 100,000 | the same in bulk, here with `add_scaled` | 0.26 | 0.23 | 0.23 | 0% | | |
-| 100,000 | make one with its components | 11.49 | 8.51 | 6.50 | +31% | 8.40 | +1% |
-| 100,000 | find one by its entity | 3.94 | 3.94 | 2.34 | +68% | 2.09 | +89% |
-| 100,000 | take a component away and give it back | 42.72 | 25.93 | 4.72 | +449% | 8.14 | +219% |
+| 100,000 | make one with its components | 11.15 | 8.50 | 6.53 | +30% | 8.25 | +3% |
+| 100,000 | find one by its entity | 3.73 | 3.73 | 2.41 | +55% | 2.11 | +77% |
+| 100,000 | take a component away and give it back | 42.83 | 25.93 | 4.70 | +452% | 8.13 | +219% |
 
-A plain loop is where Rubra is slower: over a `Store` also than Bevy as its guides show it. What Bevy keeps so that it changes quickly takes it 1.02 to go through, in place of 0.13.
+Moving many is a draw for a `Store`, and a `Vec3Store` is slower there. A loop of one's own over the rows of a `Store` takes 0.31. What Bevy keeps so that it changes quickly takes it 1.02
+to go through, in place of 0.13.
 
 ## What it needs
 

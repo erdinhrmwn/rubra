@@ -1166,6 +1166,28 @@ pub fn Store.insert<T>(mut all: Store<T>, entity: Entity, move value: T) -> bool
 Gives `entity` a component, in place of the one that it had. Returns whether that was possible: it is not
 when the entity is gone and another one has its place.
 
+## Store.update_with
+
+```blood
+pub fn Store.update_with<T: Copy, U: Copy>(
+    mut all: Store<T>,
+    other: Store<U>,
+    count: u64,
+    rule: (T, U) -> T,
+)
+```
+
+Makes each of the first `count` rows into what `rule` says of it and of the one in the same row of
+`other`. Line the two up first, or the rows belong to different entities.
+
+```blood
+let count = world.moving.align(mut world.places, mut world.speeds)
+world.places.update_with(world.speeds, count, { place, speed => place.add(speed.scale(seconds)) })
+
+```
+It goes on four rows at a time, which the compiler makes into whole registers. For small things such as
+vectors that is more than twice as fast as a loop of one's own over `rows`.
+
 ## Store.remove
 
 ```blood

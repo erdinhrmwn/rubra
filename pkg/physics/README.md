@@ -162,23 +162,23 @@ goes along with its head.
 
 ## How fast it is
 
-Milliseconds for a step with nothing asleep, on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26 and one thread. Each is the middle of all runs of `rubra bench physics`, two or more,
-which measures it again. The delta is how much longer the rival takes, and below 0 it is faster than Rubra; below 10% it is close to a draw.
+Milliseconds for a step with nothing asleep, on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26 and one thread. Each is the middle of three runs of `rubra bench physics`,
+which measures it again. The delta is how much longer the rival takes; below 10% it is close to a draw.
 
 | Scene | Rubra | Rapier 0.36.1 | Delta | Jolt 5.7.0 | Delta |
 |---|---:|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.092 | 0.118 | +28% | 0.178 | +93% |
-| Pyramid of 465 boxes | 0.208 | 0.271 | +30% | 0.481, falls | +131% |
-| Block of 512 boxes | 0.120 | 0.215 | +79% | 0.273 | +127% |
-| Tower of 20 boxes | 0.005 | 0.008 | +77% | 0.011, falls | +132% |
-| Tower of 40 boxes | 0.009 | 0.014 | +59% | 0.022, falls | +154% |
-| Heap of 1,000 boxes | 0.259 | 0.357 | +38% | 0.792 | +207% |
-| 1,000 balls in a pit | 0.612 | 0.537 | -12% | 1.048 | +71% |
-| 1,000 capsules in a pit | 0.770 | 0.677 | -12% | 1.388 | +80% |
-| 1,000 of all three in a pit | 0.768 | 0.776 | +1% | 1.324 | +72% |
+| Pyramid of 210 boxes | 0.075 | 0.117 | +56% | 0.178 | +137% |
+| Pyramid of 465 boxes | 0.179 | 0.271 | +51% | 0.477, falls | +166% |
+| Block of 512 boxes | 0.096 | 0.216 | +125% | 0.273 | +184% |
+| Tower of 20 boxes | 0.004 | 0.008 | +113% | 0.011, falls | +177% |
+| Tower of 40 boxes | 0.007 | 0.014 | +92% | 0.022, falls | +205% |
+| Heap of 1,000 boxes | 0.208 | 0.355 | +71% | 0.777 | +274% |
+| 1,000 balls in a pit | 0.456 | 0.535 | +17% | 1.051 | +130% |
+| 1,000 capsules in a pit | 0.589 | 0.679 | +15% | 1.384 | +135% |
+| 1,000 of all three in a pit | 0.615 | 0.775 | +26% | 1.321 | +115% |
 | A ray at that heap, in nanoseconds | 183 | 202 | +11% | 258 | +41% |
 
-With balls and with capsules Rapier is faster. Both pile them up alike: on average they lie less than 2 cm higher or lower. What was not compared: many threads, which Rubra does not use yet.
+What was not compared: many threads, which Rubra does not use yet.
 
 Every box in the five stacks ends up as high as in Rapier, to 0.5 cm. To the side they are up to 10.0 cm apart in the pyramid of 465 and 7.4 cm in the tower of 40, and there the boxes of
 Rapier went further from where they began than those of Rubra: 7.2 cm against 4.7, and 5.1 against 2.8. In the pyramid of 210 it is the other way round, with 2.1 against 2.3. `rubra measure`

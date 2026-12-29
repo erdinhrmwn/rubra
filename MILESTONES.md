@@ -2,12 +2,12 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stage 1 is built. It is open again, as fairer comparisons showed where Rubra is slower than a rival.
+**Now:** stage 1 is built, and one of its lines in PARITY.md is open.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; `rubra measure`, which plays for hours and looks where
   things end up.
-- **Measured:** on one thread, faster than every rival in all six scenes of boxes, with rays, and in finding and changing entities. The numbers are on the pages of the packages.
-- **Left of stage 1:** `better.fast`. Rapier is 12% faster with balls and with capsules, and Bevy in a plain loop over entities.
+- **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. The numbers are on the pages of the packages.
+- **Left of stage 1:** `better.fast`. Moving many entities is a draw with the fastest way of Bevy.
 - **Next:** stage 2. `rubra.audio` (stage 5) and `rubra.model` (stage 3) are built and tested already, as they need nothing of it, but not measured.
 
 | Milestone | Stages | Proof | State |
