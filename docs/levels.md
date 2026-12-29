@@ -170,6 +170,9 @@ Prefabs for several levels lie in `prefabs/`, in as many files as one likes. A l
 
 A level is flat or it is not. A flat picture over a 3D game is no level, and is drawn by the game.
 
+`rubra.core` reads both kinds. [`rubra.scene`](../pkg/scene/README.md) builds those in 3D and [`rubra.scene2d`](../pkg/scene2d/README.md) the flat ones, so no game takes along what it does not use. A level of the other kind is refused with a
+sentence that names the right package.
+
 ### Maps of tiles
 
 A map is written as it looks, one mark for each tile. So a hole in the floor is seen in the file, and in Git as one line that changed.
@@ -365,7 +368,5 @@ On 29 December 2026 with Blood 0.0.26 and its package `toml` 0.1.0, on a MacBook
 
 - The same map of 24 by 9 tiles, once in rows and once from Tiled 1.12.2, was read into the tiles of `rubra.draw2d` and `rubra.physics2d`. Both had the same tiles and the same five things in the same places, and what fell onto it lay on
   the floor and on the planks where it should. One mark that was changed changed one line of the file.
-
-Still open: which package builds a flat stage. `rubra.scene` needs the packages for 3D, which a flat game does not want along. Reading a file needs neither, so it can be shared.
 
 Not tried: classes, properties and turned tiles from Tiled, files from LDtk, reading a component by such a derive, prefabs that are placed, and how long a level of 200,000 things takes.

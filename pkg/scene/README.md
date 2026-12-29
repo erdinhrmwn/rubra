@@ -2,9 +2,9 @@
 
 > **Not built yet.** Its first stage is 6. The page follows [the outline for packages](../../docs/package-page.md), and grows with the package.
 
-Puts it all on one stage: bodies, looks, figures and time, by hand or from a level file that is read again when it is saved.
+Puts a game in 3D on one stage: bodies, looks, figures and time, by hand or from a level.
 
-**When to leave it out:** A game that keeps its own order, or uses a single package.
+**When to leave it out:** A game that keeps its own order, or uses a single package. A flat game takes [`rubra.scene2d`](../scene2d/README.md).
 
 ## Smallest example
 
@@ -36,8 +36,8 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 - **`stage.draw(camera, mut window.picture)`** draws everything between the last two steps. A game can draw more before and after it.
 - **The components of a game stay in stores of its own**, as Blood cannot tell types apart while a program runs. The stage knows only those of Rubra. When a thing is taken off the stage, the game is
   told, so that it can empty its stores.
-- **A level becomes a stage** with `read` and `build`. It can be built as often as wanted, and things are asked for by the id that they have in the file. How that file is written is settled in
-  [docs/levels.md](../../docs/levels.md).
+- **A level becomes a stage.** [`rubra.core`](../core/README.md) reads the file, and this package builds what is in it, as often as wanted. It tells the reader which components it knows, such as `body` and
+  `look`, in the same way as a game does with its own. Things are asked for by the id that they have in the file. How that file is written is settled in [docs/levels.md](../../docs/levels.md).
 
 **Needs, once complete:** [`rubra.core`](../core/README.md), [`rubra.physics`](../physics/README.md), [`rubra.character`](../character/README.md), [`rubra.camera`](../camera/README.md), [`rubra.draw`](../draw/README.md), [`rubra.model`](../model/README.md).
 
@@ -47,5 +47,5 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 6 | `game.stage`, `game.hanging`, `game.levels`, `game.reload`, `game.ids`, `game.prefabs`, `game.properties`, `game.level-parts` |
+| 6 | `game.stage`, `game.hanging` |
 | 18 | `game.streaming`, `game.far-people` |

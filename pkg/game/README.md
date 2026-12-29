@@ -54,6 +54,7 @@ priv fn new_yard() -> Yard {
 
 ## How it is meant
 
+- **It knows no stage**, neither the one for 3D nor the flat one, so both kinds of games can have it.
 - **The window stays with the package of the system.** `rubra.game` gets its input, sheet and picture, and knows no system. So the game is the same everywhere, and only `main` differs: under 20 lines for each
   system, when the rest is in a function of its own.
 - **`play.seconds` is the time for the game.** It is 0 while a menu is open and less in slow motion, so a game that uses it can be paused without another line.
@@ -66,7 +67,7 @@ priv fn new_yard() -> Yard {
 - **What is missing does not end the game.** A grey crate, a checked picture or silence stands in, and the message has the name of the file and what was wrong with it. A game can ask for the reason, and stop.
 - **What developers need** comes in 6c: single steps, slow motion and the graph of times. A game that is given away can leave it out.
 
-**Needs, once complete:** [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.saves`](../saves/README.md), [`rubra.physics`](../physics/README.md), [`rubra.character`](../character/README.md), [`rubra.camera`](../camera/README.md), [`rubra.draw`](../draw/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.model`](../model/README.md), [`rubra.audio`](../audio/README.md), [`rubra.ui`](../ui/README.md), [`rubra.scene`](../scene/README.md).
+**Needs, once complete:** [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.saves`](../saves/README.md), [`rubra.audio`](../audio/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.ui`](../ui/README.md).
 
 ## What is missing
 

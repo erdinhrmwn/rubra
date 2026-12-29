@@ -5,7 +5,7 @@ It is fixed, so that it says at any time how much is left. It grew four times, o
 away, by what large worlds in 3D need, by what shooters need, and by what players who see or hear badly and games that stop at once need. Neither of the two engines has that.
 
 **It is closed now**, until the first game that is made with Rubra is finished. What that game lacks says best what else belongs here.
-One line came after that, on 30 December 2026 and with the same yes: `game.assets`.
+Two lines came after that, on 30 December 2026 and with the same yes: `game.assets` and `game.flat-stage`.
 
 How to read a line: `[ ]` is not there yet, and `[x]` is there and tested. Then come its name, and the number of the stage in [ROADMAP.md](ROADMAP.md) that brings it.
 A letter after the number is a part of the stage: 6a comes before 6b. **Better** is what goes beyond what is usual.
@@ -225,6 +225,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.random` 1: chance that comes out the same again
 - [ ] `game.stage` 6a: one stage for bodies, looks, figures and time, so that the smallest game stays small
 - [x] `game.paths` 1: lifts and other things that are sent somewhere, and carry who stands on them
+- [ ] `game.flat-stage` 6a: the same for flat games: bodies of `physics2d`, looks, maps of tiles, somebody who runs, and time, without a package for 3D
 - [ ] `game.hanging` 6a: things that hang on others and go along with them
 - [x] `game.smooth` 2: things drawn between two steps, so that nothing trembles at any frame rate
 - [x] `game.camera` 2: a camera that follows softly, looks around with mouse and stick, and aims

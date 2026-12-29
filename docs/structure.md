@@ -13,7 +13,7 @@ rubra/
 ├── LICENSE*             not chosen yet
 ├── workspace.blood      names all packages, and the version of Blood
 │
-├── pkg/                 the engine: 25 packages, each in a folder of its own
+├── pkg/                 the engine: 26 packages, each in a folder of its own
 │   ├── core/            the package `rubra.core`
 │   │   ├── README.md    its page
 │   │   ├── package.blood

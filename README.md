@@ -32,7 +32,7 @@ rubra bench
 | [MILESTONES.md](MILESTONES.md) | what is done, and what comes next |
 | [ROADMAP.md](ROADMAP.md) | why, the rules, the packages, the stages and the risks |
 | [PARITY.md](PARITY.md) | the features to cover, and which are there |
-| [ROADMAP.md, Packages](ROADMAP.md#packages) | the 25 packages, each with a page of its own in `pkg/` |
+| [ROADMAP.md, Packages](ROADMAP.md#packages) | the 26 packages, each with a page of its own in `pkg/` |
 | [docs/structure.md](docs/structure.md), [docs/style.md](docs/style.md) | where everything is, and how code is written |
 | [docs/website.md](docs/website.md) | what the website will be |
 | [docs/package-page.md](docs/package-page.md) | what such a page has to say |

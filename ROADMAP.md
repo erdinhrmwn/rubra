@@ -49,7 +49,7 @@ complete, and "first" the stage that begins it.
 
 | Package | What | Needs | First |
 |---|---|---|---:|
-| [`rubra.core`](pkg/core/README.md) | entities, stores, systems, events, fixed steps, random, easing, splines, trees of things | nothing | 1 |
+| [`rubra.core`](pkg/core/README.md) | entities, stores, systems, events, fixed steps, random, easing, splines, trees of things, levels from files | nothing | 1 |
 | [`rubra.input`](pkg/input/README.md) | keys, mouse, gamepads, touch, gestures, text, actions, replays | core | 2 |
 | [`rubra.saves`](pkg/saves/README.md) | saved games, packing, codes to share | core | 6 |
 | [`rubra.physics`](pkg/physics/README.md) | bodies in 3D, joints, shapes, meshes, terrain, ragdolls, cloth, rays and searches | core | 1 |
@@ -63,7 +63,8 @@ complete, and "first" the stage that begins it.
 | [`rubra.audio`](pkg/audio/README.md) | mixer, music, 3D sound, buses, effects, five file formats | nothing | 5 |
 | [`rubra.ui`](pkg/ui/README.md) | ready menus, and widgets for tools and editors | core, input, draw2d | 6 |
 | [`rubra.nav`](pkg/nav/README.md) | ways over land and grids, crowds, flocks | core | 9 |
-| [`rubra.scene`](pkg/scene/README.md) | the stage of a game, and levels from files | core, physics, character, camera, draw, model | 6 |
+| [`rubra.scene`](pkg/scene/README.md) | the stage of a game in 3D | core, physics, character, camera, draw, model | 6 |
+| [`rubra.scene2d`](pkg/scene2d/README.md) | the stage of a flat game | core, physics2d, draw2d | 6 |
 | [`rubra.headless`](pkg/headless/README.md) | a window that is not there, for tests | core, input, shader, draw, draw2d, audio, model | 2 |
 | [`rubra.metal`](pkg/metal/README.md) | the picture through Metal, shared by macOS and iOS | core, shader, draw, draw2d | 2 |
 | [`rubra.vulkan`](pkg/vulkan/README.md) | the picture through Vulkan, shared by Linux, Windows and Android | core, shader, draw, draw2d | 10 |
@@ -73,9 +74,9 @@ complete, and "first" the stage that begins it.
 | [`rubra.windows`](pkg/windows/README.md) | the same on Windows | vulkan, input, audio | 10 |
 | [`rubra.ios`](pkg/ios/README.md) | the same on iPhone and iPad | metal, input, audio | 11 |
 | [`rubra.android`](pkg/android/README.md) | the same on Android | vulkan, input, audio | 11 |
-| [`rubra.game`](pkg/game/README.md) | what a usual game needs of several packages at once | the usual ones | 6 |
+| [`rubra.game`](pkg/game/README.md) | what a usual game needs of several packages at once: menus, a pause, settings, saved games | core, input, saves, audio, draw2d, ui | 6 |
 
-A package takes no other one along that a game may not want. So `rubra.draw` knows nothing of physics, and the packages for the systems nothing of stages, menus or saves: `rubra.core` says
+A package takes no other one along that a game may not want. So there are two stages, one for 3D and one for flat games, and `rubra.core` reads the files of levels for both. `rubra.draw` knows nothing of physics, and the packages for the systems nothing of stages, menus or saves: `rubra.core` says
 what a system has to offer, such as files and a window, and each system offers it. `rubra.game` ties them together for those who want that.
 
 A package cannot hand on another one, as a trial with Blood 0.0.26 showed. So a game lists each package that it uses, and the command writes that list when it begins one.
@@ -95,7 +96,7 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 | 3. Models | `model`, with bones, morphs and levels of detail | the models of the demo look right, and 10,000 broken files do no harm | 5 to 7 |
 | 4. 2D | `draw2d` with text and fonts, `physics2d` | Breakout with sharp text, and tall stacks stand | 9 to 14 |
 | 5. Sound | `audio` with all five formats, mixed on a thread of its own | the decoders give the samples of the reference decoders | 6 to 8 |
-| 6a. Games | `scene`, `ui` with menus, `saves`, `game` with files by their name, starter, guide | ["Collect the Balls"](examples/balls/README.md) on Rubra, shorter than now | 5 to 7 |
+| 6a. Games | `scene`, `scene2d`, `ui` with menus, `saves`, `game` with files by their name, starter, guide | ["Collect the Balls"](examples/balls/README.md) on Rubra, shorter than now | 5 to 7 |
 | 6b. What an editor builds on | prefabs, ids that stay, properties and levels in several files in `scene`, and `ui` with its other widgets, for every screen, language and player | a prefab whose change reaches all its copies, and a level in four files whose things point to each other | open |
 | 6c. Shooters, and tools for developers | things in the hand, kicks of the camera, the mouse without what the system adds, states for movements, replays, outlines, pause and single steps | in first person a weapon is held, shot and never goes through a wall, and a replay ends where the game did | open |
 | 7. Browser | `web` with WebGPU and WebGL, and a zip to give away | the same game there | 3 to 5 |
