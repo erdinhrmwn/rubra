@@ -23,7 +23,7 @@ When there is a folder `notes/`, read `notes/AGENTS.md` first. It has what only 
   in the rival's language.
 - Speak Indonesian with the user. Everything in the repository and on the screen of a game is in English.
 - `rubra check` passes at the end of every stage, and `rubra lint` before any code is shown. After a change in `tools/`: `blood build tools.main -o rubra`.
-- This is a local Git repository without a remote. Ask before each commit. Working copies are made with `git coworktree add`.
+- The remote is `origin`, `erdinhrmwn/rubra` on GitHub. Ask before each commit and each push. Working copies are made with `git coworktree add`.
 
 ## Read before
 - **Each stage**: the lines of PARITY.md with its number.
