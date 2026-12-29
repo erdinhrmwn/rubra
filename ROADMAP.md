@@ -95,7 +95,7 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 | 3. Models | `model`, with bones, morphs and levels of detail | the models of the demo look right, and 10,000 broken files do no harm | 5 to 7 |
 | 4. 2D | `draw2d` with text and fonts, `physics2d` | Breakout with sharp text, and tall stacks stand | 9 to 14 |
 | 5. Sound | `audio` with all five formats, mixed on a thread of its own | the decoders give the samples of the reference decoders | 6 to 8 |
-| 6a. Games | `scene`, `ui` with menus, `saves`, `game`, starter, guide | "Collect the Balls" on Rubra, shorter than now | 5 to 7 |
+| 6a. Games | `scene`, `ui` with menus, `saves`, `game`, starter, guide | ["Collect the Balls"](examples/balls/README.md) on Rubra, shorter than now | 5 to 7 |
 | 6b. What an editor builds on | prefabs, ids that stay, properties and levels in several files in `scene`, and `ui` with its other widgets, for every screen, language and player | a prefab whose change reaches all its copies, and a level in four files whose things point to each other | open |
 | 6c. Shooters, and tools for developers | things in the hand, kicks of the camera, the mouse without what the system adds, states for movements, replays, outlines, pause and single steps | in first person a weapon is held, shot and never goes through a wall, and a replay ends where the game did | open |
 | 7. Browser | `web` with WebGPU and WebGL, and a zip to give away | the same game there | 3 to 5 |
@@ -115,8 +115,8 @@ In all about 65 to 105 hours for stages 0 to 12, without phones and without what
 browser.
 
 The numbers are names, and not always the order. Stages 7, 8 and 13 can come right after 6a, and 14 right after 7. Then come 15, which needs 6b, and 16, and 17 needs 11. Stage 18 needs 8, 9, 14 and 15, and begins only when a small game is finished. Ids that stay, prefabs and `game.properties` are in
-stage 6b and not with the editor, as the files of levels would have to change again otherwise. So is `game.level-parts`, which only stage 18 needs. For the same reason 6a already settles how all four are written
-in these files, and refuses with a clear message what only 6b can read. Blood cannot tell types apart while a program runs, so the editor only knows what
+stage 6b and not with the editor, as the files of levels would have to change again otherwise. So is `game.level-parts`, which only stage 18 needs. For the same reason [docs/levels.md](docs/levels.md) settles how all four are
+written before 6a begins, and 6a refuses with a clear message what only 6b can read. Blood cannot tell types apart while a program runs, so the editor only knows what
 `game.properties` says.
 
 ## Risks

@@ -34,6 +34,7 @@ rubra/
 │   ├── structure.md     this page
 │   ├── style.md         how code is written
 │   ├── package-page.md  what the page of a package says
+│   ├── levels.md        how a level is written down
 │   ├── website.md       what the website will be
 │   ├── guide/*          how to make a game, page by page
 │   └── api/*            the functions of each package, made from the comments

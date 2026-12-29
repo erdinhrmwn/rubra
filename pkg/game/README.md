@@ -2,9 +2,66 @@
 
 > **Not built yet.** Its first stage is 6. The page follows [the outline for packages](../../docs/package-page.md), and grows with the package.
 
-Ties the packages together for a usual game: it opens a window on the system at hand, draws the stage in it, shows the menus, plays the sounds and saves the game.
+Does what each game needs and no player notices until it is missing: a first menu, a pause, settings that are remembered, keys that can be changed, and saved games.
 
 **When to leave it out:** A game that puts its packages together by itself, or needs only one of them.
+
+## Smallest example
+
+A whole game with menus, a pause and settings: a ball that hops when Space is pressed. It was compiled against a stand-in, and is marked as text until the package is there.
+
+```text
+namespace hop
+
+@derive(Copy, Eq)
+priv enum Act { Jump }
+
+priv struct Yard { stage: rubra.scene.Stage, ball: rubra.core.Entity }
+
+pub fn main() -> u8 {
+    provide { rubra.macos.Host } {
+        let .Some(window) = rubra.macos.open("Hop") else { return 1 }
+        let controls: rubra.input.Controls<Act> = rubra.input.Controls.new()
+        controls.bind(.Jump, .Key(.Space))
+        let play = rubra.game.Play.new("Hop", move controls)
+        let yard = new_yard()
+        let camera = rubra.camera.Camera.new()
+        while window.next_frame() {
+            match play.begin(mut window.input, mut window.sheet, window.seconds) {
+                .Start => { yard = new_yard() }
+                .Quit => { window.quit() }
+                .Nothing => {}
+            }
+            if play.pressed(window.input, .Jump) { yard.stage.push(yard.ball, math.Vec3.new(0.0, 6.0, 0.0)) }
+            yard.stage.advance(play.seconds)
+            camera.follow(yard.stage.position(yard.ball) ?? math.Vec3.ZERO, play.seconds)
+            yard.stage.draw(camera, mut window.picture)
+            window.show()
+        }
+        window.close()
+    }
+    0
+}
+
+priv fn new_yard() -> Yard {
+    let stage = rubra.scene.Stage.new()
+    let ground = rubra.physics.Shape.Box(math.Vec3.new(20.0, 0.5, 20.0))
+    stage.add(rubra.physics.Body.fixed(ground, math.Vec3.new(0.0, -0.5, 0.0)))
+    let ball = stage.add(rubra.physics.Body.loose(.Ball(0.5), math.Vec3.new(0.0, 4.0, 0.0), 300.0))
+    Yard { stage, ball }
+}
+```
+
+## How it is meant
+
+- **The window stays with the package of the system.** `rubra.game` gets its input, sheet and picture, and knows no system. So the game is the same everywhere, and only `main` differs: under 20 lines for each
+  system, when the rest is in a function of its own.
+- **`play.seconds` is the time for the game.** It is 0 while a menu is open and less in slow motion, so a game that uses it can be paused without another line.
+- **`.Start` comes when a game begins**, the first time and after "Start again".
+- **`play.pressed` keeps quiet while a menu is open.** Keys that were changed in the settings are in there already.
+- **Volume, size of the text, full screen and keys** are saved as soon as they are changed, and there again the next time. What only the window can do, such as full screen, `main` hands on in one line.
+- **Saved games** are packed by [`rubra.saves`](../saves/README.md). `rubra.core` gets a service for files, so that a test can keep them in memory.
+- **What developers need** comes in 6c: single steps, slow motion and the graph of times. A game that is given away can leave it out.
 
 **Needs, once complete:** [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.saves`](../saves/README.md), [`rubra.physics`](../physics/README.md), [`rubra.character`](../character/README.md), [`rubra.camera`](../camera/README.md), [`rubra.draw`](../draw/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.model`](../model/README.md), [`rubra.audio`](../audio/README.md), [`rubra.ui`](../ui/README.md), [`rubra.scene`](../scene/README.md).
 
