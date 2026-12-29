@@ -1,0 +1,101 @@
+/// Shakes gamepads, by Apple's CoreHaptics.
+namespace rubra.macos
+
+/// What `dlsym` takes for "in everything that is loaded".
+priv const EVERYWHERE: u64 = std.u64.MAX - 1
+
+/// Apple's CoreHaptics.
+pub extern service Shaking {
+    fn find(place: u64, name: std.ffi.CStr) -> Option<rubra.metal.Obj> = "dlsym"
+    fn read_name(mut name: u64, from: rubra.metal.Obj, bytes: u64) -> u64 = "memcpy"
+    @objc("haptics") fn motors(pad: rubra.metal.Obj) -> Option<rubra.metal.Obj>
+    @objc("createEngineWithLocality:")
+    fn engine(motors: rubra.metal.Obj, place: u64) -> Option<rubra.metal.Obj>
+    @objc("startAndReturnError:") fn start(engine: rubra.metal.Obj, error: Option<rubra.metal.Obj>) -> bool
+    @objc_class("CHHapticEvent") fn event_class() -> rubra.metal.Obj
+    @objc_class("CHHapticEventParameter") fn setting_class() -> rubra.metal.Obj
+    @objc_class("CHHapticPattern") fn pattern_class() -> rubra.metal.Obj
+    @objc("initWithParameterID:value:")
+    fn setting(o: rubra.metal.Obj, name: u64, value: f32) -> Option<rubra.metal.Obj>
+    @objc("initWithEventType:parameters:relativeTime:duration:")
+    fn event(
+        o: rubra.metal.Obj,
+        type: u64,
+        settings: rubra.metal.Obj,
+        begin: f64,
+        long: f64,
+    ) -> Option<rubra.metal.Obj>
+    @objc("initWithEvents:parameters:error:")
+    fn pattern(
+        o: rubra.metal.Obj,
+        events: rubra.metal.Obj,
+        settings: rubra.metal.Obj,
+        error: Option<rubra.metal.Obj>,
+    ) -> Option<rubra.metal.Obj>
+    @objc("createPlayerWithPattern:error:")
+    fn player(
+        engine: rubra.metal.Obj,
+        pattern: rubra.metal.Obj,
+        error: Option<rubra.metal.Obj>,
+    ) -> Option<rubra.metal.Obj>
+    @objc("startAtTime:error:")
+    fn play(player: rubra.metal.Obj, at: f64, error: Option<rubra.metal.Obj>) -> bool
+    @objc("arrayByAddingObject:") fn with(list: rubra.metal.Obj, o: rubra.metal.Obj) -> rubra.metal.Obj
+}
+
+/// A name that Apple keeps in its libraries, or 0 when this macOS has none.
+priv fn named(name: std.ffi.CStr) -> u64 needs { Shaking } {
+    let .Some(place) = Shaking.find(EVERYWHERE, name) else { return 0 }
+    let found: u64 = 0
+    let _ = Shaking.read_name(mut found, place, 8)
+    found
+}
+
+/// Shakes a gamepad as it was told, if it can.
+priv fn shake(
+    pad: rubra.metal.Obj,
+    mut engine: Option<rubra.metal.Obj>,
+    how: rubra.input.Rumble,
+) needs { Cocoa, Shaking } {
+    if engine.is_none() {
+        let .Some(motors) = Shaking.motors(pad) else { return }
+        let .Some(made) = Shaking.engine(motors, named(c"GCHapticsLocalityDefault")) else { return }
+        if !Shaking.start(made, .None) { return }
+        engine = .Some(made)
+    }
+    let .Some(running) = engine else { return }
+    let events = Cocoa.empty_array(Cocoa.array_class())
+    // The heavy motor is a dull shake for Apple, and the light one a sharp one.
+    for (strength, sharpness) in [(how.left, 0.0f32), (how.right, 1.0)] {
+        if strength <= 0.0 || how.seconds <= 0.0 { continue }
+        if shaking(strength, sharpness, how.seconds) is .Some(event) { events = Shaking.with(events, event) }
+    }
+    if Cocoa.count(events) == 0 { return }
+    let none = Cocoa.empty_array(Cocoa.array_class())
+    let made = Shaking.pattern(Cocoa.alloc(Shaking.pattern_class()), events, none, .None)
+    let .Some(pattern) = made else { return }
+    defer Cocoa.release(pattern)
+    if Shaking.player(running, pattern, .None) is .Some(player) { let _ = Shaking.play(player, 0.0, .None) }
+}
+
+priv fn shaking(
+    strength: f32,
+    sharpness: f32,
+    seconds: f32,
+) -> Option<rubra.metal.Obj> needs { Cocoa, Shaking } {
+    let settings = Cocoa.empty_array(Cocoa.array_class())
+    let wanted = [
+        (named(c"CHHapticEventParameterIDHapticIntensity"), strength)
+        (named(c"CHHapticEventParameterIDHapticSharpness"), sharpness)
+    ]
+    for (name, value) in wanted {
+        let made = Shaking.setting(Cocoa.alloc(Shaking.setting_class()), name, value)
+        if made is .Some(setting) {
+            settings = Shaking.with(settings, setting)
+            Cocoa.release(setting)
+        }
+    }
+    let type = named(c"CHHapticEventTypeHapticContinuous")
+    let made = Shaking.event(Cocoa.alloc(Shaking.event_class()), type, settings, 0.0, seconds.to_f64())
+    made
+}

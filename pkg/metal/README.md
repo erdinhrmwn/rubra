@@ -2,7 +2,7 @@
 
 > **Being built.** The page grows with the package.
 
-Draws with Metal for `rubra.mac` and `rubra.ios`, and makes pictures without a window.
+Draws with Metal for `rubra.macos` and `rubra.ios`, and makes pictures without a window.
 
 **When to leave it out:** A game with a window never names it. The package for the system brings it.
 

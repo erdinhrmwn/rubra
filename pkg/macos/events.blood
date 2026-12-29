@@ -1,0 +1,158 @@
+/// Turns what happens in a window into what the player does.
+namespace rubra.macos
+
+// What Apple's events are called there, by their numbers.
+priv const LEFT_DOWN: u64 = 1
+priv const LEFT_UP: u64 = 2
+priv const RIGHT_DOWN: u64 = 3
+priv const RIGHT_UP: u64 = 4
+priv const MOVED: u64 = 5
+priv const LEFT_DRAGGED: u64 = 6
+priv const RIGHT_DRAGGED: u64 = 7
+priv const KEY_DOWN: u64 = 10
+priv const KEY_UP: u64 = 11
+priv const HELD_CHANGED: u64 = 12
+priv const SCROLLED: u64 = 22
+priv const OTHER_DOWN: u64 = 25
+priv const OTHER_UP: u64 = 26
+priv const OTHER_DRAGGED: u64 = 27
+/// An old wheel tells lines, and a line is about so many points.
+priv const POINTS_OF_LINE: f32 = 16.0
+
+/// Takes one event in. `high` is how high the inside of the window is, as Apple counts from the bottom.
+priv fn take_in(mut input: rubra.input.Input, event: rubra.metal.Obj, high: f32) needs { Cocoa } {
+    match Cocoa.kind(event) {
+        LEFT_DOWN | RIGHT_DOWN | OTHER_DOWN => {
+            let place = place_in(event, high)
+            // A click into the title bar moves the window, and is none of the game's.
+            if place.y < 0.0 { return }
+            input.move_mouse(math.Vec2.ZERO, .Some(place))
+            if button_of(event) is .Some(button) { input.click(button) }
+        }
+        LEFT_UP | RIGHT_UP | OTHER_UP => {
+            if button_of(event) is .Some(button) { input.unclick(button) }
+        }
+        MOVED | LEFT_DRAGGED | RIGHT_DRAGGED | OTHER_DRAGGED => {
+            let way = math.Vec2 { x: Cocoa.went_x(event).to_f32(), y: Cocoa.went_y(event).to_f32() }
+            let is_held = input.pointer_mode == .Held
+            input.move_mouse(way, if is_held { .None } else { .Some(place_in(event, high)) })
+        }
+        SCROLLED => {
+            let scale = if Cocoa.is_smooth(event) { 1.0 } else { POINTS_OF_LINE }
+            // Apple tells how far the page goes, and the wheel goes the other way.
+            let (x, y) = (Cocoa.scrolled_x(event).to_f32(), Cocoa.scrolled_y(event).to_f32())
+            input.scroll(math.Vec2 { x: -x * scale, y: -y * scale })
+        }
+        KEY_DOWN => { if key_of(Cocoa.key_code(event)) is .Some(key) { input.press(key) } }
+        KEY_UP => { if key_of(Cocoa.key_code(event)) is .Some(key) { input.release(key) } }
+        HELD_CHANGED => {
+            let held = Cocoa.modifiers(event)
+            for (key, bit) in HELD_BITS {
+                let is_down = held & bit != 0
+                if is_down && !input.is_down(key) { input.press(key) }
+                if !is_down { input.release(key) }
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn place_in(event: rubra.metal.Obj, high: f32) -> math.Vec2 needs { Cocoa } {
+    let place = Cocoa.place(event)
+    math.Vec2 { x: place.x.to_f32(), y: high - place.y.to_f32() }
+}
+
+priv fn button_of(event: rubra.metal.Obj) -> Option<rubra.input.MouseButton> needs { Cocoa } {
+    match Cocoa.button(event) {
+        0 => .Some(.Left)
+        1 => .Some(.Right)
+        2 => .Some(.Middle)
+        3 => .Some(.Back)
+        4 => .Some(.Forward)
+        _ => .None
+    }
+}
+
+/// Hands over what was written, and empties that part of the letterbox. Returns whether the window should
+/// close.
+priv fn empty_letterbox(
+    mut input: rubra.input.Input,
+    view: rubra.metal.Obj,
+) -> bool needs { Classes } {
+    let box = letters_in(view)
+    let wants_close = box.wants_close != 0
+    if box.typed > 0 {
+        input.type_text(letters_of(box.text[0..box.typed.to_u64()]))
+    }
+    if box.has_composed != 0 {
+        let text = letters_of(box.composing[0..box.composed.to_u64()])
+        input.compose(text, bytes_before(text, box.cursor.to_u64()))
+    }
+    let writes: u32 = if input.is_writing { 1 } else { 0 }
+    let has_news = wants_close || box.typed > 0 || box.has_composed != 0
+    if has_news || box.is_writing != writes {
+        box.wants_close = 0
+        box.typed = 0
+        box.has_composed = 0
+        box.is_writing = writes
+        // Whoever stops writing leaves nothing half put together behind.
+        if writes == 0 { box.composed = 0 }
+        put_letters(view, box)
+    }
+    wants_close
+}
+
+/// macOS only sends whole letters. Should it ever not, the sign for a broken letter stands in their place.
+priv fn letters_of(bytes: [u8]) -> str {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => "\u{fffd}" }
+}
+
+/// Apple counts letters in units of 16 bits, and this counts in bytes.
+priv fn bytes_before(text: str, units: u64) -> u64 {
+    let (seen, bytes) = (0u64, 0u64)
+    for letter in text.chars() {
+        if seen >= units { return bytes }
+        let code: u32 = letter
+        seen += if code >= 0x10000 { 2 } else { 1 }
+        let one = ""
+        std.text.push_char(mut one, letter)
+        bytes += one.len()
+    }
+    bytes
+}
+
+/// Makes the pointer look and behave as the game wants.
+priv fn set_pointer(
+    input: rubra.input.Input,
+    was: rubra.input.PointerMode,
+    has_keyboard: bool,
+) -> rubra.input.PointerMode needs { Cocoa } {
+    // Somebody who went to another window needs the pointer there.
+    let wanted: rubra.input.PointerMode = if has_keyboard { input.pointer_mode } else { .Shown }
+    let cursors = Cocoa.cursor_class()
+    if wanted != was {
+        if was == .Shown { Cocoa.hide_cursor(cursors) }
+        if wanted == .Shown { Cocoa.unhide_cursor(cursors) }
+        if (wanted == .Held) != (was == .Held) { let _ = Cocoa.set_mouse_moves_cursor(wanted != .Held) }
+    }
+    if wanted == .Shown && has_keyboard { Cocoa.use_cursor(cursor_of(cursors, input.pointer)) }
+    wanted
+}
+
+priv fn cursor_of(cursors: rubra.metal.Obj, pointer: rubra.input.Pointer) -> rubra.metal.Obj needs { Cocoa } {
+    // Corners by their numbers at Apple, and that they go both ways.
+    let (upper_left, upper_right, both_ways) = (3u64, 9u64, 3u64)
+    match pointer {
+        .Arrow => Cocoa.arrow(cursors)
+        .Hand => Cocoa.hand(cursors)
+        .OpenHand => Cocoa.open_hand(cursors)
+        .ClosedHand => Cocoa.closed_hand(cursors)
+        .Text => Cocoa.beam(cursors)
+        .Cross => Cocoa.cross(cursors)
+        .Forbidden => Cocoa.forbidden(cursors)
+        .LeftRight => Cocoa.left_right(cursors)
+        .UpDown => Cocoa.up_down(cursors)
+        .Rising => Cocoa.at_corner(cursors, upper_right, both_ways)
+        .Falling => Cocoa.at_corner(cursors, upper_left, both_ways)
+    }
+}

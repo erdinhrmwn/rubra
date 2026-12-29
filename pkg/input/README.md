@@ -1,16 +1,41 @@
 # rubra.input
 
-> **Not built yet.** Its first stage is 2. The page follows [the outline for packages](../../docs/package-page.md), and grows with the package.
+> **Being built.** The page grows with the package.
 
-What the player does, as actions such as "jump" and not as keys, from any device. It also records a game and plays it again.
+What the player does, on any device: keys, mouse, gamepads, fingers and text. A game asks for actions such as "jump" and not for keys, so that players can change them.
 
-**When to leave it out:** A game that asks for one key and nothing else can read that key from the window.
+**When to leave it out:** Every game with a window has it. The package for its system fills it.
 
-**Needs, once complete:** [`rubra.core`](../core/README.md).
+## Smallest example
+
+Somebody jumps with a key that the game never names again. Here the key is pressed by hand, as in a test. It prints `jump with Space`.
+
+```blood
+namespace jumping
+
+@derive(Copy, Eq)
+priv enum Act { Jump }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let controls: rubra.input.Controls<Act> = rubra.input.Controls.new()
+    controls.bind(.Jump, .Key(.Space))
+    controls.bind(.Jump, .Button(.South))
+
+    let input = rubra.input.Input.new()
+    input.press(.Space)
+    if controls.pressed(input, .Jump) {
+        std.sys.Stdio.write_out("jump with ${controls.called(input, .Jump)}\n")?
+    }
+}
+```
+
+## What it needs
+
+[`rubra.core`](../core/README.md). Of Blood's own packages: `math`.
 
 ## What is missing
 
-Everything. Each name is a line of [PARITY.md](../../PARITY.md).
+Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of its stage.
 
 | Stage | |
 |---:|---|

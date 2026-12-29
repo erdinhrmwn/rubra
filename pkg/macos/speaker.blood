@@ -1,0 +1,130 @@
+/// The loudspeaker, by Apple's AudioQueue. It follows the player to headphones and back by itself.
+namespace rubra.macos
+
+/// Frames in a buffer: 5 milliseconds.
+priv const FRAMES: u64 = 256
+priv const BUFFERS: u64 = 16
+/// So much sound is ready ahead. Less, and a late frame is heard as a crack. More, and a shot is heard late.
+// ponytail: filled once in each frame of the game. In stage 5 a thread of its own does it, and less is
+// enough.
+priv const READY: u64 = 10
+priv const BYTES_OF_FRAME: u64 = 8
+
+/// How Apple wants samples to be described.
+@repr(C)
+@derive(Copy)
+priv struct SoundFormat {
+    rate: f64
+    kind: u32 = 0x6C70_636D
+    /// Floats, packed.
+    flags: u32 = 9
+    bytes_of_packet: u32 = 8
+    frames_of_packet: u32 = 1
+    bytes_of_frame: u32 = 8
+    channels: u32 = 2
+    bits: u32 = 32
+    nothing: u32 = 0
+}
+
+/// The beginning of a buffer of Apple's.
+@repr(C)
+@derive(Copy)
+priv struct BufferHead { room: u32 = 0, gap: u32 = 0, samples: u64 = 0, used: u32 = 0, gap_after: u32 = 0 }
+
+/// How many buffers were played, which only Apple's thread counts up.
+@repr(C)
+@derive(Copy)
+priv struct Played { count: u64 = 0 }
+
+/// Apple's AudioQueue.
+pub extern service Loudspeaker {
+    fn open(
+        format: SoundFormat,
+        when_played: std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj, rubra.metal.Obj) -> ()>,
+        user: rubra.metal.Obj,
+        thread: Option<rubra.metal.Obj>,
+        mode: Option<rubra.metal.Obj>,
+        flags: u32,
+        mut queue: u64,
+    ) -> i32 = "AudioQueueNewOutput"
+    fn make_buffer(queue: u64, bytes: u32, mut buffer: u64) -> i32 = "AudioQueueAllocateBuffer"
+    fn enqueue(
+        queue: u64,
+        buffer: u64,
+        packets: u32,
+        what: Option<rubra.metal.Obj>,
+    ) -> i32 = "AudioQueueEnqueueBuffer"
+    fn start(queue: u64, when: Option<rubra.metal.Obj>) -> i32 = "AudioQueueStart"
+    fn close(queue: u64, at_once: bool) -> i32 = "AudioQueueDispose"
+    fn room(count: u64, bytes: u64) -> Option<rubra.metal.Obj> = "calloc"
+    fn free(room: rubra.metal.Obj) = "free"
+    fn read_head(mut head: BufferHead, buffer: u64, bytes: u64) -> u64 = "memcpy"
+    fn write_head(buffer: u64, head: BufferHead, bytes: u64) -> u64 = "memcpy"
+    fn write_samples(to: u64, @ptr samples: [f32], bytes: u64) -> u64 = "memcpy"
+    fn read_played(mut played: Played, from: rubra.metal.Obj, bytes: u64) -> rubra.metal.Obj = "memcpy"
+    fn write_played(to: rubra.metal.Obj, played: Played, bytes: u64) -> rubra.metal.Obj = "memcpy"
+    @c_symbol("rubra_played")
+    fn when_played() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj, rubra.metal.Obj) -> ()>
+}
+
+/// Apple calls this on a thread of its own whenever a buffer was played.
+@c_fn("rubra_played")
+priv fn on_played(user: rubra.metal.Obj, queue: rubra.metal.Obj, buffer: rubra.metal.Obj) {
+    provide { Loudspeaker } {
+        let played = Played {}
+        let _ = Loudspeaker.read_played(mut played, user, 8)
+        played.count += 1
+        let _ = Loudspeaker.write_played(user, played, 8)
+    }
+}
+
+/// An open loudspeaker.
+@derive(Copy)
+priv struct Speaker { queue: u64, buffers: [u64; 16], played: rubra.metal.Obj, sent: u64, is_started: bool }
+
+priv fn open_speaker() -> Speaker needs { Loudspeaker } fails { Problem } {
+    let .Some(played) = Loudspeaker.room(1, 8) else { fail Problem { why: "no room for sound" } }
+    let queue: u64 = 0
+    let format = SoundFormat { rate: rubra.audio.Mixer.new().rate().to_f64() }
+    let wrong = Loudspeaker.open(format, Loudspeaker.when_played(), played, .None, .None, 0, mut queue)
+    if wrong != 0 {
+        Loudspeaker.free(played)
+        fail Problem { why: "macOS opens no loudspeaker, and says $wrong" }
+    }
+    let speaker = Speaker { queue, buffers: [0; 16], played, sent: 0, is_started: false }
+    for i in 0..BUFFERS {
+        let buffer: u64 = 0
+        if Loudspeaker.make_buffer(queue, (FRAMES * BYTES_OF_FRAME).to_u32(), mut buffer) != 0 {
+            close_speaker(speaker)
+            fail Problem { why: "no room for sound" }
+        }
+        speaker.buffers[i] = buffer
+    }
+    speaker
+}
+
+/// Mixes until enough sound is ready.
+priv fn feed(mut speaker: Speaker, mut mixer: rubra.audio.Mixer) needs { Loudspeaker } {
+    let played = Played {}
+    let _ = Loudspeaker.read_played(mut played, speaker.played, 8)
+    let samples: [f32; 512] = [0.0; 512]
+    while speaker.sent - played.count < READY {
+        let buffer = speaker.buffers[speaker.sent % BUFFERS]
+        mixer.mix(mut samples)
+        let head = BufferHead {}
+        let _ = Loudspeaker.read_head(mut head, buffer, 24)
+        let _ = Loudspeaker.write_samples(head.samples, samples, FRAMES * BYTES_OF_FRAME)
+        head.used = (FRAMES * BYTES_OF_FRAME).to_u32()
+        let _ = Loudspeaker.write_head(buffer, head, 24)
+        // When the loudspeaker is gone for a moment, the sound of that moment is lost, and the game goes on.
+        if Loudspeaker.enqueue(speaker.queue, buffer, 0, .None) != 0 { return }
+        speaker.sent += 1
+    }
+    if !speaker.is_started { speaker.is_started = Loudspeaker.start(speaker.queue, .None) == 0 }
+}
+
+priv fn close_speaker(speaker: Speaker) needs { Loudspeaker } {
+    // At once, and only when Apple's thread is done with it.
+    let _ = Loudspeaker.close(speaker.queue, true)
+    Loudspeaker.free(speaker.played)
+}

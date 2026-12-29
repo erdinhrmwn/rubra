@@ -1,0 +1,168 @@
+# rubra.macos
+
+Everything that a game can use. How to use it is on [its page](../../pkg/macos/README.md).
+Written by `rubra docs` from the comments in the code: change those, not this.
+
+## Problem
+
+```blood
+pub struct Problem { pub why: str }
+```
+
+Why something is not possible, in words for a person.
+
+## Window
+
+```blood
+pub struct Window {
+    /// What the player did since the last frame.
+    pub input: rubra.input.Input
+    /// What is seen. It is empty again in each frame, but for the meshes that it keeps.
+    pub picture: rubra.draw.Picture
+    /// What is heard. Add sounds to it once, and play them.
+    pub mixer: rubra.audio.Mixer
+    /// Seconds since the last frame.
+    pub seconds: f32
+    /// The size of the inside in points, which are the same on every display.
+    pub wide: f32
+    pub high: f32
+    /// How many dots a point has along each side: 2 on a sharp display.
+    pub sharpness: f32
+    /// Whether the size or the sharpness changed since the last frame.
+    pub was_resized: bool
+    /// Whether anything of the window can be seen, and whether keys go to it.
+    pub is_seen: bool
+    pub is_in_front: bool
+    /// The time since the window was opened, and how many frames there are in a second.
+    pub clock: rubra.core.Clock
+}
+```
+
+An open window: what the player does, what is seen, and what is heard.
+
+## open
+
+```blood
+pub fn open(title: str, wide: f32 = 1280.0, high: f32 = 800.0) -> Option<Window> needs { Host }
+```
+
+Opens a window of so many points. Nothing comes back only when there can be no window, and then it is
+printed why. Without a loudspeaker the game goes on in silence, which is printed as well.
+
+## Window.next_frame
+
+```blood
+pub fn Window.next_frame(mut w: Window) -> bool needs { Host }
+```
+
+Begins the next frame, and waits for it when the window cannot be seen. Returns false once the player
+closed the window. The loop then ends by itself, so that a game can still save.
+
+## Window.wants_close
+
+```blood
+pub fn Window.wants_close(w: Window) -> bool
+```
+
+Whether the player wants to close the window. It closes with the next frame, unless `stay` is called.
+
+```blood
+if window.wants_close() && !is_saved { window.stay() }
+```
+
+## Window.stay
+
+```blood
+pub fn Window.stay(mut w: Window)
+```
+
+Keeps the window open that the player wanted to close, for a question such as "Quit without saving?".
+
+## Window.quit
+
+```blood
+pub fn Window.quit(mut w: Window)
+```
+
+Closes the window with the next frame, as when the player chose "Quit" in a menu.
+
+## Window.show
+
+```blood
+pub fn Window.show(mut w: Window) needs { Host }
+```
+
+Shows the picture, and keeps the sound going. It waits until the screen takes the next picture, so that a
+game goes on exactly as fast as that.
+
+## Window.shoot
+
+```blood
+pub fn Window.shoot(mut w: Window) -> rubra.metal.Shot needs { Host } fails { Problem }
+```
+
+The picture of this frame with every dot, such as for a file.
+
+## Window.card_seconds
+
+```blood
+pub fn Window.card_seconds(w: Window) -> f64
+```
+
+Seconds that the graphics card worked on one of the last pictures.
+
+## Window.set_title
+
+```blood
+pub fn Window.set_title(w: Window, title: str) needs { Host }
+```
+
+Gives the window another title.
+
+## Window.set_size
+
+```blood
+pub fn Window.set_size(w: Window, wide: f32, high: f32) needs { Host } requires wide >= 1.0 && high >= 1.0
+```
+
+Makes the inside this large, in points.
+
+## Window.is_full_screen
+
+```blood
+pub fn Window.is_full_screen(w: Window) -> bool needs { Host }
+```
+
+Whether the window fills the whole screen.
+
+## Window.set_full_screen
+
+```blood
+pub fn Window.set_full_screen(w: Window, yes: bool) needs { Host }
+```
+
+Lets the window fill the whole screen, or be a window again. macOS takes a moment for it.
+
+## Window.close
+
+```blood
+pub fn Window.close(move w: Window) needs { Host }
+```
+
+Closes the window and lets go of everything. The mouse gets its pointer back.
+
+## clipboard
+
+```blood
+pub fn clipboard() -> Option<str> needs { Cocoa }
+```
+
+The text in the clipboard, or nothing when there is none.
+
+## set_clipboard
+
+```blood
+pub fn set_clipboard(text: str) -> bool needs { Cocoa }
+```
+
+Puts a text into the clipboard. Returns whether macOS took it.

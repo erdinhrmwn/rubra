@@ -25,7 +25,7 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 }
 ```
 
-The mixer knows no loudspeaker. The packages for each system, such as [rubra.mac](../mac/README.md), bring its samples to one.
+The mixer knows no loudspeaker. The packages for each system, such as [rubra.macos](../macos/README.md), bring its samples to one.
 
 ## What it can do
 

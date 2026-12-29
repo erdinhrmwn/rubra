@@ -1,0 +1,338 @@
+/// Everything that the player did since the last frame, and what is held down now.
+namespace rubra.input
+
+/// Text that comes in one frame has at most so many bytes, as somebody may paste a whole book.
+priv const MOST_TEXT: u64 = 65_536
+
+/// What the player does. The package for the system fills it before each frame. A test does it by hand, with
+/// `press`, `move_mouse`, `type_text` and the like.
+///
+/// Nothing is lost between two frames: a key that was pressed and let go again in between counts as both.
+pub struct Input {
+    /// Where the pointer is, in points from the upper left of the window, and how far it went since the last
+    /// frame. While the pointer is held only the second one changes.
+    pub mouse: math.Vec2
+    pub mouse_way: math.Vec2
+    /// How far the wheel or two fingers went: `y` is above 0 when the page goes down.
+    pub wheel: math.Vec2
+    /// What was written since the last frame, in all languages.
+    pub text: str
+    /// Letters that are still being put together.
+    pub composing: Option<Composing>
+    /// What the pointer looks like and does. The game sets these.
+    pub pointer: Pointer
+    pub pointer_mode: PointerMode
+    /// Whether the player writes, so that keys become letters. The game sets it while a field for text is
+    /// open.
+    pub is_writing: bool
+    /// Whether the player used a gamepad last, so that a hint shows its button and not a key.
+    pub is_on_pad: bool
+    priv down: KeySet
+    priv pressed: KeySet
+    priv released: KeySet
+    priv repeated: KeySet
+    priv clicks_down: u32
+    priv clicked: u32
+    priv let_go: u32
+    priv pads: [Option<Pad>; 4]
+    priv rumbles: [Option<Rumble>; 4]
+    priv dead_zone: f32
+    priv fingers: Vec<Finger>
+}
+
+/// Nothing is pressed.
+pub fn Input.new() -> Input {
+    Input {
+        mouse: math.Vec2.ZERO
+        mouse_way: math.Vec2.ZERO
+        wheel: math.Vec2.ZERO
+        text: ""
+        composing: .None
+        pointer: .Arrow
+        pointer_mode: .Shown
+        is_writing: false
+        is_on_pad: false
+        down: KeySet {}
+        pressed: KeySet {}
+        released: KeySet {}
+        repeated: KeySet {}
+        clicks_down: 0
+        clicked: 0
+        let_go: 0
+        pads: [.None, .None, .None, .None]
+        rumbles: [.None, .None, .None, .None]
+        dead_zone: USUAL_DEAD_ZONE
+        fingers: []
+    }
+}
+
+/// Whether a key is down now.
+pub fn Input.is_down(input: Input, key: Key) -> bool { has_key(input.down, key) }
+
+/// Whether a key went down since the last frame. Holding it counts once.
+pub fn Input.was_pressed(input: Input, key: Key) -> bool { has_key(input.pressed, key) }
+
+/// Whether a key was let go since the last frame.
+pub fn Input.was_released(input: Input, key: Key) -> bool { has_key(input.released, key) }
+
+/// Whether a key was pressed, or is held for so long that it counts again, as when a list is gone through.
+pub fn Input.was_repeated(
+    input: Input,
+    key: Key,
+) -> bool {
+    has_key(input.pressed, key) || has_key(input.repeated, key)
+}
+
+/// Whether one of both Shift keys is down.
+pub fn Input.shift(input: Input) -> bool { input.is_down(.LeftShift) || input.is_down(.RightShift) }
+
+/// Whether one of both Control keys is down.
+pub fn Input.control(input: Input) -> bool { input.is_down(.LeftControl) || input.is_down(.RightControl) }
+
+/// Whether one of both Alt keys is down, which are called Option on a Mac.
+pub fn Input.alt(input: Input) -> bool { input.is_down(.LeftAlt) || input.is_down(.RightAlt) }
+
+/// Whether one of both Command keys is down, which are the Windows keys elsewhere.
+pub fn Input.command(input: Input) -> bool { input.is_down(.LeftCommand) || input.is_down(.RightCommand) }
+
+/// Whether a shortcut such as Command and S was pressed, or Control and S where there is no Command key. With
+/// `shift` it has to be held as well, and without it may not.
+pub fn Input.shortcut(input: Input, key: Key, shift: bool = false) -> bool {
+    input.was_pressed(key) && (input.command() || input.control()) && input.shift() == shift && !input.alt()
+}
+
+/// Where the arrow keys, W A S D, the cross or the left stick of the first gamepad point, no longer than 1.
+/// `y` is above 0 for up.
+pub fn Input.arrows(input: Input) -> math.Vec2 {
+    let way = math.Vec2.ZERO
+    if input.is_down(.Right) || input.is_down(.D) { way.x += 1.0 }
+    if input.is_down(.Left) || input.is_down(.A) { way.x -= 1.0 }
+    if input.is_down(.Up) || input.is_down(.W) { way.y += 1.0 }
+    if input.is_down(.Down) || input.is_down(.S) { way.y -= 1.0 }
+    if input.pads[0] is .Some(pad) {
+        way = way.add(pad.left)
+        if pad.is_down(.Right) { way.x += 1.0 }
+        if pad.is_down(.Left) { way.x -= 1.0 }
+        if pad.is_down(.Up) { way.y += 1.0 }
+        if pad.is_down(.Down) { way.y -= 1.0 }
+    }
+    no_longer_than_one(way)
+}
+
+priv fn no_longer_than_one(way: math.Vec2) -> math.Vec2 {
+    let long = way.length()
+    if long > 1.0 { way.scale(1.0 / long) } else { way }
+}
+
+priv fn mouse_bit(button: MouseButton) -> u32 {
+    match button {
+        .Left => 1
+        .Right => 2
+        .Middle => 4
+        .Back => 8
+        .Forward => 16
+    }
+}
+
+/// Whether a button of the mouse is down now.
+pub fn Input.is_clicking(input: Input, button: MouseButton) -> bool {
+    input.clicks_down & mouse_bit(button) != 0
+}
+
+/// Whether a button of the mouse went down since the last frame.
+pub fn Input.was_clicked(input: Input, button: MouseButton) -> bool { input.clicked & mouse_bit(button) != 0 }
+
+/// Whether a button of the mouse was let go since the last frame.
+pub fn Input.was_let_go(input: Input, button: MouseButton) -> bool { input.let_go & mouse_bit(button) != 0 }
+
+/// A gamepad by its number, from 0 to 3, or nothing when none is there. It keeps its number while it is.
+pub fn Input.pad(
+    input: Input,
+    number: u64,
+) -> Option<Pad> requires number < PADS {
+    input.pads[number].clone()
+}
+
+/// Shakes a gamepad. It stops by itself.
+pub fn Input.rumble(mut input: Input, number: u64, how: Rumble) requires number < PADS {
+    let left = std.f32.clamp(how.left, 0.0, 1.0)
+    let right = std.f32.clamp(how.right, 0.0, 1.0)
+    input.rumbles[number] = .Some(Rumble { left, right, seconds: std.f32.max(how.seconds, 0.0) })
+}
+
+/// What gamepads were told since the last call, for the package that does it.
+pub fn Input.take_rumbles(mut input: Input) -> [Option<Rumble>; 4] {
+    let told = input.rumbles
+    input.rumbles = [.None, .None, .None, .None]
+    told
+}
+
+/// How far from the middle a stick has to be before it counts, from 0 to 1. It is 0.15 without this.
+pub fn Input.set_dead_zone(mut input: Input, zone: f32) requires zone >= 0.0 && zone < 1.0 {
+    input.dead_zone = zone
+}
+
+/// All fingers that touch the screen, in the order in which they came.
+pub fn Input.fingers(input: Input) -> [Finger] from { input } { input.fingers.view_of() }
+
+// What follows is for the packages of the systems, and for tests.
+
+/// Begins the next frame: what is held down stays, and all that only happened is forgotten.
+pub fn Input.begin(mut input: Input) {
+    input.pressed = KeySet {}
+    input.released = KeySet {}
+    input.repeated = KeySet {}
+    input.clicked = 0
+    input.let_go = 0
+    input.mouse_way = math.Vec2.ZERO
+    input.wheel = math.Vec2.ZERO
+    input.text = ""
+    for i in 0..input.fingers.len() { input.fingers[i].way = math.Vec2.ZERO }
+    for i in 0..PADS {
+        let .Some(pad) = input.pads[i].clone() else { continue }
+        pad.pressed = 0
+        pad.released = 0
+        input.pads[i] = .Some(move pad)
+    }
+}
+
+/// Lets go of everything, as when the window is no longer in front and nobody would tell that a key comes up.
+pub fn Input.let_go_all(mut input: Input) {
+    for key in ALL_KEYS { input.release(key) }
+    for button in [MouseButton.Left, .Right, .Middle, .Back, .Forward] { input.unclick(button) }
+    input.fingers.clear()
+    input.composing = .None
+}
+
+/// A key goes down. When it is down already, it counts again as `was_repeated`.
+pub fn Input.press(mut input: Input, key: Key) {
+    input.is_on_pad = false
+    if has_key(input.down, key) {
+        put_key(mut input.repeated, key, true)
+        return
+    }
+    put_key(mut input.down, key, true)
+    put_key(mut input.pressed, key, true)
+}
+
+/// A key comes up.
+pub fn Input.release(mut input: Input, key: Key) {
+    if !has_key(input.down, key) { return }
+    put_key(mut input.down, key, false)
+    put_key(mut input.released, key, true)
+}
+
+/// A button of the mouse goes down.
+pub fn Input.click(mut input: Input, button: MouseButton) {
+    input.is_on_pad = false
+    input.clicks_down = input.clicks_down | mouse_bit(button)
+    input.clicked = input.clicked | mouse_bit(button)
+}
+
+/// A button of the mouse comes up.
+pub fn Input.unclick(mut input: Input, button: MouseButton) {
+    if !input.is_clicking(button) { return }
+    input.clicks_down = input.clicks_down & ~mouse_bit(button)
+    input.let_go = input.let_go | mouse_bit(button)
+}
+
+/// The mouse goes by so many points. `place` is where it is then, or nothing while the pointer is held.
+pub fn Input.move_mouse(mut input: Input, way: math.Vec2, place: Option<math.Vec2> = .None) {
+    input.mouse_way = input.mouse_way.add(way)
+    if place is .Some(p) { input.mouse = p }
+}
+
+/// The wheel turns.
+pub fn Input.scroll(mut input: Input, way: math.Vec2) { input.wheel = input.wheel.add(way) }
+
+/// Something was written. Signs that are no letters, such as those of the arrow keys, are left out, and so is
+/// what is longer than a frame can take.
+pub fn Input.type_text(mut input: Input, text: str) {
+    for letter in text.chars() {
+        let code: u32 = letter
+        if !is_letter(code) || input.text.len() >= MOST_TEXT { continue }
+        std.text.push_char(mut input.text, letter)
+    }
+}
+
+/// Whether a sign is something to read: no control sign, and none of those that Apple uses for keys.
+priv fn is_letter(code: u32) -> bool { code >= 32 && code != 127 && !(code >= 0xF700 && code <= 0xF8FF) }
+
+/// Letters are being put together, or no longer are when `text` is empty.
+pub fn Input.compose(mut input: Input, text: str, cursor: u64) {
+    if text.is_empty() {
+        input.composing = .None
+        return
+    }
+    let place = std.num.min(cursor, text.len())
+    while !text.is_char_boundary(place) { place -= 1 }
+    input.composing = .Some(Composing { text: text.clone(), cursor: place })
+}
+
+/// A gamepad comes, or goes when there is no name.
+pub fn Input.set_pad(mut input: Input, number: u64, name: Option<str>) requires number < PADS {
+    let .Some(called) = name else {
+        input.pads[number] = .None
+        return
+    }
+    if input.pads[number] is .Some(known) && known.name == called { return }
+    input.pads[number] = .Some(new_pad(called))
+}
+
+/// What a gamepad does now: which buttons are down, both sticks and both triggers. Triggers count as
+/// buttons as well, from half of the way on.
+pub fn Input.hold_pad(
+    mut input: Input,
+    number: u64,
+    buttons: [PadButton],
+    left: math.Vec2,
+    right: math.Vec2,
+    left_trigger: f32 = 0.0,
+    right_trigger: f32 = 0.0,
+) requires number < PADS {
+    let .Some(pad) = input.pads[number].clone() else { return }
+    let down: u32 = 0
+    for button in buttons { down = down | pad_bit(button) }
+    if left_trigger >= TRIGGER_DOWN { down = down | pad_bit(.LeftTrigger) }
+    if right_trigger >= TRIGGER_DOWN { down = down | pad_bit(.RightTrigger) }
+    pad.pressed = pad.pressed | down & ~pad.down
+    pad.released = pad.released | pad.down & ~down
+    pad.down = down
+    pad.left = beyond(left, input.dead_zone)
+    pad.right = beyond(right, input.dead_zone)
+    pad.left_trigger = left_trigger
+    pad.right_trigger = right_trigger
+    if pad.pressed != 0 || pad.left != math.Vec2.ZERO || pad.right != math.Vec2.ZERO {
+        input.is_on_pad = true
+    }
+    input.pads[number] = .Some(move pad)
+}
+
+/// A stick without its dead zone. It begins at 0 right behind that, so that slow is still possible.
+priv fn beyond(way: math.Vec2, zone: f32) -> math.Vec2 {
+    let long = way.length()
+    // Also what is no number counts as the middle.
+    if !(long > zone) { return math.Vec2.ZERO }
+    let reach = std.f32.min((long - zone) / (1.0 - zone), 1.0)
+    way.scale(reach / long)
+}
+
+/// A finger touches the screen, or moves on it.
+pub fn Input.touch(mut input: Input, number: u64, place: math.Vec2) {
+    input.is_on_pad = false
+    for i in 0..input.fingers.len() {
+        if input.fingers[i].number != number { continue }
+        input.fingers[i].way = input.fingers[i].way.add(place.sub(input.fingers[i].place))
+        input.fingers[i].place = place
+        return
+    }
+    if input.fingers.len() < FINGERS { input.fingers.push(Finger { number, place, way: math.Vec2.ZERO }) }
+}
+
+/// A finger is lifted.
+pub fn Input.lift(
+    mut input: Input,
+    number: u64,
+) { input.fingers.retain({
+    finger => finger.number != number })
+}

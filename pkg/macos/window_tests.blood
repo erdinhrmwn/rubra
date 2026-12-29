@@ -1,0 +1,248 @@
+/// A window that is never shown, and what a player would do in it.
+namespace rubra.macos
+
+/// Makes events as macOS would, and calls the window as macOS does.
+priv extern service Making {
+    @objc("windowNumber") fn number(w: rubra.metal.Obj) -> i64
+    @objc_class("NSEvent") fn event_class() -> rubra.metal.Obj
+    @objc("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
+    fn key(
+        c: rubra.metal.Obj,
+        type: u64,
+        move place: Point,
+        held: u64,
+        time: f64,
+        window: i64,
+        context: Option<rubra.metal.Obj>,
+        letters: rubra.metal.Obj,
+        plain: rubra.metal.Obj,
+        again: bool,
+        code: u16,
+    ) -> Option<rubra.metal.Obj>
+    @objc("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
+    fn mouse(
+        c: rubra.metal.Obj,
+        type: u64,
+        move place: Point,
+        held: u64,
+        time: f64,
+        window: i64,
+        context: Option<rubra.metal.Obj>,
+        event: i64,
+        clicks: i64,
+        pressure: f32,
+    ) -> Option<rubra.metal.Obj>
+    @objc("windowShouldClose:") fn ask_to_close(view: rubra.metal.Obj, window: rubra.metal.Obj) -> bool
+    @objc("keyDown:") fn key_down(view: rubra.metal.Obj, event: rubra.metal.Obj)
+    @objc("insertText:replacementRange:")
+    fn insert(view: rubra.metal.Obj, text: rubra.metal.Obj, move over: Range)
+    @objc("setMarkedText:selectedRange:replacementRange:")
+    fn compose(view: rubra.metal.Obj, text: rubra.metal.Obj, move cursor: Range, move over: Range)
+    @objc("unmarkText") fn end_composing(view: rubra.metal.Obj)
+    @objc("hasMarkedText") fn is_composing(view: rubra.metal.Obj) -> bool
+    @objc("controllerWithExtendedGamepad") fn pad(c: rubra.metal.Obj) -> rubra.metal.Obj
+    @objc("setValue:") fn pull(button: rubra.metal.Obj, value: f32)
+    @objc("setValueForXAxis:yAxis:") fn push(stick: rubra.metal.Obj, x: f32, y: f32)
+    @objc("pasteboardWithUniqueName") fn own_clipboard(c: rubra.metal.Obj) -> rubra.metal.Obj
+    @objc("releaseGlobally") fn throw_away(clipboard: rubra.metal.Obj)
+}
+
+priv fn hidden_window() -> Window needs { Host } fails { Problem } {
+    open_window("Test", 320.0, 200.0, false)?
+}
+
+priv fn key_event(
+    type: u64,
+    code: u16,
+    letters: str,
+    held: u64 = 0,
+) -> rubra.metal.Obj needs { Cocoa, Making } {
+    let (place, text) = (Point { x: 0.0, y: 0.0 }, string(letters))
+    let made = Making.key(Making.event_class(), type, place, held, 0.0, 0, .None, text, text, false, code)
+    made ?? text
+}
+
+priv fn mouse_event(w: Window, type: u64, x: f64, y: f64) -> rubra.metal.Obj needs { Cocoa, Making } {
+    let (place, number) = (Point { x, y }, Making.number(w.window))
+    Making.mouse(Making.event_class(), type, place, 0, 0.0, number, .None, 0, 1, 1.0) ?? w.window
+}
+
+test "core.keys: each key of a Mac is another one" {
+    let known: Set<u64> = Set.new()
+    for (code, key) in KEY_CODES {
+        assert key_of(code) == .Some(key) && known.insert(key.number())
+    }
+    assert known.len() == rubra.input.KEYS && key_of(200) == .None && key_of(76) == .Some(.Enter)
+}
+
+test "core.keys: a key and Shift go down and up as macOS tells" {
+    provide { Host, Making } {
+        let input = rubra.input.Input.new()
+        take_in(mut input, key_event(KEY_DOWN, 13, "w"), 200.0)
+        assert input.was_pressed(.W) && input.is_down(.W)
+        take_in(mut input, key_event(KEY_UP, 13, "w"), 200.0)
+        assert !input.is_down(.W)
+        // Shift and the like only come as a set of bits.
+        take_in(mut input, key_event(HELD_CHANGED, 56, "", 0x2 | 0x8), 200.0)
+        assert input.is_down(.LeftShift) && !input.is_down(.RightShift) && input.command()
+        take_in(mut input, key_event(HELD_CHANGED, 56, "", 0x8), 200.0)
+        assert !input.shift() && input.command()
+    }
+}
+
+test "core.mouse: places count from the upper left, and the title bar is not the game's" {
+    provide { Host, Making } {
+        let w = hidden_window()?
+        take_in(mut w.input, mouse_event(w, LEFT_DOWN, 30.0, 150.0), 200.0)
+        assert w.input.was_clicked(.Left) && w.input.mouse == math.Vec2.new(30.0, 50.0)
+        take_in(mut w.input, mouse_event(w, LEFT_UP, 30.0, 150.0), 200.0)
+        assert !w.input.is_clicking(.Left)
+        w.input.begin()
+        take_in(mut w.input, mouse_event(w, LEFT_DOWN, 30.0, 215.0), 200.0)
+        assert !w.input.was_clicked(.Left)
+        take_in(mut w.input, mouse_event(w, MOVED, 40.0, 100.0), 200.0)
+        assert w.input.mouse == math.Vec2.new(40.0, 100.0)
+        // While the pointer is held it has no place.
+        w.input.pointer_mode = .Held
+        take_in(mut w.input, mouse_event(w, MOVED, 90.0, 10.0), 200.0)
+        assert w.input.mouse == math.Vec2.new(40.0, 100.0)
+        w.close()
+    }
+}
+
+test "core.text-input: letters come only while the game wants them" {
+    provide { Host, Making } {
+        let w = hidden_window()?
+        Making.key_down(w.view, key_event(KEY_DOWN, 0, "a"))
+        assert w.next_frame() && w.input.text.is_empty()
+        w.input.is_writing = true
+        assert w.next_frame()
+        Making.key_down(w.view, key_event(KEY_DOWN, 0, "a"))
+        Making.key_down(w.view, key_event(KEY_DOWN, 1, "ß"))
+        assert w.next_frame() && w.input.text == "aß"
+        assert w.next_frame() && w.input.text.is_empty()
+        w.close()
+    }
+}
+
+test "core.text-input: Japanese is put together, chosen and written" {
+    provide { Host, Making } {
+        let w = hidden_window()?
+        w.input.is_writing = true
+        assert w.next_frame()
+        Making.compose(w.view, string("にほ"), Range { from: 1, long: 0 }, NOWHERE)
+        assert Making.is_composing(w.view) && w.next_frame()
+        assert w.input.composing is .Some(c) && c.text == "にほ" && c.cursor == 3 && w.input.text.is_empty()
+        // It stays while nothing changes.
+        assert w.next_frame() && w.input.composing.is_some()
+        Making.insert(w.view, string("日本"), NOWHERE)
+        assert !Making.is_composing(w.view) && w.next_frame()
+        assert w.input.text == "日本" && w.input.composing.is_none()
+        // Given up with Escape.
+        Making.compose(w.view, string("あ"), Range { from: 1, long: 0 }, NOWHERE)
+        Making.end_composing(w.view)
+        assert w.next_frame() && w.input.composing.is_none() && w.input.text.is_empty()
+        w.close()
+    }
+}
+
+test "core.text-input: the cursor stands where macOS says, which counts letters in another way" {
+    // Most letters are one unit for Apple, and a picture is two.
+    for (units, bytes) in [(0u64, 0u64), (1, 3), (3, 7), (4, 8), (9, 8)] {
+        assert bytes_before("に🎮a", units) == bytes
+    }
+}
+
+test "core.text-input: a text that is too long is left out, and breaks no letter" {
+    provide { Host, Making } {
+        let w = hidden_window()?
+        w.input.is_writing = true
+        let long = ""
+        for _ in 0..TYPED / 3 { long.push("日") }
+        Making.insert(w.view, string(long), NOWHERE)
+        Making.insert(w.view, string("本本"), NOWHERE)
+        assert w.next_frame() && w.input.text == long
+        w.close()
+    }
+}
+
+test "core.window: a window that is asked to close waits for the game" {
+    provide { Host, Making } {
+        let w = hidden_window()?
+        assert w.next_frame() && !w.wants_close()
+        // macOS is told that it does not close by itself.
+        assert !Making.ask_to_close(w.view, w.window)
+        assert w.next_frame() && w.wants_close()
+        w.stay()
+        assert w.next_frame() && !w.wants_close()
+        w.quit()
+        assert !w.next_frame() && !w.next_frame()
+        w.close()
+    }
+}
+
+test "core.window: its size is known in points and in dots, also after it changed" {
+    provide { Host, Making } {
+        let w = hidden_window()?
+        assert w.next_frame() && w.wide == 320.0 && w.high == 200.0 && !w.was_resized
+        w.set_size(200.0, 100.0)
+        assert w.next_frame() && w.was_resized && w.wide == 200.0 && w.high == 100.0
+        assert w.next_frame() && !w.was_resized && !w.is_full_screen()
+        w.picture.background = rubra.core.Colour.GOLD
+        let shot = w.shoot()?
+        assert shot.wide.to_f32() == 200.0 * w.sharpness && shot.high.to_f32() == 100.0 * w.sharpness
+        assert shot.at(5, 5) == rubra.core.Colour.GOLD
+        w.close()
+    }
+}
+
+test "core.gamepads: buttons, sticks and triggers of Apple's are those of the game" {
+    provide { Host, Making } {
+        let usual = Gamepads.usual(Making.pad(Gamepads.pads_class())) ?? fail Problem { why: "no gamepad" }
+        let input = rubra.input.Input.new()
+        input.set_pad(0, .Some("Made by hand"))
+        Making.pull(Gamepads.south(usual), 1.0)
+        Making.push(Gamepads.arrows(usual), 0.0, 1.0)
+        Making.pull(Gamepads.right_trigger(usual), 0.75)
+        Making.push(Gamepads.left_stick(usual), 0.0, 1.0)
+        Making.push(Gamepads.right_stick(usual), -1.0, 0.0)
+        look_at_pad(mut input, 0, usual)
+        let .Some(pad) = input.pad(0) else { fail Problem { why: "it went" } }
+        assert pad.was_pressed(.South) && pad.is_down(.Up) && !pad.is_down(.East) && !pad.is_down(.Down)
+        assert pad.right_trigger == 0.75 && pad.is_down(.RightTrigger) && pad.left_trigger == 0.0
+        assert pad.left == math.Vec2.new(0.0, 1.0) && pad.right == math.Vec2.new(-1.0, 0.0)
+        Making.pull(Gamepads.south(usual), 0.0)
+        look_at_pad(mut input, 0, usual)
+        assert input.pad(0) is .Some(after) && after.was_released(.South)
+    }
+}
+
+test "sys.macos: a text goes into the clipboard and comes back as it was" {
+    provide { Host, Making } {
+        // One of its own, so that nobody loses what they have copied.
+        let board = Making.own_clipboard(Cocoa.clipboard_class())
+        assert text_on(board) == .None
+        assert put_text_on(board, "Grüße, 東京 🎮") && text_on(board) == .Some("Grüße, 東京 🎮")
+        assert put_text_on(board, "") && text_on(board) == .Some("")
+        Making.throw_away(board)
+    }
+}
+
+/// A loudspeaker takes the time that it takes.
+priv fn play_half_a_second(mut speaker: Speaker) needs { Host } {
+    let mixer = rubra.audio.Mixer.new()
+    for _ in 0..50 {
+        feed(mut speaker, mut mixer)
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+test "sys.macos: the loudspeaker plays what it is given, and asks for more" {
+    provide { Host } {
+        let speaker = open_speaker()?
+        play_half_a_second(mut speaker)
+        // 93 buffers of 256 frames are due in that time, and some more lie ready.
+        assert speaker.is_started && speaker.sent > 60 && speaker.sent < 130
+        close_speaker(speaker)
+    }
+}

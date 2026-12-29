@@ -67,7 +67,7 @@ complete, and "first" the stage that begins it.
 | [`rubra.headless`](pkg/headless/README.md) | a window that is not there, for tests | core, input, draw, draw2d, audio | 2 |
 | [`rubra.metal`](pkg/metal/README.md) | the picture through Metal, shared by macOS and iOS | core, shader, draw, draw2d | 2 |
 | [`rubra.vulkan`](pkg/vulkan/README.md) | the picture through Vulkan, shared by Linux, Windows and Android | core, shader, draw, draw2d | 10 |
-| [`rubra.mac`](pkg/mac/README.md) | window, loudspeaker, gamepads and files on macOS | metal, input, audio | 2 |
+| [`rubra.macos`](pkg/macos/README.md) | window, loudspeaker, gamepads and files on macOS | metal, input, audio | 2 |
 | [`rubra.web`](pkg/web/README.md) | the same in a browser | shader, draw, draw2d, input, audio | 7 |
 | [`rubra.linux`](pkg/linux/README.md) | the same on Linux | vulkan, input, audio | 10 |
 | [`rubra.windows`](pkg/windows/README.md) | the same on Windows | vulkan, input, audio | 10 |
@@ -91,7 +91,7 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 |---|---|---|---:|
 | 0. Foundation | workspace, one command, checks, Rubra and its rivals in `bench` | one command prints the table above, and `check` refuses a ticked line without a test, a page whose Blood does not compile, and what [docs/style.md](docs/style.md) marks as checked | 1 |
 | 1. Core and physics | `core`, `character`, and `physics`: bodies in 3D with areas, layers, lifts and characters. Rays through a tree and not past every body | all scenes stand, faster than its rivals in `bench` on one thread, rays included | 5 to 8 |
-| 2. Shader and picture | `input`, `camera`, `shader`, `draw`, `headless`, `metal`, `mac`: lights, materials, shadows in layers, transparency, particles, culling | 30 lights, 5,000 particles and 100 figures at 120 fps, in 2560 by 1440 dots, beside the same scene in a rival from `bench` | 9 to 14 |
+| 2. Shader and picture | `input`, `camera`, `shader`, `draw`, `headless`, `metal`, `macos`: lights, materials, shadows in layers, transparency, particles, culling | 30 lights, 5,000 particles and 100 figures at 120 fps, in 2560 by 1440 dots, beside the same scene in a rival from `bench` | 9 to 14 |
 | 3. Models | `model`, with bones, morphs and levels of detail | the models of the demo look right, and 10,000 broken files do no harm | 5 to 7 |
 | 4. 2D | `draw2d` with text and fonts, `physics2d` | Breakout with sharp text, and tall stacks stand | 9 to 14 |
 | 5. Sound | `audio` with all five formats, mixed on a thread of its own | the decoders give the samples of the reference decoders | 6 to 8 |

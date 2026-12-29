@@ -12,6 +12,14 @@ pub struct Obj { priv raw: u64 }
 
 An object of Apple's.
 
+## Obj.is_same
+
+```blood
+pub fn Obj.is_same(a: Obj, b: Obj) -> bool
+```
+
+Whether two are the same object.
+
 ## Problem
 
 ```blood
@@ -65,6 +73,48 @@ pub fn Card.shoot(
 ```
 
 Draws a picture without a window, and waits until it is there.
+
+## Screen
+
+```blood
+pub struct Screen {
+    pub layer: Obj
+}
+```
+
+The part of a window that is drawn on. The package for a system puts its `layer` into the window.
+
+## Card.screen
+
+```blood
+pub fn Card.screen(card: Card) -> Screen needs { Metal }
+```
+
+Something to draw on for a window.
+
+## Card.show
+
+```blood
+pub fn Card.show(
+    mut card: Card,
+    mut screen: Screen,
+    picture: rubra.draw.Picture,
+    wide: u64,
+    high: u64,
+) -> bool needs { Metal } fails { Problem }
+```
+
+Draws a picture with so many dots, and puts it on the screen as soon as that is ready for it. So the game
+goes on as fast as the screen shows pictures. Returns whether there was a screen to draw on: there is none
+while the window cannot be seen.
+
+## Screen.close
+
+```blood
+pub fn Screen.close(move screen: Screen) needs { Metal }
+```
+
+Lets go of a screen.
 
 ## Shot
 

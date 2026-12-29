@@ -180,7 +180,7 @@ A line is ticked when everything in it can be done and a test would fail without
 
 ## Systems
 - [ ] `sys.metal` 2: the picture through Metal, for macOS and later iOS. **Better:** without Objective-C
-- [ ] `sys.mac` 2: window, loudspeaker, gamepads, dialogs and clipboard on macOS. **Better:** without Objective-C
+- [ ] `sys.macos` 2: window, loudspeaker, gamepads, dialogs and clipboard on macOS. **Better:** without Objective-C
 - [ ] `sys.offscreen` 2: pictures without a window, with sums to compare them
 - [ ] `sys.web` 7: browser with WebGPU and WebGL 2, sound, gamepads, touch, storage, files, links. Left out: a third way without either
 - [ ] `sys.vulkan` 10: the picture through Vulkan

@@ -1,0 +1,267 @@
+/// The inside of a window, as a class of Apple's that is made while the game runs. macOS calls it back when
+/// the player writes, puts letters together, or wants to close the window. What it is told goes into a
+/// letterbox, which is emptied in each frame.
+namespace rubra.macos
+
+/// Bytes that can be written between two frames. What is longer is pasted from the clipboard, and not typed.
+priv const TYPED: u64 = 4096
+priv const COMPOSED: u64 = 1024
+/// What Apple says where there is no place in a text.
+priv const NOWHERE: Range = Range { from: std.i64.MAX.to_u64(), long: 0 }
+
+/// What macOS told the view since the last frame.
+@repr(C)
+@derive(Copy)
+priv struct Letterbox {
+    wants_close: u32 = 0
+    /// Whether the game wants letters, and not only keys.
+    is_writing: u32 = 0
+    typed: u32 = 0
+    composed: u32 = 0
+    /// Where the next letter goes in what is put together, in units of 16 bits.
+    cursor: u32 = 0
+    has_composed: u32 = 0
+    text: [u8; 4096] = [0; 4096]
+    composing: [u8; 1024] = [0; 1024]
+}
+
+priv const LETTERBOX_BYTES: u64 = 5144
+
+/// Classes that are made while the game runs.
+pub extern service Classes {
+    fn name(text: std.ffi.CStr) -> rubra.metal.Obj = "sel_registerName"
+    fn class(name: std.ffi.CStr) -> Option<rubra.metal.Obj> = "objc_getClass"
+    fn begin(
+        parent: rubra.metal.Obj,
+        name: std.ffi.CStr,
+        more: u64,
+    ) -> Option<rubra.metal.Obj> = "objc_allocateClassPair"
+    fn finish(class: rubra.metal.Obj) = "objc_registerClassPair"
+    fn add(
+        class: rubra.metal.Obj,
+        name: rubra.metal.Obj,
+        what: u64,
+        types: std.ffi.CStr,
+    ) -> bool = "class_addMethod"
+    fn promise(class: rubra.metal.Obj, what: rubra.metal.Obj) -> bool = "class_addProtocol"
+    fn protocol(name: std.ffi.CStr) -> Option<rubra.metal.Obj> = "objc_getProtocol"
+    /// With so many bytes of its own behind what Apple needs.
+    fn make(class: rubra.metal.Obj, more: u64) -> Option<rubra.metal.Obj> = "class_createInstance"
+    fn own_bytes(o: rubra.metal.Obj) -> rubra.metal.Obj = "object_getIndexedIvars"
+    fn read(mut to: Letterbox, from: rubra.metal.Obj, bytes: u64) -> rubra.metal.Obj = "memcpy"
+    fn write(to: rubra.metal.Obj, from: Letterbox, bytes: u64) -> rubra.metal.Obj = "memcpy"
+
+    @c_symbol("rubra_yes")
+    fn yes() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj) -> bool>
+    @c_symbol("rubra_key_down")
+    fn key_down() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj, rubra.metal.Obj) -> ()>
+    @c_symbol("rubra_should_close")
+    fn should_close() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj, rubra.metal.Obj) -> bool>
+    @c_symbol("rubra_insert")
+    fn insert() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj, rubra.metal.Obj, move Range) -> ()>
+    @c_symbol("rubra_compose")
+    fn compose() -> std.ffi.CFn<
+        fn(rubra.metal.Obj, rubra.metal.Obj, rubra.metal.Obj, move Range, move Range) -> ()
+    >
+    @c_symbol("rubra_end_composing")
+    fn end_composing() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj) -> ()>
+    @c_symbol("rubra_is_composing")
+    fn is_composing() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj) -> bool>
+    @c_symbol("rubra_composed_part")
+    fn composed_part() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj) -> Range>
+    @c_symbol("rubra_selected_part")
+    fn selected_part() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj) -> Range>
+    @c_symbol("rubra_no_command")
+    fn no_command() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj, rubra.metal.Obj) -> ()>
+    @c_symbol("rubra_no_styles")
+    fn no_styles() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj) -> rubra.metal.Obj>
+    @c_symbol("rubra_no_text")
+    fn no_text() -> std.ffi.CFn<
+        fn(rubra.metal.Obj, rubra.metal.Obj, move Range, u64) -> Option<rubra.metal.Obj>
+    >
+    @c_symbol("rubra_text_frame")
+    fn text_frame() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj, move Range, u64) -> Frame>
+    @c_symbol("rubra_no_letter")
+    fn no_letter() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj, move Point) -> u64>
+}
+
+/// The class for the inside of windows. It is made with the first window.
+priv fn view_class() -> rubra.metal.Obj needs { Classes } fails { Problem } {
+    if Classes.class(c"RubraView") is .Some(known) { return known }
+    let .Some(parent) = Classes.class(c"NSView") else { fail Problem { why: "macOS has no views" } }
+    let .Some(class) = Classes.begin(parent, c"RubraView", 0) else {
+        fail Problem { why: "macOS makes no class for the window" }
+    }
+    // What each takes and gives, in Apple's letters: v nothing, B yes or no, @ an object, : a name, Q a
+    // number.
+    let _ = Classes.add(class, Classes.name(c"acceptsFirstResponder"), Classes.yes().raw(), c"B@:")
+    let _ = Classes.add(class, Classes.name(c"isOpaque"), Classes.yes().raw(), c"B@:")
+    let _ = Classes.add(class, Classes.name(c"keyDown:"), Classes.key_down().raw(), c"v@:@")
+    let _ = Classes.add(class, Classes.name(c"windowShouldClose:"), Classes.should_close().raw(), c"B@:@")
+    let insert = Classes.name(c"insertText:replacementRange:")
+    let _ = Classes.add(class, insert, Classes.insert().raw(), c"v@:@{_NSRange=QQ}")
+    let compose = Classes.name(c"setMarkedText:selectedRange:replacementRange:")
+    let _ = Classes.add(class, compose, Classes.compose().raw(), c"v@:@{_NSRange=QQ}{_NSRange=QQ}")
+    let _ = Classes.add(class, Classes.name(c"unmarkText"), Classes.end_composing().raw(), c"v@:")
+    let _ = Classes.add(class, Classes.name(c"hasMarkedText"), Classes.is_composing().raw(), c"B@:")
+    let range_types = c"{_NSRange=QQ}@:"
+    let _ = Classes.add(class, Classes.name(c"markedRange"), Classes.composed_part().raw(), range_types)
+    let _ = Classes.add(class, Classes.name(c"selectedRange"), Classes.selected_part().raw(), range_types)
+    let _ = Classes.add(class, Classes.name(c"doCommandBySelector:"), Classes.no_command().raw(), c"v@::")
+    let styles = Classes.name(c"validAttributesForMarkedText")
+    let _ = Classes.add(class, styles, Classes.no_styles().raw(), c"@@:")
+    let part = Classes.name(c"attributedSubstringForProposedRange:actualRange:")
+    let _ = Classes.add(class, part, Classes.no_text().raw(), c"@@:{_NSRange=QQ}^{_NSRange=QQ}")
+    let frame = Classes.name(c"firstRectForCharacterRange:actualRange:")
+    let frame_types = c"{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}"
+    let _ = Classes.add(class, frame, Classes.text_frame().raw(), frame_types)
+    let letter = Classes.name(c"characterIndexForPoint:")
+    let _ = Classes.add(class, letter, Classes.no_letter().raw(), c"Q@:{CGPoint=dd}")
+    if Classes.protocol(c"NSTextInputClient") is .Some(writes) { let _ = Classes.promise(class, writes) }
+    if Classes.protocol(c"NSWindowDelegate") is .Some(minds) { let _ = Classes.promise(class, minds) }
+    Classes.finish(class)
+    class
+}
+
+/// The inside of a window, with an empty letterbox.
+priv fn make_view(size: Size) -> rubra.metal.Obj needs { Classes, Cocoa } fails { Problem } {
+    let frame = Frame { x: 0.0, y: 0.0, width: size.width, height: size.height }
+    let .Some(raw) = Classes.make(view_class()?, LETTERBOX_BYTES) else {
+        fail Problem { why: "no room for the inside of a window" }
+    }
+    let .Some(view) = Cocoa.view(raw, frame) else {
+        fail Problem { why: "macOS makes no inside of a window" }
+    }
+    view
+}
+
+priv fn letters_in(view: rubra.metal.Obj) -> Letterbox needs { Classes } {
+    let box = Letterbox {}
+    let _ = Classes.read(mut box, Classes.own_bytes(view), LETTERBOX_BYTES)
+    box
+}
+
+priv fn put_letters(view: rubra.metal.Obj, box: Letterbox) needs { Classes } {
+    let _ = Classes.write(Classes.own_bytes(view), box, LETTERBOX_BYTES)
+}
+
+// From here on macOS calls.
+
+@c_fn("rubra_yes")
+priv fn on_yes(view: rubra.metal.Obj, name: rubra.metal.Obj) -> bool { true }
+
+/// Keys become letters only while the game wants them. Without this function macOS would beep at each key.
+@c_fn("rubra_key_down")
+priv fn on_key_down(view: rubra.metal.Obj, name: rubra.metal.Obj, event: rubra.metal.Obj) {
+    provide { Classes, Cocoa } {
+        if letters_in(view).is_writing != 0 {
+            Cocoa.write_with(view, Cocoa.array_of(Cocoa.array_class(), event))
+        }
+    }
+}
+
+/// The window never closes by itself: the game may still want to save.
+@c_fn("rubra_should_close")
+priv fn on_should_close(view: rubra.metal.Obj, name: rubra.metal.Obj, window: rubra.metal.Obj) -> bool {
+    provide { Classes } {
+        let box = letters_in(view)
+        box.wants_close = 1
+        put_letters(view, box)
+    }
+    false
+}
+
+@c_fn("rubra_insert")
+priv fn on_insert(view: rubra.metal.Obj, name: rubra.metal.Obj, text: rubra.metal.Obj, move over: Range) {
+    provide { Classes, Cocoa } {
+        let box = letters_in(view)
+        let bytes = std.bytes.of_str(text_of(text))
+        // A text that does not fit is left out whole, so that no letter is cut in half.
+        if box.typed.to_u64() + bytes.len() <= TYPED {
+            for i in 0..bytes.len() { box.text[box.typed.to_u64() + i] = bytes[i] }
+            box.typed += bytes.len().to_u32()
+        }
+        box.composed = 0
+        box.has_composed = 1
+        put_letters(view, box)
+    }
+}
+
+@c_fn("rubra_compose")
+priv fn on_compose(
+    view: rubra.metal.Obj,
+    name: rubra.metal.Obj,
+    text: rubra.metal.Obj,
+    move cursor: Range,
+    move over: Range,
+) {
+    provide { Classes, Cocoa } {
+        let box = letters_in(view)
+        let bytes = std.bytes.of_str(text_of(text))
+        box.composed = if bytes.len() <= COMPOSED { bytes.len().to_u32() } else { 0 }
+        for i in 0..box.composed.to_u64() { box.composing[i] = bytes[i] }
+        box.cursor = std.num.min(cursor.from, COMPOSED).to_u32()
+        box.has_composed = 1
+        put_letters(view, box)
+    }
+}
+
+@c_fn("rubra_end_composing")
+priv fn on_end_composing(view: rubra.metal.Obj, name: rubra.metal.Obj) {
+    provide { Classes } {
+        let box = letters_in(view)
+        box.composed = 0
+        box.has_composed = 1
+        put_letters(view, box)
+    }
+}
+
+@c_fn("rubra_is_composing")
+priv fn on_is_composing(view: rubra.metal.Obj, name: rubra.metal.Obj) -> bool {
+    provide { Classes } { letters_in(view).composed > 0 }
+}
+
+@c_fn("rubra_composed_part")
+priv fn on_composed_part(view: rubra.metal.Obj, name: rubra.metal.Obj) -> Range {
+    provide { Classes } {
+        let box = letters_in(view)
+        if box.composed == 0 { NOWHERE } else { Range { from: 0, long: box.composed.to_u64() } }
+    }
+}
+
+@c_fn("rubra_selected_part")
+priv fn on_selected_part(view: rubra.metal.Obj, name: rubra.metal.Obj) -> Range { Range { from: 0, long: 0 } }
+
+/// Keys such as Enter and the arrows are commands for macOS. The game sees them as keys.
+@c_fn("rubra_no_command")
+priv fn on_no_command(view: rubra.metal.Obj, name: rubra.metal.Obj, command: rubra.metal.Obj) {}
+
+@c_fn("rubra_no_styles")
+priv fn on_no_styles(view: rubra.metal.Obj, name: rubra.metal.Obj) -> rubra.metal.Obj {
+    provide { Cocoa } { Cocoa.empty_array(Cocoa.array_class()) }
+}
+
+@c_fn("rubra_no_text")
+priv fn on_no_text(
+    view: rubra.metal.Obj,
+    name: rubra.metal.Obj,
+    move part: Range,
+    actual: u64,
+) -> Option<rubra.metal.Obj> {
+    .None
+}
+
+/// Where the list of words to choose from is shown.
+// ponytail: always at the lower left of the screen. Fields for text come in stage 6, and know where they are.
+@c_fn("rubra_text_frame")
+priv fn on_text_frame(
+    view: rubra.metal.Obj,
+    name: rubra.metal.Obj,
+    move part: Range,
+    actual: u64,
+) -> Frame {
+    Frame { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+}
+
+@c_fn("rubra_no_letter")
+priv fn on_no_letter(view: rubra.metal.Obj, name: rubra.metal.Obj, move place: Point) -> u64 { 0 }
