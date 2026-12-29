@@ -8,7 +8,8 @@ rubra bench build
 rubra bench
 ```
 
-`rubra bench build` builds the rivals in other languages, once. `rubra bench` takes about a minute. After it can come `physics`, `rays`, `entities` or `sound` for one part.
+`rubra bench build` builds the rivals in other languages, once. That takes some minutes, most of them for the pictures of Bevy. `rubra bench` takes about two minutes. After it can come
+`physics`, `rays`, `entities`, `sound` or `pictures` for one part.
 Let nothing else run beside it.
 
 `rubra measure` does what is too long for a test, and takes about two minutes. It compares where each box ends up with the steadiest rival, looks how far large stacks went aside
@@ -20,6 +21,7 @@ grows in the second half. How far apart a box is in both is shown and does not c
 |---|---|---|
 | Rapier 0.36.1 | physics and rays | `rapier/`, a program in Rust |
 | Bevy 0.20.1 | entities, as it has no physics of its own | `bevy/`, a program in Rust |
+| Bevy 0.20.1 | pictures in 3D | `bevy_picture/`, a program in Rust |
 | Kira 0.12.6 | mixing 64 sounds | `kira/`, a program in Rust |
 | Jolt 5.7.0 | physics, as it comes and with two parts to a step, and rays | `jolt/`, a program in C++ |
 
@@ -35,6 +37,15 @@ how far it is. That all three hit as often and as far away on average shows that
 
 **Entities** are measured in Bevy as its guides show it, and once more in the fastest way that it offers for each kind of work, and the deltas are to that one. Each of the two ways of
 Rubra has its own delta, as a game chooses one for each component. The fastest ways are a program of their own, as more code in one changed how fast the other was.
+
+**Pictures** are of the hall in `hall.blood`: 400 boxes, 100 figures of 12 parts each that walk, 30 lamps that go around, a sun with shadows in two layers, and 5,000 sparks that are seen
+through. Each has 2560 by 1440 dots with 4 samples. 600 frames follow each other as fast as they can, without a window and without waiting for a display, and the clock stops when the card is
+done with the last one. Two layers of shadows have 2048 dots along each side, and reach 20 and 60 metres. Everything moves by the same formulas, and how the last frame looks in each engine lies
+in `dist/` for whoever wants to see that they did the same work. The hall was written before Rubra could draw its lamps, shadows and sparks, so it has no time yet. The figures are made of stiff
+parts until stage 3 brings bones.
+
+Bevy draws a frame in 4.30 ms at its fastest, which is on one thread, with orders straight from the processor and all sparks in one mesh. As it comes it takes 4.51 ms, with sparks as entities
+4.35, on all threads 4.35, and 6.0 when each frame waits for the card. Each is the middle of three runs on 29 December 2026 on a MacBook with an M5.
 
 A delta of +7% means that the rival takes 7% longer. Times change by some percent from run to run, so below 10% it is close to a draw.
 

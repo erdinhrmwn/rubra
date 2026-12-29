@@ -1,0 +1,91 @@
+/// Draws pictures without a window.
+namespace rubra.metal
+
+/// Something to draw on that nobody sees, for files, tests and measurements. Keep it for as long as
+/// pictures of this size are drawn.
+pub struct Canvas {
+    priv onto: Obj
+    priv paper: Paper
+    /// The last orders and the ones before, so that the card is never further behind than that.
+    priv last: Option<Obj>
+    priv before: Option<Obj>
+}
+
+/// A canvas with so many dots.
+pub fn Card.canvas(card: Card, wide: u64, high: u64) -> Canvas needs { Metal } fails { Problem } {
+    need_size(wide, high)?
+    let pool = Metal.begin_pool()
+    defer Metal.end_pool(pool)
+    let onto = texture_of(card.device, FOR_EYES, wide, high, 1)?
+    let paper = paper_of(card.device, wide, high) catch {
+        why => {
+            Metal.release(onto)
+            fail why
+        }
+    }
+    Canvas { onto, paper, last: .None, before: .None }
+}
+
+/// Draws a picture, in the place of what was there. It does not wait until the card is done with it, but for
+/// the picture before the last one.
+pub fn Card.paint(
+    mut card: Card,
+    mut canvas: Canvas,
+    picture: rubra.draw.Picture,
+) needs { Metal } fails { Problem } {
+    let pool = Metal.begin_pool()
+    defer Metal.end_pool(pool)
+    let orders = order(mut card, picture, canvas.paper, canvas.onto)?
+    Metal.commit(orders)
+    let oldest = canvas.before
+    canvas.before = canvas.last
+    canvas.last = .Some(Metal.retain(orders))
+    if oldest is .Some(done) {
+        Metal.wait(done)
+        Metal.release(done)
+    }
+}
+
+/// Waits until the card has drawn everything on a canvas.
+pub fn Card.finish(mut card: Card, canvas: Canvas) needs { Metal } fails { Problem } {
+    let .Some(orders) = canvas.last else { return () }
+    Metal.wait(orders)
+    if Metal.status(orders) != DONE { fail Problem { why: "the card broke off while it was drawing" } }
+    card.seconds = Metal.ended(orders) - Metal.began(orders)
+}
+
+/// What is on a canvas now.
+pub fn Card.read(mut card: Card, canvas: Canvas) -> Shot needs { Metal } fails { Problem } {
+    card.finish(canvas)?
+    let (wide, high) = (canvas.paper.wide, canvas.paper.high)
+    let dots: Vec<u8> = Vec.filled(wide * high * BYTES_OF_DOT, 0)
+    Metal.read(canvas.onto, mut dots, wide * BYTES_OF_DOT, Region { width: wide, height: high }, 0)
+    // Blue comes first on a screen, and red in files.
+    for dot in 0..wide * high { dots.swap(dot * BYTES_OF_DOT, dot * BYTES_OF_DOT + 2) }
+    Shot { wide, high, dots }
+}
+
+/// Lets go of a canvas.
+pub fn Canvas.close(move canvas: Canvas) needs { Metal } {
+    for orders in [canvas.last, canvas.before] {
+        if orders is .Some(o) { Metal.release(o) }
+    }
+    release_paper(canvas.paper)
+    Metal.release(canvas.onto)
+}
+
+/// Draws a single picture without a window, and waits until it is there.
+pub fn Card.shoot(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    wide: u64,
+    high: u64,
+) -> Shot needs { Metal } fails { Problem } {
+    let canvas = card.canvas(wide, high)?
+    let drawn = try {
+        card.paint(mut canvas, picture)?
+        card.read(canvas)?
+    }
+    canvas.close()
+    drawn?
+}

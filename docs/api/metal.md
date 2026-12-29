@@ -28,6 +28,74 @@ pub struct Problem { pub why: str }
 
 Why the card cannot do something.
 
+## Canvas
+
+```blood
+pub struct Canvas {
+}
+```
+
+Something to draw on that nobody sees, for files, tests and measurements. Keep it for as long as
+pictures of this size are drawn.
+
+## Card.canvas
+
+```blood
+pub fn Card.canvas(card: Card, wide: u64, high: u64) -> Canvas needs { Metal } fails { Problem }
+```
+
+A canvas with so many dots.
+
+## Card.paint
+
+```blood
+pub fn Card.paint(
+    mut card: Card,
+    mut canvas: Canvas,
+    picture: rubra.draw.Picture,
+) needs { Metal } fails { Problem }
+```
+
+Draws a picture, in the place of what was there. It does not wait until the card is done with it, but for
+the picture before the last one.
+
+## Card.finish
+
+```blood
+pub fn Card.finish(mut card: Card, canvas: Canvas) needs { Metal } fails { Problem }
+```
+
+Waits until the card has drawn everything on a canvas.
+
+## Card.read
+
+```blood
+pub fn Card.read(mut card: Card, canvas: Canvas) -> Shot needs { Metal } fails { Problem }
+```
+
+What is on a canvas now.
+
+## Canvas.close
+
+```blood
+pub fn Canvas.close(move canvas: Canvas) needs { Metal }
+```
+
+Lets go of a canvas.
+
+## Card.shoot
+
+```blood
+pub fn Card.shoot(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    wide: u64,
+    high: u64,
+) -> Shot needs { Metal } fails { Problem }
+```
+
+Draws a single picture without a window, and waits until it is there.
+
 ## Card
 
 ```blood
@@ -60,19 +128,6 @@ pub fn Card.seconds(card: Card) -> f64
 ```
 
 Seconds that the card itself worked on the last picture.
-
-## Card.shoot
-
-```blood
-pub fn Card.shoot(
-    mut card: Card,
-    picture: rubra.draw.Picture,
-    wide: u64,
-    high: u64,
-) -> Shot needs { Metal } fails { Problem }
-```
-
-Draws a picture without a window, and waits until it is there.
 
 ## Screen
 
