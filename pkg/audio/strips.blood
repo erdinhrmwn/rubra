@@ -1,0 +1,206 @@
+/// What every playing sound goes through, be it from memory or from a file: its speed, its volume on both
+/// sides, and the wall it is behind. Everything glides from one block to the next, so nothing clicks.
+namespace rubra.audio
+
+/// Frames that are mixed in one go, whatever is asked for. So the size of what is asked for changes nothing.
+/// Changes take effect with the next block and glide over the length of one, which are 5 ms at 48,000 a
+/// second: long enough not to click, and too short to be heard as a fade.
+priv const BLOCK: u64 = 256
+priv const BLOCK_SAMPLES: u64 = BLOCK * TWO
+/// No sound goes faster than this through its samples, which would only be noise.
+priv const FASTEST: f32 = 16.0
+/// A sample between two others is made from two on each side: one before the place, and two after.
+priv const BEFORE: u64 = 1
+priv const AROUND: u64 = 4
+/// The most frames of a sound that go into one block.
+priv const WINDOW: u64 = 16 * BLOCK + 2 * AROUND
+
+/// A volume on its way to another, in blocks.
+@derive(Copy)
+priv struct Fade {
+    from: f32 = 1.0
+    to: f32 = 1.0
+    done: f32 = 0.0
+    blocks: f32 = 0.0
+    /// Two that cross are together as loud as one all the way, and do not dip in the middle.
+    is_crossing: bool = false
+    then_stop: bool = false
+}
+
+/// A fade over so many seconds, at least one block.
+priv fn fade_over(from: f32, to: f32, seconds: f32, rate: u32) -> Fade {
+    let blocks = std.f32.round(std.num.max(seconds, 0.0) * rate.to_f32() / BLOCK.to_f32())
+    Fade { from, to, blocks: std.num.max(blocks, 1.0) }
+}
+
+/// How loud it is now.
+priv fn fade_volume(fade: Fade) -> f32 {
+    if fade.done >= fade.blocks { return fade.to }
+    let part = fade.done / fade.blocks
+    if !fade.is_crossing { return fade.from + (fade.to - fade.from) * part }
+    // A quarter of a circle: the squares of both add up to 1.
+    let turn = part * std.f32.HALF_PI
+    let bent = if fade.to > fade.from { std.f32.sin(turn) } else { 1.0 - std.f32.cos(turn) }
+    fade.from + (fade.to - fade.from) * bent
+}
+
+/// Goes on by a block. True when it has arrived and the sound is to end there.
+priv fn fade_on(mut fade: Fade) -> bool {
+    if fade.done < fade.blocks { fade.done += 1.0 }
+    fade.then_stop && fade.done >= fade.blocks
+}
+
+/// Something that plays.
+@derive(Copy)
+priv struct Strip {
+    how: Play = Play {}
+    fade: Fade = Fade {}
+    is_on: bool = false
+    is_paused: bool = false
+    /// How loud both sides were at the end of the last block, and how fast it went.
+    left: f32 = 0.0
+    right: f32 = 0.0
+    speed: f32 = 1.0
+    /// How much of a new sample gets through the wall, and what came through last.
+    open: f32 = 1.0
+    behind_left: f32 = 0.0
+    behind_right: f32 = 0.0
+}
+
+/// Where a strip is to be at the end of a block.
+@derive(Copy)
+priv struct Aim {
+    left: f32
+    right: f32
+    speed: f32
+    open: f32
+}
+
+/// What the settings of a sound mean here and now. `pace` is how many of its frames go into one of the mixer.
+priv fn aim_of(strip: Strip, ears: Ears, pace: f32, rate: u32) -> Aim {
+    let how = strip.how
+    let volume = std.num.max(how.volume, 0.0) * fade_volume(strip.fade)
+    let heard = Heard { volume: 1.0, side: std.f32.clamp(how.side, -1.0, 1.0), speed: 1.0, highest: OPEN_AIR }
+    if how.place is .Some(place) { heard = ears.hear(place) }
+    // The same power goes to both sides together wherever it comes from. In the middle it is 1 on each.
+    let turn = (heard.side + 1.0) * std.f32.HALF_PI / 2.0
+    let loud = volume * heard.volume * std.f32.sqrt(2.0)
+    Aim {
+        left: if heard.side == 0.0 { volume * heard.volume } else { loud * std.f32.cos(turn) }
+        right: if heard.side == 0.0 { volume * heard.volume } else { loud * std.f32.sin(turn) }
+        speed: std.f32.clamp(how.speed * heard.speed * pace, 0.0, FASTEST)
+        open: opening_for(heard.highest, rate)
+    }
+}
+
+/// How much of a new sample a simple low pass takes, for notes up to `highest`. 1 changes nothing.
+priv fn opening_for(highest: f32, rate: u32) -> f32 {
+    if highest >= OPEN_AIR { return 1.0 }
+    1.0 - std.f32.exp(-std.f32.TAU * highest / rate.to_f32())
+}
+
+/// How many frames of its source a strip goes on by in a block that ends with `speed`.
+priv fn way_through(strip: Strip, speed: f32) -> f64 {
+    let blocks = BLOCK.to_f64()
+    strip.speed.to_f64() * blocks + (speed - strip.speed).to_f64() * (blocks + 1.0) / 2.0
+}
+
+/// How many frames have to be in a window for a block that begins at `offset` in it.
+priv fn frames_needed(strip: Strip, offset: f64, speed: f32) -> u64 {
+    (offset + way_through(strip, speed)).to_u64() + AROUND
+}
+
+/// Adds one block of a strip to `out`. `window` has the frames of the source, and `offset` says where in it
+/// the strip is. Returns where it is after the block.
+priv fn blend(
+    mut out: [f32],
+    mut line: [f32],
+    mut strip: Strip,
+    window: [f32],
+    offset: f64,
+    aim: Aim,
+) -> f64 {
+    let end = resample(mut line, window, offset, strip.speed, aim.speed)
+    // A point in the world has no width of its own.
+    if strip.how.place.is_some() { narrow(mut line) }
+    if strip.open < 1.0 || aim.open < 1.0 { muffle(mut line, mut strip, aim.open) }
+    add_gliding(mut out, line, (strip.left, strip.right), (aim.left, aim.right))
+    strip.left = aim.left
+    strip.right = aim.right
+    strip.speed = aim.speed
+    strip.open = aim.open
+    end
+}
+
+/// Fills `line` with the source at a speed that glides. Returns the place in `window` after it.
+priv fn resample(mut line: [f32], window: [f32], offset: f64, from: f32, to: f32) -> f64 {
+    let whole = offset.to_u64()
+    if from == 1.0 && to == 1.0 && whole.to_f64() == offset {
+        std.slice.copy_from(mut line, window[whole * TWO..whole * TWO + BLOCK_SAMPLES])
+        return offset + BLOCK.to_f64()
+    }
+    let place = offset
+    let speed = from.to_f64()
+    let step = (to - from).to_f64() / BLOCK.to_f64()
+    for i in 0..BLOCK {
+        let near = place.to_u64()
+        let part = (place - near.to_f64()).to_f32()
+        let four = window[(near - BEFORE) * TWO..(near - BEFORE + AROUND) * TWO]
+        line[i * TWO] = between(four[0], four[2], four[4], four[6], part)
+        line[i * TWO + 1] = between(four[1], four[3], four[5], four[7], part)
+        speed += step
+        place += speed
+    }
+    place
+}
+
+/// The curve through `b` and `c` that goes on smoothly on both sides, at `part` of the way from `b` to `c`.
+@inline
+priv fn between(a: f32, b: f32, c: f32, d: f32, part: f32) -> f32 {
+    let slope = (c - a) * 0.5
+    let bend = a - b * 2.5 + c * 2.0 - d * 0.5
+    let twist = (d - a) * 0.5 + (b - c) * 1.5
+    ((twist * part + bend) * part + slope) * part + b
+}
+
+/// Makes both sides the same.
+priv fn narrow(mut line: [f32]) {
+    for i in 0..BLOCK {
+        let middle = (line[i * TWO] + line[i * TWO + 1]) * 0.5
+        line[i * TWO] = middle
+        line[i * TWO + 1] = middle
+    }
+}
+
+/// Takes the high notes away, as a wall does.
+priv fn muffle(mut line: [f32], mut strip: Strip, open: f32) {
+    let step = (open - strip.open) / BLOCK.to_f32()
+    let part = strip.open
+    for i in 0..BLOCK {
+        part += step
+        strip.behind_left += (line[i * TWO] - strip.behind_left) * part
+        strip.behind_right += (line[i * TWO + 1] - strip.behind_right) * part
+        line[i * TWO] = strip.behind_left
+        line[i * TWO + 1] = strip.behind_right
+    }
+}
+
+/// Adds a block to another, with a volume for each side that goes evenly from one value to the next. Two
+/// frames are done at once.
+priv fn add_gliding(mut out: [f32], line: [f32], from: (f32, f32), to: (f32, f32)) {
+    if from.0 == 0.0 && from.1 == 0.0 && to.0 == 0.0 && to.1 == 0.0 { return }
+    let left = (to.0 - from.0) / BLOCK.to_f32()
+    let right = (to.1 - from.1) / BLOCK.to_f32()
+    let first = [from.0 + left, from.1 + right, from.0 + left * 2.0, from.1 + right * 2.0]
+    let volume = std.simd.f32x4.from_array(first)
+    let step = std.simd.f32x4.from_array([left * 2.0, right * 2.0, left * 2.0, right * 2.0])
+    for i in 0..BLOCK / 2 {
+        let at = i * 2 * TWO
+        let sum = std.simd.f32x4.fma(
+            std.simd.f32x4.load_slice(line, at),
+            std.simd.f32x4.add(volume, std.simd.f32x4.mul(step, std.simd.f32x4.splat(i.to_f32()))),
+            std.simd.f32x4.load_slice(out, at),
+        )
+        std.simd.f32x4.store_slice(sum, mut out, at)
+    }
+}

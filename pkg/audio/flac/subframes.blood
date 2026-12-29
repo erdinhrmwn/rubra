@@ -1,0 +1,143 @@
+/// One channel in a frame of FLAC: a guess from the samples before, and how far it was off.
+namespace rubra.audio
+
+/// The most samples that a guess is made from.
+priv const MOST_ORDER: u64 = 32
+/// Weights of the simple guesses from 0 to 4 samples, the last one first. Section 9.2.5 of RFC 9639.
+priv const SIMPLE_WEIGHTS: [[i64; 4]; 5] = [
+    [0, 0, 0, 0]
+    [1, 0, 0, 0]
+    [2, -1, 0, 0]
+    [3, -3, 1, 0]
+    [4, -6, 4, -1]
+]
+
+/// Reads the samples of one channel. False when something in it cannot be.
+priv fn read_subframe(mut out: [i64], file: [u8], mut bits: Bits, depth: u64) -> bool {
+    if take_high(mut bits, file, 1) != 0 { return false }
+    let kind = take_high(mut bits, file, 6).to_u64()
+    // Samples that all end in zeros are kept without them.
+    let zeros: u64 = 0
+    if take_high(mut bits, file, 1) == 1 { zeros = take_run(mut bits, file) + 1 }
+    if zeros >= depth { return false }
+    let left = depth - zeros
+
+    let is_good = match kind {
+        0 => {
+            std.slice.fill(mut out, take_wide(mut bits, file, left))
+            true
+        }
+        1 => {
+            for i in 0..out.len() { out[i] = take_wide(mut bits, file, left) }
+            true
+        }
+        n if n >= 8 && n <= 12 => read_simple(mut out, file, mut bits, left, kind - 8)
+        n if n >= 32 => read_weighted(mut out, file, mut bits, left, kind - 31)
+        _ => false
+    }
+    if zeros > 0 {
+        for i in 0..out.len() { out[i] = out[i] << zeros.to_i64() }
+    }
+    is_good && !is_past_end(bits)
+}
+
+/// A sample with a sign, of up to 33 bits.
+priv fn take_wide(mut bits: Bits, file: [u8], count: u64) -> i64 {
+    let word = peek_high(bits, file).to_i64()
+    bits.at += count
+    word >> (BITS_IN_WORD - count).to_i64()
+}
+
+/// How many zeros come before the next one, which is passed over as well.
+priv fn take_run(mut bits: Bits, file: [u8]) -> u64 {
+    let run: u64 = 0
+    while !is_past_end(bits) {
+        let zeros = peek_high(bits, file).leading_zeros()
+        // Only these many bits of the word are surely right.
+        if zeros < BITS_IN_WORD - BITS_IN_BYTE {
+            bits.at += zeros + 1
+            return run + zeros
+        }
+        run += BITS_IN_WORD - BITS_IN_BYTE
+        bits.at += BITS_IN_WORD - BITS_IN_BYTE
+    }
+    run
+}
+
+priv fn read_simple(mut out: [i64], file: [u8], mut bits: Bits, depth: u64, order: u64) -> bool {
+    if order > out.len() { return false }
+    for i in 0..order { out[i] = take_wide(mut bits, file, depth) }
+    if !read_errors(mut out, file, mut bits, order) { return false }
+    add_guesses(mut out, SIMPLE_WEIGHTS[order][0..order], 0)
+    true
+}
+
+priv fn read_weighted(mut out: [i64], file: [u8], mut bits: Bits, depth: u64, order: u64) -> bool {
+    if order > out.len() { return false }
+    for i in 0..order { out[i] = take_wide(mut bits, file, depth) }
+    let precision = take_high(mut bits, file, 4).to_u64() + 1
+    let shift = take_signed(mut bits, file, 5)
+    if precision == 16 || shift < 0 { return false }
+    let weights: [i64; 32] = [0; 32]
+    for i in 0..order { weights[i] = take_signed(mut bits, file, precision).to_i64() }
+    if !read_errors(mut out, file, mut bits, order) { return false }
+    add_guesses(mut out, weights[0..order], shift.to_i64())
+    true
+}
+
+/// Adds to each sample what the ones before it let expect. A broken file may make them grow without end, so
+/// they wrap around, and are made harmless later.
+@overflow(wrap)
+priv fn add_guesses(mut out: [i64], weights: [i64], shift: i64) {
+    let order = weights.len()
+    for i in order..out.len() {
+        let sum: i64 = 0
+        for k in 0..order { sum += weights[k] * out[i - 1 - k] }
+        out[i] += sum >> shift
+    }
+}
+
+/// Reads how far the guesses were off, from the sample `order` on. They come in parts, each with a width that
+/// suits it.
+priv fn read_errors(mut out: [i64], file: [u8], mut bits: Bits, order: u64) -> bool {
+    let method = take_high(mut bits, file, 2)
+    if method > 1 { return false }
+    let width_bits: u64 = if method == 0 { 4 } else { 5 }
+    let without_code = (1u32 << width_bits.to_u32()) - 1
+    let parts = 1u64 << take_high(mut bits, file, 4)
+    let length = out.len() / parts
+    if length * parts != out.len() || length < order { return false }
+    let from = order
+    for part in 1..=parts {
+        let to = part * length
+        let width = take_high(mut bits, file, width_bits)
+        if width == without_code {
+            let plain = take_high(mut bits, file, 5).to_u64()
+            for i in from..to { out[i] = take_signed(mut bits, file, plain).to_i64() }
+        } else {
+            for i in from..to { out[i] = take_error(mut bits, file, width.to_u64()) }
+        }
+        if is_past_end(bits) { return false }
+        from = to
+    }
+    true
+}
+
+/// One number in the code of Rice: how often `2^width` fits, as a run of zeros, and then the rest. The lowest
+/// bit is the sign.
+@inline
+priv fn take_error(mut bits: Bits, file: [u8], width: u64) -> i64 {
+    let word = peek_high(bits, file)
+    let run = word.leading_zeros()
+    let folded: u64 = 0
+    if run + 1 + width <= BITS_IN_WORD - BITS_IN_BYTE {
+        bits.at += run + 1 + width
+        // In two steps, as a shift by all 64 bits is none.
+        folded = run << width | word << run + 1 >> 1 >> BITS_IN_WORD - 1 - width
+    } else {
+        let long_run = take_run(mut bits, file)
+        // No sample is off by more than 32 bits. What says so is broken, and its checksum will show it.
+        folded = (long_run & 0xFFFF_FFFF) << width | take_high(mut bits, file, width).to_u64()
+    }
+    (folded >> 1).to_i64() ^ -(folded & 1).to_i64()
+}

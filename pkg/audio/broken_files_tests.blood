@@ -1,0 +1,159 @@
+namespace rubra.audio
+
+/// How a file is damaged for a test.
+priv struct Damage {
+    /// How many damaged copies are tried.
+    copies: u64
+    /// Bytes that are never touched, so that a copy still looks like its kind.
+    spared: u64
+    /// Where the parts with checksums are, in whatever way `repair` wants them.
+    marks: Vec<u64> = []
+    /// Puts checksums right after the damage, or nothing would get past them.
+    repair: fn(mut Vec<u8>, [u64]) -> ()
+}
+
+priv fn leave_as_it_is(mut _file: Vec<u8>, _marks: [u64]) {}
+
+/// Opens damaged copies of a file, reads what can be read, and goes to a few places. Returns how many could
+/// be opened. A trap anywhere would end the test.
+priv fn opened_of_damaged(file: [u8], damage: Damage) -> u64 {
+    let chance = std.rand.seeded(file.len())
+    let opened: u64 = 0
+    let out: Vec<f32> = Vec.filled(512, 0.0)
+    for i in 0..damage.copies {
+        let copy = file.to_vec()
+        for _ in 0..1 + i % 4 {
+            let at = damage.spared + chance.below(file.len() - damage.spared)
+            copy[at] = chance.below(256).to_u8()
+        }
+        // Every eighth copy is cut off as well.
+        if i % 8 == 7 { copy.truncate(damage.spared + chance.below(file.len() - damage.spared)) }
+        let repair = damage.repair
+        repair(mut copy, damage.marks)
+        let stream = Stream.open(move copy) catch { BadFile { .. } => continue }
+        opened += 1
+        for _ in 0..4 {
+            let _ = stream.read(mut out)
+            for x in out { assert std.f32.abs(x) <= LOUDEST * 2.0 }
+            stream.go_to(chance.below(std.num.max(stream.frames(), 1)))
+        }
+    }
+    opened
+}
+
+/// Why a file is refused.
+priv fn reason_against(file: [u8]) -> str {
+    let _ = Clip.open(file) catch { BadFile { why } => return why.clone() }
+    "it was opened"
+}
+
+/// The largest difference between two lists of samples.
+priv fn largest_difference(a: [f32], b: [f32]) -> f32 {
+    assert a.len() == b.len()
+    let most: f32 = 0.0
+    for i in 0..a.len() { most = std.num.max(most, std.f32.abs(a[i] - b[i])) }
+    most
+}
+
+/// A file from `testdata/`.
+priv fn test_file(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("pkg/audio/testdata/$name")?
+}
+
+/// All samples of a stream, read in pieces of an uneven length.
+priv fn all_of(mut stream: Stream) -> Vec<f32> {
+    let all: Vec<f32> = []
+    let some: Vec<f32> = Vec.filled(1234, 0.0)
+    while true {
+        let count = stream.read(mut some)
+        all.append_copy(some[0..count * TWO].to_vec())
+        if count * TWO < some.len() { return all }
+    }
+    all
+}
+
+/// Goes to many places of a stream, and compares what comes from there with all of it, to the last bit.
+priv fn assert_exact_from_anywhere(mut stream: Stream, all: [f32]) {
+    let frames = all.len() / TWO
+    let chance = std.rand.seeded(5)
+    let some: Vec<f32> = Vec.filled(300, 0.0)
+    for i in 0..40 {
+        let from = if i == 0 { 0 } else { chance.below(frames) }
+        stream.go_to(from)
+        assert stream.position() == from
+        let count = stream.read(mut some)
+        assert count == std.num.min(150, frames - from)
+        assert some[0..count * TWO].eq(all[from * TWO..(from + count) * TWO])
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_without_memory(mut stream: Stream, mut out: [f32]) -> u64 { stream.read(mut out) }
+
+/// Reads a stream from its middle to its end, and goes back, all without asking for memory.
+priv fn assert_reads_without_memory(mut stream: Stream) {
+    let some: Vec<f32> = Vec.filled(1000, 0.0)
+    for _ in 0..2 {
+        go_to_middle_without_memory(mut stream)
+        while read_without_memory(mut stream, mut some) == 500 {}
+        assert stream.is_over() && stream.problem().is_none()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn go_to_middle_without_memory(mut stream: Stream) { stream.go_to(stream.frames() / 2) }
+
+/// Writes numbers bit by bit, the highest bit first.
+priv struct Pen {
+    bytes: Vec<u8> = []
+    /// How many bits of the last byte are taken.
+    used: u64 = 8
+}
+
+priv fn write_high(mut pen: Pen, value: u64, count: u64) {
+    for i in 0..count {
+        if pen.used == BITS_IN_BYTE {
+            pen.bytes.push(0)
+            pen.used = 0
+        }
+        let bit = (value >> count - 1 - i & 1).to_u8()
+        let last = pen.bytes.len() - 1
+        pen.bytes[last] = pen.bytes[last] | bit << 7 - pen.used.to_u8()
+        pen.used += 1
+    }
+}
+
+/// All samples of a file with the channels that it has, in turn, before they are folded to two.
+priv fn unfolded_samples(file: [u8]) -> Vec<f32> fails { BadFile } {
+    let reader = open_reader(file)?
+    let channels = reader.facts.channels
+    let all: Vec<f32> = []
+    reader_go_to(mut reader, file, 0)?
+    let left = reader.facts.frames
+    while left > 0 {
+        if reader.used == reader.ready && !read_block(mut reader, file)? { break }
+        let end = std.num.min(reader.ready, reader.used + left)
+        for i in reader.used..end {
+            for c in 0..channels { all.push(reader.planes[c * reader.facts.most + i]) }
+        }
+        left -= end - reader.used
+        reader.used = end
+    }
+    all
+}
+
+/// How far a decoded sample may be from the one of the reference decoder. That one is kept with 16 bits,
+/// which rounds by up to half a step.
+priv const HALF_A_STEP: f32 = 0.5 / 32_768.0
+/// Both add up some hundred products of numbers with 24 bits. Up to four parts in ten million were seen.
+priv const ROUNDING: f32 = 0.000001
+
+/// Compares a file with what the reference decoder made of it. That may be only its beginning.
+priv fn assert_as_reference(name: str, reference: str, within: f32) needs { std.sys.Fs }
+    fails { std.sys.IoError, BadFile } {
+    let ours = unfolded_samples(test_file(name)?)?
+    let theirs = unfolded_samples(test_file(reference)?)?
+    assert theirs.len() > 1000 && ours.len() >= theirs.len()
+    assert power(theirs[0..theirs.len() / 2 * 2], 0) > 0.001
+    assert largest_difference(ours[0..theirs.len()], theirs) <= within
+}

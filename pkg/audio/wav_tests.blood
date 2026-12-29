@@ -1,0 +1,164 @@
+namespace rubra.audio
+
+/// What the head of a WAV file for a test says.
+priv struct Head {
+    kind: u32 = WHOLE_NUMBERS
+    channels: u64 = 1
+    rate: u32 = 48_000
+    /// Bits of a sample, and bits that it takes up.
+    bits: u64 = 16
+    room: u64 = 16
+    /// With one, the head is the long one of WAVE_FORMAT_EXTENSIBLE.
+    mask: Option<u32> = .None
+}
+
+/// A WAV file with these bytes as samples.
+priv fn wav_of(head: Head, samples: [u8]) -> Vec<u8> {
+    let file: Vec<u8> = []
+    let is_long = head.mask.is_some()
+    let head_size = if is_long { EXTENDED_HEAD } else { PLAIN_HEAD }
+    let step = head.channels * head.room / BITS_IN_BYTE
+    file.push_bytes(b"RIFF")
+    file.push_u32_le((4 + PART_HEAD + head_size + PART_HEAD + samples.len()).to_u32())
+    file.push_bytes(b"WAVEfmt ")
+    file.push_u32_le(head_size.to_u32())
+    file.push_u16_le(if is_long { EXTENDED.to_u16() } else { head.kind.to_u16() })
+    file.push_u16_le(head.channels.to_u16())
+    file.push_u32_le(head.rate)
+    file.push_u32_le(head.rate * step.to_u32())
+    file.push_u16_le(step.to_u16())
+    file.push_u16_le(head.room.to_u16())
+    if head.mask is .Some(mask) {
+        file.push_u16_le(22)
+        file.push_u16_le(head.bits.to_u16())
+        file.push_u32_le(mask)
+        file.push_u16_le(head.kind.to_u16())
+        file.push_bytes(b"\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71")
+    }
+    file.push_bytes(b"data")
+    file.push_u32_le(samples.len().to_u32())
+    file.push_bytes(samples)
+    file
+}
+
+test "audio.wav: every kind of sample becomes the same number" {
+    // One quarter, minus one half, and the lowest that a sample can be.
+    let wanted: [f32; 6] = [0.25, 0.25, -0.5, -0.5, -1.0, -1.0]
+    let bytes = wav_of(Head { bits: 8, room: 8 }, [160, 64, 0])
+    assert Clip.open(bytes)?.samples.view_of().eq(wanted)
+    let bytes = wav_of(Head {}, b"\x00\x20\x00\xc0\x00\x80")
+    assert Clip.open(bytes)?.samples.view_of().eq(wanted)
+    let bytes = wav_of(Head { bits: 24, room: 24 }, b"\x00\x00\x20\x00\x00\xc0\x00\x00\x80")
+    assert Clip.open(bytes)?.samples.view_of().eq(wanted)
+    let bytes = wav_of(Head { bits: 32, room: 32 }, b"\x00\x00\x00\x20\x00\x00\x00\xc0\x00\x00\x00\x80")
+    assert Clip.open(bytes)?.samples.view_of().eq(wanted)
+
+    let floats: Vec<u8> = []
+    let doubles: Vec<u8> = []
+    for x in [0.25f64, -0.5, -1.0] {
+        floats.push_u32_le(x.to_f32().to_bits())
+        doubles.push_u64_le(x.to_bits())
+    }
+    let bytes = wav_of(Head { kind: FLOATS, bits: 32, room: 32 }, floats)
+    assert Clip.open(bytes)?.samples.view_of().eq(wanted)
+    let bytes = wav_of(Head { kind: FLOATS, bits: 64, room: 64 }, doubles)
+    assert Clip.open(bytes)?.samples.view_of().eq(wanted)
+}
+
+test "audio.wav: each channel is heard on its side" {
+    for channels in 1..=MOST_CHANNELS {
+        for alone in 0..channels {
+            // Only one channel says something, as loud as it can.
+            let samples: Vec<u8> = Vec.filled(channels * 2, 0)
+            samples[alone * 2 + 1] = 0x80
+            let clip = Clip.open(wav_of(Head { channels }, samples))?
+            let left = -clip.samples[0]
+            let right = -clip.samples[1]
+            assert left <= 1.0 && right <= 1.0
+            match USUAL_SEATS[channels - 1][alone] {
+                .Left | .BackLeft => assert left > 0.0 && right == 0.0
+                .Right | .BackRight => assert left == 0.0 && right > 0.0
+                .Middle | .BackMiddle => assert left > 0.0 && left == right
+                .Deep => assert left == 0.0 && right == 0.0
+            }
+        }
+    }
+}
+
+test "audio.wav: all channels at once do not get louder than one alone" {
+    for channels in 1..=MOST_CHANNELS {
+        let samples: Vec<u8> = []
+        for _ in 0..channels { samples.push_u16_le(0x8000) }
+        let clip = Clip.open(wav_of(Head { channels }, samples))?
+        // A rounded sum of shares that are made to add up to 1.
+        assert std.f32.abs(clip.samples[0] + 1.0) < 0.000001 && std.f32.abs(clip.samples[1] + 1.0) < 0.000001
+    }
+}
+
+test "audio.wav: a long head names the seats, and how many bits of the room are used" {
+    // 4 channels: left, right, middle and deep, in place of two behind, in 24 bits of which 20 are used.
+    let mask: u32 = 0xF
+    let head = Head { channels: 4, bits: 20, room: 24, mask: .Some(mask) }
+    let clip = Clip.open(wav_of(head, b"\x00\x00\x00\x00\x00\x00\x00\x00\xc0\x00\x00\xc0"))?
+    // A share of 0.7071 out of 1.7071, of a sample of one half.
+    let wanted: f32 = -0.5 * HALF_POWER / (1.0 + HALF_POWER)
+    assert std.f32.abs(clip.samples[0] - wanted) < 0.000001 && clip.samples[0] == clip.samples[1]
+}
+
+test "audio.wav: a file is read as it plays, and from any place" {
+    let samples: Vec<u8> = []
+    for i in 0..5000 { samples.push_u16_le(i.to_u16()) }
+    let stream = Stream.open(wav_of(Head { rate: 44_100 }, samples))?
+    assert stream.format() == .Wav && stream.rate() == 44_100 && stream.channels() == 1
+    assert stream.frames() == 5000 && std.f64.abs(stream.seconds() - 5000.0 / 44_100.0) < 0.000001
+    let out: Vec<f32> = Vec.filled(600, 0.0)
+    for start in [0u64, 1, 1023, 1024, 3000, 4900] {
+        stream.go_to(start)
+        let count = stream.read(mut out)
+        assert count == std.num.min(300, 5000 - start) && stream.position() == start + count
+        for i in 0..count {
+            assert out[i * 2] == (start + i).to_f32() / 32768.0 && out[i * 2 + 1] == out[i * 2]
+        }
+    }
+    assert stream.is_over() && stream.read(mut out) == 0
+    stream.go_to(9999)
+    assert stream.is_over() && stream.position() == 5000
+}
+
+test "audio.wav: other parts before the samples are passed over, and a size that is not known is the rest" {
+    let file = wav_of(Head {}, b"\x00\x20\x00\xc0")
+    let odd: Vec<u8> = file[0..36].to_vec()
+    // A part with 3 bytes takes up 4.
+    odd.push_bytes(b"note\x03\x00\x00\x00abc\x00data\xff\xff\xff\xff")
+    odd.push_bytes(b"\x00\x20\x00\xc0")
+    assert Clip.open(odd)?.samples.view_of().eq([0.25, 0.25, -0.5, -0.5])
+}
+
+test "audio.wav: what is broken is refused with a reason" {
+    let good = wav_of(Head {}, b"\x00\x20\x00\xc0")
+    assert reason_against([]).contains("none of")
+    assert reason_against(good[0..42]).contains("no samples")
+    assert reason_against(good[0..46]).contains("cut off: 2 of 4")
+    assert reason_against(wav_of(Head { channels: 0, room: 8, bits: 8 }, [])).contains("0 channels")
+    assert reason_against(wav_of(Head { channels: 9 }, [])).contains("9 channels")
+    assert reason_against(wav_of(Head { rate: 0 }, [])).contains("0 samples a second")
+    assert reason_against(wav_of(Head { kind: 6 }, [])).contains("kind 6")
+    assert reason_against(wav_of(Head { room: 12, bits: 12 }, [])).contains("bits for a sample")
+}
+
+test "audio.wav: samples that are no numbers are silent, and none can hurt" {
+    let samples: Vec<u8> = []
+    for x in [std.f32.NAN, std.f32.INFINITY, 1.0e30, -1.0e30, 0.5] { samples.push_u32_le(x.to_bits()) }
+    let clip = Clip.open(wav_of(Head { kind: FLOATS, bits: 32, room: 32 }, samples))?
+    assert clip.samples[0] == 0.0 && clip.samples[2] == 0.0
+    assert clip.samples[4] == LOUDEST && clip.samples[6] == -LOUDEST && clip.samples[8] == 0.5
+}
+
+test "audio.wav: thousands of damaged files stop nothing" {
+    let samples: Vec<u8> = Vec.filled(64, 7)
+    let head = Head { channels: 2, bits: 24, room: 24, mask: .Some(3) }
+    let damage = Damage { copies: 3000, spared: 12, repair: leave_as_it_is }
+    let opened = opened_of_damaged(wav_of(head, samples), damage)
+    // Both must happen often, or the damage would test nothing.
+    assert opened > 300 && opened < 2700
+}

@@ -1,0 +1,181 @@
+/// Effects with a memory: echo, chorus and rooms.
+namespace rubra.audio
+
+/// The second voice of a chorus is late by this much even when it is closest, in seconds. Below that both
+/// sound like one that is hollow.
+priv const CHORUS_BEHIND: f32 = 0.012
+/// The most that it can go up and down, in seconds.
+priv const DEEPEST_CHORUS: f32 = 0.05
+/// Frames more than the longest delay, so that the sample beside it is there.
+priv const SPARE: u64 = 4
+
+priv fn echo_frames(rate: u32) -> u64 { (LONGEST_ECHO * rate.to_f32()).to_u64() + SPARE }
+
+priv fn chorus_frames(rate: u32) -> u64 {
+    ((CHORUS_BEHIND + DEEPEST_CHORUS) * rate.to_f32()).to_u64() + SPARE
+}
+
+/// What was put into a ring of frames so many frames ago, between two samples where needed. `at` is where the
+/// next one goes.
+@inline
+priv fn remembered(memory: [f32], at: u64, frames: f32, side: u64) -> f32 {
+    let count = memory.len() / TWO
+    let whole = frames.to_u64()
+    let part = frames - whole.to_f32()
+    let near = memory[(at + count - whole) % count * TWO + side]
+    let far = memory[(at + count - whole - 1) % count * TWO + side]
+    near + (far - near) * part
+}
+
+priv fn run_echo(mut unit: Unit, mut samples: [f32], before: [f32; 3], rate: u32) {
+    let count = unit.memory.len() / TWO
+    for i in 0..STRETCH {
+        let part = (i + 1).to_f32() / STRETCH.to_f32()
+        let seconds = std.f32.lerp(before[0], unit.now[0], part)
+        let mix = std.f32.lerp(before[2], unit.now[2], part)
+        let frames = std.num.max(seconds * rate.to_f32(), 1.0)
+        for side in 0..TWO {
+            let x = samples[i * TWO + side]
+            let echo = remembered(unit.memory, unit.at, frames, side)
+            unit.memory[unit.at * TWO + side] = or_nothing(x + echo * unit.now[1])
+            samples[i * TWO + side] = x + (echo - x) * mix
+        }
+        unit.at = (unit.at + 1) % count
+    }
+}
+
+priv fn run_chorus(mut unit: Unit, mut samples: [f32], before: [f32; 3], rate: u32) {
+    let count = unit.memory.len() / TWO
+    for i in 0..STRETCH {
+        let part = (i + 1).to_f32() / STRETCH.to_f32()
+        let depth = std.f32.lerp(before[1], unit.now[1], part)
+        let mix = std.f32.lerp(before[2], unit.now[2], part)
+        unit.past[0] = std.f32.fract(unit.past[0] + unit.now[0] / rate.to_f32())
+        // Both sides are a quarter of a turn apart, which makes it wide.
+        let (first, second) = std.f32.sin_cos(unit.past[0] * std.f32.TAU)
+        for side in 0..TWO {
+            let x = samples[i * TWO + side]
+            unit.memory[unit.at * TWO + side] = x
+            let swing = if side == 0 { first } else { second }
+            let frames = (CHORUS_BEHIND + depth * (0.5 + 0.5 * swing)) * rate.to_f32()
+            let voice = remembered(unit.memory, unit.at, frames, side)
+            samples[i * TWO + side] = x + (voice - x) * mix
+        }
+        unit.at = (unit.at + 1) % count
+    }
+}
+
+/// A room is 8 ways that sound goes around in, all of different lengths, in seconds. At the end of each it
+/// spreads into all of them, so that after a moment there are thousands of echoes.
+priv const WAYS: u64 = 8
+priv const WAY_SECONDS: [f32; 8] = [0.0293, 0.0347, 0.0389, 0.0433, 0.0497, 0.0571, 0.0631, 0.0719]
+/// Before that, two short ones for each side smear every knock a little.
+priv const SMEARS: u64 = 4
+priv const SMEAR_SECONDS: [f32; 4] = [0.0047, 0.0051, 0.0013, 0.0017]
+/// How much goes around in those.
+priv const SMEARED: f32 = 0.6
+/// How loud the room is beside the sound itself. The 4 ways of each side add up to about twice as much.
+priv const ROOM_VOLUME: f32 = 0.5
+/// Each way hands on 1 / sqrt(8) of itself to every other one, which keeps the power as it is.
+priv const SPREAD: f32 = 0.35355339
+
+/// Makes the ways of a room, one behind the other in its memory.
+priv fn build_room(mut unit: Unit, rate: u32) {
+    let total: u64 = 0
+    for i in 0..WAYS + SMEARS {
+        let seconds = if i < WAYS { WAY_SECONDS[i] } else { SMEAR_SECONDS[i - WAYS] }
+        unit.lengths[i] = next_prime((seconds * rate.to_f32()).to_u64())
+        total += unit.lengths[i]
+    }
+    unit.memory = Vec.filled(total, 0.0)
+}
+
+/// The first prime from `x` on. Ways of such lengths never have their echoes at the same time.
+priv fn next_prime(x: u64) -> u64 {
+    let n = std.num.max(x, 2)
+    while !is_prime(n) { n += 1 }
+    n
+}
+
+priv fn is_prime(n: u64) -> bool {
+    let divisor: u64 = 2
+    while divisor * divisor <= n {
+        if n % divisor == 0 { return false }
+        divisor += 1
+    }
+    true
+}
+
+/// How much each way keeps, so that everything is 60 dB down after the time that was asked for.
+priv fn weigh_room(mut unit: Unit, rate: u32) {
+    for i in 0..WAYS {
+        let seconds = unit.lengths[i].to_f32() / rate.to_f32()
+        unit.weights[i] = std.f32.pow(10.0, -3.0 * seconds / unit.now[0])
+    }
+}
+
+priv fn run_room(mut unit: Unit, mut samples: [f32], mix_before: f32) {
+    let bright = 1.0 - unit.now[1]
+    let start = smear_start(unit)
+    for i in 0..STRETCH {
+        let part = (i + 1).to_f32() / STRETCH.to_f32()
+        let mix = std.f32.lerp(mix_before, unit.now[2], part)
+        let (left, right) = (samples[i * TWO], samples[i * TWO + 1])
+        let into_left = smear(mut unit, smear(mut unit, left, 0, start), 2, start)
+        let into_right = smear(mut unit, smear(mut unit, right, 1, start), 3, start)
+
+        let ways: [f32; 8] = [0.0; 8]
+        let from: u64 = 0
+        for k in 0..WAYS {
+            let far = unit.memory[from + unit.at % unit.lengths[k]]
+            // The walls take more of the high notes.
+            unit.past[k] = or_nothing(unit.past[k] + (far - unit.past[k]) * bright)
+            ways[k] = unit.past[k]
+            from += unit.lengths[k]
+        }
+        let room_left = (ways[0] - ways[2] + ways[4] - ways[6]) * ROOM_VOLUME
+        let room_right = (ways[1] - ways[3] + ways[5] - ways[7]) * ROOM_VOLUME
+        spread(mut ways)
+        from = 0
+        for k in 0..WAYS {
+            let new = if k % 2 == 0 { into_left } else { into_right }
+            unit.memory[from + unit.at % unit.lengths[k]] = or_nothing(new + ways[k] * unit.weights[k])
+            from += unit.lengths[k]
+        }
+        unit.at += 1
+        samples[i * TWO] = left + (room_left - left) * mix
+        samples[i * TWO + 1] = right + (room_right - right) * mix
+    }
+}
+
+/// Where in the memory the short ones begin.
+priv fn smear_start(unit: Unit) -> u64 {
+    let start: u64 = 0
+    for k in 0..WAYS { start += unit.lengths[k] }
+    start
+}
+
+/// Lets a sample go around in one of the short ones. All notes come out as loud as they went in, but not at
+/// once.
+priv fn smear(mut unit: Unit, x: f32, which: u64, start: u64) -> f32 {
+    let from = start
+    for k in 0..which { from += unit.lengths[WAYS + k] }
+    let at = from + unit.at % unit.lengths[WAYS + which]
+    let old = unit.memory[at]
+    let new = or_nothing(x + old * SMEARED)
+    unit.memory[at] = new
+    old - new * SMEARED
+}
+
+/// Spreads each of 8 values over all of them, with as many plus as minus signs. In three rounds of pairs.
+priv fn spread(mut values: [f32; 8]) {
+    for apart in [1u64, 2, 4] {
+        for i in 0..WAYS {
+            if i & apart != 0 { continue }
+            let (a, b) = (values[i], values[i + apart])
+            values[i] = a + b
+            values[i + apart] = a - b
+        }
+    }
+    for i in 0..WAYS { values[i] *= SPREAD }
+}

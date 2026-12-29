@@ -1,0 +1,162 @@
+/// The frames of FLAC: one block of samples of every channel, between two checksums.
+namespace rubra.audio
+
+/// What a frame says of itself.
+@derive(Copy)
+priv struct FlacFrame {
+    /// Where it begins and ends in the file.
+    from: u64 = 0
+    end: u64 = 0
+    /// Its first sample, and how many there are of each channel.
+    first: u64 = 0
+    count: u64 = 0
+    pairing: Pairing = .Apart
+}
+
+/// How two channels that are alike are kept.
+@derive(Copy, Eq)
+priv enum Pairing {
+    Apart
+    /// The left one, and how much more it is than the right one.
+    LeftAndSide
+    /// The same with the right one.
+    SideAndRight
+    /// Half of the sum, and the difference.
+    MiddleAndSide
+}
+
+/// The 14 bits that every frame begins with, and a zero.
+priv const FRAME_MARK: u32 = 0x7FFC
+/// Bits in a sample, by the number in the head. 0 says that it is as in the facts, and 1 is not in use.
+priv const DEPTHS: [u64; 8] = [0, 8, 12, 1, 16, 20, 24, 32]
+
+/// Why a frame cannot be read. Looking for a frame meets these all the time, so they take no memory.
+@derive(Copy, Eq)
+priv enum FlacFault {
+    NoFrame
+    WrongPart
+    CutOff
+    WrongSum
+}
+
+/// Reads the frame at `at` into `flac.samples`, and says what is wrong if it cannot.
+priv fn read_flac_frame(mut flac: FlacFile, file: [u8], at: u64) -> FlacFrame fails { BadFile } {
+    try_flac_frame(mut flac, file, at) catch {
+        FlacFault.CutOff => fail BadFile { why: "The file is cut off in the frame at byte $at." }
+        FlacFault.WrongPart => fail BadFile { why: "The file is damaged in the frame at byte $at." }
+        FlacFault.NoFrame => {
+            fail BadFile { why: "The file is damaged or cut off at byte $at: there is no frame of FLAC." }
+        }
+        FlacFault.WrongSum => {
+            fail BadFile { why: "The file is damaged in the frame at byte $at: its checksum is wrong." }
+        }
+    }
+}
+
+/// Reads the frame at `at` into `flac.samples`.
+priv fn try_flac_frame(mut flac: FlacFile, file: [u8], at: u64) -> FlacFrame fails { FlacFault } {
+    let bits = bits_of(at, file.len())
+    let .Some(frame) = read_frame_head(flac, file, mut bits) else { fail .NoFrame }
+    frame.from = at
+    for c in 0..flac.channels {
+        // The difference of two samples needs one bit more than each of them.
+        let depth = flac.depth + if is_side(frame.pairing, c) { 1 } else { 0 }
+        let into = c * flac.most
+        let is_good = read_subframe(mut flac.samples[into..into + frame.count], file, mut bits, depth)
+        if !is_good { fail .WrongPart }
+    }
+    to_whole_byte(mut bits)
+    let end = bits.at / BITS_IN_BYTE
+    let sum = take_high(mut bits, file, 16)
+    if is_past_end(bits) { fail .CutOff }
+    if sum != sum_of_16(file[at..end]) { fail .WrongSum }
+    part_channels(mut flac.samples, flac.most, frame)
+    frame.end = bits.at / BITS_IN_BYTE
+    frame
+}
+
+/// Whether a channel is the difference of two.
+priv fn is_side(pairing: Pairing, channel: u64) -> bool {
+    match pairing {
+        .Apart => false
+        .SideAndRight => channel == 0
+        .LeftAndSide | .MiddleAndSide => channel == 1
+    }
+}
+
+/// The head of a frame, or nothing when this cannot be one.
+priv fn read_frame_head(flac: FlacFile, file: [u8], mut bits: Bits) -> Option<FlacFrame> {
+    let from = bits.at / BITS_IN_BYTE
+    if take_high(mut bits, file, 15) != FRAME_MARK { return .None }
+    let counts_samples = take_high(mut bits, file, 1) == 1
+    let size_mark = take_high(mut bits, file, 4).to_u64()
+    let rate_mark = take_high(mut bits, file, 4)
+    let channel_mark = take_high(mut bits, file, 4).to_u64()
+    let depth = DEPTHS[take_high(mut bits, file, 3)]
+    if take_high(mut bits, file, 1) != 0 { return .None }
+    let .Some(number) = take_long_number(mut bits, file) else { return .None }
+    let count = match size_mark {
+        0 => 0
+        1 => 192
+        2 | 3 | 4 | 5 => 144u64 << size_mark
+        6 => take_high(mut bits, file, 8).to_u64() + 1
+        7 => take_high(mut bits, file, 16).to_u64() + 1
+        _ => 1u64 << size_mark
+    }
+    // The rate is known already, but may take up room here.
+    bits.at += match rate_mark {
+        12 => 8
+        13 | 14 => 16
+        _ => 0
+    }
+    let end = bits.at / BITS_IN_BYTE
+    let sum = take_high(mut bits, file, 8)
+    if is_past_end(bits) || sum != sum_of_8(file[from..end]) { return .None }
+
+    let pairing: Option<Pairing> = match channel_mark {
+        8 => .Some(.LeftAndSide)
+        9 => .Some(.SideAndRight)
+        10 => .Some(.MiddleAndSide)
+        _ => .Some(.Apart)
+    }
+    let channels = if channel_mark < 8 { channel_mark + 1 } else { 2 }
+    let fits = channels == flac.channels && channel_mark <= 10 && (depth == 0 || depth == flac.depth)
+    if !fits || count == 0 || count > flac.most || rate_mark == 15 { return .None }
+    let first = if counts_samples { number } else { number * flac.usual }
+    .Some(FlacFrame { first, count, pairing: pairing ?? .Apart })
+}
+
+/// A number of up to 36 bits, in the way of UTF-8: the first byte says how many follow, with 6 bits each.
+priv fn take_long_number(mut bits: Bits, file: [u8]) -> Option<u64> {
+    let first = take_high(mut bits, file, 8)
+    if first < 0x80 { return .Some(first.to_u64()) }
+    let ones = (~(first << 24)).leading_zeros().to_u64()
+    if ones == 1 || ones > 7 { return .None }
+    let number = (first & 0x7F >> ones.to_u32()).to_u64()
+    for _ in 1..ones {
+        let byte = take_high(mut bits, file, 8)
+        if byte >> 6 != 2 { return .None }
+        number = number << 6 | (byte & 0x3F).to_u64()
+    }
+    .Some(number)
+}
+
+/// Makes left and right out of what two channels have in common.
+@overflow(wrap)
+priv fn part_channels(mut samples: [i64], stride: u64, frame: FlacFrame) {
+    for i in 0..frame.count {
+        let first = samples[i]
+        let second = if frame.pairing == .Apart { 0 } else { samples[stride + i] }
+        match frame.pairing {
+            .Apart => return
+            .LeftAndSide => samples[stride + i] = first - second
+            .SideAndRight => samples[i] = first + second
+            .MiddleAndSide => {
+                // The sum lost its lowest bit, which is the same as that of the difference.
+                let sum = first * 2 + (second & 1)
+                samples[i] = sum + second >> 1
+                samples[stride + i] = sum - second >> 1
+            }
+        }
+    }
+}

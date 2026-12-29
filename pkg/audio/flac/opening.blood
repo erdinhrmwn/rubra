@@ -1,0 +1,160 @@
+/// FLAC, after RFC 9639: samples made smaller without losing anything.
+namespace rubra.audio
+
+/// Marks of the parts before the sound.
+priv const STREAM_FACTS: u32 = 0
+priv const NOTES: u32 = 4
+/// The highest bit of the mark says that this part is the last.
+priv const LAST_PART: u32 = 0x80
+priv const PART_MARK: u64 = 4
+/// The first part has the facts, and is always this long.
+priv const FACTS_SIZE: u64 = 34
+/// No block is shorter, but for the last.
+priv const SHORTEST_BLOCK: u64 = 16
+/// Once a place is known to this many bytes, reading on is quicker than looking closer. It is about one frame
+/// of music from a CD.
+priv const CLOSE_ENOUGH: u64 = 16_384
+
+/// A FLAC file that is being read.
+priv struct FlacFile {
+    channels: u64 = 0
+    /// Bits in a sample.
+    depth: u64 = 0
+    /// The most samples of a channel in a frame, and how many are in each when all are equally long.
+    most: u64 = 0
+    usual: u64 = 0
+    frames: u64 = 0
+    /// Where the first frame begins, and the next one.
+    first: u64 = 0
+    at: u64 = 0
+    /// The sample with which the next frame begins.
+    next: u64 = 0
+    /// The last block as whole numbers, each channel as a whole.
+    samples: Vec<i64> = []
+}
+
+/// Reads what comes before the sound.
+priv fn open_flac(file: [u8]) -> (FlacFile, Facts) fails { BadFile } {
+    let at = PART_MARK
+    if file.len() < at + PART_MARK + FACTS_SIZE || file[at].to_u32() & ~LAST_PART != STREAM_FACTS {
+        fail BadFile { why: "The file begins like FLAC, but does not say what is in it." }
+    }
+    let (flac, facts) = read_flac_facts(file, at + PART_MARK)?
+    let notes: (u64, u64) = (0, 0)
+    let is_last = false
+    while !is_last {
+        if file.len() < PART_MARK || at > file.len() - PART_MARK {
+            fail BadFile { why: "The file is cut off before its sound." }
+        }
+        let mark = file[at].to_u32()
+        let size = std.bytes.load_u24_be(file, at + 1).to_u64()
+        let from = at + PART_MARK
+        if size > file.len() - from { fail BadFile { why: "The file is cut off before its sound." } }
+        if mark & ~LAST_PART == NOTES { notes = (from, from + size) }
+        is_last = mark & LAST_PART != 0
+        at = from + size
+    }
+    flac.first = at
+    flac.at = at
+    flac.samples = Vec.filled(flac.channels * flac.most, 0)
+    if flac.frames == 0 { flac.frames = count_flac(mut flac, file)? }
+    facts.frames = flac.frames
+    facts.repeat = repeat_in(file[notes.0..notes.1], flac.frames)
+    (flac, facts)
+}
+
+priv fn read_flac_facts(file: [u8], at: u64) -> (FlacFile, Facts) fails { BadFile } {
+    let bits = bits_of(at, at + FACTS_SIZE)
+    let shortest = take_high(mut bits, file, 16).to_u64()
+    let most = take_high(mut bits, file, 16).to_u64()
+    // The smallest and the largest frame in bytes, which nobody needs.
+    bits.at += 48
+    let rate = take_high(mut bits, file, 20)
+    let channels = take_high(mut bits, file, 3).to_u64() + 1
+    let depth = take_high(mut bits, file, 5).to_u64() + 1
+    let high = take_high(mut bits, file, 4).to_u64()
+    let frames = high << 32 | take_high(mut bits, file, 32).to_u64()
+    check_rate(rate)?
+    if most < SHORTEST_BLOCK || most < shortest || depth < 4 {
+        fail BadFile { why: "The file has blocks of $most samples with $depth bits, which cannot be." }
+    }
+    let flac = FlacFile { channels, depth, most, usual: most, frames }
+    (flac, Facts { rate, channels, most, fold: usual_fold(channels) })
+}
+
+/// Counts the samples of a file that does not say how many it has, by reading it once.
+priv fn count_flac(mut flac: FlacFile, file: [u8]) -> u64 fails { BadFile } {
+    while flac.at < file.len() {
+        let frame = read_flac_frame(mut flac, file, flac.at)?
+        flac.at = frame.end
+        flac.next += frame.count
+    }
+    let frames = flac.next
+    flac.at = flac.first
+    flac.next = 0
+    frames
+}
+
+/// The next samples, each channel as a whole, and how many there are.
+priv fn next_flac(mut flac: FlacFile, file: [u8], mut planes: [f32], stride: u64) -> u64 fails { BadFile } {
+    if flac.next >= flac.frames { return 0 }
+    let frame = read_flac_frame(mut flac, file, flac.at)?
+    let scale = 1.0 / (1u64 << flac.depth - 1).to_f32()
+    for c in 0..flac.channels {
+        let from = flac.samples[c * flac.most..c * flac.most + frame.count]
+        for i in 0..frame.count { planes[c * stride + i] = from[i].to_f32() * scale }
+    }
+    flac.at = frame.end
+    flac.next += frame.count
+    frame.count
+}
+
+/// Goes to the block with this frame. Returns how many frames of the block come before it.
+priv fn flac_go_to(mut flac: FlacFile, file: [u8], goal: u64) -> u64 fails { BadFile } {
+    if goal >= flac.frames {
+        flac.next = flac.frames
+        return 0
+    }
+    let (low, high) = (flac.first, file.len())
+    flac.next = 0
+    while high - low > CLOSE_ENOUGH {
+        let middle = low + (high - low) / 2
+        let .Some(frame) = find_flac_frame(mut flac, file, middle, high) else {
+            high = middle
+            continue
+        }
+        if frame.first > goal {
+            high = middle
+            continue
+        }
+        low = frame.from
+        flac.next = frame.first
+    }
+    flac.at = low
+    while true {
+        let frame = read_flac_frame(mut flac, file, flac.at)?
+        if goal < flac.next + frame.count { return goal - flac.next }
+        flac.at = frame.end
+        flac.next += frame.count
+    }
+    0
+}
+
+/// The first whole frame that begins from `from` on and before `to`. Sound can look like the head of a frame
+/// by chance, so the frame is read as well.
+priv fn find_flac_frame(mut flac: FlacFile, file: [u8], from: u64, to: u64) -> Option<FlacFrame> {
+    let tries: u64 = 0
+    for at in from..to {
+        if file[at] != 0xFF { continue }
+        let bits = bits_of(at, file.len())
+        if read_frame_head(flac, file, mut bits).is_none() { continue }
+        // A file made to look like frames all over is read from an earlier place instead.
+        if tries == MOST_TRIES { return .None }
+        tries += 1
+        let frame = try_flac_frame(mut flac, file, at) catch {
+            FlacFault.NoFrame | FlacFault.WrongPart | FlacFault.CutOff | FlacFault.WrongSum => continue
+        }
+        return .Some(frame)
+    }
+    .None
+}

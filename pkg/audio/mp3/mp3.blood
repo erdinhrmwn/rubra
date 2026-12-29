@@ -1,0 +1,265 @@
+/// MP3: opening a file, playing it, and going to any place in it. Layer III of ISO 11172-3 and ISO 13818-3.
+namespace rubra.audio
+
+/// The most bytes that the notes of a frame can begin before it.
+priv const MOST_EARLIER: u64 = 511
+/// What the last step of every decoder is late by, in samples.
+priv const LATE_BY: u64 = 529
+/// Frames that are read before the one that was asked for, as each leaves something for the next. At the
+/// lower rates a frame is so short that it takes two.
+priv const FRAMES_BEFORE: u64 = 2
+
+/// An MP3 file that is being read.
+priv struct Mp3File {
+    /// The first frame with sound, which stands for all.
+    head: Option<Mp3Head> = .None
+    free_size: u64 = 0
+    /// Where each frame begins.
+    starts: Vec<u32> = []
+    next: u64 = 0
+    /// Samples that a frame gives.
+    length: u64 = 0
+    /// Samples at the start that are not part of the sound.
+    early: u64 = 0
+    bands: [Bands; 3] = [Bands {}, Bands {}, Bands {}]
+    tables: Vec<CodeTable> = []
+    /// The bytes with notes, from as many earlier frames as can still be needed.
+    main: Vec<u8> = []
+    channels: Vec<Mp3Channel> = []
+    quieter: [Quieter; 2] = [Quieter {}; 2]
+    numbers: Vec<i32> = []
+    room: Vec<f32> = []
+}
+
+/// What a channel keeps from one half of a frame to the next.
+priv struct Mp3Channel {
+    notes: Vec<f32>
+    /// The second halves of the last blocks, one stripe after the other.
+    rest: Vec<f32>
+    /// The samples of all stripes, those at the same time side by side.
+    stripes: Vec<f32>
+    past: Vec<f32>
+    at: u64 = 0
+}
+
+/// Finds all frames, and what is to be left out at both ends.
+priv fn open_mp3(file: [u8]) -> (Mp3File, Facts) fails { BadFile } {
+    let (from, end) = without_titles(file)
+    let .Some((first, head)) = find_mp3_frame(file, from, end) else {
+        fail BadFile { why: "The file has no frames of MP3." }
+    }
+    let free_size = if head.size > 0 { 0 } else { own_size(file, first, end, head) }
+    let at = first
+    let cut: Option<(u64, u64)> = read_mp3_info(file, first, head, size_of_frame(head, free_size))
+    if cut.is_some() { at += size_of_frame(head, free_size) }
+    let starts = list_mp3_frames(file, at, end, head, free_size)
+    if starts.is_empty() { fail BadFile { why: "The file has no sound in its frames of MP3." } }
+
+    let length = if head.halvings == 0 { GRANULE * 2 } else { GRANULE }
+    let whole = starts.len() * length
+    let (before, after) = cut ?? (0, 0)
+    // Only a file that says how much to leave out is right about it. Any other is played as it is.
+    let early = if before + after > 0 { before + LATE_BY } else { 0 }
+    let frames = if whole > before + after { whole - before - after } else { 0 }
+    let rate = MP3_RATES[head.rate_index] >> head.halvings
+    let channels: Vec<Mp3Channel> = []
+    for _ in 0..head.channels { channels.push(new_mp3_channel()) }
+    let mp3 = Mp3File {
+        head: .Some(head)
+        free_size
+        starts
+        length
+        early
+        bands: bands_for(head.halvings.to_u64(), head.rate_index)
+        tables: code_tables()
+        main: Vec.with_capacity(MOST_EARLIER + 2 * largest_mp3_frame(free_size))
+        channels
+        numbers: Vec.filled(GRANULE, 0)
+        room: Vec.filled(GRANULE, 0.0)
+    }
+    let facts = Facts { rate, channels: head.channels, frames, most: length, fold: usual_fold(head.channels) }
+    (mp3, facts)
+}
+
+/// 320,000 bits a second at 32,000 samples a second make 1440 bytes and one more.
+priv fn largest_mp3_frame(free_size: u64) -> u64 { std.num.max(free_size, 1440) + 1 }
+
+priv fn new_mp3_channel() -> Mp3Channel {
+    Mp3Channel {
+        notes: Vec.filled(GRANULE, 0.0)
+        rest: Vec.filled(GRANULE, 0.0)
+        stripes: Vec.filled(GRANULE, 0.0)
+        past: Vec.filled(LOOKS_BACK, 0.0)
+    }
+}
+
+/// Where all frames begin. What is no frame is passed over, as every player does.
+priv fn list_mp3_frames(file: [u8], from: u64, end: u64, like: Mp3Head, free_size: u64) -> Vec<u32> {
+    let starts: Vec<u32> = []
+    let at = from
+    while at < end {
+        let size: u64 = 0
+        let head = read_mp3_head(file, at)
+        if head is .Some(found) && is_like(found, like) { size = size_of_frame(found, free_size) }
+        if size > 0 && size <= end - at {
+            starts.push(at.to_u32())
+            at += size
+            continue
+        }
+        let .Some(next) = find_like(file, at + 1, end, like, free_size) else { break }
+        at = next
+    }
+    starts
+}
+
+/// The next samples, each channel as a whole, and how many there are.
+priv fn next_mp3(mut mp3: Mp3File, file: [u8], mut planes: [f32], stride: u64) -> u64 {
+    // One more than there are: the last one leaves something in the filters.
+    if mp3.next > mp3.starts.len() { return 0 }
+    read_mp3_frame(mut mp3, file, mut planes, stride)
+    mp3.next += 1
+    mp3.length
+}
+
+/// Reads the frame `next`. One whose notes are missing is silent, but still lets the last one fade.
+priv fn read_mp3_frame(mut mp3: Mp3File, file: [u8], mut planes: [f32], stride: u64) {
+    let side = Side {}
+    let start: Option<u64> = .None
+    let is_paired = Pairs { is_paired: false, is_shared: false, is_slow: false, step: 1.0 }
+    if mp3.next < mp3.starts.len() {
+        let at = mp3.starts[mp3.next].to_u64()
+        if read_mp3_head(file, at) is .Some(head) {
+            let from = at + MP3_HEAD + if head.has_sum { MP3_SUM } else { 0 }
+            side = read_side(file, from, head, mp3.bands)
+            let end = at + size_of_frame(head, mp3.free_size)
+            start = keep_notes(mut mp3, file, from + side_size(head), end, side)
+            let is_slow = head.halvings > 0
+            is_paired = Pairs { is_paired: head.is_paired, is_shared: head.is_shared, is_slow, step: 1.0 }
+        }
+    }
+    let bits = bits_of(start ?? 0, mp3.main.len())
+    for half in 0..mp3.length / GRANULE {
+        read_half(mut mp3, side, half, mut bits, is_paired, start.is_some())
+        for c in 0..mp3.channels.len() {
+            let g = side.granules[half * TWO + c]
+            let bands = mp3.bands[band_kind(g)]
+            let into = c * stride + half * GRANULE
+            sound_of_notes(mut mp3.channels[c], g, bands, mut planes[into..into + GRANULE], mut mp3.room)
+        }
+    }
+}
+
+/// Puts the notes of a frame behind those of earlier ones. Returns where in `main` they begin, or nothing
+/// when they began in a frame that is not there.
+priv fn keep_notes(mut mp3: Mp3File, file: [u8], from: u64, end: u64, side: Side) -> Option<u64> {
+    if mp3.main.len() > MOST_EARLIER { mp3.main.drop_front(mp3.main.len() - MOST_EARLIER) }
+    let before = mp3.main.len()
+    if from < end { mp3.main.push_bytes(file[from..end]) }
+    if side.earlier <= before { .Some(before - side.earlier) } else { .None }
+}
+
+/// Reads the notes of all channels for half a frame.
+priv fn read_half(mut mp3: Mp3File, side: Side, half: u64, mut bits: Bits, pairs: Pairs, is_there: bool) {
+    let how = pairs
+    for c in 0..mp3.channels.len() {
+        let g = side.granules[half * TWO + c]
+        let bands = mp3.bands[band_kind(g)]
+        let end = bits.at + g.bits
+        if !is_there || g.is_broken || end > bits.end {
+            std.slice.fill(mut mp3.channels[c].notes, 0.0)
+            bits.at = std.num.min(end, bits.end)
+            continue
+        }
+        if pairs.is_slow {
+            let says_where = pairs.is_shared && c == 1
+            g.lifts_high = read_quieter_slow(mut mp3.quieter[c], mp3.main, mut bits, g, says_where)
+            // A fourth or a half of a doubling, as the lowest bit says.
+            if says_where { how.step = std.f32.exp2(if g.sizes % 2 == 1 { -0.5 } else { -0.25 }) }
+        } else {
+            // Only long bands can be the same as in the first half.
+            let repeats = if half == 1 && g.lasting != .Short { side.repeats[c] } else { 0 }
+            read_quieter(mut mp3.quieter[c], mp3.main, mut bits, g, repeats)
+        }
+        read_numbers(mut mp3.numbers, mp3.main, mut bits, end, g, mp3.tables)
+        weigh_notes(mut mp3.channels[c].notes, mp3.numbers, g, mp3.quieter[c], bands)
+        bits.at = end
+    }
+    if mp3.channels.len() < 2 || !how.is_paired && !how.is_shared { return }
+    let bands = mp3.bands[band_kind(side.granules[half * TWO + 1])]
+    // A list cannot lend two of its entries at once.
+    let right = std.mem.take(mut mp3.channels[1].notes)
+    join_channels(mut mp3.channels[0].notes, mut right, mp3.quieter[1], bands, how)
+    mp3.channels[1].notes = right
+}
+
+/// Turns the notes of a channel into 576 samples.
+priv fn sound_of_notes(mut channel: Mp3Channel, g: Granule, bands: Bands, mut out: [f32], mut room: [f32]) {
+    if g.lasting == .Short { order_notes(mut channel.notes, mut room, bands) }
+    // Stripes with long notes: all, none, or the lowest two.
+    let long = if g.lasting != .Short { STRIPES } else if g.is_mixed { 2 } else { 0 }
+    part_stripes(mut channel.notes, long)
+    let sound: [f32; 36] = [0.0; 36]
+    for stripe in 0..STRIPES {
+        let from = stripe * IN_STRIPE
+        let lasting = if g.lasting == .Short && stripe < long { Lasting.Long } else { g.lasting }
+        sound_of_stripe(mut sound, channel.notes[from..from + IN_STRIPE], lasting)
+        for i in 0..IN_STRIPE {
+            let sample = sound[i] + channel.rest[from + i]
+            // Every second stripe is upside down, and this turns it around.
+            let is_turned = stripe % 2 == 1 && i % 2 == 1
+            channel.stripes[i * STRIPES + stripe] = if is_turned { -sample } else { sample }
+            channel.rest[from + i] = sound[IN_STRIPE + i]
+        }
+    }
+    for i in 0..IN_STRIPE {
+        let from = i * STRIPES
+        join_stripes(
+            mut out[from..from + STRIPES],
+            mut channel.stripes[from..from + STRIPES],
+            mut channel.past,
+            mut room[0..STRIPES],
+            mut channel.at,
+        )
+    }
+}
+
+/// Goes a few frames before the one with this sample, so that everything is there that it needs. Returns how
+/// many samples come before it.
+priv fn mp3_go_to(mut mp3: Mp3File, file: [u8], goal: u64) -> u64 {
+    for channel in mut mp3.channels {
+        std.slice.fill(mut channel.rest, 0.0)
+        std.slice.fill(mut channel.past, 0.0)
+    }
+    mp3.main.clear()
+    let sample = goal + mp3.early
+    let frame = sample / mp3.length
+    let first = if frame > FRAMES_BEFORE { frame - FRAMES_BEFORE } else { 0 }
+    collect_earlier(mut mp3, file, first)
+    mp3.next = first
+    sample - first * mp3.length
+}
+
+/// Collects the notes that a frame may need from the ones before it.
+priv fn collect_earlier(mut mp3: Mp3File, file: [u8], frame: u64) {
+    let from = frame
+    let bytes: u64 = 0
+    while from > 0 && bytes < MOST_EARLIER {
+        from -= 1
+        let (start, end) = notes_of_frame(mp3, file, from)
+        bytes += end - start
+    }
+    for i in from..frame {
+        let (start, end) = notes_of_frame(mp3, file, i)
+        if mp3.main.len() > MOST_EARLIER { mp3.main.drop_front(mp3.main.len() - MOST_EARLIER) }
+        mp3.main.push_bytes(file[start..end])
+    }
+}
+
+/// Where the bytes with notes of a frame begin and end.
+priv fn notes_of_frame(mp3: Mp3File, file: [u8], frame: u64) -> (u64, u64) {
+    let at = mp3.starts[frame].to_u64()
+    let .Some(head) = read_mp3_head(file, at) else { return (at, at) }
+    let start = at + MP3_HEAD + side_size(head) + if head.has_sum { MP3_SUM } else { 0 }
+    let end = at + size_of_frame(head, mp3.free_size)
+    (std.num.min(start, end), end)
+}

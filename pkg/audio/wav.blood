@@ -1,0 +1,149 @@
+/// WAV: plain samples behind a short head.
+namespace rubra.audio
+
+/// Kinds of samples, as the head names them.
+priv const WHOLE_NUMBERS: u32 = 1
+priv const FLOATS: u32 = 3
+/// The real kind stands further on, and the seats of the channels are named.
+priv const EXTENDED: u32 = 0xFFFE
+/// Bytes in a head without and with that extension.
+priv const PLAIN_HEAD: u64 = 16
+priv const EXTENDED_HEAD: u64 = 40
+/// A mark of 4 letters and a size begin each part of the file.
+priv const PART_HEAD: u64 = 8
+/// "RIFF", a size and "WAVE".
+priv const FILE_HEAD: u64 = 12
+/// Programs that write a file before they know how long it gets leave this as the size.
+priv const SIZE_NOT_KNOWN: u32 = 0xFFFF_FFFF
+/// Samples of each channel that are read in one go.
+priv const WAV_BLOCK: u64 = 1024
+
+/// How samples are kept.
+@derive(Copy, Eq)
+priv enum Kept {
+    Byte
+    Whole16
+    Whole24
+    Whole32
+    Float32
+    Float64
+}
+
+/// A WAV file that is being read.
+@derive(Copy)
+priv struct WavFile {
+    kept: Kept = .Whole16
+    channels: u64 = 1
+    /// Bytes in a sample of all channels together.
+    step: u64 = 2
+    /// Where the samples begin.
+    from: u64 = 0
+    frames: u64 = 0
+    next: u64 = 0
+}
+
+/// Finds the head and the samples.
+priv fn open_wav(file: [u8]) -> (WavFile, Facts) fails { BadFile } {
+    if !has_at(file, PART_HEAD, b"WAVE") {
+        fail BadFile { why: "The file begins like WAV, but there is no WAVE in it." }
+    }
+    let head: Option<(WavFile, Facts)> = .None
+    let at = FILE_HEAD
+    while file.len() >= PART_HEAD && at <= file.len() - PART_HEAD {
+        let size = std.bytes.load_u32_le(file, at + 4)
+        let from = at + PART_HEAD
+        let left = file.len() - from
+        if has_at(file, at, b"data") {
+            let .Some((wav, facts)) = head else {
+                fail BadFile { why: "The file has samples before it says what they are like." }
+            }
+            let bytes = if size == SIZE_NOT_KNOWN { left } else { size.to_u64() }
+            if bytes > left { fail BadFile { why: "The file is cut off: $left of $bytes bytes are there." } }
+            wav.from = from
+            wav.frames = bytes / wav.step
+            facts.frames = wav.frames
+            return (wav, facts)
+        }
+        if size.to_u64() > left { fail BadFile { why: "The file is cut off before its samples." } }
+        if has_at(file, at, b"fmt ") { head = .Some(read_wav_head(file, from, size.to_u64())?) }
+        // Parts have an even length, whatever they say.
+        at = from + size.to_u64() + size.to_u64() % 2
+    }
+    fail BadFile { why: "The file has no samples in it." }
+}
+
+/// What the samples are like.
+priv fn read_wav_head(file: [u8], at: u64, size: u64) -> (WavFile, Facts) fails { BadFile } {
+    if size < PLAIN_HEAD { fail BadFile { why: "The file has a head of $size bytes, which is too short." } }
+    let kind = std.bytes.load_u16_le(file, at).to_u32()
+    let channels = std.bytes.load_u16_le(file, at + 2).to_u64()
+    let rate = std.bytes.load_u32_le(file, at + 4)
+    let step = std.bytes.load_u16_le(file, at + 12).to_u64()
+    let bits = std.bytes.load_u16_le(file, at + 14).to_u64()
+    check_channels(channels)?
+    check_rate(rate)?
+
+    let fold = usual_fold(channels)
+    if kind == EXTENDED {
+        if size < EXTENDED_HEAD { fail BadFile { why: "The file has a head that is cut off." } }
+        fold = masked_fold(channels, std.bytes.load_u32_le(file, at + 20))
+        kind = std.bytes.load_u16_le(file, at + 24).to_u32()
+    }
+    // Samples of 20 bits, say, are kept in 24. So the bytes count, and not the bits.
+    let bytes = step / channels
+    if bytes * channels != step || bits == 0 || bits > bytes * BITS_IN_BYTE {
+        fail BadFile { why: "The file has $bits bits for a sample, and $step bytes for $channels of them." }
+    }
+    let .Some(kept) = kept_as(kind, bytes) else {
+        fail BadFile { why: "The file has samples of kind $kind with $bits bits, which cannot be read." }
+    }
+    let facts = Facts { rate, channels, most: WAV_BLOCK, fold }
+    (WavFile { kept, channels, step }, facts)
+}
+
+priv fn kept_as(kind: u32, bytes: u64) -> Option<Kept> {
+    match (kind, bytes) {
+        (WHOLE_NUMBERS, 1) => .Some(.Byte)
+        (WHOLE_NUMBERS, 2) => .Some(.Whole16)
+        (WHOLE_NUMBERS, 3) => .Some(.Whole24)
+        (WHOLE_NUMBERS, 4) => .Some(.Whole32)
+        (FLOATS, 4) => .Some(.Float32)
+        (FLOATS, 8) => .Some(.Float64)
+        _ => .None
+    }
+}
+
+/// The next samples, each channel as a whole, and how many there are.
+priv fn next_wav(mut wav: WavFile, file: [u8], mut planes: [f32], stride: u64) -> u64 {
+    let count = std.num.min(wav.frames - wav.next, WAV_BLOCK)
+    let from = wav.from + wav.next * wav.step
+    let bytes = wav.step / wav.channels
+    for c in 0..wav.channels {
+        let into = c * stride
+        read_wav_plane(mut planes[into..into + count], file, from + c * bytes, wav.step, wav.kept)
+    }
+    wav.next += count
+    count
+}
+
+/// Reads one channel, a sample every `step` bytes. The lowest number of each kind becomes -1, and only bytes
+/// count from 0 up, with silence in the middle.
+priv fn read_wav_plane(mut out: [f32], file: [u8], from: u64, step: u64, kept: Kept) {
+    for i in 0..out.len() {
+        let at = from + i * step
+        out[i] = match kept {
+            .Byte => (file[at].to_f32() - 128.0) / 128.0
+            .Whole16 => std.bytes.load_i16_le(file, at).to_f32() / 32768.0
+            .Whole24 => std.bytes.load_i24_le(file, at).to_f32() / 8_388_608.0
+            .Whole32 => std.bytes.load_i32_le(file, at).to_f32() / 2_147_483_648.0
+            .Float32 => std.f32.from_bits(std.bytes.load_u32_le(file, at))
+            .Float64 => std.f64.from_bits(std.bytes.load_u64_le(file, at)).to_f32()
+        }
+    }
+}
+
+/// Goes on from this frame. Returns how many frames before it come first, which is none here.
+priv fn wav_go_to(mut wav: WavFile, frame: u64) -> u64 {
+    wav.next = std.num.min(frame, wav.frames)
+    0
+}

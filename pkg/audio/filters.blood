@@ -1,0 +1,74 @@
+/// Filters: they let some notes through better than others.
+namespace rubra.audio
+
+/// Filters go wrong at half the rate, the highest note that there can be. So this part of it is the most.
+priv const HIGHEST_PART: f32 = 0.49
+/// Smaller numbers than this are 300 dB down. Computers take much longer for the tiniest ones, so they become
+/// 0.
+priv const NOTHING: f32 = 0.000_000_000_000_001
+
+/// A number, or 0 for one that is as good as nothing.
+@inline
+priv fn or_nothing(x: f32) -> f32 { if std.f32.abs(x) < NOTHING { 0.0 } else { x } }
+
+/// A pitch as part of a turn in each sample, in radians.
+priv fn turn_of(hertz: f32, rate: u32) -> f32 {
+    std.f32.TAU * std.num.min(hertz / rate.to_f32(), HIGHEST_PART)
+}
+
+/// How much of a new sample a filter with one memory takes.
+priv fn gentle_weight(hertz: f32, rate: u32) -> f32 { 1.0 - std.f32.exp(-turn_of(hertz, rate)) }
+
+/// Keeps the low notes, or with `keeps_high` what is left without them.
+priv fn run_gentle(mut unit: Unit, mut samples: [f32], keeps_high: bool) {
+    let weight = unit.weights[0]
+    for i in 0..samples.len() {
+        let side = i % TWO
+        let low = unit.past[side] + (samples[i] - unit.past[side]) * weight
+        unit.past[side] = or_nothing(low)
+        samples[i] = if keeps_high { samples[i] - low } else { low }
+    }
+}
+
+/// Weights of a filter with two memories, from the "Audio EQ Cookbook" by Robert Bristow-Johnson: three for
+/// what comes in, and two for what went out.
+priv fn sharp_low_pass(hertz: f32, sharpness: f32, rate: u32) -> [f32; 8] {
+    let (sin, cos) = std.f32.sin_cos(turn_of(hertz, rate))
+    let width = sin / (2.0 * sharpness)
+    let whole = 1.0 + width
+    let side = (1.0 - cos) / 2.0 / whole
+    [side, side * 2.0, side, -2.0 * cos / whole, (1.0 - width) / whole, 0.0, 0.0, 0.0]
+}
+
+/// The same for a shelf, whose slope is as steep as it can be without a bump.
+priv fn high_shelf(hertz: f32, decibels: f32, rate: u32) -> [f32; 8] {
+    let (sin, cos) = std.f32.sin_cos(turn_of(hertz, rate))
+    // The square root of how much louder.
+    let lift = std.f32.pow(10.0, decibels / 40.0)
+    let width = sin * std.f32.sqrt(2.0 * lift)
+    let (more, less) = (lift + 1.0, lift - 1.0)
+    let whole = more - less * cos + width
+    [
+        lift * (more + less * cos + width) / whole
+        -2.0 * lift * (less + more * cos) / whole
+        lift * (more + less * cos - width) / whole
+        2.0 * (less - more * cos) / whole
+        (more - less * cos - width) / whole
+        0.0
+        0.0
+        0.0
+    ]
+}
+
+/// Runs a filter with two memories for each side.
+priv fn run_sharp(mut unit: Unit, mut samples: [f32]) {
+    let w = unit.weights
+    for i in 0..samples.len() {
+        let side = i % TWO
+        let x = samples[i]
+        let y = x * w[0] + unit.past[side]
+        unit.past[side] = or_nothing(x * w[1] - y * w[3] + unit.past[side + TWO])
+        unit.past[side + TWO] = or_nothing(x * w[2] - y * w[4])
+        samples[i] = y
+    }
+}

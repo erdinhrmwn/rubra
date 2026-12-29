@@ -1,0 +1,126 @@
+namespace rubra.audio
+
+/// The checksum of all samples of a file as whole numbers of 16 bits, before they are folded to two channels.
+priv fn sum_of_qoa(file: [u8]) -> str fails { BadFile } {
+    let (qoa, facts) = open_qoa(file)?
+    let planes: Vec<f32> = Vec.filled(facts.channels * facts.most, 0.0)
+    let bytes: Vec<u8> = []
+    while true {
+        let count = next_qoa(mut qoa, file, mut planes, facts.most)?
+        if count == 0 { break }
+        for i in 0..count {
+            for c in 0..facts.channels {
+                let x = (planes[c * facts.most + i] * 32_768.0).to_i32()
+                bytes.push_u16_le(x.to_u16())
+            }
+        }
+    }
+    std.enc.hex_str(std.crypto.md5(bytes))
+}
+
+test "audio.qoa: every sample is that of another decoder, with 1 to 8 channels" {
+    // What another decoder makes of the same files, which testdata/README.md names. The first files hold
+    // chance, and so every step at every scale. The last one was written here.
+    let sums: [(str, str); 9] = [
+        ("random_1", "53f1f727d212ac5a7e6ef9b190ca845e")
+        ("random_2", "d2fcb2db909c1639573fc35568f7a988")
+        ("random_3", "f157ac69b89e41c9afe4e68cf5138bb1")
+        ("random_4", "896268717b7dbc163242b87555135a5d")
+        ("random_5", "4fa50424dddb05a719e2b6ff134b6a26")
+        ("random_6", "f9f5ae3db5e6682f9829ff90eb08bf18")
+        ("random_7", "d90b79af5ab49ea81b3d3d93987f23cf")
+        ("random_8", "83e56f7c7fd024c4f42fb90b39b9abae")
+        ("two", "d38b790a4d71ff0779b35e0367858c41")
+    ]
+    provide { std.sys.Host } {
+        for (name, sum) in sums { assert sum_of_qoa(test_file("$name.qoa")?)? == sum }
+    }
+}
+
+test "audio.qoa: it can be read as it plays, and from any place, to the sample" {
+    provide { std.sys.Host } {
+        for name in ["two", "random_1", "random_6"] {
+            let file = test_file("$name.qoa")?
+            let whole = Clip.open(file)?
+            let stream = Stream.open(move file)?
+            assert stream.format() == .Qoa && stream.rate() == 44_100 && stream.frames() == whole.frames()
+            assert all_of(mut stream).view_of().eq(whole.samples)
+            assert_exact_from_anywhere(mut stream, whole.samples)
+            assert_reads_without_memory(mut stream)
+        }
+    }
+}
+
+/// How many times stronger a sound is than what writing and reading it changed, in decibels.
+priv fn closeness_of(clip: Clip) -> f64 fails { BadFile } {
+    let back = Clip.open(clip.to_qoa())?
+    assert back.rate == clip.rate && back.frames() == clip.frames()
+    let sound: f64 = 0.0
+    let change: f64 = 0.0
+    for i in 0..clip.samples.len() {
+        let x = clip.samples[i].to_f64()
+        let off = x - back.samples[i].to_f64()
+        sound += x * x
+        change += off * off
+    }
+    10.0 * std.f64.log10(sound / change)
+}
+
+test "audio.qoa: what is written sounds like what it was made from, at a fifth of the size" {
+    // Nothing can be guessed in noise. Eight even steps hold it at 14.3 dB, and noise of one strength
+    // lets a scale fit it well, so that a little less than that is fair.
+    let chance = std.rand.seeded(3)
+    let noise: Vec<f32> = []
+    for _ in 0..24_000 { noise.push(chance.normal_f32() * 0.15) }
+    assert closeness_of(Clip.from_two(48_000, noise))? > 13.0
+    // A tone can be guessed. 16 whole bits give 98 dB to a full one, and no more can come out than went in.
+    let tone = closeness_of(sine(440.0, 48_000, 12_000))?
+    assert tone > 50.0 && tone < 98.0
+
+    let clip = sine(440.0, 48_000, 51_200)
+    let bytes = clip.to_qoa().len()
+    // 3.2 bits for a sample and 40 bytes for each of 10 frames, and 2 bytes for a sample in WAV.
+    assert bytes == 8 + 51_200 * 2 * 32 / 80 + 400
+    assert Clip.from_one(48_000, []).to_qoa().len() == QOA_HEAD
+}
+
+test "audio.qoa: silence stays silent, and the loudest and numbers that are none come out in range" {
+    let silence = Clip.open(level(5200, 0.0).to_qoa())?
+    // The smallest step is 1, and it goes up and down in turn.
+    assert silence.samples.all({ x => std.f32.abs(x) < 3.0 / 32_768.0 })
+    let odd: Vec<f32> = []
+    for i in 0..400 { odd.push(if i % 3 == 0 { std.f32.NAN } else if i % 3 == 1 { 9.0 } else { -9.0 }) }
+    let back = Clip.open(Clip.from_two(48_000, odd).to_qoa())?
+    assert back.samples.all({ x => std.f32.abs(x) <= 1.0 })
+}
+
+test "audio.qoa: a file that does not say how long it is is read to its end" {
+    provide { std.sys.Host } {
+        let file = test_file("random_1.qoa")?
+        for i in 4..8 { file[i] = 0 }
+        assert Stream.open(file.clone())?.frames() == 5250
+        file.truncate(QOA_HEAD + qoa_bytes(1, QOA_BLOCK))
+        assert Stream.open(move file)?.frames() == 5120
+    }
+}
+
+test "audio.qoa: what is broken is refused with a reason" {
+    let good = sine(440.0, 48_000, 6000).to_qoa()
+    assert reason_against(good) == "it was opened"
+    assert reason_against(good[0..12]).contains("cut off in its head")
+    assert reason_against(good[0..good.len() - 1]).contains("cut off: ${good.len() - 1} of ${good.len()}")
+    let without = good.clone()
+    without[8] = 0
+    assert reason_against(without).contains("0 channels")
+    let second = good.clone()
+    second[QOA_HEAD + qoa_bytes(TWO, QOA_BLOCK)] = 1
+    assert reason_against(second).contains("damaged in the frame")
+}
+
+test "audio.qoa: thousands of damaged files stop nothing" {
+    provide { std.sys.Host } {
+        let file = test_file("random_2.qoa")?
+        let opened = opened_of_damaged(file, Damage { copies: 3000, spared: 4, repair: leave_as_it_is })
+        assert opened > 1000 && opened < 3000
+    }
+}

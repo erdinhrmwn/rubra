@@ -1,0 +1,191 @@
+/// The pages of an Ogg file, after RFC 3533, and the packets that they hold.
+namespace rubra.audio
+
+/// Bytes of a page before its list of pieces, and where in them everything stands.
+priv const PAGE_HEAD: u64 = 27
+priv const PAGE_FLAGS: u64 = 5
+priv const PAGE_TIME: u64 = 6
+priv const PAGE_STREAM: u64 = 14
+priv const PAGE_NUMBER: u64 = 18
+priv const PAGE_SUM: u64 = 22
+priv const PAGE_PIECES: u64 = 26
+/// Flags of a page: it goes on with a packet from the last one, it is the first of a stream, or the last.
+priv const GOES_ON: u32 = 1
+priv const IS_FIRST: u32 = 2
+priv const IS_LAST: u32 = 4
+/// A piece of this length says that the packet goes on in the next one.
+priv const WHOLE_PIECE: u64 = 255
+/// The time of a page on which no packet ends.
+priv const NO_TIME: u64 = std.u64.MAX
+
+/// A page on which at least one packet ends, and the sample up to which that brings the sound.
+@derive(Copy)
+priv struct Milestone {
+    page: u32
+    time: u64
+}
+
+/// The pages of one stream in a file.
+priv struct Pages {
+    /// Where each begins.
+    starts: Vec<u32> = []
+    /// Those with a time, in order.
+    milestones: Vec<Milestone> = []
+    is_whole: bool = false
+}
+
+/// The place of a packet: a page, and which of its pieces.
+@derive(Copy)
+priv struct PacketPlace {
+    page: u64 = 0
+    piece: u64 = 0
+}
+
+/// Finds the pages of the first stream of Vorbis, and makes sure that none is damaged or missing.
+priv fn find_pages(file: [u8]) -> Pages fails { BadFile } {
+    let pages = Pages {}
+    let stream: Option<u32> = .None
+    let other = "nothing"
+    let at: u64 = 0
+    while at < file.len() && !pages.is_whole {
+        let end = check_page(file, at)?
+        let flags = file[at + PAGE_FLAGS].to_u32()
+        let number = std.bytes.load_u32_le(file, at + PAGE_STREAM)
+        if stream.is_none() && flags & IS_FIRST != 0 {
+            let from = at + PAGE_HEAD + file[at + PAGE_PIECES].to_u64()
+            let is_ours = has_at(file, from, b"\x01vorbis")
+            if is_ours { stream = .Some(number) } else { other = kind_at(file, from) }
+        }
+        if stream is .Some(ours) && ours == number { add_page(mut pages, file, at)? }
+        at = end
+    }
+    if stream.is_none() {
+        fail BadFile { why: "The file is Ogg with $other in it. Only Vorbis can be read." }
+    }
+    pages
+}
+
+/// What a stream that is not Vorbis is called.
+priv fn kind_at(file: [u8], at: u64) -> str {
+    if has_at(file, at, b"OpusHead") { return "Opus" }
+    if has_at(file, at, b"\x7fFLAC") { return "FLAC" }
+    if has_at(file, at, b"Speex") { return "Speex" }
+    "something else"
+}
+
+/// Makes sure that a page is there and undamaged. Returns where it ends.
+priv fn check_page(file: [u8], at: u64) -> u64 fails { BadFile } {
+    if !has_at(file, at, b"OggS\x00") {
+        fail BadFile { why: "The file is damaged: no page begins at byte $at." }
+    }
+    let end = at + PAGE_HEAD
+    if end <= file.len() {
+        let pieces = file[at + PAGE_PIECES].to_u64()
+        let from = end
+        end += pieces
+        for i in 0..std.num.min(pieces, file.len() - from) { end += file[from + i].to_u64() }
+    }
+    if end > file.len() { fail BadFile { why: "The file is cut off in the page at byte $at." } }
+    if sum_of_page(file, at, end) != std.bytes.load_u32_le(file, at + PAGE_SUM) {
+        fail BadFile { why: "The file is damaged in the page at byte $at: its checksum is wrong." }
+    }
+    end
+}
+
+/// The checksum of a page, for which the checksum in it counts as 0.
+priv fn sum_of_page(file: [u8], at: u64, end: u64) -> u32 {
+    let sum = sum_of_32(0, file[at..at + PAGE_SUM])
+    sum = sum_of_32(sum, b"\x00\x00\x00\x00")
+    sum_of_32(sum, file[at + PAGE_PIECES..end])
+}
+
+priv fn add_page(mut pages: Pages, file: [u8], at: u64) fails { BadFile } {
+    let index = pages.starts.len()
+    if std.bytes.load_u32_le(file, at + PAGE_NUMBER).to_u64() != index {
+        fail BadFile { why: "The file has lost a page before byte $at." }
+    }
+    let time = std.bytes.load_u64_le(file, at + PAGE_TIME)
+    pages.starts.push(at.to_u32())
+    pages.is_whole = file[at + PAGE_FLAGS].to_u32() & IS_LAST != 0
+    if time == NO_TIME { return }
+    let count = pages.milestones.len()
+    if count > 0 && pages.milestones[count - 1].time > time {
+        fail BadFile { why: "The file goes back in time in the page at byte $at." }
+    }
+    pages.milestones.push(Milestone { page: index.to_u32(), time })
+}
+
+/// How many pieces a page has.
+priv fn pieces_on(pages: Pages, file: [u8], page: u64) -> u64 {
+    file[pages.starts[page].to_u64() + PAGE_PIECES].to_u64()
+}
+
+/// How long a piece is.
+priv fn piece_length(pages: Pages, file: [u8], place: PacketPlace) -> u64 {
+    file[pages.starts[place.page].to_u64() + PAGE_HEAD + place.piece].to_u64()
+}
+
+/// Where the bytes of a piece begin.
+priv fn piece_start(pages: Pages, file: [u8], place: PacketPlace) -> u64 {
+    let list = pages.starts[place.page].to_u64() + PAGE_HEAD
+    let at = list + pieces_on(pages, file, place.page)
+    for i in 0..place.piece { at += file[list + i].to_u64() }
+    at
+}
+
+/// Collects the packet at `place` in `packet`, and goes on to the next one. False when there is none any
+/// more.
+priv fn take_packet(mut packet: Vec<u8>, pages: Pages, file: [u8], mut place: PacketPlace) -> bool {
+    packet.clear()
+    while place.page < pages.starts.len() {
+        let count = pieces_on(pages, file, place.page)
+        let from = piece_start(pages, file, place)
+        let size: u64 = 0
+        let length = WHOLE_PIECE
+        while length == WHOLE_PIECE && place.piece < count {
+            length = piece_length(pages, file, place)
+            size += length
+            place.piece += 1
+        }
+        packet.push_bytes(file[from..from + size])
+        if length < WHOLE_PIECE { return true }
+        place = PacketPlace { page: place.page + 1 }
+    }
+    false
+}
+
+/// How many bytes the longest packet has.
+priv fn longest_packet(pages: Pages, file: [u8]) -> u64 {
+    let longest: u64 = 0
+    let size: u64 = 0
+    for page in 0..pages.starts.len() {
+        for piece in 0..pieces_on(pages, file, page) {
+            let length = piece_length(pages, file, PacketPlace { page, piece })
+            size += length
+            longest = std.num.max(longest, size)
+            if length < WHOLE_PIECE { size = 0 }
+        }
+    }
+    longest
+}
+
+/// Where the last packet begins that ends on this page. It may begin on an earlier one.
+priv fn last_packet_on(pages: Pages, file: [u8], page: u64) -> PacketPlace {
+    let place = PacketPlace { page, piece: pieces_on(pages, file, page) }
+    // First back over what goes on behind this page, then to the end of the packet before.
+    let is_inside = false
+    while true {
+        if place.piece == 0 {
+            if place.page == 0 { return place }
+            place = PacketPlace { page: place.page - 1, piece: pieces_on(pages, file, place.page - 1) }
+            continue
+        }
+        let before = PacketPlace { page: place.page, piece: place.piece - 1 }
+        if piece_length(pages, file, before) < WHOLE_PIECE {
+            if is_inside { return place }
+            is_inside = true
+        }
+        place = before
+    }
+    place
+}

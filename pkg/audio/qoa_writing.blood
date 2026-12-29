@@ -1,0 +1,107 @@
+/// Writes QOA. Each slice is tried with all 16 scales, and the one that comes closest is kept.
+namespace rubra.audio
+
+/// The weights that a channel begins with: go on in the direction of the last two samples.
+priv const FIRST_WEIGHTS: [i32; 4] = [0, 0, -8192, 16_384]
+/// Weights are kept in 2 bytes at the start of each frame. A scale that makes them grow towards the end of
+/// that is not worth its closeness: from this sum of their squares on, in units of 2^18, it counts as worse.
+priv const HEAVY: i64 = 0x8FF
+
+/// A slice as it was tried.
+@derive(Copy)
+priv struct Tried {
+    slice: u64 = 0
+    worth: i64 = std.i64.MAX
+    after: Expects = Expects {}
+}
+
+/// Packs a clip into QOA with two channels, at 3.2 bits for a sample: a fifth of WAV.
+pub fn Clip.to_qoa(clip: Clip) -> Vec<u8> requires clip.samples.len() % 2 == 0 {
+    let frames = clip.frames()
+    let out = Vec.with_capacity<u8>(QOA_HEAD + qoa_bytes(TWO, frames))
+    out.push_bytes(b"qoaf")
+    out.push_u32_be(frames.to_u32())
+    let expects = [Expects { weights: FIRST_WEIGHTS }; 2]
+    for block in 0..(frames + QOA_BLOCK - 1) / QOA_BLOCK {
+        let from = block * QOA_BLOCK
+        let count = std.num.min(frames - from, QOA_BLOCK)
+        write_qoa_frame(mut out, clip.samples[from * TWO..(from + count) * TWO], clip.rate, mut expects)
+    }
+    out
+}
+
+/// Writes one frame with two channels, and leaves in `expects` what the next one begins with.
+priv fn write_qoa_frame(mut out: Vec<u8>, samples: [f32], rate: u32, mut expects: [Expects; 2]) {
+    let count = samples.len() / TWO
+    out.push_byte(TWO.to_u8())
+    out.push_u24_be(rate)
+    out.push_u16_be(count.to_u16())
+    out.push_u16_be(qoa_bytes(TWO, count).to_u16())
+    for c in 0..TWO {
+        // Weights that do not fit into 2 bytes begin anew.
+        if expects[c].weights.any({ w => w < -32_768 || w > 32_767 }) { expects[c].weights = FIRST_WEIGHTS }
+        for x in expects[c].last { out.push_u16_be(x.to_u16()) }
+        for x in expects[c].weights { out.push_u16_be(x.to_u16()) }
+    }
+    for k in 0..slices_for(count) {
+        let from = k * SLICE_SAMPLES
+        for c in 0..TWO {
+            let goal: [i32; 20] = [0; 20]
+            let length = std.num.min(count - from, SLICE_SAMPLES)
+            for i in 0..length { goal[i] = to_whole(samples[(from + i) * TWO + c]) }
+            let best = best_slice(goal[0..length], expects[c])
+            expects[c] = best.after
+            out.push_u64_be(best.slice)
+        }
+    }
+}
+
+/// A sample as a whole number of 16 bits.
+priv fn to_whole(x: f32) -> i32 {
+    let size = std.f32.clamp(x * 32_768.0, -32_768.0, 32_767.0)
+    if x.is_finite() { std.f32.round(size).to_i32() } else { 0 }
+}
+
+priv fn best_slice(goal: [i32], before: Expects) -> Tried {
+    let best = Tried {}
+    for scale in 0..SCALES.len() {
+        let tried = try_scale(goal, before, scale, best.worth)
+        if tried.worth < best.worth { best = tried }
+    }
+    best
+}
+
+/// Packs a slice with one scale. Gives up once it is worse than `limit`.
+priv fn try_scale(goal: [i32], before: Expects, scale: u64, limit: i64) -> Tried {
+    let expects = before
+    let slice = scale
+    let worth: i64 = 0
+    for wanted in goal {
+        let code = code_for(wanted - expectation(expects), SCALES[scale])
+        let off = (wanted - next_expected(mut expects, QOA_STEPS[scale][code])).to_i64()
+        let weight: i64 = 0
+        for w in expects.weights { weight += w.to_i64() * w.to_i64() }
+        let too_heavy = std.num.max((weight >> 18) - HEAVY, 0)
+        worth += off * off + too_heavy * too_heavy
+        if worth >= limit { return Tried {} }
+        slice = slice << 3 | code
+    }
+    // A slice that is not full has zeros at its end.
+    Tried { slice: slice << (SLICE_SAMPLES - goal.len()) * 3, worth, after: expects }
+}
+
+/// The step that comes closest. The steps are 0.75, 2.5, 4.5 and 7 times the scale, so what lies between two
+/// of them is halved at 1.625, 3.5 and 5.75.
+priv fn code_for(off: i32, scale: i32) -> u64 {
+    let size = std.i32.abs(off)
+    let step: u64 = if size * 8 < scale * 13 {
+        0
+    } else if size * 2 < scale * 7 {
+        2
+    } else if size * 4 < scale * 23 {
+        4
+    } else {
+        6
+    }
+    if off < 0 { step + 1 } else { step }
+}

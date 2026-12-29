@@ -1,0 +1,237 @@
+/// From the notes of MP3 to samples: first in 32 stripes from low to high, and then all together. Sections
+/// 2.4.3.4 and 2.4.3.2 of ISO 11172-3.
+namespace rubra.audio
+
+/// Stripes, and the notes or samples that each has in half a frame.
+priv const STRIPES: u64 = 32
+priv const IN_STRIPE: u64 = 18
+/// The same for each part of a short block.
+priv const IN_PART: u64 = 6
+/// Notes on both sides of the border of two stripes that are in both of them.
+priv const SHARED_NOTES: u64 = 8
+/// How much of each is in the other one. Table 3-B.9.
+priv const SPILLS: [f64; 8] = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037]
+priv const STAYS: [f32; 8] = spill_shares(false)
+priv const GOES: [f32; 8] = spill_shares(true)
+
+priv fn spill_shares(goes: bool) -> [f32; 8] {
+    let all: [f32; 8] = [0.0; 8]
+    for i in 0..SHARED_NOTES {
+        let whole = std.f64.sqrt(1.0 + SPILLS[i] * SPILLS[i])
+        all[i] = (if goes { SPILLS[i] / whole } else { 1.0 / whole }).to_f32()
+    }
+    all
+}
+
+/// Takes back what an encoder did at the borders between stripes, up to the stripe `count`.
+priv fn part_stripes(mut notes: [f32], count: u64) {
+    for stripe in 1..count {
+        let border = stripe * IN_STRIPE
+        for i in 0..SHARED_NOTES {
+            let (below, above) = (notes[border - 1 - i], notes[border + i])
+            notes[border - 1 - i] = below * STAYS[i] - above * GOES[i]
+            notes[border + i] = above * STAYS[i] + below * GOES[i]
+        }
+    }
+}
+
+/// The cosines that notes are summed up with, for long and for short blocks: cos(pi / n * (i + 1/2) * (k +
+/// 1/2)).
+priv const LONG_COSINES: [[f32; 18]; 18] = long_cosines()
+priv const SHORT_COSINES: [[f32; 6]; 6] = short_cosines()
+
+priv fn cosine_at(size: u64, i: u64, k: u64) -> f32 {
+    let turn = std.f64.PI / size.to_f64() * (i.to_f64() + 0.5) * (k.to_f64() + 0.5)
+    std.f64.cos(turn).to_f32()
+}
+
+priv fn long_cosines() -> [[f32; 18]; 18] {
+    let all: [[f32; 18]; 18] = [[0.0; 18]; 18]
+    for i in 0..IN_STRIPE {
+        for k in 0..IN_STRIPE { all[i][k] = cosine_at(IN_STRIPE, i, k) }
+    }
+    all
+}
+
+priv fn short_cosines() -> [[f32; 6]; 6] {
+    let all: [[f32; 6]; 6] = [[0.0; 6]; 6]
+    for i in 0..IN_PART {
+        for k in 0..IN_PART { all[i][k] = cosine_at(IN_PART, i, k) }
+    }
+    all
+}
+
+/// How each kind of block comes up and goes, for its 36 samples. A short one does that three times.
+priv const SHAPES: [[f32; 36]; 4] = [shape_of(18, 18), shape_of(18, 6), shape_of(6, 6), shape_of(6, 18)]
+/// The shape of one part of a short block.
+priv const SHORT_SHAPE: [f32; 12] = short_shape()
+
+/// A quarter of a sine up over `rise` samples, flat in between, and a quarter down over `fall`, each in the
+/// middle of its half.
+priv fn shape_of(rise: u64, fall: u64) -> [f32; 36] {
+    let all: [f32; 36] = [0.0; 36]
+    for i in 0..IN_STRIPE {
+        all[i] = rise_at(i, rise)
+        all[IN_STRIPE * 2 - 1 - i] = rise_at(i, fall)
+    }
+    all
+}
+
+priv fn rise_at(i: u64, length: u64) -> f32 {
+    let before = (IN_STRIPE - length) / 2
+    if i < before { return 0.0 }
+    if i >= before + length { return 1.0 }
+    std.f64.sin(std.f64.HALF_PI * ((i - before).to_f64() + 0.5) / length.to_f64()).to_f32()
+}
+
+priv fn short_shape() -> [f32; 12] {
+    let all: [f32; 12] = [0.0; 12]
+    for i in 0..IN_PART * 2 { all[i] = std.f64.sin(std.f64.PI / 12.0 * (i.to_f64() + 0.5)).to_f32() }
+    all
+}
+
+/// Turns the notes of a stripe into 36 samples, of which the second half goes together with the next block.
+priv fn sound_of_stripe(mut out: [f32; 36], notes: [f32], lasting: Lasting) {
+    if lasting == .Short {
+        out = [0.0; 36]
+        for part in 0..PARTS { add_short_part(mut out, notes, part) }
+        return
+    }
+    let shape = SHAPES[if lasting == .Long { 0 } else if lasting == .Start { 1 } else { 3 }]
+    let half = IN_STRIPE / 2
+    for i in 0..half {
+        // Each half of the sum is there twice, once mirrored.
+        let low = weighted_sum(notes, LONG_COSINES[i])
+        let high = weighted_sum(notes, LONG_COSINES[half + i])
+        out[i] = high * shape[i]
+        out[IN_STRIPE - 1 - i] = -high * shape[IN_STRIPE - 1 - i]
+        out[IN_STRIPE + half - 1 - i] = -low * shape[IN_STRIPE + half - 1 - i]
+        out[IN_STRIPE + half + i] = -low * shape[IN_STRIPE + half + i]
+    }
+}
+
+@inline
+priv fn weighted_sum(notes: [f32], weights: [f32; 18]) -> f32 {
+    let sum: f32 = 0.0
+    for k in 0..IN_STRIPE { sum += notes[k] * weights[k] }
+    sum
+}
+
+/// Adds one of the three parts of a short block, which begin at the samples 6, 12 and 18.
+priv fn add_short_part(mut out: [f32; 36], notes: [f32], part: u64) {
+    let start = IN_PART * (part + 1)
+    let half = IN_PART / 2
+    for i in 0..half {
+        let low: f32 = 0.0
+        let high: f32 = 0.0
+        for k in 0..IN_PART {
+            let note = notes[k * PARTS + part]
+            low += note * SHORT_COSINES[i][k]
+            high += note * SHORT_COSINES[half + i][k]
+        }
+        out[start + i] += high * SHORT_SHAPE[i]
+        out[start + IN_PART - 1 - i] -= high * SHORT_SHAPE[IN_PART - 1 - i]
+        out[start + IN_PART + half - 1 - i] -= low * SHORT_SHAPE[IN_PART + half - 1 - i]
+        out[start + IN_PART + half + i] -= low * SHORT_SHAPE[IN_PART + half + i]
+    }
+}
+
+/// The weights of the last step, times 65,536. Table 3-B.3. The other half is the same mirrored, and with the
+/// other sign but for every 64th.
+priv const LAST_WEIGHTS: [i32; 257] = [
+    0, -1, -1, -1, -1, -1, -1, -2, -2, -2, -2, -3, -3, -4, -4, -5, -5, -6, -7, -7, -8, -9, -10, -11, -13,
+    -14, -16, -17, -19, -21, -24, -26, -29, -31, -35, -38, -41, -45, -49, -53, -58, -63, -68, -73, -79,
+    -85, -91, -97, -104, -111, -117, -125, -132, -139, -147, -154, -161, -169, -176, -183, -190, -196,
+    -202, -208, 213, 218, 222, 225, 227, 228, 228, 227, 224, 221, 215, 208, 200, 189, 177, 163, 146, 127,
+    106, 83, 57, 29, -2, -36, -72, -111, -153, -197, -244, -294, -347, -401, -459, -519, -581, -645, -711,
+    -779, -848, -919, -991, -1064, -1137, -1210, -1283, -1356, -1428, -1498, -1567, -1634, -1698, -1759,
+    -1817, -1870, -1919, -1962, -2001, -2032, -2057, -2075, -2085, -2087, -2080, -2063, 2037, 2000, 1952,
+    1893, 1822, 1739, 1644, 1535, 1414, 1280, 1131, 970, 794, 605, 402, 185, -45, -288, -545, -814, -1095,
+    -1388, -1692, -2006, -2330, -2663, -3004, -3351, -3705, -4063, -4425, -4788, -5153, -5517, -5879,
+    -6237, -6589, -6935, -7271, -7597, -7910, -8209, -8491, -8755, -8998, -9219, -9416, -9585, -9727,
+    -9838, -9916, -9959, -9966, -9935, -9863, -9750, -9592, -9389, -9139, -8840, -8492, -8092, -7640,
+    -7134, 6574, 5959, 5288, 4561, 3776, 2935, 2037, 1082, 70, -998, -2122, -3300, -4533, -5818, -7154,
+    -8540, -9975, -11455, -12980, -14548, -16155, -17799, -19478, -21189, -22929, -24694, -26482, -28289,
+    -30112, -31947, -33791, -35640, -37489, -39336, -41176, -43006, -44821, -46617, -48390, -50137, -51853,
+    -53534, -55178, -56778, -58333, -59838, -61289, -62684, -64019, -65290, -66494, -67629, -68692, -69679,
+    -70590, -71420, -72169, -72835, -73415, -73908, -74313, -74630, -74856, -74992, 75038,
+]
+/// All 512 of them.
+priv const WEIGHTS: [f32; 512] = all_weights()
+
+priv fn all_weights() -> [f32; 512] {
+    let all: [f32; 512] = [0.0; 512]
+    for i in 0..LAST_WEIGHTS.len() {
+        let weight = LAST_WEIGHTS[i].to_f32() / 65_536.0
+        all[i] = weight
+        if i > 0 && i < 256 { all[512 - i] = if i % 64 == 0 { weight } else { -weight } }
+    }
+    all
+}
+
+/// How many values the last step looks back on, and how many are new in each.
+priv const LOOKS_BACK: u64 = 1024
+priv const NEW_VALUES: u64 = 64
+
+/// 1 / (2 cos((2 k + 1) pi / 2 n)) for n of 2, 4, 8, 16 and 32, one after the other.
+priv const HALVERS: [f32; 31] = halvers()
+
+priv fn halvers() -> [f32; 31] {
+    let all: [f32; 31] = [0.0; 31]
+    for power in 0..5 {
+        let half = 1u64 << power
+        for k in 0..half {
+            let turn = (2 * k + 1).to_f64() * std.f64.PI / (half * 4).to_f64()
+            all[half - 1 + k] = (0.5 / std.f64.cos(turn)).to_f32()
+        }
+    }
+    all
+}
+
+/// Sums up cosines: value m is the sum of x[k] cos(m (2 k + 1) pi / 2 n). Every second one needs only the
+/// sums of both ends, and the others only their differences, so it falls apart into two of half the length.
+priv fn sum_stripes(mut x: [f32], mut room: [f32]) {
+    let size = x.len()
+    if size == 1 { return }
+    let half = size / 2
+    for k in 0..half {
+        let (a, b) = (x[k], x[size - 1 - k])
+        room[k] = a + b
+        room[half + k] = (a - b) * HALVERS[half - 1 + k]
+    }
+    sum_stripes(mut room[0..half], mut x[0..half])
+    sum_stripes(mut room[half..size], mut x[half..size])
+    for k in 0..half {
+        x[k * 2] = room[k]
+        let next = if k + 1 < half { room[half + k + 1] } else { 0.0 }
+        x[k * 2 + 1] = room[half + k] + next
+    }
+}
+
+/// Makes the next 32 samples out of one sample of every stripe. `past` keeps what earlier ones left, and `at`
+/// is where in it the newest are.
+priv fn join_stripes(mut out: [f32], mut stripes: [f32], mut past: [f32], mut room: [f32], mut at: u64) {
+    sum_stripes(mut stripes, mut room)
+    at = (at + LOOKS_BACK - NEW_VALUES) % LOOKS_BACK
+    let half = STRIPES / 2
+    // 64 values are kept, which are these 32 on both sides of a mirror.
+    for i in 0..half {
+        past[at + i] = stripes[half + i]
+        past[at + half + 1 + i] = -stripes[STRIPES - 1 - i]
+        past[at + STRIPES + i] = -stripes[half - i]
+        past[at + STRIPES + half + i] = -stripes[i]
+    }
+    past[at + half] = 0.0
+    std.slice.fill(mut out, 0.0)
+    for i in 0..8 {
+        let first = (at + i * 128) % LOOKS_BACK
+        let second = (at + i * 128 + 96) % LOOKS_BACK
+        add_weighted(mut out, past[first..first + STRIPES], WEIGHTS[i * 64..i * 64 + STRIPES])
+        add_weighted(mut out, past[second..second + STRIPES], WEIGHTS[i * 64 + STRIPES..i * 64 + 64])
+    }
+}
+
+/// Adds the products of two lists of 32.
+priv fn add_weighted(mut out: [f32], values: [f32], weights: [f32]) {
+    for i in 0..STRIPES { out[i] += values[i] * weights[i] }
+}

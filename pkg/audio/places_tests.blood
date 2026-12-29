@@ -1,0 +1,153 @@
+namespace rubra.audio
+
+priv fn is_near(a: f32, b: f32, within: f32 = 0.0001) -> bool { std.f32.abs(a - b) <= within }
+
+/// How something in this direction sounds to ears at the middle that look along -z.
+priv fn heard_from(x: f32, y: f32, z: f32, falloff: Falloff = .Natural) -> Heard {
+    Ears {}.hear(Place { position: math.Vec3.new(x, y, z), falloff, near: 2.0, far: 10.0 })
+}
+
+test "audio.places: distance makes a sound quieter in three ways, or not at all" {
+    // Full volume up to 2 metres. At 6: half of the way to 10; 2/6; and the square of that.
+    let ways: [(Falloff, f32); 4] = [
+        (.None, 1.0)
+        (.Straight, 0.5)
+        (.Natural, 1.0 / 3.0)
+        (.Steep, 1.0 / 9.0)
+    ]
+    for (falloff, at_six) in ways {
+        assert heard_from(0.0, 0.0, -1.0, falloff).volume == 1.0
+        assert is_near(heard_from(0.0, 0.0, -6.0, falloff).volume, at_six)
+        assert is_near(heard_from(6.0, 0.0, 0.0, falloff).volume, at_six)
+    }
+    assert heard_from(0.0, 0.0, -10.0, .Straight).volume == 0.0
+    assert heard_from(0.0, 0.0, -1000.0, .Natural).volume > 0.0
+    let steep = Place { position: math.Vec3.new(0.0, 0.0, 6.0), near: 2.0, steepness: 2.0 }
+    // 2 / (2 + 2 * 4), the same formula with twice the steepness.
+    assert is_near(Ears {}.hear(steep).volume, 0.2)
+}
+
+test "audio.places: a sound comes from its side, also when the head turns" {
+    assert is_near(heard_from(5.0, 0.0, 0.0).side, 1.0) && is_near(heard_from(-5.0, 0.0, 0.0).side, -1.0)
+    assert is_near(heard_from(0.0, 0.0, -5.0).side, 0.0) && is_near(heard_from(0.0, 5.0, 0.0).side, 0.0)
+    // The sine of 45 degrees.
+    assert is_near(heard_from(5.0, 0.0, -5.0).side, 0.7071)
+    let back = Ears { forward: math.Vec3.Z }
+    assert is_near(back.hear(Place { position: math.Vec3.new(5.0, 0.0, 0.0) }).side, -1.0)
+    // Looking straight up along `up` leaves no right side, and nothing breaks.
+    let up = Ears { forward: math.Vec3.Y }
+    assert up.hear(Place { position: math.Vec3.new(5.0, 0.0, 0.0) }).side == 0.0
+}
+
+test "audio.places: what passes close by the nose does not jump to the other side" {
+    let last = -1.0f32
+    for i in 0..=40 {
+        let side = heard_from(i.to_f32() * 0.1 - 2.0, 0.0, 0.0).side
+        assert side >= last && side - last < 0.06
+        last = side
+    }
+    assert is_near(last, 1.0)
+}
+
+test "audio.places: what comes closer sounds higher, and what goes away lower" {
+    let place = Place { position: math.Vec3.new(0.0, 0.0, -10.0), velocity: math.Vec3.new(0.0, 0.0, 34.3) }
+    // The formula of Doppler, with a tenth of the speed of sound.
+    assert is_near(Ears {}.hear(place).speed, 1.0 / 0.9)
+    assert is_near(Ears { velocity: math.Vec3.new(0.0, 0.0, -34.3) }.hear(Place { ..place }).speed, 1.1 / 0.9)
+    let away = Place { velocity: math.Vec3.new(0.0, 0.0, -34.3), ..place }
+    assert is_near(Ears {}.hear(away).speed, 1.0 / 1.1)
+    // Across the way nothing changes, and it can be turned off.
+    let across = Place { velocity: math.Vec3.new(34.3, 0.0, 0.0), ..place }
+    assert is_near(Ears {}.hear(across).speed, 1.0)
+    assert is_near(Ears {}.hear(Place { doppler: 0.0, ..place }).speed, 1.0)
+    // Faster than sound has a limit.
+    let fast = Place { velocity: math.Vec3.new(0.0, 0.0, 9000.0), ..place }
+    assert is_near(Ears {}.hear(fast).speed, HIGHEST_DOPPLER)
+}
+
+test "audio.places: a wall makes a sound quieter and takes its high notes, but not the low ones" {
+    let kept: Vec<f32> = []
+    for hz in [60.0f64, 8000.0] {
+        let powers: Vec<f32> = []
+        for behind in [0.0f32, 1.0] {
+            let mixer = Mixer.new()
+            let sound = mixer.add(sine(hz, 48_000, 20_000))
+            mixer.play(sound, Play { place: .Some(Place { behind, position: math.Vec3.NEG_Z }) })
+            powers.push(power(mixed(mut mixer, 9600), 0))
+        }
+        kept.push(powers[1] / powers[0])
+    }
+    // The formula of a filter with one pole: 1 / sqrt(1 + (hz / 700)^2), times the 0.4 that is left.
+    assert is_near(kept[0], 0.4 * 0.9963, 0.002)
+    // The digital one lets a little more through this high up: 0.087 becomes at most 0.12.
+    assert kept[1] > 0.4 * 0.08 && kept[1] < 0.4 * 0.12
+}
+
+test "audio.places: a sound moves with what makes it, and with the ears" {
+    let mixer = Mixer.new()
+    let sound = mixer.add(level(96_000))
+    let how = Play { place: .Some(Place { position: math.Vec3.new(-4.0, 0.0, 0.0) }) }
+    let voice = mixer.start(sound, how) ?? Voice { index: 0, generation: 0 }
+    let _ = mixed(mut mixer, BLOCK)
+    let out = mixed(mut mixer, 1)
+    // A quarter as loud at 4 metres, all on the left.
+    assert is_near(out[0], 0.5 * 0.25 * 1.4142) && is_near(out[1], 0.0)
+
+    let closer = Place { position: math.Vec3.new(2.0, 0.0, 0.0) }
+    assert mixer.edit(voice, { mut how => how.place = .Some(closer) })
+    let _ = mixed(mut mixer, BLOCK * 2)
+    let out = mixed(mut mixer, 1)
+    assert is_near(out[0], 0.0) && is_near(out[1], 0.5 * 0.5 * 1.4142)
+
+    mixer.listen(Ears { position: math.Vec3.new(6.0, 0.0, 0.0) })
+    let _ = mixed(mut mixer, BLOCK * 2)
+    let out = mixed(mut mixer, 1)
+    assert is_near(out[0], 0.5 * 0.25 * 1.4142) && is_near(out[1], 0.0)
+}
+
+test "audio.places: a sound with two sides becomes one point in the world" {
+    let mixer = Mixer.new()
+    let both: Vec<f32> = []
+    for _ in 0..4000 {
+        both.push(0.6)
+        both.push(0.2)
+    }
+    let sound = mixer.add(Clip.from_two(48_000, both))
+    mixer.play(sound, Play { place: .Some(Place { position: math.Vec3.NEG_Z }) })
+    let out = mixed(mut mixer, BLOCK * 2)
+    assert is_near(out[600], 0.4) && is_near(out[601], 0.4)
+}
+
+test "audio.places: a sound from nowhere is silent and spoils nothing" {
+    let nowhere = Place { position: math.Vec3.new(std.f32.NAN, 0.0, 0.0) }
+    let endless = Place { velocity: math.Vec3.new(std.f32.INFINITY, 0.0, 0.0), position: math.Vec3.NEG_Z }
+    let mixer = Mixer.new()
+    let sound = mixer.add(level(9600, 0.1))
+    mixer.play(sound)
+    mixer.play(sound, Play { place: .Some(nowhere) })
+    mixer.play(sound, Play { place: .Some(endless) })
+    mixer.listen(Ears { forward: math.Vec3.ZERO })
+    let out = mixed(mut mixer, BLOCK * 2)
+    assert is_near(out[600], 0.2) && is_near(out[601], 0.2)
+}
+
+test "audio.places: a train that passes drops in pitch" {
+    let mixer = Mixer.new()
+    let sound = mixer.add(sine(1000.0, 48_000, 48_000))
+    let crossings: Vec<u64> = []
+    for speed in [68.6f32, -68.6] {
+        let place = Place { position: math.Vec3.NEG_Z, velocity: math.Vec3.new(0.0, 0.0, speed), near: 5.0 }
+        mixer.play(sound, Play { place: .Some(place) })
+        let out = mixed(mut mixer, 9600)
+        let count: u64 = 0
+        for i in 1..9600 {
+            if out[i * TWO] >= 0.0 && out[(i - 1) * TWO] < 0.0 { count += 1 }
+        }
+        crossings.push(count)
+        mixer.stop_all()
+        let _ = mixed(mut mixer, BLOCK * 38 - 9600)
+        let _ = mixed(mut mixer, BLOCK)
+    }
+    // 200 waves in 0.2 seconds, times 1 / 0.8 and 1 / 1.2.
+    assert crossings[0] >= 249 && crossings[0] <= 251 && crossings[1] >= 165 && crossings[1] <= 168
+}

@@ -1,0 +1,237 @@
+namespace rubra.audio
+
+test "audio.ogg: every sample is that of the reference decoder, with 1 to 8 channels" {
+    provide { std.sys.Host } {
+        for name in ["two_44", "one_8", "seats_3", "seats_4", "seats_5", "seats_6", "seats_7", "seats_8"] {
+            assert_as_reference("$name.ogg", "${name}_ogg.wav", HALF_A_STEP + ROUNDING)?
+        }
+    }
+}
+
+test "audio.ogg: files that use every part of the format come out like from the reference decoder" {
+    // Books, floors and packets made by chance, so that they have what no encoder writes: books in order,
+    // with gaps and with one entry, values for each entry, all kinds of residue, several floors in one block,
+    // and packets that end too early.
+    provide { std.sys.Host } {
+        for i in 1..=4 { assert_as_reference("random_$i.ogg", "random_${i}_ogg.wav", ROUNDING)? }
+    }
+}
+
+test "audio.ogg: with 3 to 8 channels each is heard on its side" {
+    provide { std.sys.Host } {
+        for channels in 3..=8 {
+            let clip = Clip.open(test_file("seats_$channels.ogg")?)?
+            // Each channel has 480 frames for itself, one after the other.
+            for c in 0..channels {
+                let part = clip.samples[(c * 480 + 120) * TWO..(c * 480 + 360) * TWO]
+                let (left, right) = (power(part, 0), power(part, 1))
+                match VORBIS_SEATS[channels - 1][c] {
+                    .Left | .BackLeft => assert left > 0.05 && right < left / 10.0
+                    .Right | .BackRight => assert right > 0.05 && left < right / 10.0
+                    .Middle | .BackMiddle => assert left > 0.03 && std.f32.abs(left - right) < left / 10.0
+                    .Deep => assert left < 0.01 && right < 0.01
+                }
+            }
+        }
+    }
+}
+
+test "audio.ogg: it can be read as it plays, and from any place, to the sample" {
+    provide { std.sys.Host } {
+        let facts: [(str, u64, u32); 3] = [
+            ("two_44", 8820, 44_100)
+            ("seats_7", 3360, 16_000)
+            ("random_3", 2688, 32_000)
+        ]
+        for (name, frames, rate) in facts {
+            let file = test_file("$name.ogg")?
+            let whole = Clip.open(file)?
+            let stream = Stream.open(move file)?
+            assert stream.format() == .Ogg && stream.frames() == frames && stream.rate() == rate
+            assert whole.frames() == frames && all_of(mut stream).view_of().eq(whole.samples)
+            assert_exact_from_anywhere(mut stream, whole.samples)
+            assert_reads_without_memory(mut stream)
+        }
+    }
+}
+
+test "audio.ogg: the notes say which part to repeat" {
+    provide { std.sys.Host } {
+        assert Stream.open(test_file("two_44.ogg")?)?.repeated_part() is .Some((1000, 7000))
+        assert Stream.open(test_file("one_8.ogg")?)?.repeated_part().is_none()
+    }
+}
+
+/// Notes as they stand in a file, with a name of the program and these entries.
+priv fn notes_of(entries: Vec<str>) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.push_u32_le(4)
+    bytes.push_bytes(b"test")
+    bytes.push_u32_le(entries.len().to_u32())
+    for entry in entries {
+        bytes.push_u32_le(entry.len().to_u32())
+        bytes.push_str(entry)
+    }
+    bytes
+}
+
+test "audio.ogg: a part to repeat that makes no sense is none" {
+    assert repeat_in(notes_of(["LOOPSTART=10", "LOOPEND=90"]), 100) is .Some((10, 90))
+    assert repeat_in(notes_of(["title=x", "loopstart=10"]), 100) is .Some((10, 100))
+    assert repeat_in(notes_of(["LOOPLENGTH=40"]), 100) is .Some((0, 40))
+    let senseless: [str; 5] = ["LOOPSTART=100", "LOOPEND=101", "LOOPSTART=-3", "LOOPSTART=", "LOOPSTART=1e9"]
+    for entry in senseless { assert repeat_in(notes_of([entry.clone()]), 100).is_none() }
+    assert repeat_in(notes_of(["LOOPSTART=50", "LOOPEND=20"]), 100).is_none()
+    assert repeat_in(notes_of(["LOOPSTART=99999999999999999999999"]), 100).is_none()
+    // Lengths that reach beyond the end are not followed.
+    let cut = notes_of(["LOOPSTART=10", "LOOPEND=90"])
+    cut.truncate(30)
+    assert repeat_in(cut, 100) is .Some((10, 100))
+    assert repeat_in([], 100).is_none() && repeat_in(b"\xff\xff\xff\xff\xff", 100).is_none()
+}
+
+/// Where the pages of a file begin, and its end.
+priv fn page_marks(file: [u8]) -> Vec<u64> fails { BadFile } {
+    let marks: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < file.len() {
+        at = check_page(file, at)?
+        marks.push(at)
+    }
+    marks
+}
+
+priv fn repair_ogg(mut file: Vec<u8>, marks: [u64]) {
+    for i in 1..marks.len() {
+        let (from, to) = (marks[i - 1], marks[i])
+        if to > file.len() { return }
+        let sum = sum_of_page(file, from, to)
+        file.put_u32_le(from + PAGE_SUM, sum)
+    }
+}
+
+/// The same file with all times moved.
+priv fn with_times(file: [u8], change: u64 -> u64) -> Vec<u8> fails { BadFile } {
+    let moved = file.to_vec()
+    let marks = page_marks(file)?
+    for i in 2..marks.len() - 1 {
+        let time = std.bytes.load_u64_le(file, marks[i] + PAGE_TIME)
+        if time != NO_TIME { moved.put_u64_le(marks[i] + PAGE_TIME, change(time)) }
+    }
+    repair_ogg(mut moved, marks)
+    moved
+}
+
+test "audio.ogg: a file that was cut out of a longer one begins where it says" {
+    provide { std.sys.Host } {
+        let file = test_file("two_44.ogg")?
+        let whole = Clip.open(file)?
+        let later = Stream.open(with_times(file, { time => time + 1_000_000 })?)?
+        assert later.frames() == whole.frames() && all_of(mut later).view_of().eq(whole.samples)
+        assert_exact_from_anywhere(mut later, whole.samples)
+        // A first page that says 100 frames less than it has leaves these out at the start.
+        let shorter = Stream.open(with_times(file, { time => time - 100 })?)?
+        assert shorter.frames() == whole.frames() - 100
+        let rest = whole.samples[100 * TWO..]
+        assert all_of(mut shorter).view_of().eq(rest)
+        assert_exact_from_anywhere(mut shorter, rest)
+    }
+}
+
+test "audio.ogg: what is broken is refused with a reason" {
+    provide { std.sys.Host } {
+        let good = test_file("two_44.ogg")?
+        assert reason_against(good) == "it was opened"
+        assert reason_against(good[0..good.len() - 1]).contains("cut off in the page")
+        assert reason_against(good[0..20]).contains("cut off in the page")
+        let damaged = good.clone()
+        damaged[good.len() - 9] ^= 1
+        assert reason_against(damaged).contains("checksum is wrong")
+        let marks = page_marks(good)?
+        // Without its third page.
+        let gap = good[0..marks[2]].to_vec()
+        gap.append_copy(good[marks[3]..].to_vec())
+        assert reason_against(gap).contains("lost a page")
+        let opus = good.clone()
+        for i in 0..8 { opus[PAGE_HEAD + 1 + i] = b"OpusHead"[i] }
+        repair_ogg(mut opus, marks)
+        assert reason_against(opus).contains("Opus")
+    }
+}
+
+test "audio.ogg: a book of codes that asks for too much memory is refused" {
+    // 24 bits of entries with the same length, in order: a handful of bytes for 16 million of them.
+    let pen: Vec<u8> = b"BCV\xff\xff\xff\xff\xff\x7f\xff\xff\xff\xff"
+    let bits = bits_of(0, pen.len())
+    let costs = BookCosts {}
+    let why = ""
+    let _ = read_book(pen, mut bits, mut costs) catch { BadFile { why: reason } => {
+        why = reason.clone()
+        Codebook { dimensions: 0, quick: [], codes: [], entries: [], values: [] }
+    } }
+    assert why.contains("too many entries")
+}
+
+test "audio.ogg: codes that overlap or leave gaps are refused, and one alone is not" {
+    // Section 3.2.1 of the specification has this book, with the codes 00, 0100, 0101, 0110, 0111, 10, 110
+    // and 111.
+    let book = codes_of([2, 4, 4, 4, 4, 2, 3, 3])?
+    let codes: [(u64, u64, u64); 8] = [
+        (0b00, 2, 0)
+        (0b0010, 4, 1)
+        (0b1010, 4, 2)
+        (0b0110, 4, 3)
+        (0b1110, 4, 4)
+        (0b01, 2, 5)
+        (0b011, 3, 6)
+        (0b111, 3, 7)
+    ]
+    for (code, length, entry) in codes {
+        // In the file the first bit of a code is the lowest one.
+        let bits = Bits { at: 0, end: 64 }
+        let file: Vec<u8> = []
+        file.push_u64_le(code)
+        assert take_entry(book, file, mut bits) == entry && bits.at == length
+    }
+    assert (try codes_of([1, 1, 2])).is_err() && (try codes_of([1, 2])).is_err()
+    let alone = codes_of([0, 7, 0])?
+    let bits = Bits { at: 0, end: 8 }
+    assert take_entry(alone, b"\xff", mut bits) == 1 && bits.at == 1
+}
+
+test "audio.ogg: the quick way from notes to samples gives the same as the plain one" {
+    for size in [8u64, 32, 256] {
+        let chance = std.rand.seeded(size)
+        let notes: Vec<f32> = []
+        for _ in 0..size { notes.push(chance.range_f32(-1.0, 1.0)) }
+        let quick = notes.clone()
+        let room: Vec<f32> = Vec.filled(size, 0.0)
+        sum_cosines(mut quick, mut room, cosines_of(size))
+        for j in 0..size {
+            let sum: f64 = 0.0
+            for k in 0..size {
+                let turn = std.f64.PI / size.to_f64() * (j.to_f64() + 0.5) * (k.to_f64() + 0.5)
+                sum += notes[k].to_f64() * std.f64.cos(turn)
+            }
+            // The error grows with the sum: `size` numbers with 24 bits.
+            assert std.f64.abs(sum - quick[j].to_f64()) < size.to_f64() / 8_388_608.0
+        }
+    }
+}
+
+test "audio.ogg: thousands of damaged files with right checksums stop nothing" {
+    provide { std.sys.Host } {
+        for (name, copies) in [("random_2", 700u64), ("one_8", 300)] {
+            let file = test_file("$name.ogg")?
+            let marks = page_marks(file)?
+            let opened = opened_of_damaged(file, Damage { copies, spared: 4, marks, repair: repair_ogg })
+            assert opened > copies / 20 && opened < copies
+        }
+        // The same with only the three packets that say how to read the rest.
+        let file = test_file("random_1.ogg")?
+        let marks = page_marks(file)?
+        file.truncate(marks[3])
+        let opened = opened_of_damaged(file, Damage { copies: 2000, spared: 4, marks, repair: repair_ogg })
+        assert opened > 20 && opened < 2000
+    }
+}

@@ -1,0 +1,114 @@
+/// Ogg Vorbis: opening a file, playing it, and going to any place in it.
+namespace rubra.audio
+
+/// A file of Ogg Vorbis that is being read.
+priv struct VorbisFile {
+    setup: VorbisSetup = VorbisSetup {}
+    room: VorbisRoom = VorbisRoom {}
+    pages: Pages = Pages {}
+    packet: Vec<u8> = []
+    /// The first packet with sound, and the next one.
+    first: PacketPlace = PacketPlace {}
+    place: PacketPlace = PacketPlace {}
+    /// The times on the pages count from here. A file that was cut out of a longer one begins late.
+    origin: u64 = 0
+    /// Samples before the start that are there only to begin with.
+    early: u64 = 0
+}
+
+/// Reads the pages and the first three packets.
+priv fn open_ogg(file: [u8]) -> (VorbisFile, Facts) fails { BadFile } {
+    let pages = find_pages(file)?
+    let place = PacketPlace {}
+    let packet = Vec.with_capacity<u8>(longest_packet(pages, file))
+    let _ = take_packet(mut packet, pages, file, mut place)
+    let setup = read_first_packet(packet)?
+    let has_notes = take_packet(mut packet, pages, file, mut place) && is_head(packet, 3)
+    if !has_notes { fail BadFile { why: "The file is broken in its second packet." } }
+    let notes = packet[PACKET_HEAD..].to_vec()
+    let _ = take_packet(mut packet, pages, file, mut place)
+    read_third_packet(mut setup, packet)?
+    // Sound begins on a page of its own.
+    if place.piece > 0 { place = PacketPlace { page: place.page + 1 } }
+
+    let ogg = VorbisFile { room: room_for_blocks(setup), first: place, place, setup, pages, packet }
+    let frames = measure_ogg(mut ogg, file)
+    let facts = Facts {
+        rate: ogg.setup.rate
+        channels: ogg.setup.channels
+        frames
+        most: ogg.setup.sizes[1] / 2
+        fold: vorbis_fold(ogg.setup.channels)
+        repeat: repeat_in(notes, frames)
+    }
+    (ogg, facts)
+}
+
+/// Finds out where the sound begins and how long it is, from the times on the first and on the last page.
+priv fn measure_ogg(mut ogg: VorbisFile, file: [u8]) -> u64 {
+    let count = ogg.pages.milestones.len()
+    let page = ogg.first.page.to_u32()
+    let first = ogg.pages.milestones.view_of().partition_point({ m => m.page < page })
+    if first == count { return 0 }
+    let milestone = ogg.pages.milestones[first]
+    let end = ogg.pages.milestones[count - 1].time
+    let there = samples_up_to(mut ogg, file, milestone.page.to_u64())
+    if milestone.time >= there {
+        ogg.origin = milestone.time - there
+    } else if first + 1 < count {
+        // The first page says fewer than it has: they are to be left out at the start. On a last page they
+        // would be left out at the end.
+        ogg.early = there - milestone.time
+    }
+    if end > ogg.origin { end - ogg.origin } else { 0 }
+}
+
+/// How many samples the packets give that end on this page or before, without reading more than their first
+/// bits.
+priv fn samples_up_to(mut ogg: VorbisFile, file: [u8], page: u64) -> u64 {
+    let end = last_packet_on(ogg.pages, file, page)
+    let place = ogg.first
+    let last: u64 = 0
+    let sum: u64 = 0
+    while place.page < end.page || place.page == end.page && place.piece <= end.piece {
+        if !take_packet(mut ogg.packet, ogg.pages, file, mut place) { break }
+        let bits = bits_of(0, ogg.packet.len())
+        let .Some(mode) = mode_of(ogg.setup, ogg.packet, mut bits) else { continue }
+        let size = ogg.setup.sizes[if mode.is_long { 1 } else { 0 }] / 2
+        if last > 0 { sum += (last + size) / 2 }
+        last = size
+    }
+    sum
+}
+
+/// The next samples, each channel as a whole, and how many there are. 0 at the end.
+priv fn next_ogg(mut ogg: VorbisFile, file: [u8], mut planes: [f32], stride: u64) -> u64 {
+    while take_packet(mut ogg.packet, ogg.pages, file, mut ogg.place) {
+        let size = read_block_of_notes(mut ogg.room, ogg.setup, ogg.packet)
+        if size == 0 { continue }
+        let count = join_blocks(mut ogg.room, ogg.setup.channels, size, mut planes, stride)
+        // The first block has none before it, and only makes the next one sound.
+        if count > 0 { return count }
+    }
+    0
+}
+
+/// Goes to the last page that ends before this frame, and reads the block that the next one is joined with.
+/// Returns how many frames come before the one that was asked for.
+priv fn ogg_go_to(mut ogg: VorbisFile, file: [u8], goal: u64) -> u64 {
+    let time = goal + ogg.origin
+    ogg.room.last_size = 0
+    ogg.place = ogg.first
+    let after = ogg.pages.milestones.view_of().partition_point({ m => m.time <= time })
+    if after == 0 { return goal + ogg.early }
+    let milestone = ogg.pages.milestones[after - 1]
+    let place = last_packet_on(ogg.pages, file, milestone.page.to_u64())
+    if place.page < ogg.first.page { return goal + ogg.early }
+
+    ogg.place = place
+    let _ = take_packet(mut ogg.packet, ogg.pages, file, mut ogg.place)
+    let size = read_block_of_notes(mut ogg.room, ogg.setup, ogg.packet)
+    std.mem.swap(mut ogg.room.last, mut ogg.room.notes)
+    ogg.room.last_size = size
+    time - milestone.time
+}

@@ -1,0 +1,100 @@
+/// The part of a piece that is played again and again.
+namespace rubra.audio
+
+/// Which part is repeated, in seconds. What comes before it is played once.
+@derive(Copy)
+pub struct Repeat {
+    pub start: f64 = 0.0
+    /// 0 is the end of the piece.
+    pub end: f64 = 0.0
+    /// For so long, up to 10 seconds, the end goes over into the start, when they do not fit together by
+    /// themselves.
+    pub crossfade: f64 = 0.0
+}
+
+/// A part to repeat is at least this long, in frames. Shorter ones would only hum, and cost much time.
+priv const SHORTEST_REPEAT: u64 = 256
+/// The start of a part is kept in memory for its crossfade, so that has an end, in seconds.
+priv const LONGEST_CROSSFADE: f64 = 10.0
+/// A day. No piece is longer.
+priv const LONGEST_PIECE: f64 = 86_400.0
+
+/// The same in frames.
+priv struct Part {
+    start: u64 = 0
+    end: u64 = 0
+    crossfade: u64 = 0
+    /// The first frames of the part, for the crossfade.
+    head: Vec<f32> = []
+}
+
+priv fn makes_a_part(part: Repeat) -> bool {
+    let has_start = part.start >= 0.0 && part.start <= LONGEST_PIECE
+    let has_end = part.end >= 0.0 && part.end <= LONGEST_PIECE
+    has_start && has_end && part.crossfade >= 0.0 && part.crossfade <= LONGEST_PIECE
+}
+
+priv fn is_long_enough(part: Part) -> bool { part.end - part.start >= SHORTEST_REPEAT }
+
+/// The nearest frame to a time.
+priv fn frame_at(seconds: f64, rate: u32) -> u64 { std.f64.round(seconds * rate.to_f64()).to_u64() }
+
+/// The part that a file names, or all of it.
+priv fn part_of(facts: Facts) -> Part {
+    let (start, end) = facts.repeat ?? (0, facts.frames)
+    let part = Part { start, end }
+    if is_long_enough(part) { part } else { Part { end: facts.frames } }
+}
+
+/// Says which part is repeated when this is played as music. Returns false, and changes nothing, when there
+/// is no such part or it is shorter than 256 frames. It reads the crossfade right away, so with a long one do
+/// it before the stream goes into a mixer.
+pub fn Stream.set_loop(mut stream: Stream, wanted: Repeat) -> bool requires makes_a_part(wanted) {
+    let rate = stream.rate()
+    let frames = stream.frames()
+    let end = if wanted.end == 0.0 { frames } else { frame_at(wanted.end, rate) }
+    let part = Part { start: frame_at(wanted.start, rate), end }
+    if end > frames || part.start >= end || !is_long_enough(part) { return false }
+
+    // The end can only go over into the start as long as both are there.
+    let longest = std.num.min((end - part.start) / 2, frame_at(LONGEST_CROSSFADE, rate))
+    part.crossfade = std.num.min(frame_at(wanted.crossfade, rate), longest)
+    if part.crossfade > 0 {
+        part.head = Vec.filled(part.crossfade * TWO, 0.0)
+        let place = stream.position()
+        stream.go_to(part.start)
+        let _ = stream.read(mut part.head)
+        stream.go_to(place)
+    }
+    stream.part = move part
+    true
+}
+
+/// Reads on up to the end of the part, and goes back to its start there. Returns how many frames came, and 0
+/// only when nothing more can be read.
+priv fn read_repeated(mut stream: Stream, mut out: [f32]) -> u64 {
+    if stream.position() >= stream.part.end || stream.is_over() {
+        if stream.problem().is_some() { return 0 }
+        // The start is in the crossfade already.
+        stream.go_to(stream.part.start + stream.part.crossfade)
+    }
+    let place = stream.position()
+    let end = stream.part.end
+    if place >= end { return 0 }
+    let count = std.num.min(out.len() / TWO, end - place)
+    let read = stream.read(mut out[0..count * TWO])
+    let first = end - stream.part.crossfade
+    for i in 0..read {
+        if place + i < first { continue }
+        cross_into_start(mut out[i * TWO..i * TWO + TWO], stream.part, place + i - first)
+    }
+    read
+}
+
+/// Mixes a frame near the end of a part with frame `k` of its start. Together they stay as loud as one of
+/// them.
+priv fn cross_into_start(mut frame: [f32], part: Part, k: u64) {
+    let turn = (k.to_f32() + 0.5) / part.crossfade.to_f32() * std.f32.HALF_PI
+    let (rise, fall) = std.f32.sin_cos(turn)
+    for side in 0..TWO { frame[side] = frame[side] * fall + part.head[k * TWO + side] * rise }
+}

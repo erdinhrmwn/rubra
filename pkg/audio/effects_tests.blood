@@ -1,0 +1,260 @@
+namespace rubra.audio
+
+/// How much of a tone is left after an effect, once that has settled. Up to a 5 Hz grid, 9600 frames hold
+/// whole waves.
+priv fn left_of(hertz: f64, effect: Effect) -> f32 {
+    let mixer = Mixer.new()
+    mixer.set_effects(.Effects, [effect])
+    let sound = mixer.add(sine(hertz, 48_000, 48_000, 0.25))
+    mixer.play(sound, Play { loops: true })
+    let _ = mixed(mut mixer, 19_200)
+    power(mixed(mut mixer, 9600), 0) / (0.25 / std.f32.sqrt(2.0))
+}
+
+/// A click that is one sample long, through effects on its bus, from the block on in which it is played.
+priv fn answer_to_click(effects: [Effect], frames: u64) -> Vec<f32> {
+    let mixer = Mixer.new()
+    mixer.set_effects(.Effects, effects)
+    let _ = mixed(mut mixer, BLOCK * 8)
+    let click = mixer.add(Clip.from_one(48_000, [0.8]))
+    mixer.play(click)
+    mixed(mut mixer, frames)
+}
+
+test "audio.effects: gain makes a bus louder or quieter, and only that one" {
+    assert is_near(left_of(440.0, .Gain { volume: 0.25 }), 0.25)
+    assert is_near(left_of(440.0, .Gain { volume: 2.0 }), 2.0)
+    let mixer = Mixer.new()
+    mixer.set_effects(.Music, [.Gain { volume: 0.0 }])
+    let sound = mixer.add(level(9600, 0.2))
+    mixer.play(sound)
+    let _ = mixed(mut mixer, 4000)
+    assert is_near(mixed(mut mixer, 1)[0], 0.2)
+    // On everything it counts for all of them.
+    mixer.set_effects(.All, [.Gain { volume: 0.5 }])
+    let _ = mixed(mut mixer, 4000)
+    assert is_near(mixed(mut mixer, 1)[0], 0.1) && mixer.effects_on(.All).len() == 1
+}
+
+test "audio.effects: a gentle low pass and high pass leave half the power at their edge" {
+    // 1 / sqrt(2) there, and 1 / sqrt(1 + (hz / edge)^2) elsewhere for the low pass. A digital filter bends
+    // that a little towards the highest notes.
+    let low = Effect.LowPass { highest: 1000.0 }
+    assert is_near(left_of(1000.0, low), 0.7071, 0.03) && is_near(left_of(100.0, low), 0.995, 0.003)
+    assert is_near(left_of(4000.0, low), 0.2425, 0.03)
+    let high = Effect.HighPass { lowest: 1000.0 }
+    assert is_near(left_of(1000.0, high), 0.7071, 0.05) && is_near(left_of(100.0, high), 0.0995, 0.01)
+    assert left_of(8000.0, high) > 0.9
+}
+
+test "audio.effects: a sharp low pass is steeper, and can lift its edge" {
+    let flat = Effect.SharpLowPass { highest: 1000.0 }
+    // At the edge a filter of this kind leaves exactly as much as its sharpness says.
+    assert is_near(left_of(1000.0, flat), 0.7071, 0.001)
+    assert is_near(left_of(1000.0, .SharpLowPass { highest: 1000.0, sharpness: 3.0 }), 3.0, 0.01)
+    // Two octaves up: 1 / sqrt(1 + 4^4), and less in a digital one.
+    let above = left_of(4000.0, flat)
+    assert above > 0.045 && above < 0.0624
+    assert is_near(left_of(100.0, flat), 1.0, 0.001)
+}
+
+test "audio.effects: a shelf lifts or lowers only the high notes" {
+    for decibels in [-12.0f32, 6.0] {
+        let shelf = Effect.HighShelf { from: 2000.0, decibels }
+        let whole = std.f32.pow(10.0, decibels / 20.0)
+        assert is_near(left_of(50.0, shelf), 1.0, 0.002)
+        assert is_near(left_of(20_000.0, shelf), whole, whole * 0.01)
+        // Half of the decibels at the edge itself.
+        assert is_near(left_of(2000.0, shelf), std.f32.sqrt(whole), 0.002)
+    }
+}
+
+test "audio.effects: an echo comes back when it should, quieter each time" {
+    let out = answer_to_click([.Echo { seconds: 0.05, again: 0.5, mix: 0.4 }], 9600)
+    for i in 0..9600 {
+        // Every 2400 frames: what is left of the click, and then the echoes.
+        let wanted: f32 = match i {
+            0 => 0.8 * 0.6
+            2400 => 0.8 * 0.4
+            4800 => 0.8 * 0.4 * 0.5
+            7200 => 0.8 * 0.4 * 0.25
+            _ => 0.0
+        }
+        assert is_near(out[i * TWO], wanted, 0.0005)
+    }
+}
+
+test "audio.effects: a room is 60 dB quieter after the time that was asked for" {
+    for seconds in [0.4f32, 1.2] {
+        let frames = (seconds * 48_000.0).to_u64()
+        let out = answer_to_click([.Room { seconds, dullness: 0.0, mix: 1.0 }], frames + 4800)
+        // The power of 50 ms early on, and as much later as takes away 48 of the 60 dB.
+        let early = power(out[4800 * TWO..7200 * TWO], 0)
+        let late = 4800 + frames * 8 / 10
+        let quieter = power(out[late * TWO..(late + 2400) * TWO], 0) / early
+        let decibels = 20.0 * std.f32.log10(quieter)
+        assert early > 0.0001 && is_near(decibels, -48.0, 3.0)
+    }
+}
+
+test "audio.effects: the echoes of a room are many, wide, and duller with soft walls" {
+    let hard = answer_to_click([.Room { seconds: 2.0, dullness: 0.0, mix: 1.0 }], 24_000)
+    let soft = answer_to_click([.Room { seconds: 2.0, dullness: 0.6, mix: 1.0 }], 24_000)
+    let part = hard[12_000 * TWO..24_000 * TWO]
+    // In noise with a normal spread a third of all samples are above its power. A few single echoes would
+    // leave nearly all below.
+    let strong = power(part, 0)
+    let above: u64 = 0
+    let both: f32 = 0.0
+    let steps: [f32; 2] = [0.0; 2]
+    for i in 1..12_000 {
+        if std.f32.abs(part[i * TWO]) > strong { above += 1 }
+        both += part[i * TWO] * part[i * TWO + 1] / 12_000.0
+        for k in 0..2 {
+            let from = if k == 0 { hard } else { soft }
+            let at = (12_000 + i) * TWO
+            steps[k] += std.f32.abs(from[at] - from[at - TWO]) / power(from[12_000 * TWO..24_000 * TWO], 0)
+        }
+    }
+    assert above > 2400 && above < 4800
+    // Left and right have next to nothing in common, and with soft walls the sound moves more slowly.
+    assert std.f32.abs(both) < 0.2 * strong * power(part, 1) && steps[1] < steps[0] * 0.6
+}
+
+test "audio.effects: a chorus has a second voice that moves" {
+    // With only the second voice, a click comes back late by 12 ms and up to `depth` more.
+    let places: Vec<u64> = []
+    for wait in 0..4 {
+        let mixer = Mixer.new()
+        mixer.set_effects(.Effects, [.Chorus { speed: 2.0, depth: 0.01, mix: 1.0 }])
+        let _ = mixed(mut mixer, BLOCK * (4 + wait * 20))
+        let click = mixer.add(Clip.from_one(48_000, [0.8]))
+        mixer.play(click)
+        let out = mixed(mut mixer, 1400)
+        let loudest: u64 = 0
+        for i in 0..1400 {
+            if std.f32.abs(out[i * TWO]) > std.f32.abs(out[loudest * TWO]) { loudest = i }
+        }
+        assert out[loudest * TWO] > 0.3 && loudest >= 575 && loudest <= 1057
+        places.push(loudest)
+    }
+    assert places[0] != places[1] && places[1] != places[2]
+}
+
+test "audio.effects: a soft limit never gets beyond 1, and leaves quiet sound alone" {
+    assert is_near(left_of(440.0, .SoftLimit {}), 1.0, 0.03)
+    let mixer = Mixer.new()
+    mixer.set_effects(.Effects, [.SoftLimit { drive: 8.0 }, .Gain { volume: 0.5 }])
+    let sound = mixer.add(sine(300.0, 48_000, 48_000, 1.0))
+    for _ in 0..8 { mixer.play(sound) }
+    let _ = mixed(mut mixer, 9600)
+    let out = mixed(mut mixer, 9600)
+    assert out.all({ x => std.f32.abs(x) <= 0.5 }) && out.any({ x => x > 0.499 })
+}
+
+test "audio.effects: they work in the order of the list" {
+    // Louder and then limited is as loud as the limit. Limited and then louder is louder than that.
+    for (first, second, wanted) in [
+        (Effect.Gain { volume: 8.0 }, Effect.SoftLimit {}, 0.9640f32)
+        (Effect.SoftLimit {}, Effect.Gain { volume: 1.5 }, 1.5 * 0.2449)
+    ] {
+        let mixer = Mixer.new()
+        mixer.set_effects(.Effects, [first, second])
+        let sound = mixer.add(level(48_000, 0.25))
+        mixer.play(sound)
+        mixer.set_volume(.All, 0.5)
+        let _ = mixed(mut mixer, 4800)
+        // tanh(2) and tanh(0.25).
+        assert is_near(mixed(mut mixer, 1)[0], wanted * 0.5, 0.001)
+    }
+}
+
+test "audio.effects: settings glide, and other effects take over without a click" {
+    let mixer = Mixer.new()
+    let sound = mixer.add(sine(200.0, 48_000, 48_000, 0.4))
+    mixer.play(sound, Play { loops: true })
+    let _ = mixed(mut mixer, 1920)
+    let steps: [[Effect; 1]; 6] = [
+        [.Gain { volume: 0.2 }]
+        [.Gain { volume: 1.0 }]
+        [.LowPass { highest: 300.0 }]
+        [.LowPass { highest: 5000.0 }]
+        [.Echo { seconds: 0.01, again: 0.3, mix: 0.5 }]
+        [.SharpLowPass { highest: 500.0 }]
+    ]
+    let last = mixed(mut mixer, 1)[0]
+    for effects in steps {
+        mixer.set_effects(.Effects, effects)
+        let out = mixed(mut mixer, 4000)
+        for i in 0..4000 {
+            // The tone itself moves by at most 0.4 * 2 pi * 200 / 48000 = 0.0105 in a sample. While a filter
+            // opens it catches up, by less than as much again.
+            assert std.f32.abs(out[i * TWO] - last) < 0.021
+            last = out[i * TWO]
+        }
+    }
+    assert mixer.effects_on(.Effects)[0] == Effect.SharpLowPass { highest: 500.0 }
+    mixer.set_effects(.Effects, [])
+    let _ = mixed(mut mixer, 4000)
+    assert mixer.effects_on(.Effects).is_empty()
+    assert is_near(power(mixed(mut mixer, 9600), 0), 0.4 * 0.7071, 0.001)
+}
+
+test "audio.effects: an echo rings on when its settings change" {
+    let mixer = Mixer.new()
+    mixer.set_effects(.Effects, [.Echo { seconds: 0.2, again: 0.0, mix: 0.5 }])
+    let _ = mixed(mut mixer, BLOCK * 8)
+    let click = mixer.add(level(480, 0.8))
+    mixer.play(click)
+    let _ = mixed(mut mixer, 2400)
+    mixer.set_effects(.Effects, [.Echo { seconds: 0.2, again: 0.0, mix: 0.4 }])
+    let out = mixed(mut mixer, 9600)
+    assert is_near(out[(9600 - 2400 + 240) * TWO], 0.8 * 0.4, 0.001)
+}
+
+/// All effects at once.
+priv fn everything() -> [Effect; 9] {
+    [
+        .Gain { volume: 1.2 }
+        .LowPass { highest: 8000.0 }
+        .HighPass { lowest: 100.0 }
+        .SharpLowPass { highest: 6000.0, sharpness: 2.0 }
+        .HighShelf {}
+        .Echo {}
+        .Room {}
+        .Chorus {}
+        .SoftLimit {}
+    ]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn swap_without_memory(mut mixer: Mixer, move effects: Effects) -> Effects {
+    mixer.swap_effects(.Music, effects)
+}
+
+test "audio.effects: neither mixing with them nor putting on prepared ones asks for memory" {
+    let mixer = Mixer.new()
+    for bus in [Bus.Music, .Effects, .Surroundings, .All] { mixer.set_effects(bus, everything()) }
+    let sound = mixer.add(sine(440.0, 48_000, 48_000))
+    mixer.play(sound, Play { loops: true })
+    let out: Vec<f32> = Vec.filled(4096, 0.0)
+    for i in 0..4 {
+        mix_without_memory(mut mixer, mut out)
+        let old = swap_without_memory(mut mixer, Effects.new(48_000, everything()))
+        // The first one is the empty list that was there at the start.
+        assert old.units.len() == if i == 0 { 0 } else { 9 }
+    }
+    assert power(out, 0) > 0.01
+}
+
+test "audio.effects: they go on when the loudspeaker has another rate" {
+    let mixer = Mixer.new()
+    mixer.set_effects(.Effects, [.SharpLowPass { highest: 1000.0 }])
+    let sound = mixer.add(sine(1000.0, 48_000, 48_000, 0.25))
+    mixer.play(sound, Play { loops: true })
+    let _ = mixed(mut mixer, 4800)
+    mixer.set_rate(96_000)
+    let _ = mixed(mut mixer, 9600)
+    // The edge is still where it was.
+    assert is_near(power(mixed(mut mixer, 9600), 0), 0.25 * 0.5, 0.001)
+}

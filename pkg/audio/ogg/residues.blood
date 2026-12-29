@@ -1,0 +1,176 @@
+/// What lies on the floor: the notes themselves, from coarse to fine in up to 8 rounds. Section 8 of the
+/// specification.
+namespace rubra.audio
+
+/// Rounds in which the notes get finer.
+priv const ROUNDS: u64 = 8
+
+/// How the notes of a group of channels are packed.
+priv struct Residue {
+    /// 0: values that belong together stand apart. 1: side by side. 2: as 1, with all channels in turn.
+    kind: u32
+    from: u64
+    to: u64
+    /// How many notes are packed alike.
+    length: u64
+    classes: u64
+    class_book: u64
+    /// The book for each class in each round.
+    books: Vec<[Option<u64>; 8]>
+}
+
+priv fn read_residue(packet: [u8], mut bits: Bits, books: Vec<Codebook>) -> Residue fails { BadFile } {
+    let kind = take_low(mut bits, packet, 16)
+    let from = take_low(mut bits, packet, 24).to_u64()
+    let to = take_low(mut bits, packet, 24).to_u64()
+    let length = take_low(mut bits, packet, 24).to_u64() + 1
+    let classes = take_low(mut bits, packet, 6).to_u64() + 1
+    let class_book = take_low(mut bits, packet, 8).to_u64()
+    if kind > 2 || class_book >= books.len() || books[class_book].dimensions == 0 {
+        fail broken_residue()
+    }
+    let rounds: Vec<u32> = []
+    for _ in 0..classes {
+        let low = take_low(mut bits, packet, 3)
+        let has_more = take_low(mut bits, packet, 1) == 1
+        rounds.push(if has_more { take_low(mut bits, packet, 5) << 3 | low } else { low })
+    }
+    let chosen: Vec<[Option<u64>; 8]> = []
+    for mask in rounds {
+        let row: [Option<u64>; 8] = [.None; 8]
+        for round in 0..ROUNDS {
+            if mask >> round.to_u32() & 1 == 0 { continue }
+            let book = take_low(mut bits, packet, 8).to_u64()
+            if book >= books.len() || books[book].values.is_empty() { fail broken_residue() }
+            row[round] = .Some(book)
+        }
+        chosen.push(row)
+    }
+    Residue { kind, from, to, length, classes, class_book, books: chosen }
+}
+
+priv fn broken_residue() -> BadFile {
+    BadFile { why: "The file is broken where it says how its notes are packed." }
+}
+
+/// How many groups of notes a channel has, when a block has so many.
+priv fn groups_in(residue: Residue, notes: u64) -> u64 {
+    let to = std.num.min(residue.to, notes)
+    if to > residue.from { (to - residue.from) / residue.length } else { 0 }
+}
+
+/// Reads notes and adds them up. `notes` has `channels` channels one behind the other, each `stride` long, of
+/// which `size` are in use; those in `is_silent` get none. Where the packet ends, the rest stays as coarse as
+/// it is.
+priv fn read_notes(
+    mut notes: [f32],
+    mut classes: [u8],
+    residue: Residue,
+    books: Vec<Codebook>,
+    packet: [u8],
+    mut bits: Bits,
+    layout: NoteLayout,
+) {
+    let class_book = books[residue.class_book]
+    let groups = groups_in(residue, layout.size)
+    for round in 0..ROUNDS {
+        let from: u64 = 0
+        while from < groups {
+            // The first round says how each group is packed, as it comes to it.
+            let is_known = round > 0
+                || read_classes(mut classes, residue, class_book, packet, mut bits, layout, from)
+            if !is_known { return }
+            let to = std.num.min(from + class_book.dimensions, groups)
+            for group in from..to {
+                if !read_group(mut notes, classes, residue, books, packet, mut bits, layout, (round, group)) {
+                    return
+                }
+            }
+            from = to
+        }
+    }
+}
+
+/// Reads one group of notes of every channel in one round. False where the packet ends.
+priv fn read_group(
+    mut notes: [f32],
+    classes: [u8],
+    residue: Residue,
+    books: Vec<Codebook>,
+    packet: [u8],
+    mut bits: Bits,
+    layout: NoteLayout,
+    place: (u64, u64),
+) -> bool {
+    let (round, group) = place
+    for c in 0..layout.channels {
+        if layout.is_silent[c] { continue }
+        let class = classes[c * layout.stride + group].to_u64()
+        let .Some(book) = residue.books[class][round] else { continue }
+        let from = c * layout.stride + residue.from + group * residue.length
+        let to = from + residue.length
+        let is_there = if residue.kind == 0 {
+            add_apart(mut notes[from..to], books[book], packet, mut bits)
+        } else {
+            add_side_by_side(mut notes[from..to], books[book], packet, mut bits)
+        }
+        if !is_there { return false }
+    }
+    true
+}
+
+/// How the notes lie that are read together.
+@derive(Copy)
+priv struct NoteLayout {
+    channels: u64
+    stride: u64
+    size: u64
+    is_silent: [bool; 8] = [false; 8]
+}
+
+/// Reads for each channel how its next groups are packed. One entry of the book has several of them, as the
+/// digits of a number. False where the packet ends.
+priv fn read_classes(
+    mut classes: [u8],
+    residue: Residue,
+    book: Codebook,
+    packet: [u8],
+    mut bits: Bits,
+    layout: NoteLayout,
+    group: u64,
+) -> bool {
+    for c in 0..layout.channels {
+        if layout.is_silent[c] { continue }
+        let number = take_entry(book, packet, mut bits)
+        if number == NO_ENTRY { return false }
+        for i in 0..book.dimensions {
+            let at = group + book.dimensions - 1 - i
+            if at < layout.stride { classes[c * layout.stride + at] = (number % residue.classes).to_u8() }
+            number /= residue.classes
+        }
+    }
+    true
+}
+
+/// Adds entries whose values stand side by side.
+priv fn add_side_by_side(mut notes: [f32], book: Codebook, packet: [u8], mut bits: Bits) -> bool {
+    let width = book.dimensions
+    for i in 0..notes.len() / width {
+        let entry = take_entry(book, packet, mut bits)
+        if entry == NO_ENTRY { return false }
+        for k in 0..width { notes[i * width + k] += book.values[entry * width + k] }
+    }
+    true
+}
+
+/// Adds entries whose values are spread evenly over the notes.
+priv fn add_apart(mut notes: [f32], book: Codebook, packet: [u8], mut bits: Bits) -> bool {
+    let width = book.dimensions
+    let step = notes.len() / width
+    for i in 0..step {
+        let entry = take_entry(book, packet, mut bits)
+        if entry == NO_ENTRY { return false }
+        for k in 0..width { notes[i + k * step] += book.values[entry * width + k] }
+    }
+    true
+}

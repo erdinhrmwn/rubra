@@ -1,0 +1,217 @@
+/// Codebooks of Vorbis: what each run of bits stands for. Sections 3.1 to 3.3 of the specification.
+namespace rubra.audio
+
+/// "BCV", the mark of a codebook.
+priv const BOOK_MARK: u32 = 0x0056_4342
+/// Entries and values of all books together. Encoders need a twentieth of it, and a file of a few bytes could
+/// ask for gigabytes.
+priv const MOST_ENTRIES: u64 = 1_048_576
+priv const MOST_VALUES: u64 = 4_194_304
+priv const LONGEST_CODE: u64 = 32
+/// Codes of up to this many bits are found in one step, and nearly all are.
+priv const QUICK_BITS: u64 = 10
+priv const QUICK_CODES: u64 = 1024
+/// An entry in the quick table has its length in the lowest bits.
+priv const LENGTH_BITS: u32 = 6
+priv const NOT_QUICK: u32 = std.u32.MAX
+/// What reading an entry gives where the packet ends.
+priv const NO_ENTRY: u64 = std.u64.MAX
+
+priv struct Codebook {
+    /// How many values an entry stands for.
+    dimensions: u64
+    /// The entry and its length for the next bits, for short codes.
+    quick: Vec<u32>
+    /// Codes that are longer, in order, each beginning at the highest bit.
+    codes: Vec<u32>
+    /// The entry and its length for each of them.
+    entries: Vec<u32>
+    /// The values of all entries. Empty in a book that is only for numbers.
+    values: Vec<f32>
+}
+
+/// What all books together have asked for so far.
+@derive(Copy)
+priv struct BookCosts {
+    entries: u64 = 0
+    values: u64 = 0
+}
+
+/// Bits that the numbers up to `x` need.
+priv fn bits_for(x: u64) -> u64 { BITS_IN_WORD - x.leading_zeros() }
+
+priv fn broken_book(what: str) -> BadFile { BadFile { why: "The file has a broken codebook: $what." } }
+
+/// Reads a book from the third packet of a file.
+priv fn read_book(packet: [u8], mut bits: Bits, mut costs: BookCosts) -> Codebook fails { BadFile } {
+    if take_low(mut bits, packet, 24) != BOOK_MARK { fail broken_book("its mark is missing") }
+    let dimensions = take_low(mut bits, packet, 16).to_u64()
+    let count = take_low(mut bits, packet, 24).to_u64()
+    costs.entries += count
+    if costs.entries > MOST_ENTRIES || is_past_end(bits) { fail broken_book("it has too many entries") }
+
+    let lengths: Vec<u8> = Vec.filled(count, 0)
+    let is_ordered = take_low(mut bits, packet, 1) == 1
+    if is_ordered {
+        read_ordered_lengths(mut lengths, packet, mut bits)?
+    } else {
+        read_lengths(mut lengths, packet, mut bits)
+    }
+    let book = codes_of(lengths)?
+    book.dimensions = dimensions
+    book.values = read_values(packet, mut bits, count, dimensions, mut costs)?
+    if is_past_end(bits) { fail broken_book("it is cut off") }
+    book
+}
+
+/// One length after the other, and maybe a bit before each that says whether the entry is in use.
+priv fn read_lengths(mut lengths: [u8], packet: [u8], mut bits: Bits) {
+    let has_gaps = take_low(mut bits, packet, 1) == 1
+    for i in 0..lengths.len() {
+        if has_gaps && take_low(mut bits, packet, 1) == 0 { continue }
+        lengths[i] = take_low(mut bits, packet, 5).to_u8() + 1
+    }
+}
+
+/// Lengths that only get longer: how many entries there are of each.
+priv fn read_ordered_lengths(mut lengths: [u8], packet: [u8], mut bits: Bits) fails { BadFile } {
+    let length = take_low(mut bits, packet, 5).to_u8() + 1
+    let from: u64 = 0
+    while from < lengths.len() {
+        let count = take_low(mut bits, packet, bits_for(lengths.len() - from)).to_u64()
+        if count > lengths.len() - from || length.to_u64() > LONGEST_CODE {
+            fail broken_book("its codes do not fit")
+        }
+        std.slice.fill(mut lengths[from..from + count], length)
+        from += count
+        length += 1
+    }
+}
+
+/// Gives each entry the lowest code of its length that is still free, and builds the tables to find it again.
+priv fn codes_of(lengths: [u8]) -> Codebook fails { BadFile } {
+    let quick: Vec<u32> = Vec.filled(QUICK_CODES, NOT_QUICK)
+    let long: Vec<(u32, u32)> = []
+    // At each length no more than one code can be free, apart from those that are longer. They begin at the
+    // highest bit.
+    let free: [Option<u32>; 33] = [.None; 33]
+    free[0] = .Some(0)
+    let used: u64 = 0
+    for entry in 0..lengths.len() {
+        let length = lengths[entry].to_u64()
+        if length == 0 { continue }
+        used += 1
+        let from = length
+        while free[from].is_none() {
+            if from == 0 { fail broken_book("it has more codes than there can be") }
+            from -= 1
+        }
+        let code = free[from] ?? 0
+        free[from] = .None
+        for i in from + 1..=length { free[i] = .Some(code | 1u32 << (LONGEST_CODE - i).to_u32()) }
+        let packed = entry.to_u32() << LENGTH_BITS | length.to_u32()
+        if length > QUICK_BITS {
+            long.push((code, packed))
+        } else {
+            fill_quick(mut quick, code, length, packed)
+        }
+    }
+    if used == 1 {
+        // One entry alone takes one bit, whatever that is.
+        let only = lengths.find_index({ length => length > 0 }) ?? 0
+        std.slice.fill(mut quick, only.to_u32() << LENGTH_BITS | 1)
+    } else if used > 0 && free.any({ code => code.is_some() }) {
+        fail broken_book("some of its codes are missing")
+    }
+    long.sort_by({ a, b => a.0.cmp(b.0) })
+    let codes = long.map({ pair => pair.0 })
+    let entries = long.map({ pair => pair.1 })
+    Codebook { dimensions: 0, quick, codes, entries, values: [] }
+}
+
+/// Puts an entry wherever the next bits begin with its code. In the file the first bit of a code is the
+/// lowest.
+priv fn fill_quick(mut quick: [u32], code: u32, length: u64, packed: u32) {
+    let first = code.reverse_bits().to_u64()
+    for i in 0..QUICK_CODES >> length { quick[first | i << length] = packed }
+}
+
+/// The values that each entry stands for, if any.
+priv fn read_values(
+    packet: [u8],
+    mut bits: Bits,
+    count: u64,
+    dimensions: u64,
+    mut costs: BookCosts,
+) -> Vec<f32> fails { BadFile } {
+    let kind = take_low(mut bits, packet, 4)
+    if kind == 0 { return [] }
+    if kind > 2 || dimensions == 0 { fail broken_book("its values are of an unknown kind") }
+    costs.values += count * dimensions
+    if costs.values > MOST_VALUES { fail broken_book("it has too many values") }
+
+    let lowest = unpack_float(take_low(mut bits, packet, 32))
+    let step = unpack_float(take_low(mut bits, packet, 32))
+    let width = take_low(mut bits, packet, 4).to_u64() + 1
+    let adds_up = take_low(mut bits, packet, 1) == 1
+    // Either every combination of a few numbers, or numbers for each entry of its own.
+    let choices = if kind == 1 { root_of(count, dimensions) } else { count * dimensions }
+    if choices * width > bits_left(bits) { fail broken_book("it is cut off") }
+    let numbers: Vec<f32> = []
+    for _ in 0..choices { numbers.push(take_low(mut bits, packet, width).to_f32() * step + lowest) }
+
+    let values = Vec.with_capacity<f32>(count * dimensions)
+    for entry in 0..count {
+        let last: f32 = 0.0
+        let rest = entry
+        for i in 0..dimensions {
+            let value = if kind == 1 { numbers[rest % choices] } else { numbers[entry * dimensions + i] }
+            if kind == 1 { rest /= choices }
+            values.push(value + last)
+            if adds_up { last += value }
+        }
+    }
+    values
+}
+
+/// The largest whole number that, times itself so often, is not more than `count`.
+priv fn root_of(count: u64, times: u64) -> u64 {
+    let root: u64 = 0
+    while power_fits(root + 1, times, count) { root += 1 }
+    root
+}
+
+priv fn power_fits(root: u64, times: u64, most: u64) -> bool {
+    let product: u64 = 1
+    for _ in 0..times {
+        product *= root
+        if product > most { return false }
+        // 1 stays 1 however often.
+        if root <= 1 { return true }
+    }
+    true
+}
+
+/// A number of 21 bits, a power of two and a sign.
+priv fn unpack_float(x: u32) -> f32 {
+    let size = (x & 0x1F_FFFF).to_f64() * std.f64.pow(2.0, (x >> 21 & 0x3FF).to_f64() - 788.0)
+    let value = size.to_f32()
+    if x >> 31 == 1 { -value } else { value }
+}
+
+/// Reads an entry, or gives `NO_ENTRY` where the packet ends.
+@inline
+priv fn take_entry(book: Codebook, packet: [u8], mut bits: Bits) -> u64 {
+    let word = peek_low(bits, packet)
+    let packed = book.quick[word % QUICK_CODES]
+    if packed == NOT_QUICK { packed = find_long(book, word.to_u32().reverse_bits()) }
+    if packed == NOT_QUICK { return NO_ENTRY }
+    bits.at += (packed & (1u32 << LENGTH_BITS) - 1).to_u64()
+    if is_past_end(bits) { NO_ENTRY } else { (packed >> LENGTH_BITS).to_u64() }
+}
+
+/// The last long code that is not above these bits. Codes leave no gaps, so that is the one they begin with.
+priv fn find_long(book: Codebook, code: u32) -> u32 {
+    let after = book.codes.view_of().partition_point({ x => x <= code })
+    if after == 0 { NOT_QUICK } else { book.entries[after - 1] }
+}

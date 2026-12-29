@@ -1,0 +1,195 @@
+/// What an MP3 frame says about how its notes are packed, and how loud each band is. Section 2.4.1.7 of
+/// ISO 11172-3, and section 2.4.3.2 of ISO 13818-3 for the lower rates.
+namespace rubra.audio
+
+/// How long the notes of a block last. After a knock there must be no echo of it before, so its notes are
+/// short.
+@derive(Copy, Eq)
+priv enum Lasting {
+    Long
+    /// From long to short ones.
+    Start
+    Short
+    /// Back again.
+    Stop
+}
+
+/// One channel of half a frame, or of a whole one at the lower rates.
+@derive(Copy)
+priv struct Granule {
+    /// Bits of its loudness and its notes.
+    bits: u64 = 0
+    /// Pairs of notes with a code of their own. Behind them come groups of four, up to the last bit.
+    pairs: u64 = 0
+    gain: i32 = 0
+    /// How many bits the loudness of each band takes, as a number that stands for several.
+    sizes: u32 = 0
+    lasting: Lasting = .Long
+    /// The lowest notes are long all the same.
+    is_mixed: bool = false
+    tables: [u64; 3] = [0; 3]
+    /// By how much each part of a short block is quieter.
+    lowered: [i32; 3] = [0; 3]
+    /// Where the second and the third table begin.
+    ends: [u64; 2] = [0; 2]
+    /// High bands get a little more, and all of them count twice.
+    lifts_high: bool = false
+    is_coarse: bool = false
+    fours: u64 = 0
+    is_broken: bool = false
+}
+
+priv struct Side {
+    /// How many bytes before this frame its notes begin.
+    earlier: u64 = 0
+    /// Which groups of bands are as loud in the second half as in the first, for each channel.
+    repeats: [u32; 2] = [0; 2]
+    /// First half, then second, with both channels each.
+    granules: [Granule; 4] = [Granule {}; 4]
+}
+
+priv fn read_side(file: [u8], from: u64, head: Mp3Head, bands: [Bands; 3]) -> Side {
+    let bits = bits_of(from, file.len())
+    let side = Side {}
+    let is_fast = head.halvings == 0
+    side.earlier = take_high(mut bits, file, if is_fast { 9 } else { 8 }).to_u64()
+    // Bits for whoever wrote it.
+    bits.at += if is_fast { 7 - head.channels * 2 } else { head.channels }
+    if is_fast {
+        for c in 0..head.channels { side.repeats[c] = take_high(mut bits, file, 4) }
+    }
+    for half in 0..if is_fast { TWO } else { 1 } {
+        for c in 0..head.channels {
+            side.granules[half * TWO + c] = read_granule(file, mut bits, is_fast, bands)
+        }
+    }
+    side
+}
+
+priv fn read_granule(file: [u8], mut bits: Bits, is_fast: bool, bands: [Bands; 3]) -> Granule {
+    let g = Granule { bits: take_high(mut bits, file, 12).to_u64() }
+    g.pairs = take_high(mut bits, file, 9).to_u64()
+    g.gain = take_high(mut bits, file, 8).to_i32()
+    g.sizes = take_high(mut bits, file, if is_fast { 4 } else { 9 })
+    let has_window = take_high(mut bits, file, 1) == 1
+    if has_window {
+        let kind = take_high(mut bits, file, 2)
+        g.lasting = lasting_of(kind)
+        g.is_mixed = take_high(mut bits, file, 1) == 1 && g.lasting == .Short
+        g.is_broken = kind == 0
+        for i in 0..2 { g.tables[i] = take_high(mut bits, file, 5).to_u64() }
+        for i in 0..PARTS { g.lowered[i] = take_high(mut bits, file, 3).to_i32() }
+        // The second table goes on to the end.
+        g.ends = [if g.lasting == .Short { bands[1].starts[PARTS * 3] } else { bands[0].starts[8] }, GRANULE]
+    } else {
+        for i in 0..3 { g.tables[i] = take_high(mut bits, file, 5).to_u64() }
+        let first = take_high(mut bits, file, 4).to_u64() + 1
+        let second = first + take_high(mut bits, file, 3).to_u64() + 1
+        g.ends = [bands[0].starts[first], bands[0].starts[std.num.min(second, LONG_BANDS)]]
+    }
+    if is_fast { g.lifts_high = take_high(mut bits, file, 1) == 1 }
+    g.is_coarse = take_high(mut bits, file, 1) == 1
+    g.fours = take_high(mut bits, file, 1).to_u64()
+    // Two tables were left out of the standard.
+    let has_tables = g.tables.all({ table => table != 4 && table != 14 })
+    g.is_broken = g.is_broken || !has_tables || g.pairs * 2 > GRANULE
+    g
+}
+
+priv fn lasting_of(kind: u32) -> Lasting {
+    match kind {
+        1 => .Start
+        2 => .Short
+        3 => .Stop
+        _ => .Long
+    }
+}
+
+/// Which of the three kinds of bands a block has.
+priv fn band_kind(g: Granule) -> u64 {
+    if g.lasting != .Short { return 0 }
+    if g.is_mixed { 2 } else { 1 }
+}
+
+/// How much quieter each band is, in the order in which they are packed.
+@derive(Copy)
+priv struct Quieter {
+    steps: [u8; 39] = [0; 39]
+    /// The number that says that a band is not shared between the channels.
+    not_shared: [u8; 39] = [0; 39]
+}
+
+/// Bits for the lower and for the upper bands at the rates of MPEG 1.
+priv const LOWER_BITS: [u64; 16] = [0, 0, 0, 0, 3, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4]
+priv const UPPER_BITS: [u64; 16] = [0, 1, 2, 3, 0, 1, 2, 3, 1, 2, 3, 1, 2, 3, 2, 3]
+/// How many bands have the first of them, and how many the second, for each kind of bands.
+priv const HALVES: [[u64; 2]; 3] = [[11, 10], [18, 18], [17, 18]]
+/// Where groups of bands begin that can be the same in both halves of a frame.
+priv const REPEATED: [u64; 5] = [0, 6, 11, 16, 21]
+
+priv fn read_quieter(mut quieter: Quieter, main: [u8], mut bits: Bits, g: Granule, repeats: u32) {
+    let before = quieter
+    quieter = Quieter {}
+    let halves = HALVES[band_kind(g)]
+    let at: u64 = 0
+    for i in 0..2 {
+        let width = if i == 0 { LOWER_BITS[g.sizes] } else { UPPER_BITS[g.sizes] }
+        for _ in 0..halves[i] {
+            // The first group has the highest of the four bits.
+            let group = REPEATED[1..].partition_point({ start => start <= at })
+            let is_same = repeats != 0 && group < 4 && repeats >> (3 - group).to_u32() & 1 == 1
+            let step = if is_same { before.steps[at] } else { take_high(mut bits, main, width).to_u8() }
+            quieter.steps[at] = step
+            quieter.not_shared[at] = 7
+            at += 1
+        }
+    }
+}
+
+/// How many bands have each of up to four widths at the lower rates: by what the number says, then by the
+/// kind of bands. The last three rows are for a channel that says where shared notes come from.
+priv const QUARTERS: [[[u64; 4]; 3]; 6] = [
+    [[6, 5, 5, 5], [9, 9, 9, 9], [6, 9, 9, 9]]
+    [[6, 5, 7, 3], [9, 9, 12, 6], [6, 9, 12, 6]]
+    [[11, 10, 0, 0], [18, 18, 0, 0], [15, 18, 0, 0]]
+    [[7, 7, 7, 0], [12, 12, 12, 0], [6, 15, 12, 0]]
+    [[6, 6, 6, 3], [12, 9, 9, 6], [6, 12, 9, 6]]
+    [[8, 8, 5, 0], [15, 12, 9, 0], [6, 18, 9, 0]]
+]
+
+/// The same at the rates of MPEG 2. Returns whether the high bands get more.
+priv fn read_quieter_slow(
+    mut quieter: Quieter,
+    main: [u8],
+    mut bits: Bits,
+    g: Granule,
+    says_where: bool,
+) -> bool {
+    quieter = Quieter {}
+    let (row, widths) = if says_where { shared_widths(g.sizes >> 1) } else { slow_widths(g.sizes) }
+    let counts = QUARTERS[row][band_kind(g)]
+    let at: u64 = 0
+    for i in 0..4 {
+        for _ in 0..counts[i] {
+            quieter.steps[at] = take_high(mut bits, main, widths[i]).to_u8()
+            // With all bits set, the notes are not shared. Without bits, they are.
+            quieter.not_shared[at] = if widths[i] == 0 { 255 } else { (1u64 << widths[i]).to_u8() - 1 }
+            at += 1
+        }
+    }
+    row == 2
+}
+
+priv fn slow_widths(sizes: u32) -> (u64, [u64; 4]) {
+    let n = sizes.to_u64()
+    if n < 400 { return (0, [(n >> 4) / 5, (n >> 4) % 5, n % 16 / 4, n % 4]) }
+    if n < 500 { return (1, [(n - 400 >> 2) / 5, (n - 400 >> 2) % 5, (n - 400) % 4, 0]) }
+    (2, [(n - 500) / 3, (n - 500) % 3, 0, 0])
+}
+
+priv fn shared_widths(sizes: u32) -> (u64, [u64; 4]) {
+    let n = sizes.to_u64()
+    if n < 180 { return (3, [n / 36, n % 36 / 6, n % 6, 0]) }
+    if n < 244 { return (4, [(n - 180) % 64 / 16, (n - 180) % 16 / 4, (n - 180) % 4, 0]) }
+    (5, [(n - 244) / 3, (n - 244) % 3, 0, 0])
+}

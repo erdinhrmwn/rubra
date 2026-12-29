@@ -1,0 +1,242 @@
+/// Sounds that are made from nothing, so that a game has some before anybody has recorded any.
+namespace rubra.audio
+
+/// The shape of a sound wave, which is what makes a flute sound unlike a saw.
+@derive(Copy, Eq, Show)
+pub enum Wave {
+    /// Soft and hollow.
+    Sine
+    /// Like an old games console. `Recipe.width` makes it thinner.
+    Square
+    /// Softer than a square.
+    Triangle
+    /// Sharp and full.
+    Saw
+    /// Hiss, or a rumble when it is low.
+    Noise
+}
+
+/// Sounds that are ready to be used.
+@derive(Copy, Eq, Show)
+pub enum Ready {
+    Laser
+    Jump
+    Coin
+    Explosion
+    PowerUp
+    Hit
+    Blip
+    Alarm
+}
+
+/// How a sound is made. Change one of the ready ones, or begin with none.
+///
+///     let deep = rubra.audio.Recipe { from: 90.0, to: 30.0, ..rubra.audio.Recipe.of(.Laser) }
+///     let sound = mixer.add(deep.clip())
+@derive(Copy)
+pub struct Recipe {
+    pub wave: Wave = .Square
+    /// The pitch at the start and at the end, in hertz.
+    pub from: f32 = 440.0
+    pub to: f32 = 440.0
+    /// At this part of the sound the pitch jumps from one to the other. With 0 it slides all the way.
+    pub jumps_at: f32 = 0.0
+    pub seconds: f32 = 0.25
+    /// Seconds to come up to full volume, and to go down from there to `level`, where it stays.
+    pub rise: f32 = 0.004
+    pub drop: f32 = 0.06
+    pub level: f32 = 0.5
+    /// Seconds to fade at the end.
+    pub fade: f32 = 0.08
+    /// How much of each wave of a square is up. 0.5 is full, and 0.1 thin and nasal.
+    pub width: f32 = 0.5
+    /// How often a second the pitch goes up and down, and by which part of itself.
+    pub wobbles: f32 = 0.0
+    pub wobble: f32 = 0.0
+    pub volume: f32 = 0.6
+    /// Another number makes other noise.
+    pub seed: u64 = 1
+}
+
+/// The rate of everything that is made here.
+priv const MADE_RATE: u32 = 48_000
+/// Longer than this is no effect any more, but music.
+priv const LONGEST_MADE: f32 = 60.0
+/// Noise gets this many new values in each wave of its pitch, so that it sounds as high as a tone.
+priv const NOISE_STEPS: f32 = 16.0
+
+/// The recipe of a ready sound.
+pub fn Recipe.of(kind: Ready) -> Recipe {
+    match kind {
+        .Laser => Recipe { wave: .Saw, from: 1400.0, to: 110.0, seconds: 0.2, level: 0.4, fade: 0.1 }
+        .Jump => Recipe { from: 160.0, to: 540.0, seconds: 0.22, level: 0.6, fade: 0.1, width: 0.3 }
+        .Coin => Recipe { from: 988.0, to: 1319.0, jumps_at: 0.2, seconds: 0.4, level: 0.5, fade: 0.3 }
+        .Explosion => Recipe {
+            wave: .Noise
+            from: 400.0
+            to: 25.0
+            seconds: 0.9
+            drop: 0.25
+            level: 0.4
+            fade: 0.5
+            volume: 0.8
+        }
+        .PowerUp => Recipe {
+            wave: .Triangle
+            from: 262.0
+            to: 1047.0
+            seconds: 0.5
+            level: 0.8
+            fade: 0.15
+            wobbles: 12.0
+            wobble: 0.05
+            volume: 0.8
+        }
+        .Hit => Recipe {
+            wave: .Noise
+            from: 700.0
+            to: 80.0
+            seconds: 0.15
+            drop: 0.05
+            level: 0.3
+            volume: 0.8
+        }
+        .Blip => Recipe {
+            wave: .Sine
+            from: 720.0
+            to: 960.0
+            seconds: 0.08
+            drop: 0.02
+            level: 0.7
+            fade: 0.04
+        }
+        .Alarm => Recipe { from: 660.0, to: 660.0, seconds: 0.8, level: 0.8, wobbles: 5.0, wobble: 0.15 }
+    }
+}
+
+/// Makes a ready sound.
+pub fn Clip.made(kind: Ready) -> Clip { Recipe.of(kind).clip() }
+
+/// Whether a recipe can be made. What is no number at all does not pass either.
+priv fn can_be_made(recipe: Recipe) -> bool {
+    let has_pitch = is_pitch(recipe.from) && is_pitch(recipe.to) && recipe.wobbles >= 0.0
+    let has_length = recipe.seconds > 0.0 && recipe.seconds <= LONGEST_MADE
+    let has_shape = recipe.rise >= 0.0 && recipe.drop >= 0.0 && recipe.fade >= 0.0 && is_part(recipe.level)
+    let has_rest = is_part(recipe.jumps_at) && is_part(recipe.width) && is_part(recipe.wobble)
+    has_pitch && has_length && has_shape && has_rest && is_part(recipe.volume)
+}
+
+/// Makes the sound of a recipe. The same one gives the same samples.
+pub fn Recipe.clip(recipe: Recipe) -> Clip requires can_be_made(recipe) {
+    let count = std.num.max((recipe.seconds * MADE_RATE.to_f32()).to_u64(), 1)
+    let samples = Vec.with_capacity<f32>(count)
+    let chance = std.rand.seeded(recipe.seed)
+    let place: f32 = 0.0
+    // Two values of noise, and how far it is from one to the other.
+    let (last, next) = (0.0f32, chance.range_f32(-1.0, 1.0))
+    let noise_place: f32 = 0.0
+    for i in 0..count {
+        let pitch = pitch_at(recipe, i.to_f32() / count.to_f32())
+        let step = std.num.min(pitch / MADE_RATE.to_f32(), 0.5)
+        let sample = if recipe.wave == .Noise {
+            std.f32.lerp(last, next, noise_place)
+        } else {
+            wave_at(recipe.wave, place, step, recipe.width)
+        }
+        samples.push(sample * shape_at(recipe, i.to_f32() / MADE_RATE.to_f32()) * recipe.volume)
+        place = std.f32.fract(place + step)
+        noise_place += std.num.min(step * NOISE_STEPS, 1.0)
+        if noise_place >= 1.0 {
+            noise_place -= 1.0
+            last = next
+            next = chance.range_f32(-1.0, 1.0)
+        }
+    }
+    Clip.from_one(MADE_RATE, samples)
+}
+
+/// The pitch at a part of the sound. It slides by the same number of notes in the same time.
+priv fn pitch_at(recipe: Recipe, part: f32) -> f32 {
+    let slid = if recipe.jumps_at == 0.0 {
+        recipe.from * std.f32.pow(recipe.to / recipe.from, part)
+    } else if part < recipe.jumps_at {
+        recipe.from
+    } else {
+        recipe.to
+    }
+    slid * (1.0 + recipe.wobble * std.f32.sin(std.f32.TAU * recipe.wobbles * part * recipe.seconds))
+}
+
+/// How loud it is after so many seconds. When its parts take longer than the sound, all of them are
+/// shortened.
+priv fn shape_at(recipe: Recipe, seconds: f32) -> f32 {
+    let asked = recipe.rise + recipe.drop + recipe.fade
+    let short = if asked > recipe.seconds { recipe.seconds / asked } else { 1.0 }
+    let (rise, drop, fade) = (recipe.rise * short, recipe.drop * short, recipe.fade * short)
+    let left = recipe.seconds - seconds
+    let end = if left < fade { std.num.max(left / fade, 0.0) } else { 1.0 }
+    if seconds < rise { return seconds / rise * end }
+    if seconds < rise + drop { return std.f32.lerp(1.0, recipe.level, (seconds - rise) / drop) * end }
+    recipe.level * end
+}
+
+/// A wave at a part of its way, from 0 to 1. `step` is how far it goes in one sample.
+priv fn wave_at(wave: Wave, place: f32, step: f32, width: f32) -> f32 {
+    match wave {
+        .Sine => std.f32.sin(std.f32.TAU * place)
+        .Triangle => 1.0 - 4.0 * std.f32.abs(std.f32.fract(place + 0.25) - 0.5)
+        .Saw => 2.0 * place - 1.0 - rounded_jump(place, step)
+        .Square => {
+            let up = if place < width { 1.0f32 } else { -1.0 }
+            up + rounded_jump(place, step) - rounded_jump(std.f32.fract(place + 1.0 - width), step)
+        }
+        .Noise => 0.0
+    }
+}
+
+/// What is to be added around a jump by 2 at the start of a wave. A jump between two samples has notes that
+/// are too high for the rate, which come back as wrong ones. This rounds it over the samples on both sides.
+priv fn rounded_jump(place: f32, step: f32) -> f32 {
+    if place < step {
+        let part = place / step
+        return part + part - part * part - 1.0
+    }
+    if place > 1.0 - step {
+        let part = (place - 1.0) / step
+        return part * part + part + part + 1.0
+    }
+    0.0
+}
+
+/// A soft tone that slides from one pitch to another while it fades.
+pub fn Clip.tone(from: f32, to: f32, seconds: f32) -> Clip {
+    let fading = Recipe { rise: 0.003, drop: seconds, level: 0.0, fade: 0.0 }
+    Recipe { wave: .Sine, from, to, seconds, volume: 1.0, ..fading }.clip()
+}
+
+/// The tones of a thing that is knocked: how high beside the lowest, how loud, and how quickly it fades.
+/// Those of a bar are not whole steps apart, which is what makes it sound like wood and not like a string.
+priv const BAR_TONES: [(f32, f32, f32); 3] = [(1.0, 0.55, 14.0), (2.76, 0.28, 26.0), (5.4, 0.14, 48.0)]
+/// How loud the click of both things is, and how quickly that fades.
+priv const CLICK: (f32, f32) = (0.4, 320.0)
+/// Seconds at the end in which what is left goes away.
+priv const LAST_SECONDS: f32 = 0.004
+
+/// Two hard things that meet. A lower pitch sounds like something larger.
+pub fn Clip.knock(pitch: f32, seconds: f32, seed: u64 = 1) -> Clip
+    requires pitch > 0.0 && seconds > 0.0 && seconds <= LONGEST_MADE {
+    let count = std.num.max((seconds * MADE_RATE.to_f32()).to_u64(), 1)
+    let samples = Vec.with_capacity<f32>(count)
+    let chance = std.rand.seeded(seed)
+    for i in 0..count {
+        let time = i.to_f32() / MADE_RATE.to_f32()
+        let sum = chance.range_f32(-1.0, 1.0) * CLICK.0 * std.f32.exp(-CLICK.1 * time)
+        for (above, loud, fading) in BAR_TONES {
+            if pitch * above > MADE_RATE.to_f32() / 2.0 { continue }
+            sum += std.f32.sin(std.f32.TAU * pitch * above * time) * loud * std.f32.exp(-fading * time)
+        }
+        let end = std.num.min((count - 1 - i).to_f32() / (LAST_SECONDS * MADE_RATE.to_f32()), 1.0)
+        samples.push(sum * end * 0.7)
+    }
+    Clip.from_one(MADE_RATE, samples)
+}

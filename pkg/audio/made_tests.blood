@@ -1,0 +1,118 @@
+namespace rubra.audio
+
+priv const ALL_READY: [Ready; 8] = [.Laser, .Jump, .Coin, .Explosion, .PowerUp, .Hit, .Blip, .Alarm]
+
+/// How often a part of a clip goes from below 0 to above it, for each second.
+priv fn pitch_of(clip: Clip, from: f32, to: f32) -> f32 {
+    let frames = clip.frames().to_f32()
+    let (first, last) = ((frames * from).to_u64() + 1, (frames * to).to_u64())
+    let count: f32 = 0.0
+    for i in first..last {
+        if clip.samples[i * TWO] >= 0.0 && clip.samples[(i - 1) * TWO] < 0.0 { count += 1.0 }
+    }
+    count * clip.rate.to_f32() / (last - first).to_f32()
+}
+
+test "audio.made: eight ready sounds, each of its own, that begin and end in silence" {
+    let powers: Vec<f32> = []
+    for kind in ALL_READY {
+        let clip = Clip.made(kind)
+        let count = clip.samples.len()
+        assert std.f32.abs(clip.samples[0]) < 0.02 && std.f32.abs(clip.samples[count - 2]) < 0.02
+        assert clip.samples.all({ x => std.f32.abs(x) <= 1.0 }) && power(clip.samples, 0) > 0.1
+        assert clip.seconds() == Recipe.of(kind).seconds || is_near(clip.seconds(), Recipe.of(kind).seconds)
+        for other in powers { assert other != power(clip.samples, 0) }
+        powers.push(power(clip.samples, 0))
+    }
+}
+
+test "audio.made: they go where their names say" {
+    // Up, down, and two notes one after the other.
+    for (kind, goes_up) in [(Ready.Laser, false), (.Jump, true), (.PowerUp, true), (.Blip, true)] {
+        let clip = Clip.made(kind)
+        assert pitch_of(clip, 0.6, 1.0) > pitch_of(clip, 0.0, 0.4) == goes_up
+    }
+    let coin = Clip.made(.Coin)
+    assert is_near(pitch_of(coin, 0.0, 0.2), 988.0, 15.0) && is_near(pitch_of(coin, 0.21, 1.0), 1319.0, 15.0)
+}
+
+test "audio.made: every wave has the pitch that was asked for" {
+    for wave in [Wave.Sine, .Square, .Triangle, .Saw] {
+        let clip = Recipe { wave, from: 500.0, to: 500.0, seconds: 1.0 }.clip()
+        assert is_near(pitch_of(clip, 0.0, 1.0), 500.0, 2.0)
+    }
+    // With a wobble it goes up and down by a tenth, once in the sound.
+    let clip = Recipe { wave: .Sine, from: 500.0, to: 500.0, seconds: 1.0, wobbles: 1.0, wobble: 0.1 }.clip()
+    assert pitch_of(clip, 0.2, 0.3) > 540.0 && pitch_of(clip, 0.7, 0.8) < 460.0
+}
+
+test "audio.made: a square is as thin as asked, and a triangle softer than a square" {
+    let even = Recipe { rise: 0.0, drop: 0.0, level: 1.0, fade: 0.0 }
+    let still = Recipe { from: 100.0, to: 100.0, seconds: 0.5, volume: 0.5, ..even }
+    for width in [0.5f32, 0.2] {
+        let clip = Recipe { width, ..still }.clip()
+        let up = clip.samples.count({ x => x > 0.0 }).to_f32() / clip.samples.len().to_f32()
+        assert is_near(up, width, 0.01)
+    }
+    // The root of the middle of the squares: 1 for a square, 1 / sqrt(3) for the other two.
+    for (wave, wanted) in [(Wave.Square, 1.0f32), (.Triangle, 0.5774), (.Saw, 0.5774), (.Sine, 0.7071)] {
+        assert is_near(power(Recipe { wave, ..still }.clip().samples, 0), wanted * 0.5, 0.005)
+    }
+}
+
+/// How strong one note is in a clip that lasts at least a quarter of a second.
+priv fn strength(hertz: f64, samples: [f32]) -> f64 {
+    let (sum_sin, sum_cos) = (0.0f64, 0.0f64)
+    for i in 2400..12_000 {
+        let turn = std.f64.TAU * hertz * i.to_f64() / 48_000.0
+        sum_sin += samples[i * TWO].to_f64() * std.f64.sin(turn)
+        sum_cos += samples[i * TWO].to_f64() * std.f64.cos(turn)
+    }
+    std.f64.sqrt(sum_sin * sum_sin + sum_cos * sum_cos)
+}
+
+test "audio.made: a high square has no wrong notes in it" {
+    // 7000 Hz at 48,000 a second: its third note is at 21,000, and its fifth would be at 35,000, which comes
+    // back as a wrong one at 13,000. Without the rounding that one is a fifth as loud as the first.
+    let clip = Recipe { from: 7000.0, to: 7000.0, seconds: 0.5, drop: 0.0, level: 1.0 }.clip()
+    let first = strength(7000.0, clip.samples)
+    assert strength(13_000.0, clip.samples) < first / 15.0
+}
+
+test "audio.made: noise is lower with a lower pitch, and the same again with the same seed" {
+    let high = Recipe { wave: .Noise, from: 800.0, to: 800.0 }
+    let low = Recipe { from: 50.0, to: 50.0, ..high }
+    assert pitch_of(low.clip(), 0.0, 1.0) < pitch_of(high.clip(), 0.0, 1.0) / 8.0
+    assert high.clip().samples.view_of().eq(high.clip().samples)
+    assert !Recipe { seed: 2, ..high }.clip().samples.view_of().eq(high.clip().samples)
+}
+
+test "audio.made: it comes up, drops, stays and fades in the times that were asked for" {
+    let recipe = Recipe { seconds: 1.0, rise: 0.1, drop: 0.2, level: 0.4, fade: 0.3 }
+    let shape: [(f32, f32); 7] = [
+        (0.0, 0.0)
+        (0.05, 0.5)
+        (0.1, 1.0)
+        (0.2, 0.7)
+        (0.5, 0.4)
+        (0.85, 0.2)
+        (1.0, 0.0)
+    ]
+    for (seconds, wanted) in shape { assert is_near(shape_at(recipe, seconds), wanted) }
+    // In half the time all of it takes half as long.
+    let short = Recipe { seconds: 0.3, ..recipe }
+    assert is_near(shape_at(short, 0.05), 1.0) && is_near(shape_at(short, 0.225), 0.2)
+}
+
+test "audio.made: a tone slides while it fades, and a knock is large or small" {
+    let tone = Clip.tone(400.0, 800.0, 0.5)
+    // The middle of a part that begins at 1/10 of the way is at 400 * 2^0.15.
+    assert is_near(pitch_of(tone, 0.1, 0.2), 443.8, 25.0) && pitch_of(tone, 0.8, 0.9) > 690.0
+    assert power(tone.samples[0..9600], 0) > 3.0 * power(tone.samples[38_400..48_000], 0)
+    let (large, small) = (Clip.knock(80.0, 0.4), Clip.knock(600.0, 0.4))
+    assert is_near(pitch_of(large, 0.5, 1.0), 80.0, 8.0) && is_near(pitch_of(small, 0.5, 1.0), 600.0, 12.0)
+    // The first moment is the loudest, and the last is silent.
+    assert power(large.samples[0..960], 0) > 2.0 * power(large.samples[19_200..38_400], 0)
+    assert large.samples[large.samples.len() - 1] == 0.0
+    assert large.samples.all({ x => std.f32.abs(x) <= 1.0 })
+}

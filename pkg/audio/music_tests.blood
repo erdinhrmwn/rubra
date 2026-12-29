@@ -1,0 +1,305 @@
+namespace rubra.audio
+
+/// A piece in which every frame has its own number as its value, so that what comes out tells where it is
+/// from.
+priv fn counted_piece(frames: u64) -> Stream fails { BadFile } {
+    let samples: Vec<u8> = []
+    for i in 0..frames { samples.push_u16_le(i.to_u16()) }
+    Stream.open(wav_of(Head {}, samples))?
+}
+
+/// The numbers of frames that came out, for a mixer that plays only a counted piece.
+priv fn frames_heard(mut mixer: Mixer, count: u64) -> Vec<u64> {
+    let out = mixed(mut mixer, count)
+    Vec.from_fn<u64>(count, { i => std.f32.round(out[i * TWO] * 32_768.0).to_u64() })
+}
+
+/// A piece that is the same number throughout.
+priv fn level_piece(frames: u64, value: f32) -> Stream fails { BadFile } {
+    let samples: Vec<u8> = []
+    for _ in 0..frames { samples.push_u32_le(value.to_bits()) }
+    Stream.open(wav_of(Head { kind: FLOATS, bits: 32, room: 32 }, samples))?
+}
+
+test "audio.music: a piece plays from its start to its end, and tells how far it is" {
+    let mixer = Mixer.new()
+    let song = mixer.add_music(counted_piece(6000)?)
+    assert mixer.has_music(song) && !mixer.is_music_playing(song) && mixer.length_of(song) == 0.125
+    mixer.play_music(song, PlayMusic { loops: false })
+    assert mixer.is_music_playing(song) && mixer.time_of(song) == 0.0
+    let heard = frames_heard(mut mixer, 5120)
+    for i in 0..5120 { assert heard[i] == i }
+    assert mixer.time_of(song) == 5120.0 / 48_000.0
+    let heard = frames_heard(mut mixer, 1024)
+    assert heard[879] == 5999 && heard[880] == 0 && !mixer.is_music_playing(song)
+    // The next time it begins at its start.
+    mixer.play_music(song)
+    assert frames_heard(mut mixer, 500)[499] == 499
+}
+
+test "audio.music: a part is repeated to the sample, after what comes before it" {
+    for speed in [1.0f32, 2.0] {
+        let mixer = Mixer.new()
+        let song = mixer.add_music(counted_piece(6000)?)
+        assert mixer.set_loop(song, Repeat { start: 1000.0 / 48_000.0, end: 3500.0 / 48_000.0 })
+        mixer.play_music(song, PlayMusic { speed })
+        let step = speed.to_u64()
+        let heard = frames_heard(mut mixer, 12_800)
+        for i in 0..12_800 {
+            let place = i * step
+            assert heard[i] == if place < 3500 { place } else { 1000 + (place - 1000) % 2500 }
+        }
+        let place = 1000 + (12_800 * step - 1000) % 2500
+        assert std.f64.abs(mixer.time_of(song) - place.to_f64() / 48_000.0) < 0.000001
+    }
+}
+
+test "audio.music: music of every kind repeats without a gap" {
+    provide { std.sys.Host } {
+        for name in ["two_16.flac", "two.qoa", "two_44.ogg", "joint_44.mp3", "two_44_ogg.wav"] {
+            let stream = Stream.open(test_file(name)?)?
+            let whole = all_of(mut stream)
+            let frames = stream.frames()
+            let mixer = Mixer.new(44_100)
+            let song = mixer.add_music(move stream)
+            assert mixer.set_loop(song, Repeat {})
+            // Loud peaks are rounded off at the end, so they are kept below that.
+            mixer.play_music(song, PlayMusic { volume: 0.5 })
+            let out = mixed(mut mixer, frames * 3)
+            for i in 0..out.len() { assert out[i] == whole[i % whole.len()] * 0.5 }
+        }
+    }
+}
+
+test "audio.music: the notes in a file say what is repeated, until the game says otherwise" {
+    provide { std.sys.Host } {
+        // The part from 1000 to 7000.
+        let stream = Stream.open(test_file("two_44.ogg")?)?
+        let whole = all_of(mut stream)
+        let mixer = Mixer.new(44_100)
+        let song = mixer.add_music(move stream)
+        mixer.play_music(song, PlayMusic { volume: 0.5 })
+        let out = mixed(mut mixer, 15_000)
+        for i in 0..15_000 {
+            let place = if i < 7000 { i } else { 1000 + (i - 1000) % 6000 }
+            assert out[i * TWO] == whole[place * TWO] * 0.5
+        }
+    }
+}
+
+test "audio.music: the end of a part goes over into its start" {
+    let mixer = Mixer.new()
+    let song = mixer.add_music(counted_piece(6000)?)
+    let part = Repeat { start: 1000.0 / 48_000.0, end: 3000.0 / 48_000.0, crossfade: 400.0 / 48_000.0 }
+    assert mixer.set_loop(song, part)
+    mixer.play_music(song)
+    let out = mixed(mut mixer, 6000)
+    // Up to 2600 as it is. Then the frames from 1000 on come up under those from 2600 on, and it goes on at
+    // 1400.
+    for i in 0..400 {
+        let turn = (i.to_f64() + 0.5) / 400.0 * std.f64.HALF_PI
+        let wanted = (2600 + i).to_f64() * std.f64.cos(turn) + (1000 + i).to_f64() * std.f64.sin(turn)
+        assert std.f64.abs(out[(2600 + i) * TWO].to_f64() * 32_768.0 - wanted) < 0.01
+    }
+    assert out[2599 * TWO] == 2599.0 / 32_768.0 && out[3000 * TWO] == 1400.0 / 32_768.0
+    // The next round is 1600 frames long, and goes over in the same way.
+    assert out[4199 * TWO] == 2599.0 / 32_768.0 && out[4600 * TWO] == 1400.0 / 32_768.0
+}
+
+test "audio.music: a part that is not there or far too short is refused" {
+    let mixer = Mixer.new()
+    let song = mixer.add_music(counted_piece(6000)?)
+    assert !mixer.set_loop(song, Repeat { start: 1.0 }) && !mixer.set_loop(song, Repeat { end: 0.2 })
+    assert !mixer.set_loop(song, Repeat { start: 0.05, end: 0.04 })
+    assert !mixer.set_loop(song, Repeat { start: 0.05, end: 0.051 })
+    // A whole piece that is so short ends, even when it is to go on for ever.
+    let blip = mixer.add_music(counted_piece(100)?)
+    mixer.play_music(blip)
+    let _ = mixed(mut mixer, 256)
+    assert !mixer.is_music_playing(blip)
+}
+
+test "audio.music: layers of a song stay together to the sample" {
+    let mixer = Mixer.new(44_100)
+    // One is the other upside down, so that together they are silent only while they are exactly together.
+    let up: Vec<f32> = []
+    let chance = std.rand.seeded(4)
+    for _ in 0..5000 { up.push(chance.range_f32(-0.5, 0.5)) }
+    let layers: Vec<Music> = []
+    for sign in [1.0f32, -1.0] {
+        let bytes: Vec<u8> = []
+        for x in up { bytes.push_u32_le((x * sign).to_bits()) }
+        layers.push(mixer.add_music(Stream.open(wav_of(Head { kind: FLOATS, bits: 32, room: 32 }, bytes))?))
+    }
+    let gone = Music { index: 7, generation: 3 }
+    let _ = mixed(mut mixer, 100)
+    assert mixer.play_together([layers[0], gone, layers[1]], PlayMusic { speed: 1.1 }) == 2
+    assert mixed(mut mixer, 40_000).all({ x => std.f32.abs(x) < 0.000001 })
+    // Without the second one there is something to hear.
+    mixer.stop_music(layers[1])
+    assert power(mixed(mut mixer, 2000)[1000..], 0) > 0.1
+}
+
+test "audio.music: 16 pieces at once" {
+    let mixer = Mixer.new()
+    for i in 0..16 {
+        let song = mixer.add_music(level_piece(1000 + i * 77, 0.05)?)
+        mixer.play_music(song)
+    }
+    assert is_near(mixed(mut mixer, 5000)[9000], 0.8)
+}
+
+test "audio.music: a piece fades to another volume, and may end there" {
+    let mixer = Mixer.new()
+    let song = mixer.add_music(level_piece(1000, 0.5)?)
+    assert !mixer.fade_music(song, 0.0, 1.0)
+    mixer.play_music(song, PlayMusic { volume: 0.8, fade_in: 0.2 })
+    // 0.2 seconds are 9600 frames, or 37.5 blocks, which is rounded to 38.
+    let out = mixed(mut mixer, 40 * BLOCK)
+    assert is_near(out[0], 0.0, 0.001) && is_near(out[19 * BLOCK * TWO], 0.2, 0.001)
+    assert is_near(out[39 * BLOCK * TWO], 0.4)
+
+    assert mixer.fade_music(song, 0.5, 0.2)
+    let out = mixed(mut mixer, 40 * BLOCK)
+    assert is_near(out[19 * BLOCK * TWO], 0.3, 0.001) && is_near(out[39 * BLOCK * TWO], 0.2)
+    assert mixer.fade_music(song, 0.0, 0.2, true)
+    let out = mixed(mut mixer, 40 * BLOCK)
+    assert is_near(out[19 * BLOCK * TWO], 0.1, 0.001) && !mixer.is_music_playing(song)
+    assert mixer.time_of(song) == 0.0
+}
+
+test "audio.music: one piece goes over into the next, and together they are as loud as one" {
+    let mixer = Mixer.new()
+    let first = mixer.add_music(level_piece(1000, 0.5)?)
+    let second = mixer.add_music(level_piece(1000, 0.5)?)
+    // Each on a side of its own, so that they can be told apart.
+    mixer.play_music(first, PlayMusic { side: -1.0 })
+    let _ = mixed(mut mixer, BLOCK)
+    assert mixer.cross_over(first, second, 0.5, PlayMusic { side: 1.0 })
+    assert mixer.is_music_playing(first) && mixer.is_music_playing(second)
+    let out = mixed(mut mixer, 24_576)
+    for i in 0..24_000 {
+        let (left, right) = (out[i * TWO], out[i * TWO + 1])
+        // The power of 0.5 on one side, where all of it goes.
+        assert is_near(left * left + right * right, 0.5, 0.003)
+    }
+    assert is_near(out[12_032 * TWO], 0.5, 0.01) && is_near(out[12_032 * TWO + 1], 0.5, 0.01)
+    assert !mixer.is_music_playing(first) && mixer.is_music_playing(second)
+    assert !mixer.cross_over(second, second, 1.0)
+}
+
+test "audio.music: a piece goes to any time, to the sample and without a click" {
+    let mixer = Mixer.new()
+    let song = mixer.add_music(counted_piece(24_000)?)
+    assert !mixer.go_to(song, 0.1)
+    mixer.play_music(song)
+    let _ = mixed(mut mixer, BLOCK * 80)
+    assert mixer.go_to(song, 0.1) && is_near(mixer.time_of(song).to_f32(), 0.1)
+    let out = mixed(mut mixer, BLOCK * 3)
+    // It goes down from 0.62 over one block while the other comes up.
+    for i in 1..BLOCK * 3 { assert std.f32.abs(out[i * TWO] - out[(i - 1) * TWO]) < 0.7 / BLOCK.to_f32() }
+    assert out[600 * TWO] == 5400.0 / 32_768.0
+    assert mixer.go_to(song, 99.0)
+    let _ = mixed(mut mixer, BLOCK)
+    // Beyond the end of a piece that repeats is its start.
+    assert mixer.time_of(song) < 0.02
+    mixer.play_music(song, PlayMusic { from: 0.25 })
+    let _ = mixed(mut mixer, BLOCK)
+    assert frames_heard(mut mixer, 1)[0] == 12_000 + BLOCK
+}
+
+test "audio.music: a piece waits, goes on where it was, and stops" {
+    let mixer = Mixer.new()
+    let song = mixer.add_music(counted_piece(24_000)?)
+    mixer.play_music(song)
+    let _ = mixed(mut mixer, BLOCK * 4)
+    mixer.pause_music(song)
+    assert !mixer.is_music_playing(song)
+    assert mixed(mut mixer, BLOCK * 5)[BLOCK * TWO..].all({ x => x == 0.0 })
+    let time = mixer.time_of(song)
+    mixer.resume_music(song)
+    let _ = mixed(mut mixer, BLOCK)
+    // It faded over the block 4, and comes back over the block 5.
+    assert mixer.is_music_playing(song) && frames_heard(mut mixer, 1)[0] == BLOCK * 6
+    assert is_near(time.to_f32(), (BLOCK * 5).to_f32() / 48_000.0)
+    mixer.stop_music(song)
+    let _ = mixed(mut mixer, BLOCK)
+    assert !mixer.is_music_playing(song) && mixer.time_of(song) == 0.0
+    let _ = mixed(mut mixer, BLOCK)
+    assert mixed(mut mixer, 100).all({ x => x == 0.0 })
+}
+
+test "audio.music: volume, side, speed, bus and repeating can change while it plays" {
+    let mixer = Mixer.new()
+    let song = mixer.add_music(level_piece(4000, 0.4)?)
+    assert !mixer.edit_music(song, { mut how => how.volume = 0.5 })
+    mixer.play_music(song)
+    assert mixer.how_music(song) is .Some(how) && how.bus == .Music && how.loops
+    assert mixer.edit_music(song, {
+        mut how =>
+        how.volume = 0.5
+        how.side = 1.0
+        how.bus = .Surroundings
+    })
+    mixer.set_volume(.Music, 0.0)
+    let _ = mixed(mut mixer, BLOCK * 2)
+    let out = mixed(mut mixer, 1)
+    assert is_near(out[0], 0.0) && is_near(out[1], 0.2 * 1.4142)
+    assert mixer.edit_music(song, {
+        mut how =>
+        how.loops = false
+        how.speed = 4.0
+    })
+    let _ = mixed(mut mixer, 1500)
+    assert !mixer.is_music_playing(song)
+}
+
+test "audio.music: a piece can come from a place in the world" {
+    let mixer = Mixer.new()
+    let radio = mixer.add_music(level_piece(4000, 0.4)?)
+    mixer.play_music(radio, PlayMusic { place: .Some(Place { position: math.Vec3.new(2.0, 0.0, 0.0) }) })
+    let _ = mixed(mut mixer, BLOCK)
+    let out = mixed(mut mixer, 1)
+    assert is_near(out[0], 0.0) && is_near(out[1], 0.4 * 0.5 * 1.4142)
+}
+
+test "audio.music: a piece that was taken out is handed back, and its name reaches no other" {
+    let mixer = Mixer.new()
+    let old = mixer.add_music(counted_piece(5000)?)
+    mixer.play_music(old)
+    let _ = mixed(mut mixer, BLOCK)
+    assert mixer.remove_music(old) is .Some(stream) && stream.frames() == 5000
+    assert !mixer.has_music(old) && mixer.remove_music(old).is_none() && mixer.length_of(old) == 0.0
+    let new = mixer.add_music(counted_piece(700)?)
+    assert new.index == old.index && new != old && !mixer.is_music_playing(new)
+    mixer.play_music(old)
+    assert !mixer.is_music_playing(new) && !mixer.go_to(old, 0.0) && !mixer.set_loop(old, Repeat {})
+}
+
+test "audio.music: playing asks for no memory, whatever kind of file it is" {
+    provide { std.sys.Host } {
+        let mixer = Mixer.new()
+        for name in ["two_16.flac", "two.qoa", "two_44.ogg", "joint_44.mp3", "two_44_ogg.wav"] {
+            let song = mixer.add_music(Stream.open(test_file(name)?)?)
+            assert mixer.set_loop(song, Repeat { start: 0.01, end: 0.1, crossfade: 0.01 })
+            mixer.play_music(song, PlayMusic { volume: 0.2, speed: 1.3 })
+        }
+        let out: Vec<f32> = Vec.filled(9600, 0.0)
+        // Two seconds, in which each goes around more than 20 times.
+        for _ in 0..20 { mix_without_memory(mut mixer, mut out) }
+        assert power(out, 0) > 0.01
+    }
+}
+
+test "audio.music: a piece whose file is damaged further on ends there and says why" {
+    let file = uneven_flac(80)
+    let at = file.len() - 5
+    file[at] = ~file[at]
+    let mixer = Mixer.new()
+    let song = mixer.add_music(Stream.open(move file)?)
+    mixer.play_music(song)
+    assert mixer.problem_of(song).is_none()
+    let _ = mixed(mut mixer, BLOCK)
+    assert !mixer.is_music_playing(song)
+    assert mixer.problem_of(song) is .Some(problem) && problem.why.contains("checksum")
+}

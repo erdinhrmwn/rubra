@@ -1,0 +1,140 @@
+namespace rubra.audio
+
+/// A mixer with a sound and a piece of music that both go on for ever.
+priv fn busy_mixer(rate: u32) -> Mixer fails { BadFile } {
+    let mixer = Mixer.new(rate)
+    let sound = mixer.add(sine(330.0, 44_100, 5000))
+    mixer.play(sound, Play { loops: true, volume: 0.5 })
+    let song = mixer.add_music(counted_piece(9000)?)
+    mixer.play_music(song, PlayMusic { volume: 0.4 })
+    mixer
+}
+
+test "audio.thread: what one thread mixes, another hears, in order and with nothing lost" {
+    let alone = busy_mixer(48_000)?
+    let wanted = mixed(mut alone, 100_000)
+    provide { std.tasks.PoolTasks } {
+        let mixer = std.sync.Mutex.new(busy_mixer(48_000)?)
+        let ring = Ring.new(480)
+        let is_done = std.sync.Atomic.new(false)
+        let heard: Vec<f32> = Vec.filled(200_000, 0.0)
+        scope {
+            let mixing = fork {
+                while !is_done.load(.Acquire) {
+                    let _ = mixer.with { mut m => m.feed(ring) }
+                }
+            }
+            // The loudspeaker, which takes what is there. What it does not get in time it asks for again.
+            let done: u64 = 0
+            while done < heard.len() {
+                let end = std.num.min(done + 960, heard.len())
+                done += ring.take(mut heard[done..end]) * TWO
+            }
+            is_done.store(true, .Release)
+            std.tasks.Task.join_ok(move mixing)
+        }
+        assert heard.view_of().eq(wanted)
+        let _ = std.sync.Mutex.into_inner(move mixer)
+    }
+}
+
+test "audio.thread: a loudspeaker with 44,100 samples a second never misses any, however it takes them" {
+    // What real ones take: 10 ms, a power of two, and by turns what makes up for a rate that does not fit.
+    let ways: [[u64; 3]; 5] = [
+        [441, 441, 441]
+        [512, 512, 512]
+        [1024, 1024, 1024]
+        [470, 471, 470]
+        [1, 1023, 512]
+    ]
+    for sizes in ways {
+        let alone = busy_mixer(44_100)?
+        let mixer = busy_mixer(44_100)?
+        let most = std.num.max(std.num.max(sizes[0], sizes[1]), sizes[2])
+        let ring = Ring.new(most)
+        for i in 0..200 {
+            // The mixer only gets its turn after each time that something was taken.
+            while mixer.feed(ring) {}
+            let out: Vec<f32> = Vec.filled(sizes[i % 3] * TWO, 9.0)
+            assert ring.take(mut out) == sizes[i % 3]
+            assert out.view_of().eq(mixed(mut alone, sizes[i % 3]))
+        }
+        assert ring.missed() == 0
+        // A sound is never late by more than what is taken twice, and a block.
+        assert ring.ready() <= most * 2 + BLOCK
+    }
+}
+
+test "audio.thread: what is missing is silent and is counted, and the rest is not lost" {
+    let ring = Ring.new(300)
+    let clip = level(1000, 0.5)
+    assert ring.room() == 856 && ring.put(clip.samples) == 856
+    assert ring.room() == 0 && ring.put(clip.samples) == 0
+    let out: Vec<f32> = Vec.filled(2000, 9.0)
+    assert ring.take(mut out) == 856 && ring.missed() == 144 && ring.ready() == 0
+    assert out[0..1712].all({ x => x == 0.5 }) && out[1712..].all({ x => x == 0.0 })
+    // Around the end of its memory it goes on at the start.
+    let counted = Clip.from_two(48_000, Vec.from_fn<f32>(1600, { i => i.to_f32() }))
+    assert ring.put(counted.samples) == 800 && ring.take(mut out[0..1600]) == 800
+    assert out[0..1600].eq(counted.samples) && ring.missed() == 144
+}
+
+test "audio.thread: sounds and music go on where they were when another loudspeaker comes" {
+    let mixer = Mixer.new(48_000)
+    let sound = mixer.add(sine(300.0, 48_000, 96_000))
+    let voice = mixer.start(sound) ?? Voice { index: 9, generation: 0 }
+    let song = mixer.add_music(level_piece(96_000, 0.01)?)
+    mixer.play_music(song)
+    let old = Ring.new(480)
+    let out: Vec<f32> = Vec.filled(960, 0.0)
+    for _ in 0..40 {
+        while mixer.feed(old) {}
+        let _ = old.take(mut out)
+    }
+    let time = mixer.time_of(song)
+    // Headphones, with another rate and a ring of their own.
+    mixer.set_rate(44_100)
+    let new = Ring.new(441)
+    assert mixer.rate() == 44_100 && mixer.is_playing(voice) && mixer.time_of(song) == time
+    let heard: Vec<f32> = []
+    for _ in 0..40 {
+        while mixer.feed(new) {}
+        let _ = new.take(mut out[0..882])
+        heard.append_copy(out[0..882].to_vec())
+    }
+    // The tone has its pitch: 0.4 seconds with 120 waves.
+    let clip = Clip.from_two(44_100, heard)
+    assert is_near(pitch_of(clip, 0.1, 1.0), 300.0, 3.0)
+    // 17,640 frames were heard and some more are ready, at the new rate.
+    let mixed_now = (mixer.time_of(song) - time) * 44_100.0
+    assert std.f64.abs(mixed_now - (17_640 + new.ready()).to_f64()) < 2.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn feed_without_memory(mut mixer: Mixer, ring: Ring, mut out: [f32]) {
+    while mixer.feed(ring) {}
+    let _ = ring.take(mut out)
+}
+
+test "audio.thread: feeding a loudspeaker asks for no memory" {
+    let mixer = busy_mixer(44_100)?
+    let ring = Ring.new(441)
+    let out: Vec<f32> = Vec.filled(882, 0.0)
+    for _ in 0..50 { feed_without_memory(mut mixer, ring, mut out) }
+    assert power(out, 0) > 0.01 && ring.missed() == 0
+}
+
+test "audio.thread: what takes long is done before the mixer is locked" {
+    // A piece with its crossfade is made ready first, and so are effects. What is taken out comes back, so
+    // that its memory is given back outside as well.
+    let stream = counted_piece(30_000)?
+    assert stream.set_loop(Repeat { start: 0.1, end: 0.5, crossfade: 0.1 })
+    let effects = Effects.new(48_000, [.Echo {}])
+    let mixer = std.sync.Mutex.new(Mixer.new())
+    let song = mixer.with { mut m => m.add_music(move stream) }
+    let old = mixer.with { mut m => m.swap_effects(.Music, move effects) }
+    mixer.with { mut m => m.play_music(song) }
+    let back = mixer.with { mut m => m.remove_music(song) }
+    assert old.units.is_empty() && back is .Some(stream) && stream.frames() == 30_000
+    let _ = std.sync.Mutex.into_inner(move mixer)
+}

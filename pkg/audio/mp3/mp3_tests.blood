@@ -1,0 +1,200 @@
+namespace rubra.audio
+
+test "audio.mp3: every sample is that of the reference decoders, at all rates" {
+    provide { std.sys.Host } {
+        for name in ["joint_44", "one_22", "two_16", "one_8", "two_24", "free_44"] {
+            assert_as_reference("$name.mp3", "${name}_mp3.wav", HALF_A_STEP + ROUNDING)?
+        }
+    }
+}
+
+test "audio.mp3: files that use every part of the format come out like from the reference decoders" {
+    // Frames made by chance. The first file has every code of every table. The others have all kinds of
+    // blocks, sum and difference, shared notes, and notes that begin in earlier frames.
+    provide { std.sys.Host } {
+        for name in ["codes_44", "random_48", "random_32", "random_22", "random_24", "random_8"] {
+            assert_as_reference("$name.mp3", "${name}_mp3.wav", ROUNDING * 2.0)?
+        }
+    }
+}
+
+test "audio.mp3: it can be read as it plays, and from any place, to the sample" {
+    provide { std.sys.Host } {
+        let facts: [(str, u64, u32); 4] = [
+            ("joint_44", 11_025, 44_100)
+            ("one_22", 8064, 22_050)
+            ("random_48", 6912, 48_000)
+            ("random_8", 4608, 8000)
+        ]
+        for (name, frames, rate) in facts {
+            let file = test_file("$name.mp3")?
+            let whole = Clip.open(file)?
+            let stream = Stream.open(move file)?
+            assert stream.format() == .Mp3 && stream.frames() == frames && stream.rate() == rate
+            assert whole.frames() == frames && all_of(mut stream).view_of().eq(whole.samples)
+            assert_exact_from_anywhere(mut stream, whole.samples)
+            assert_reads_without_memory(mut stream)
+        }
+    }
+}
+
+/// How alike two sounds are when one is moved by some frames: the sum of their products.
+priv fn likeness(a: Clip, b: Clip, moved: i64) -> f64 {
+    let sum: f64 = 0.0
+    for i in 100..a.frames() - 100 {
+        let at = (i.to_i64() + moved).to_u64()
+        sum += a.samples[i * TWO].to_f64() * b.samples[at * TWO].to_f64()
+    }
+    sum
+}
+
+test "audio.mp3: what an encoder adds at both ends is left out, so that a loop has no gap" {
+    provide { std.sys.Host } {
+        // Both files were made from the same sound.
+        let sound = Clip.open(test_file("two_16.flac")?)?
+        let packed = Clip.open(test_file("joint_44.mp3")?)?
+        assert packed.frames() == sound.frames()
+        let right = likeness(sound, packed, 0)
+        for moved in [-3i64, -2, -1, 1, 2, 3] { assert likeness(sound, packed, moved) < right }
+        // Not only the best place, but nearly the same sound: the product of a sound with itself.
+        assert right > 0.9 * likeness(sound, sound, 0)
+    }
+}
+
+test "audio.mp3: rubbish before and between the frames is not taken for music" {
+    provide { std.sys.Host } {
+        let file = test_file("one_8.mp3")?
+        let clean = Clip.open(file)?
+        let rubbish: Vec<u8> = []
+        // A picture may well have the head of a frame in it, even twice at the right distance, or a frame of
+        // another rate.
+        for i in 0..2000 { rubbish.push((i * 7 % 251).to_u8()) }
+        for at in [100u64, 100 + 144, 900] {
+            for i in 0..4 { rubbish[at + i] = file[i] }
+        }
+        for i in 0..4 { rubbish[1200 + i] = b"\xff\xfb\x90\x44"[i] }
+        assert read_mp3_head(rubbish, 100) is .Some(head) && head.size == 144
+
+        let dirty = rubbish.clone()
+        dirty.append_copy(file)
+        assert Clip.open(dirty)?.samples.view_of().eq(clean.samples)
+        // The same behind titles, and with old ones at the end.
+        let titled: Vec<u8> = b"ID3\x04\x00\x00\x00\x00\x0f\x50"
+        titled.append_copy(rubbish)
+        titled.append_copy(file)
+        titled.push_bytes(b"TAG")
+        for _ in 0..125 { titled.push(0xFF) }
+        assert Clip.open(titled)?.samples.view_of().eq(clean.samples)
+        // Between two frames it is passed over, and no frame is lost.
+        let parted = file[0..144 * 5].to_vec()
+        parted.append_copy(rubbish[0..90].to_vec())
+        parted.append_copy(file[144 * 5..].to_vec())
+        assert Clip.open(parted)?.frames() == clean.frames()
+    }
+}
+
+test "audio.mp3: what is broken is refused with a reason" {
+    provide { std.sys.Host } {
+        let file = test_file("one_8.mp3")?
+        assert reason_against(file[0..143]).contains("none of")
+        assert reason_against(b"ID3\x04\x00\x00\x00\x00\x00\x05hello").contains("no frames of MP3")
+        // MP2 looks nearly the same, but for two bits.
+        let older = file.clone()
+        for i in 0..file.len() / 144 { older[i * 144 + 1] = older[i * 144 + 1] ^ 6 }
+        assert reason_against(older).contains("none of")
+        assert reason_against(test_file("joint_44.mp3")?[0..417]).contains("no sound")
+    }
+}
+
+test "audio.mp3: the tables have every code once and no gaps" {
+    let sizes: [(u64, u64); 17] = [
+        (1, 2)
+        (2, 3)
+        (3, 3)
+        (5, 4)
+        (6, 4)
+        (7, 6)
+        (8, 6)
+        (9, 6)
+        (10, 8)
+        (11, 8)
+        (12, 8)
+        (13, 16)
+        (15, 16)
+        (16, 16)
+        (17, 16)
+        (18, 4)
+        (19, 4)
+    ]
+    let tables = code_tables()
+    for (index, side) in sizes {
+        let table = tables[index]
+        let taken: u64 = 0
+        let seen: Set<u16> = Set.new()
+        for code in table.codes {
+            taken += 1u64 << LONGEST_MP3_CODE - (code >> 8).to_u64()
+            assert seen.insert(code & 0xFF)
+            if index < FOURS { assert (code & 0xF).to_u64() < side && (code >> 4 & 0xF).to_u64() < side }
+        }
+        assert table.codes.len() == side * side && taken == 1u64 << LONGEST_MP3_CODE
+    }
+}
+
+test "audio.mp3: the quick ways from notes to samples give the same as the plain ones" {
+    let chance = std.rand.seeded(1)
+    let notes: Vec<f32> = []
+    for _ in 0..32 { notes.push(chance.range_f32(-1.0, 1.0)) }
+    let quick = notes.clone()
+    let room: Vec<f32> = Vec.filled(32, 0.0)
+    sum_stripes(mut quick, mut room)
+    for m in 0..32 {
+        let sum: f64 = 0.0
+        for k in 0..32 {
+            sum += notes[k].to_f64() * std.f64.cos((m * (2 * k + 1)).to_f64() * std.f64.PI / 64.0)
+        }
+        assert std.f64.abs(sum - quick[m].to_f64()) < 0.00001
+    }
+    // Section 2.4.3.4.10.3: a long block is a sum over 18 notes, times a half of a sine.
+    let out: [f32; 36] = [0.0; 36]
+    sound_of_stripe(mut out, notes, .Long)
+    for i in 0..36 {
+        let sum: f64 = 0.0
+        for k in 0..18 {
+            let turn = std.f64.PI / 72.0 * ((2 * i + 1 + 18) * (2 * k + 1)).to_f64()
+            sum += notes[k].to_f64() * std.f64.cos(turn)
+        }
+        let shape = std.f64.sin(std.f64.PI / 36.0 * (i.to_f64() + 0.5))
+        assert std.f64.abs(sum * shape - out[i].to_f64()) < 0.00001
+    }
+}
+
+test "audio.mp3: thousands of damaged files stop nothing" {
+    provide { std.sys.Host } {
+        for (name, copies) in [("one_8", 150u64), ("two_24", 60), ("random_8", 20), ("random_32", 10)] {
+            let file = test_file("$name.mp3")?
+            // Damage is the common case here: other frames still are good.
+            assert opened_of_damaged(file, Damage { copies, spared: 4, repair: leave_as_it_is }) > copies / 2
+        }
+    }
+}
+
+test "audio.mp3: thousands of frames that lie about themselves stop nothing" {
+    provide { std.sys.Host } {
+        for name in ["one_8", "random_32"] {
+            let file = test_file("$name.mp3")?
+            let (mp3, facts) = open_mp3(file)?
+            let planes: Vec<f32> = Vec.filled(facts.channels * facts.most, 0.0)
+            let chance = std.rand.seeded(2)
+            for i in 0..1000 {
+                // The first bytes say how the rest is packed. They are damaged, and the notes stay.
+                let frame = i % (mp3.starts.len() - 2) + 1
+                let at = mp3.starts[frame].to_u64() + MP3_HEAD + chance.below(20)
+                let before = file[at]
+                file[at] = chance.below(256).to_u8()
+                mp3.next = frame
+                assert next_mp3(mut mp3, file, mut planes, facts.most) == mp3.length
+                file[at] = before
+            }
+        }
+    }
+}

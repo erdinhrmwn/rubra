@@ -1,0 +1,270 @@
+/// Effects for a bus, or for everything: one after the other, and gliding from one setting to the next.
+namespace rubra.audio
+
+/// Something that is done to all sound of a bus.
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    /// Louder or quieter.
+    Gain { volume: f32 = 1.0 }
+    /// Takes away notes above so many hertz, gently: an octave higher is half as loud.
+    LowPass { highest: f32 = 1000.0 }
+    /// Takes away notes below so many hertz, just as gently.
+    HighPass { lowest: f32 = 300.0 }
+    /// Takes away notes above so many hertz, twice as steeply. A `sharpness` above 0.7 lifts the notes right
+    /// at the edge, which sounds like speaking into a tube.
+    SharpLowPass { highest: f32 = 1000.0, sharpness: f32 = 0.7071 }
+    /// Lifts or lowers all notes above so many hertz.
+    HighShelf { from: f32 = 4000.0, decibels: f32 = -6.0 }
+    /// Comes back after so many seconds, up to 2, and each time `again` as loud as before.
+    Echo { seconds: f32 = 0.3, again: f32 = 0.4, mix: f32 = 0.3 }
+    /// The sound of a room. It takes so many seconds until it is 60 dB quieter, which nobody hears any more:
+    /// 0.5 in a kitchen, 2 in a hall, 6 in a cathedral. `dullness` is how much of the high notes the walls
+    /// take, from 0 to 1.
+    Room { seconds: f32 = 1.5, dullness: f32 = 0.3, mix: f32 = 0.25 }
+    /// As if several played the same: a second voice that is late by up to `depth` seconds and back, so many
+    /// times a second.
+    Chorus { speed: f32 = 0.8, depth: f32 = 0.004, mix: f32 = 0.5 }
+    /// Never gets louder than 1, and bends what would. `drive` makes it louder before, for more of that.
+    SoftLimit { drive: f32 = 1.0 }
+}
+
+/// Frames in which the settings of an effect stay as they are.
+priv const STRETCH: u64 = 32
+/// How much of the way to a new setting is made in each. After 20 ms nine tenths of it are done.
+priv const PACE: f32 = 0.08
+/// A setting that is this close to where it goes, in parts of it, is there.
+priv const CLOSE: f32 = 0.0001
+/// Blocks over which other effects take the place of the ones before: 21 ms.
+priv const BLOCKS_TO_CHANGE: f32 = 4.0
+/// The longest echo in seconds. Its memory is there from the start, so that it can change while it plays.
+priv const LONGEST_ECHO: f32 = 2.0
+
+/// Far above what anybody hears, in hertz. More is a mistake.
+priv const HIGHEST_PITCH: f32 = 200_000.0
+
+/// One effect at work.
+priv struct Unit {
+    effect: Effect
+    /// Its settings as they are now, on their way to those of `effect`.
+    now: [f32; 3]
+    /// What it works out from them, and what it remembers of the sound.
+    weights: [f32; 8] = [0.0; 8]
+    past: [f32; 8] = [0.0; 8]
+    memory: Vec<f32> = []
+    at: u64 = 0
+    /// Only for a room.
+    lengths: [u64; 12] = [0; 12]
+}
+
+/// Effects that are ready to be put on a bus. `Mixer.set_effects` makes them by itself. Make them beforehand
+/// where the mixer must not be kept waiting, and hand them over with `Mixer.swap_effects`.
+pub struct Effects {
+    priv rate: u32
+    priv units: Vec<Unit>
+}
+
+/// Prepares effects for a mixer with this rate. They work in the order of the list.
+pub fn Effects.new(rate: u32, list: [Effect]) -> Effects requires rate >= LEAST_RATE && rate <= MOST_RATE {
+    let units: Vec<Unit> = []
+    for effect in list { units.push(new_unit(effect, rate)) }
+    Effects { rate, units }
+}
+
+/// Puts effects on a bus, in the order of the list, or on everything with `.All`. The same effects with other
+/// settings glide there. Others go over into each other. An empty list takes all away.
+///
+///     mixer.set_effects(.Effects, [.Room { seconds: 3.0 }])
+pub fn Mixer.set_effects(mut mixer: Mixer, bus: Bus, list: [Effect]) {
+    let at = bus_index(bus)
+    let count = mixer.desks[at].effects.units.len()
+    let is_same = count == list.len()
+    for i in 0..std.num.min(count, list.len()) {
+        is_same = is_same && kind_of(mixer.desks[at].effects.units[i].effect) == kind_of(list[i])
+    }
+    if !is_same {
+        let _ = mixer.swap_effects(bus, Effects.new(mixer.rate, list))
+        return
+    }
+    for i in 0..count {
+        assert is_possible(list[i])
+        mixer.desks[at].effects.units[i].effect = list[i]
+    }
+}
+
+/// Puts effects on a bus that were made beforehand, and hands back ones that are not heard any more. So
+/// nothing takes or gives back memory here.
+pub fn Mixer.swap_effects(mut mixer: Mixer, bus: Bus, move effects: Effects) -> Effects
+    requires effects.rate == mixer.rate {
+    let at = bus_index(bus)
+    let before = std.mem.replace(mut mixer.desks[at].effects, effects)
+    let old = std.mem.replace(mut mixer.desks[at].leaving, before)
+    mixer.desks[at].change = 0.0
+    old
+}
+
+/// Which effects are on a bus.
+pub fn Mixer.effects_on(mixer: Mixer, bus: Bus) -> Vec<Effect> {
+    mixer.desks[bus_index(bus)].effects.units.map({ unit => unit.effect })
+}
+
+priv fn kind_of(effect: Effect) -> u8 {
+    match effect {
+        .Gain { .. } => 0
+        .LowPass { .. } => 1
+        .HighPass { .. } => 2
+        .SharpLowPass { .. } => 3
+        .HighShelf { .. } => 4
+        .Echo { .. } => 5
+        .Room { .. } => 6
+        .Chorus { .. } => 7
+        .SoftLimit { .. } => 8
+    }
+}
+
+/// The settings of an effect as a list, so that all of them can glide in the same way.
+priv fn settings_of(effect: Effect) -> [f32; 3] {
+    match effect {
+        .Gain { volume } => [volume, 0.0, 0.0]
+        .LowPass { highest } => [highest, 0.0, 0.0]
+        .HighPass { lowest } => [lowest, 0.0, 0.0]
+        .SharpLowPass { highest, sharpness } => [highest, sharpness, 0.0]
+        .HighShelf { from, decibels } => [from, decibels, 0.0]
+        .Echo { seconds, again, mix } => [seconds, again, mix]
+        .Room { seconds, dullness, mix } => [seconds, dullness, mix]
+        .Chorus { speed, depth, mix } => [speed, depth, mix]
+        .SoftLimit { drive } => [drive, 0.0, 0.0]
+    }
+}
+
+/// Whether an effect can be done. What is no number at all does not pass either.
+priv fn is_possible(effect: Effect) -> bool {
+    match effect {
+        .Gain { volume } => volume >= 0.0 && volume <= LOUDEST_SETTING
+        .LowPass { highest } => is_pitch(highest)
+        .HighPass { lowest } => is_pitch(lowest)
+        .SharpLowPass { highest, sharpness } => is_pitch(highest) && sharpness >= 0.1 && sharpness <= 30.0
+        .HighShelf { from, decibels } => is_pitch(from) && decibels >= -60.0 && decibels <= 30.0
+        .Echo { seconds, again, mix } => {
+            seconds > 0.0 && seconds <= LONGEST_ECHO && again >= 0.0 && again < 1.0 && is_part(mix)
+        }
+        .Room { seconds, dullness, mix } => {
+            seconds > 0.0 && seconds <= 60.0 && dullness >= 0.0 && dullness < 1.0 && is_part(mix)
+        }
+        .Chorus { speed, depth, mix } => {
+            speed >= 0.0 && speed <= 20.0 && depth >= 0.0 && depth <= DEEPEST_CHORUS && is_part(mix)
+        }
+        .SoftLimit { drive } => drive > 0.0 && drive <= LOUDEST_SETTING
+    }
+}
+
+/// Whether this can be a part of something: from 0 to 1.
+priv fn is_part(x: f32) -> bool { x >= 0.0 && x <= 1.0 }
+
+priv fn is_pitch(hertz: f32) -> bool { hertz > 0.0 && hertz <= HIGHEST_PITCH }
+
+priv fn new_unit(effect: Effect, rate: u32) -> Unit {
+    assert is_possible(effect)
+    let unit = Unit { effect, now: settings_of(effect) }
+    match effect {
+        .Echo { .. } => unit.memory = Vec.filled(echo_frames(rate) * TWO, 0.0)
+        .Chorus { .. } => unit.memory = Vec.filled(chorus_frames(rate) * TWO, 0.0)
+        .Room { .. } => build_room(mut unit, rate)
+        _ => ()
+    }
+    weigh_unit(mut unit, rate)
+    unit
+}
+
+/// Works out again what follows from the settings.
+priv fn weigh_unit(mut unit: Unit, rate: u32) {
+    let (a, b) = (unit.now[0], unit.now[1])
+    match unit.effect {
+        .LowPass { .. } | .HighPass { .. } => unit.weights[0] = gentle_weight(a, rate)
+        .SharpLowPass { .. } => unit.weights = sharp_low_pass(a, b, rate)
+        .HighShelf { .. } => unit.weights = high_shelf(a, b, rate)
+        .Room { .. } => weigh_room(mut unit, rate)
+        _ => ()
+    }
+}
+
+/// Runs a block of a bus through its effects.
+priv fn run_effects(mut desk: Desk) {
+    if desk.change >= 1.0 {
+        run_units(mut desk.effects, mut desk.samples)
+        return
+    }
+    // What comes out of the ones before goes down, and what goes into the new ones comes up. If it came up
+    // only behind them, an echo would begin with a click.
+    std.slice.copy_from(mut desk.other, desk.samples)
+    run_units(mut desk.leaving, mut desk.other)
+    let step = 1.0 / (BLOCKS_TO_CHANGE * BLOCK.to_f32())
+    for i in 0..BLOCK {
+        let part = std.num.min(desk.change + step * (i + 1).to_f32(), 1.0)
+        for side in i * TWO..i * TWO + TWO {
+            desk.samples[side] *= part
+            desk.other[side] *= 1.0 - part
+        }
+    }
+    run_units(mut desk.effects, mut desk.samples)
+    for i in 0..BLOCK_SAMPLES { desk.samples[i] += desk.other[i] }
+    desk.change = std.num.min(desk.change + step * BLOCK.to_f32(), 1.0)
+}
+
+priv fn run_units(mut effects: Effects, mut samples: [f32]) {
+    let rate = effects.rate
+    for unit in mut effects.units {
+        for k in 0..BLOCK / STRETCH {
+            let from = k * STRETCH * TWO
+            run_unit(mut unit, mut samples[from..from + STRETCH * TWO], rate)
+        }
+    }
+}
+
+/// Runs a stretch of sound through one effect.
+priv fn run_unit(mut unit: Unit, mut samples: [f32], rate: u32) {
+    let before = unit.now
+    if move_settings(mut unit.now, settings_of(unit.effect)) { weigh_unit(mut unit, rate) }
+    match unit.effect {
+        .Gain { .. } => run_gain(mut samples, before[0], unit.now[0])
+        .LowPass { .. } => run_gentle(mut unit, mut samples, false)
+        .HighPass { .. } => run_gentle(mut unit, mut samples, true)
+        .SharpLowPass { .. } | .HighShelf { .. } => run_sharp(mut unit, mut samples)
+        .Echo { .. } => run_echo(mut unit, mut samples, before, rate)
+        .Room { .. } => run_room(mut unit, mut samples, before[2])
+        .Chorus { .. } => run_chorus(mut unit, mut samples, before, rate)
+        .SoftLimit { .. } => run_limit(mut samples, before[0], unit.now[0])
+    }
+}
+
+/// Moves settings a part of the way to where they go. Returns whether any did.
+priv fn move_settings(mut now: [f32; 3], goal: [f32; 3]) -> bool {
+    let has_moved = false
+    for i in 0..3 {
+        if now[i] == goal[i] { continue }
+        has_moved = true
+        let next = now[i] + (goal[i] - now[i]) * PACE
+        let is_close = std.f32.abs(goal[i] - next) <= CLOSE * std.num.max(std.f32.abs(goal[i]), CLOSE)
+        now[i] = if is_close { goal[i] } else { next }
+    }
+    has_moved
+}
+
+priv fn run_gain(mut samples: [f32], from: f32, to: f32) {
+    let step = (to - from) / STRETCH.to_f32()
+    let volume = from
+    for i in 0..STRETCH {
+        volume += step
+        samples[i * TWO] *= volume
+        samples[i * TWO + 1] *= volume
+    }
+}
+
+priv fn run_limit(mut samples: [f32], from: f32, to: f32) {
+    let step = (to - from) / STRETCH.to_f32()
+    let drive = from
+    for i in 0..STRETCH {
+        drive += step
+        samples[i * TWO] = std.f32.tanh(samples[i * TWO] * drive)
+        samples[i * TWO + 1] = std.f32.tanh(samples[i * TWO + 1] * drive)
+    }
+}

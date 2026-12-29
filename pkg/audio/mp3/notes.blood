@@ -1,0 +1,160 @@
+/// The notes of an MP3 frame: from bits to numbers, and from numbers to how loud each one is.
+namespace rubra.audio
+
+/// Above this gain a note is louder than it was written down.
+priv const NO_GAIN: i32 = 210
+/// Extra for the high bands, where `Granule.lifts_high` says so.
+priv const LIFTS: [i32; 22] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0]
+/// Numbers up to this have their power looked up, which are nearly all.
+priv const COMMON: u64 = 128
+priv const POWERS: [f32; 128] = powers_of_numbers()
+
+priv fn powers_of_numbers() -> [f32; 128] {
+    let all: [f32; 128] = [0.0; 128]
+    for i in 1..COMMON { all[i] = std.f64.pow(i.to_f64(), 4.0 / 3.0).to_f32() }
+    all
+}
+
+/// A number to the power of 4/3, with its sign. Loud notes are written down more coarsely that way.
+priv fn powered(x: i32) -> f32 {
+    let size = std.i32.abs(x)
+    let power = if size.to_u64() < COMMON {
+        POWERS[size.to_u64()]
+    } else {
+        (size.to_f64() * std.f64.cbrt(size.to_f64())).to_f32()
+    }
+    if x < 0 { -power } else { power }
+}
+
+/// Reads the numbers of all notes of a granule, up to the bit `end`.
+priv fn read_numbers(
+    mut numbers: [i32],
+    main: [u8],
+    mut bits: Bits,
+    end: u64,
+    g: Granule,
+    tables: Vec<CodeTable>,
+) {
+    std.slice.fill(mut numbers, 0)
+    for i in 0..g.pairs {
+        if bits.at >= end { return }
+        let at = i * 2
+        let part = if at < g.ends[0] { 0 } else if at < g.ends[1] { 1 } else { 2 }
+        let table = g.tables[part]
+        if table == 0 { continue }
+        let both = take_code(tables[table_index(table)], main, mut bits)
+        numbers[at] = take_large(both >> 4, main, mut bits, LARGE_BITS[table])
+        numbers[at + 1] = take_large(both & 15, main, mut bits, LARGE_BITS[table])
+    }
+    let at = g.pairs * 2
+    while bits.at < end && at + 4 <= GRANULE {
+        let four = take_code(tables[FOURS + g.fours], main, mut bits)
+        for i in 0..4 { numbers[at + i] = take_large(four >> 3 - i & 1, main, mut bits, 0) }
+        // The last group may only look like one: its bits belong to what comes next.
+        if bits.at > end { std.slice.fill(mut numbers[at..at + 4], 0) }
+        at += 4
+    }
+}
+
+/// Adds the bits that follow a value of 15, and the sign.
+@inline
+priv fn take_large(value: u64, main: [u8], mut bits: Bits, more: u64) -> i32 {
+    if value == 0 { return 0 }
+    let size = value.to_i32()
+    if value == 15 { size += take_high(mut bits, main, more).to_i32() }
+    if take_high(mut bits, main, 1) == 1 { -size } else { size }
+}
+
+/// Makes the numbers as loud as their bands are.
+priv fn weigh_notes(mut notes: [f32], numbers: [i32], g: Granule, quieter: Quieter, bands: Bands) {
+    let step: i32 = if g.is_coarse { 4 } else { 2 }
+    for band in 0..bands.starts.len() - 1 {
+        let (from, to) = (bands.starts[band], bands.starts[band + 1])
+        // In quarters of a power of two.
+        let loud = g.gain - NO_GAIN - step * quieter.steps[band].to_i32()
+        if band >= bands.long {
+            loud -= 8 * g.lowered[(band - bands.long) % PARTS]
+        } else if g.lifts_high {
+            loud -= step * LIFTS[band]
+        }
+        let volume = std.f64.exp2(loud.to_f64() / 4.0).to_f32()
+        for i in from..to { notes[i] = powered(numbers[i]) * volume }
+    }
+}
+
+/// What two channels need to know of each other.
+@derive(Copy)
+priv struct Pairs {
+    is_paired: bool
+    is_shared: bool
+    /// Whether this is one of the lower rates, and by how much a step moves a note there.
+    is_slow: bool
+    step: f32
+}
+
+/// Makes left and right out of what they have in common. From the top down to the first band in which the
+/// right one has notes, there is only one of each note for both, and `where_from` says how it is shared out.
+priv fn join_channels(mut left: [f32], mut right: [f32], where_from: Quieter, bands: Bands, how: Pairs) {
+    let is_empty = [how.is_shared; 3]
+    let count = bands.starts.len() - 1
+    for i in 1..=count {
+        let band = count - i
+        let (from, to) = (bands.starts[band], bands.starts[band + 1])
+        let part = if band >= bands.long { (band - bands.long) % PARTS } else { 0 }
+        // Long bands lie below all three parts.
+        if band < bands.long { is_empty = [is_empty[0] && is_empty[1] && is_empty[2]; 3] }
+        is_empty[part] = is_empty[part] && right[from..to].all({ x => x == 0.0 })
+        // The highest band has no number of its own, and takes the one before.
+        let is_last = if band >= bands.long { i <= PARTS } else { i == 1 }
+        let told = if !is_last { band } else if band >= bands.long { band - PARTS } else { band - 1 }
+        let place = where_from.steps[told]
+        if is_empty[part] && place < where_from.not_shared[told] {
+            share_notes(mut left[from..to], mut right[from..to], place.to_u64(), how)
+        } else if how.is_paired {
+            unpair_notes(mut left[from..to], mut right[from..to])
+        }
+    }
+}
+
+/// Left and right out of sum and difference.
+priv fn unpair_notes(mut left: [f32], mut right: [f32]) {
+    for i in 0..left.len() {
+        let (sum, difference) = (left[i] * HALF_POWER, right[i] * HALF_POWER)
+        left[i] = sum + difference
+        right[i] = sum - difference
+    }
+}
+
+/// Shares notes out between left and right. `place` goes from one side to the other.
+priv fn share_notes(mut left: [f32], mut right: [f32], place: u64, how: Pairs) {
+    let (to_left, to_right) = if how.is_slow { slow_shares(place, how.step) } else { fast_shares(place) }
+    for i in 0..left.len() {
+        right[i] = left[i] * to_right
+        left[i] = left[i] * to_left
+    }
+}
+
+/// In steps of 15 degrees.
+priv fn fast_shares(place: u64) -> (f32, f32) {
+    if place >= 6 { return (1.0, 0.0) }
+    let slope = std.f32.tan(place.to_f32() * std.f32.PI / 12.0)
+    (slope / (1.0 + slope), 1.0 / (1.0 + slope))
+}
+
+/// Odd places make the left side quieter, and even ones the right.
+priv fn slow_shares(place: u64, step: f32) -> (f32, f32) {
+    let quieter = std.f32.pow(step, ((place + 1) / 2).to_f32())
+    if place % 2 == 1 { (quieter, 1.0) } else { (1.0, quieter) }
+}
+
+/// Puts the notes of short bands in the order of how high they are, so that the three parts stand in turn.
+priv fn order_notes(mut notes: [f32], mut room: [f32], bands: Bands) {
+    let from = bands.starts[bands.long]
+    std.slice.copy_from(mut room[from..GRANULE], notes[from..GRANULE])
+    for band in bands.long..bands.starts.len() - 1 {
+        let part = (band - bands.long) % PARTS
+        let first = bands.starts[band - part]
+        let start = bands.starts[band]
+        for i in 0..bands.starts[band + 1] - start { notes[first + i * PARTS + part] = room[start + i] }
+    }
+}

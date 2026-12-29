@@ -1,0 +1,205 @@
+/// Sound that is read from its file while it plays, whatever kind of file it is.
+namespace rubra.audio
+
+/// What the head of a file says.
+priv struct Facts {
+    rate: u32 = 48_000
+    channels: u64 = 1
+    /// How long it is.
+    frames: u64 = 0
+    /// The most frames that come in one go.
+    most: u64 = 0
+    fold: Fold = Fold {}
+    /// The part to play again and again, in frames, if the file names one.
+    repeat: Option<(u64, u64)> = .None
+}
+
+/// A frame is one sample for the left and one for the right.
+priv const TWO: u64 = 2
+
+/// Reads any kind of file, and folds it to two channels. The file is handed over each time, so that it need
+/// not be kept twice.
+priv struct Reader {
+    format: Format
+    facts: Facts
+    /// The last block as it came from the file, each channel as a whole.
+    planes: Vec<f32>
+    /// The same with two channels, and how much of it was read already.
+    block: Vec<f32>
+    ready: u64 = 0
+    used: u64 = 0
+    /// The frame that comes next.
+    next: u64 = 0
+    wav: WavFile = WavFile {}
+    flac: FlacFile = FlacFile {}
+    qoa: QoaFile = QoaFile {}
+    ogg: VorbisFile = VorbisFile {}
+    mp3: Mp3File = Mp3File {}
+}
+
+/// Opens a file, whose kind is told from its first bytes.
+priv fn open_reader(file: [u8]) -> Reader fails { BadFile } {
+    if file.len() > MOST_BYTES { fail BadFile { why: "The file is larger than 4 GB." } }
+    let format = Format.of(file)?
+    let reader = Reader { format, facts: Facts {}, planes: [], block: [] }
+    match format {
+        .Wav => {
+            let (wav, facts) = open_wav(file)?
+            reader.wav = wav
+            reader.facts = move facts
+        }
+        .Flac => {
+            let (flac, facts) = open_flac(file)?
+            reader.flac = move flac
+            reader.facts = move facts
+        }
+        .Qoa => {
+            let (qoa, facts) = open_qoa(file)?
+            reader.qoa = qoa
+            reader.facts = move facts
+        }
+        .Ogg => {
+            let (ogg, facts) = open_ogg(file)?
+            reader.ogg = move ogg
+            reader.facts = move facts
+        }
+        .Mp3 => {
+            let (mp3, facts) = open_mp3(file)?
+            reader.mp3 = move mp3
+            reader.facts = move facts
+        }
+    }
+    reader.planes = Vec.filled(reader.facts.channels * reader.facts.most, 0.0)
+    reader.block = Vec.filled(TWO * reader.facts.most, 0.0)
+    // The first samples of some files are not part of the sound.
+    reader_go_to(mut reader, file, 0)?
+    reader
+}
+
+/// Reads frames until `out` is full or the end comes. `done` counts them, and is right as well when it fails.
+priv fn read_frames(mut reader: Reader, file: [u8], mut out: [f32], mut done: u64) fails { BadFile } {
+    let wanted = out.len() / TWO
+    while done < wanted && reader.next < reader.facts.frames {
+        if reader.used == reader.ready && !read_block(mut reader, file)? {
+            // It ends before it said it would.
+            reader.facts.frames = reader.next
+            break
+        }
+        let left = std.num.min(reader.ready - reader.used, reader.facts.frames - reader.next)
+        let count = std.num.min(left, wanted - done)
+        let from = reader.used * TWO
+        std.slice.copy_from(mut out[done * TWO..(done + count) * TWO], reader.block[from..from + count * TWO])
+        reader.used += count
+        reader.next += count
+        done += count
+    }
+}
+
+/// Reads the next block. False at the end of the file.
+priv fn read_block(mut reader: Reader, file: [u8]) -> bool fails { BadFile } {
+    let stride = reader.facts.most
+    let count = match reader.format {
+        .Wav => next_wav(mut reader.wav, file, mut reader.planes, stride)
+        .Flac => next_flac(mut reader.flac, file, mut reader.planes, stride)?
+        .Qoa => next_qoa(mut reader.qoa, file, mut reader.planes, stride)?
+        .Ogg => next_ogg(mut reader.ogg, file, mut reader.planes, stride)
+        .Mp3 => next_mp3(mut reader.mp3, file, mut reader.planes, stride)
+    }
+    fold_planes(mut reader.block, reader.facts.fold, reader.planes, stride, count)
+    tame(mut reader.block[0..count * TWO])
+    reader.ready = count
+    reader.used = 0
+    count > 0
+}
+
+/// Goes on from this frame, to the sample.
+priv fn reader_go_to(mut reader: Reader, file: [u8], frame: u64) fails { BadFile } {
+    let goal = std.num.min(frame, reader.facts.frames)
+    let before = match reader.format {
+        .Wav => wav_go_to(mut reader.wav, goal)
+        .Flac => flac_go_to(mut reader.flac, file, goal)?
+        .Qoa => qoa_go_to(mut reader.qoa, goal)
+        .Ogg => ogg_go_to(mut reader.ogg, file, goal)
+        .Mp3 => mp3_go_to(mut reader.mp3, file, goal)
+    }
+    reader.ready = 0
+    reader.used = 0
+    reader.next = goal
+    // The block that has the frame may begin earlier.
+    while before > 0 && read_block(mut reader, file)? {
+        let skipped = std.num.min(before, reader.ready)
+        reader.used = skipped
+        before -= skipped
+    }
+}
+
+/// A sound file that is read while it plays, so that an hour of music takes no more memory than its file.
+///
+///     let song = rubra.audio.Stream.open(move bytes)?
+///     let theme = mixer.add_music(move song)
+pub struct Stream {
+    priv file: Vec<u8>
+    priv reader: Reader
+    priv part: Part
+    priv problem: Option<BadFile>
+}
+
+/// Opens WAV, FLAC, QOA, Ogg Vorbis or MP3 from the bytes of the file.
+pub fn Stream.open(move file: Vec<u8>) -> Stream fails { BadFile } {
+    let reader = open_reader(file)?
+    let part = part_of(reader.facts)
+    Stream { file, reader, part, problem: .None }
+}
+
+/// Which kind of file it is.
+pub fn Stream.format(stream: Stream) -> Format { stream.reader.format }
+
+/// Samples a second.
+pub fn Stream.rate(stream: Stream) -> u32 { stream.reader.facts.rate }
+
+/// Channels in the file. What is read has always two: more are folded into them, and one goes to both.
+pub fn Stream.channels(stream: Stream) -> u64 { stream.reader.facts.channels }
+
+/// How long it is, in frames. A frame is one sample for the left and one for the right.
+pub fn Stream.frames(stream: Stream) -> u64 { stream.reader.facts.frames }
+
+/// How long it is, in seconds.
+pub fn Stream.seconds(stream: Stream) -> f64 { stream.frames().to_f64() / stream.rate().to_f64() }
+
+/// The frame that is read next.
+pub fn Stream.position(stream: Stream) -> u64 { stream.reader.next }
+
+/// Whether everything was read.
+pub fn Stream.is_over(stream: Stream) -> bool {
+    stream.problem.is_some() || stream.reader.next >= stream.reader.facts.frames
+}
+
+/// The part that the file itself says is to be repeated, in frames, from the first to the one after the last.
+/// Ogg Vorbis and FLAC say so with the tags LOOPSTART and LOOPLENGTH or LOOPEND.
+pub fn Stream.repeated_part(stream: Stream) -> Option<(u64, u64)> { stream.reader.facts.repeat }
+
+/// What was wrong with the file further on, if anything was. The sound ends there.
+pub fn Stream.problem(stream: Stream) -> Option<BadFile> { stream.problem.clone() }
+
+/// Reads the next frames into `out`, left and right in turn, and returns how many came. Fewer than there is
+/// room for means that this is the end.
+pub fn Stream.read(mut stream: Stream, mut out: [f32]) -> u64 {
+    if stream.problem.is_some() { return 0 }
+    let done: u64 = 0
+    read_frames(mut stream.reader, stream.file, mut out, mut done) catch {
+        why => stream.problem = .Some(why)
+    }
+    done
+}
+
+/// Goes on reading from any frame, to the sample. Beyond the end it is the end.
+pub fn Stream.go_to(mut stream: Stream, frame: u64) {
+    stream.problem = .None
+    reader_go_to(mut stream.reader, stream.file, frame) catch { why => stream.problem = .Some(why) }
+}
+
+/// Stands where there is no stream.
+priv fn no_stream() -> Stream {
+    let reader = Reader { format: .Wav, facts: Facts {}, planes: [], block: [] }
+    Stream { file: [], reader, part: Part {}, problem: .None }
+}

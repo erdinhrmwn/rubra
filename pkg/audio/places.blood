@@ -1,0 +1,123 @@
+/// Sounds with a place in the world: how loud, from which side, how high and how dull they are where the ears
+/// are.
+namespace rubra.audio
+
+/// How a sound gets quieter with distance.
+@derive(Copy, Eq, Show)
+pub enum Falloff {
+    /// Not at all. Only the side changes.
+    None
+    /// Evenly, from `near` down to silence at `far`.
+    Straight
+    /// As in the open air: at twice the distance half as loud. It never ends, but gets very quiet.
+    Natural
+    /// Faster than in the open air: at twice the distance a quarter as loud.
+    Steep
+}
+
+/// Where a sound comes from, and how it gets to the ears.
+@derive(Copy)
+pub struct Place {
+    /// In metres.
+    pub position: math.Vec3 = math.Vec3.ZERO
+    /// In metres a second. What comes closer sounds higher.
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    /// Within this distance it does not get any louder.
+    pub near: f32 = 1.0
+    /// Only for `.Straight`: from here on it is silent.
+    pub far: f32 = 50.0
+    pub falloff: Falloff = .Natural
+    /// 2 gets quiet twice as fast, and 0 not at all.
+    pub steepness: f32 = 1.0
+    /// How much movement changes the pitch. 1 is as in the world, 0 not at all.
+    pub doppler: f32 = 1.0
+    /// How much stands between the sound and the ears, from 0, nothing, to 1, a thick wall. It makes the
+    /// sound duller and quieter.
+    pub behind: f32 = 0.0
+}
+
+/// Where the ears are. Usually that is the camera.
+@derive(Copy)
+pub struct Ears {
+    pub position: math.Vec3 = math.Vec3.ZERO
+    /// Which way the nose points. It need not have a length of 1.
+    pub forward: math.Vec3 = math.Vec3.NEG_Z
+    pub up: math.Vec3 = math.Vec3.Y
+    /// In metres a second.
+    pub velocity: math.Vec3 = math.Vec3.ZERO
+    /// How fast sound is, in metres a second. Slower makes movement change the pitch more.
+    pub speed_of_sound: f32 = 343.0
+}
+
+/// How a sound with a place arrives at the ears.
+@derive(Copy)
+pub struct Heard {
+    /// 1 is as loud as it was made.
+    pub volume: f32
+    /// From -1, left, to 1, right.
+    pub side: f32
+    /// 2 is twice as fast and an octave higher.
+    pub speed: f32
+    /// Notes higher than this many hertz get quieter. `OPEN_AIR` when nothing is in the way.
+    pub highest: f32
+}
+
+/// The highest note that anybody hears, in hertz. Nothing is taken away from a sound in the open.
+pub const OPEN_AIR: f32 = 20_000.0
+/// What a thick wall lets through, in hertz: the hum of voices, but no words.
+priv const THROUGH_A_WALL: f32 = 700.0
+/// How much of the volume a thick wall takes.
+priv const TAKEN_BY_A_WALL: f32 = 0.6
+/// Movement makes a sound no lower and no higher than this. Close to the speed of sound it would have no end.
+priv const LOWEST_DOPPLER: f32 = 0.25
+priv const HIGHEST_DOPPLER: f32 = 4.0
+
+/// How something at `place` sounds here. The mixer asks this for every sound with a place, and a game may as
+/// well, for example to leave out what nobody would hear.
+pub fn Ears.hear(ears: Ears, place: Place) -> Heard {
+    let way = place.position.sub(ears.position)
+    let distance = way.length()
+    // What has no place in the world, as after a division by 0, is not heard.
+    if !distance.is_finite() { return Heard { volume: 0.0, side: 0.0, speed: 1.0, highest: OPEN_AIR } }
+
+    let direction = way.normalize_or_zero()
+    let to_right = ears.forward.cross(ears.up).normalize_or_zero()
+    // Something that passes close by the nose goes from one side to the other, and does not jump.
+    let closeness = std.num.min(distance / std.num.max(place.near, std.f32.MIN_POSITIVE), 1.0)
+    let behind = std.f32.clamp(place.behind, 0.0, 1.0)
+    Heard {
+        volume: loudness_at(place, distance) * (1.0 - TAKEN_BY_A_WALL * behind)
+        side: std.f32.clamp(direction.dot(to_right) * closeness, -1.0, 1.0)
+        speed: doppler_of(ears, place, direction)
+        highest: OPEN_AIR * std.f32.pow(THROUGH_A_WALL / OPEN_AIR, behind)
+    }
+}
+
+priv fn loudness_at(place: Place, distance: f32) -> f32 {
+    if distance <= place.near { return 1.0 }
+    let steepness = std.num.max(place.steepness, 0.0)
+    match place.falloff {
+        .None => 1.0
+        .Straight => {
+            if distance >= place.far { return 0.0 }
+            let part = (distance - place.near) / (place.far - place.near)
+            std.num.max(1.0 - steepness * part, 0.0)
+        }
+        .Natural => {
+            let near = std.num.max(place.near, std.f32.MIN_POSITIVE)
+            near / (near + steepness * (distance - near))
+        }
+        .Steep => std.f32.pow(std.num.max(place.near, std.f32.MIN_POSITIVE) / distance, 2.0 * steepness)
+    }
+}
+
+/// How much faster a sound arrives than it was made. `direction` goes from the ears to the sound.
+priv fn doppler_of(ears: Ears, place: Place, direction: math.Vec3) -> f32 {
+    let speed = ears.speed_of_sound
+    let towards = ears.velocity.dot(direction) * place.doppler
+    let away = place.velocity.dot(direction) * place.doppler
+    if !(speed > 0.0) || !towards.is_finite() || !away.is_finite() { return 1.0 }
+    let slowest = speed * LOWEST_DOPPLER
+    let heard = std.num.max(speed + towards, slowest) / std.num.max(speed + away, slowest)
+    std.f32.clamp(heard, LOWEST_DOPPLER, HIGHEST_DOPPLER)
+}

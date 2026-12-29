@@ -1,0 +1,235 @@
+/// The floor of Vorbis: a line through a few points that says how loud every note may be. Sections 7.2 and
+/// 10.1 of the specification.
+namespace rubra.audio
+
+/// The most points of a floor.
+priv const MOST_POINTS: u64 = 65
+/// Loudness is counted from 0 to 255, in steps of 140 dB / 256.
+priv const LEVELS: u64 = 256
+priv const DECIBELS: f64 = 140.0
+priv const LOUDNESS: [f32; 256] = loudness_of_levels()
+
+priv fn loudness_of_levels() -> [f32; 256] {
+    let all: [f32; 256] = [0.0; 256]
+    for i in 0..LEVELS {
+        let down = (LEVELS - 1 - i).to_f64() * DECIBELS / LEVELS.to_f64()
+        all[i] = std.f64.pow(10.0, -down / 20.0).to_f32()
+    }
+    all
+}
+
+/// A kind of partition: how many points it has, and from which books their heights come.
+@derive(Copy)
+priv struct PointClass {
+    points: u64 = 0
+    /// So many bits of a number from the main book choose the book of each point.
+    choice_bits: u64 = 0
+    main_book: u64 = 0
+    books: [Option<u64>; 8] = [.None; 8]
+}
+
+priv struct Floor {
+    partitions: Vec<u64>
+    classes: Vec<PointClass>
+    /// Heights are kept in steps of this.
+    step: u64
+    /// Where the points are, in the order in which they come.
+    places: Vec<u64>
+    /// Their order from left to right.
+    order: Vec<u64>
+    /// For each point the nearest ones on both sides among those that came before it.
+    left: Vec<u64>
+    right: Vec<u64>
+}
+
+priv fn read_floor(packet: [u8], mut bits: Bits, books: u64) -> Floor fails { BadFile } {
+    if take_low(mut bits, packet, 16) != 1 {
+        fail BadFile { why: "The file has a floor of kind 0, which no encoder has made since 2001." }
+    }
+    let partitions: Vec<u64> = []
+    let class_count: u64 = 0
+    for _ in 0..take_low(mut bits, packet, 5) {
+        let class = take_low(mut bits, packet, 4).to_u64()
+        class_count = std.num.max(class_count, class + 1)
+        partitions.push(class)
+    }
+    let classes: Vec<PointClass> = []
+    for _ in 0..class_count { classes.push(read_point_class(packet, mut bits, books)?) }
+
+    let step = take_low(mut bits, packet, 2).to_u64() + 1
+    let width = take_low(mut bits, packet, 4).to_u64()
+    let places: Vec<u64> = [0, 1u64 << width]
+    for class in partitions {
+        for _ in 0..classes[class].points { places.push(take_low(mut bits, packet, width).to_u64()) }
+    }
+    if places.len() > MOST_POINTS { fail BadFile { why: "The file has a floor with too many points." } }
+    ordered_floor(move partitions, move classes, step, move places)?
+}
+
+priv fn read_point_class(packet: [u8], mut bits: Bits, books: u64) -> PointClass fails { BadFile } {
+    let class = PointClass { points: take_low(mut bits, packet, 3).to_u64() + 1 }
+    class.choice_bits = take_low(mut bits, packet, 2).to_u64()
+    let is_good = true
+    if class.choice_bits > 0 {
+        class.main_book = take_low(mut bits, packet, 8).to_u64()
+        is_good = class.main_book < books
+    }
+    for i in 0..1u64 << class.choice_bits {
+        let number = take_low(mut bits, packet, 8).to_u64()
+        // 0 is no book at all: the point stays where the line is anyway.
+        if number > 0 { class.books[i] = .Some(number - 1) }
+        is_good = is_good && number <= books
+    }
+    if !is_good { fail BadFile { why: "The file has a floor that names a codebook which is not there." } }
+    class
+}
+
+/// Finds out how the points lie beside each other.
+priv fn ordered_floor(
+    move partitions: Vec<u64>,
+    move classes: Vec<PointClass>,
+    step: u64,
+    move places: Vec<u64>,
+) -> Floor fails { BadFile } {
+    let order = Vec.from_fn<u64>(places.len(), { i => i })
+    order.sort_by({ a, b => places[a].cmp(places[b]) })
+    for i in 1..order.len() {
+        if places[order[i]] == places[order[i - 1]] {
+            fail BadFile { why: "The file has a floor with two points in the same place." }
+        }
+    }
+    let left: Vec<u64> = []
+    let right: Vec<u64> = []
+    for i in 0..places.len() {
+        let (below, above) = (0u64, 1u64)
+        for k in 0..std.num.min(i, places.len()) {
+            if places[k] < places[i] && places[k] >= places[below] { below = k }
+            if places[k] > places[i] && places[k] <= places[above] { above = k }
+        }
+        left.push(below)
+        right.push(above)
+    }
+    Floor { partitions, classes, step, places, order, left, right }
+}
+
+/// How high the points of a channel are in this packet. `is_used` says which bend the line.
+@derive(Copy)
+priv struct Heights {
+    is_silent: bool = true
+    height: [i32; 65] = [0; 65]
+    is_used: [bool; 65] = [false; 65]
+}
+
+/// Reads the heights for one channel. A channel that is silent has none, and neither has one where the packet
+/// ends.
+priv fn read_heights(mut heights: Heights, floor: Floor, books: Vec<Codebook>, packet: [u8], mut bits: Bits) {
+    heights.is_silent = true
+    if take_low(mut bits, packet, 1) == 0 { return }
+    let range = height_range(floor.step)
+    let width = bits_for((range - 1).to_u64())
+    heights.height[0] = take_low(mut bits, packet, width).to_i32()
+    heights.height[1] = take_low(mut bits, packet, width).to_i32()
+    let at: u64 = 2
+    for number in floor.partitions {
+        let class = floor.classes[number]
+        let choices: u64 = 0
+        if class.choice_bits > 0 {
+            choices = take_entry(books[class.main_book], packet, mut bits)
+            if choices == NO_ENTRY { return }
+        }
+        for _ in 0..class.points {
+            let chosen = choices & (1u64 << class.choice_bits) - 1
+            choices = choices >> class.choice_bits
+            heights.height[at] = 0
+            if class.books[chosen] is .Some(book) {
+                let entry = take_entry(books[book], packet, mut bits)
+                if entry == NO_ENTRY { return }
+                heights.height[at] = entry.to_i32()
+            }
+            at += 1
+        }
+    }
+    if is_past_end(bits) { return }
+    heights.is_silent = false
+    straighten(mut heights, floor, range)
+}
+
+/// Heights go from 0 up to but not to this.
+priv fn height_range(step: u64) -> i32 {
+    match step {
+        1 => 256
+        2 => 128
+        3 => 86
+        _ => 64
+    }
+}
+
+/// Each height came as how far it is off the line through its neighbours. This makes them heights again.
+priv fn straighten(mut heights: Heights, floor: Floor, range: i32) {
+    heights.is_used[0] = true
+    heights.is_used[1] = true
+    for i in 2..floor.places.len() {
+        let (a, b) = (floor.left[i], floor.right[i])
+        let from = (floor.places[a].to_i32(), heights.height[a])
+        let to = (floor.places[b].to_i32(), heights.height[b])
+        let expected = height_between(from, to, floor.places[i].to_i32())
+        let off = heights.height[i]
+        heights.is_used[i] = off != 0
+        if off != 0 {
+            heights.is_used[a] = true
+            heights.is_used[b] = true
+        }
+        // A broken file may name any height. No real one leaves the range.
+        heights.height[i] = std.num.clamp(expected + unfolded(off, expected, range), 0, range - 1)
+    }
+}
+
+/// How far a height is off, up or down. Near an edge of the range there is more room on one side than on the
+/// other, and what goes beyond the smaller one counts for the larger one.
+priv fn unfolded(off: i32, expected: i32, range: i32) -> i32 {
+    let room_above = range - expected
+    let room_below = expected
+    if off >= std.num.min(room_above, room_below) * 2 {
+        return if room_above > room_below { off - room_below } else { room_above - off - 1 }
+    }
+    if off % 2 == 1 { -(off + 1) / 2 } else { off / 2 }
+}
+
+/// The height of the line between two points at `x`, rounded towards the first.
+priv fn height_between(from: (i32, i32), to: (i32, i32), x: i32) -> i32 {
+    let rise = to.1 - from.1
+    let off = std.i32.abs(rise) * (x - from.0) / (to.0 - from.0)
+    if rise < 0 { from.1 - off } else { from.1 + off }
+}
+
+/// Makes every note as loud as the line is at it.
+priv fn lay_floor(mut notes: [f32], floor: Floor, heights: Heights) {
+    let step = floor.step.to_i32()
+    let before = (0i32, heights.height[0] * step)
+    for i in floor.order[1..] {
+        if !heights.is_used[i] { continue }
+        let next = (floor.places[i].to_i32(), heights.height[i] * step)
+        draw_line(mut notes, before, next)
+        before = next
+    }
+    // Behind the last point it stays as high as that is.
+    draw_line(mut notes, before, (std.num.max(notes.len().to_i32(), before.0), before.1))
+}
+
+/// Goes from one point to the next in whole steps, as the specification does it to the last bit.
+priv fn draw_line(mut notes: [f32], from: (i32, i32), to: (i32, i32)) {
+    let wide = to.0 - from.0
+    if wide <= 0 { return }
+    let rise = to.1 - from.1
+    let slope = rise / wide
+    let one_more = if rise < 0 { slope - 1 } else { slope + 1 }
+    let rest = std.i32.abs(rise) - std.i32.abs(slope) * wide
+    let height = from.1
+    let error: i32 = 0
+    for x in from.0.to_u64()..std.num.min(to.0.to_u64(), notes.len()) {
+        notes[x] *= LOUDNESS[std.num.clamp(height, 0, 255).to_u64()]
+        error += rest
+        height += if error >= wide { one_more } else { slope }
+        if error >= wide { error -= wide }
+    }
+}

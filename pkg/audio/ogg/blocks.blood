@@ -1,0 +1,200 @@
+/// From a packet of Vorbis to samples. Section 4.3 of the specification.
+namespace rubra.audio
+
+/// What reading blocks needs besides the setup. It is made once, so that playing asks for no memory.
+priv struct VorbisRoom {
+    /// For short and long blocks: the transform, and how a sound comes up at the start of a block.
+    cosines: Vec<Cosines> = []
+    rises: Vec<Vec<f32>> = []
+    /// The notes of the block, later its samples, one channel behind the other.
+    notes: Vec<f32> = []
+    /// The samples of the block before, and how many there are of each channel.
+    last: Vec<f32> = []
+    last_size: u64 = 0
+    /// Room for notes in another order, for transforms, and for how groups are packed.
+    mixed: Vec<f32> = []
+    room: Vec<f32> = []
+    classes: Vec<u8> = []
+    heights: [Heights; 8] = [Heights {}; 8]
+}
+
+priv fn room_for_blocks(setup: VorbisSetup) -> VorbisRoom {
+    let long = setup.sizes[1] / 2
+    let all = long * setup.channels
+    let cosines: Vec<Cosines> = []
+    let rises: Vec<Vec<f32>> = []
+    for size in setup.sizes {
+        cosines.push(cosines_of(size / 2))
+        rises.push(rise_over(size / 2))
+    }
+    VorbisRoom {
+        cosines
+        rises
+        notes: Vec.filled(all, 0.0)
+        last: Vec.filled(all, 0.0)
+        mixed: Vec.filled(all, 0.0)
+        room: Vec.filled(long, 0.0)
+        classes: Vec.filled(all, 0)
+    }
+}
+
+/// How a sound comes up over so many samples while the one before goes. The squares of both add up to 1.
+priv fn rise_over(length: u64) -> Vec<f32> {
+    let rise: Vec<f32> = []
+    for i in 0..length {
+        let sine = std.f64.sin((i.to_f64() + 0.5) / length.to_f64() * std.f64.HALF_PI)
+        rise.push(std.f64.sin(std.f64.HALF_PI * sine * sine).to_f32())
+    }
+    rise
+}
+
+/// Which mode a packet has. `.None` when it has no sound.
+priv fn mode_of(setup: VorbisSetup, packet: [u8], mut bits: Bits) -> Option<Mode> {
+    if packet.is_empty() || take_low(mut bits, packet, 1) != 0 { return .None }
+    let number = take_low(mut bits, packet, bits_for(setup.modes.len() - 1)).to_u64()
+    if number < setup.modes.len() { .Some(setup.modes[number]) } else { .None }
+}
+
+/// Reads a packet into `room.notes`, as samples that still have to be joined with the block before. Returns
+/// how many there are of each channel, or 0 when the packet has no sound.
+priv fn read_block_of_notes(mut room: VorbisRoom, setup: VorbisSetup, packet: [u8]) -> u64 {
+    let bits = bits_of(0, packet.len())
+    let .Some(mode) = mode_of(setup, packet, mut bits) else { return 0 }
+    // A long block says as well how long its neighbours are. They say that themselves.
+    if mode.is_long { let _ = take_low(mut bits, packet, 2) }
+    let size = setup.sizes[if mode.is_long { 1 } else { 0 }] / 2
+    let stride = setup.sizes[1] / 2
+    let mapping = setup.mappings[mode.mapping]
+    std.slice.fill(mut room.notes, 0.0)
+
+    let is_silent: [bool; 8] = [true; 8]
+    for c in 0..setup.channels {
+        let floor = setup.floors[mapping.floors[mapping.parts[c]]]
+        read_heights(mut room.heights[c], floor, setup.books, packet, mut bits)
+        is_silent[c] = room.heights[c].is_silent
+    }
+    // Of two channels that were packed together, one may only be silent with the other.
+    for (a, b) in mapping.pairs {
+        let both = is_silent[a] && is_silent[b]
+        is_silent[a] = both
+        is_silent[b] = both
+    }
+    for part in 0..mapping.residues.len() {
+        let residue = setup.residues[mapping.residues[part]]
+        read_part(mut room, setup, mapping, part, residue, packet, mut bits, size, is_silent)
+    }
+    for i in 0..mapping.pairs.len() {
+        let (a, b) = mapping.pairs[mapping.pairs.len() - 1 - i]
+        for k in 0..size {
+            let (x, y) = unpaired(room.notes[a * stride + k], room.notes[b * stride + k])
+            room.notes[a * stride + k] = x
+            room.notes[b * stride + k] = y
+        }
+    }
+    let cosines = room.cosines[if mode.is_long { 1 } else { 0 }]
+    for c in 0..setup.channels {
+        let from = c * stride
+        if room.heights[c].is_silent {
+            std.slice.fill(mut room.notes[from..from + size], 0.0)
+            continue
+        }
+        let floor = setup.floors[mapping.floors[mapping.parts[c]]]
+        lay_floor(mut room.notes[from..from + size], floor, room.heights[c])
+        sum_cosines(mut room.notes[from..from + size], mut room.room[0..size], cosines)
+    }
+    size
+}
+
+/// Reads the notes of the channels in one part.
+priv fn read_part(
+    mut room: VorbisRoom,
+    setup: VorbisSetup,
+    mapping: Mapping,
+    part: u64,
+    residue: Residue,
+    packet: [u8],
+    mut bits: Bits,
+    size: u64,
+    is_silent: [bool; 8],
+) {
+    let stride = setup.sizes[1] / 2
+    let layout = NoteLayout { channels: 0, stride, size }
+    let members: [u64; 8] = [0; 8]
+    let is_all_silent = true
+    for c in 0..setup.channels {
+        if mapping.parts[c] != part { continue }
+        members[layout.channels] = c
+        layout.is_silent[layout.channels] = is_silent[c]
+        is_all_silent = is_all_silent && is_silent[c]
+        layout.channels += 1
+    }
+    if is_all_silent { return }
+
+    let count = layout.channels
+    std.slice.fill(mut room.mixed, 0.0)
+    if residue.kind == 2 {
+        // All channels in turn, as if they were one.
+        let whole = NoteLayout { channels: 1, stride: stride * count, size: size * count }
+        read_notes(mut room.mixed, mut room.classes, residue, setup.books, packet, mut bits, whole)
+        for i in 0..count {
+            let into = members[i] * stride
+            for k in 0..size { room.notes[into + k] = room.mixed[k * count + i] }
+        }
+        return
+    }
+    read_notes(mut room.mixed, mut room.classes, residue, setup.books, packet, mut bits, layout)
+    for i in 0..count {
+        let into = members[i] * stride
+        std.slice.copy_from(mut room.notes[into..into + size], room.mixed[i * stride..i * stride + size])
+    }
+}
+
+/// Two channels out of size and angle.
+@inline
+priv fn unpaired(size: f32, angle: f32) -> (f32, f32) {
+    if size > 0.0 {
+        return if angle > 0.0 { (size, size - angle) } else { (size + angle, size) }
+    }
+    if angle > 0.0 { (size, size + angle) } else { (size - angle, size) }
+}
+
+/// Joins the block in `room.notes` with the one before, and keeps it for the next. Writes each channel as a
+/// whole and returns how many samples it has, from the middle of the last block to the middle of this one.
+priv fn join_blocks(mut room: VorbisRoom, channels: u64, size: u64, mut planes: [f32], stride: u64) -> u64 {
+    let last = room.last_size
+    let count = if last == 0 { 0 } else { (last + size) / 2 }
+    // The place between two channels is that of the longest block.
+    let apart = room.notes.len() / channels
+    if count > 0 {
+        let shared = std.num.min(last, size)
+        let rise = room.rises[if shared == room.rises[0].len() { 0 } else { 1 }]
+        for c in 0..channels {
+            let from = c * apart
+            let into = c * stride
+            let before = room.last[from..from + last]
+            let now = room.notes[from..from + size]
+            join_channel(mut planes[into..into + count], before, now, rise)
+        }
+    }
+    std.mem.swap(mut room.last, mut room.notes)
+    room.last_size = size
+    count
+}
+
+/// Both blocks came out of the transform with only one of two mirrored halves. What was the second half of
+/// the one before is read backwards from its first values, and the first half of this one from its last.
+priv fn join_channel(mut out: [f32], before: [f32], now: [f32], rise: [f32]) {
+    let shared = rise.len()
+    let half = shared / 2
+    let from = (before.len() - shared) / 2
+    for i in 0..from { out[i] = -before[before.len() / 2 - 1 - i] }
+    for i in 0..half {
+        let old = -before[half - 1 - i]
+        let new = now[now.len() - half + i]
+        let (up, down) = (rise[i], rise[shared - 1 - i])
+        out[from + i] = old * down + new * up
+        out[from + shared - 1 - i] = old * up - new * down
+    }
+    let end = from + shared
+    for i in end..out.len() { out[i] = -now[now.len() - half - 1 - (i - end)] }
+}

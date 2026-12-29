@@ -1,0 +1,162 @@
+/// QOA, after the specification of version 1.0 at qoaformat.org: 20 samples in 8 bytes, quickly.
+namespace rubra.audio
+
+/// "qoaf" and the number of samples.
+priv const QOA_HEAD: u64 = 8
+/// Before each frame: channels, rate, samples and bytes.
+priv const QOA_FRAME_HEAD: u64 = 8
+/// For each channel: the last 4 samples, and how much each of them counts, in 2 bytes each.
+priv const QOA_STATE: u64 = 16
+/// Samples in a slice, bytes in it, and how many of them a frame has for each channel.
+priv const SLICE_SAMPLES: u64 = 20
+priv const SLICE_BYTES: u64 = 8
+priv const SLICES: u64 = 256
+/// Samples of a channel in every frame but the last.
+priv const QOA_BLOCK: u64 = SLICES * SLICE_SAMPLES
+/// How far a slice can go up or down: the whole numbers next to 1 to 16, to the power of 2.75.
+priv const SCALES: [i32; 16] = [1, 7, 21, 45, 84, 138, 211, 304, 421, 562, 731, 928, 1157, 1419, 1715, 2048]
+/// What the 3 bits of a sample stand for, times the scale, in quarters.
+priv const QUARTER_STEPS: [i32; 8] = [3, -3, 10, -10, 18, -18, 28, -28]
+/// Every step at every scale.
+priv const QOA_STEPS: [[i32; 8]; 16] = qoa_steps()
+
+priv fn qoa_steps() -> [[i32; 8]; 16] {
+    let all: [[i32; 8]; 16] = [[0; 8]; 16]
+    for scale in 0..SCALES.len() {
+        for code in 0..QUARTER_STEPS.len() {
+            let exact = SCALES[scale] * QUARTER_STEPS[code]
+            // To the nearest whole number, and a half away from 0.
+            all[scale][code] = if exact < 0 { (exact - 2) / 4 } else { (exact + 2) / 4 }
+        }
+    }
+    all
+}
+
+/// What a channel expects of its next sample: the last 4, the newest at the end, and how much each counts.
+@derive(Copy)
+priv struct Expects {
+    last: [i32; 4] = [0; 4]
+    weights: [i32; 4] = [0; 4]
+}
+
+/// A QOA file that is being read.
+@derive(Copy)
+priv struct QoaFile {
+    channels: u64 = 1
+    frames: u64 = 0
+    next: u64 = 0
+}
+
+/// Reads the head, and makes sure that the file is as long as it says.
+priv fn open_qoa(file: [u8]) -> (QoaFile, Facts) fails { BadFile } {
+    if file.len() < QOA_HEAD + QOA_FRAME_HEAD { fail BadFile { why: "The file is cut off in its head." } }
+    let channels = file[QOA_HEAD].to_u64()
+    let rate = std.bytes.load_u24_be(file, QOA_HEAD + 1)
+    check_channels(channels)?
+    check_rate(rate)?
+    let frames = std.bytes.load_u32_be(file, 4).to_u64()
+    if frames == 0 { frames = count_qoa(file, channels) }
+    let size = QOA_HEAD + qoa_bytes(channels, frames)
+    if frames == 0 || file.len() < size {
+        fail BadFile { why: "The file is cut off: ${file.len()} of $size bytes are there." }
+    }
+    let facts = Facts { rate, channels, frames, most: QOA_BLOCK, fold: usual_fold(channels) }
+    (QoaFile { channels, frames }, facts)
+}
+
+/// Bytes that so many samples take up in frames.
+priv fn qoa_bytes(channels: u64, frames: u64) -> u64 {
+    let whole = frames / QOA_BLOCK
+    let rest = frames % QOA_BLOCK
+    let slices = whole * SLICES + slices_for(rest)
+    let heads = whole + if rest > 0 { 1 } else { 0 }
+    heads * (QOA_FRAME_HEAD + QOA_STATE * channels) + slices * SLICE_BYTES * channels
+}
+
+/// Slices for so many samples of a channel. The last one may not be full.
+priv fn slices_for(samples: u64) -> u64 { (samples + SLICE_SAMPLES - 1) / SLICE_SAMPLES }
+
+/// The samples of a file that does not say how many it has. All frames but the last are full.
+priv fn count_qoa(file: [u8], channels: u64) -> u64 {
+    let size = qoa_bytes(channels, QOA_BLOCK)
+    let count = (file.len() - QOA_HEAD) / size
+    let last = QOA_HEAD + count * size
+    if file.len() - last < QOA_FRAME_HEAD { return count * QOA_BLOCK }
+    count * QOA_BLOCK + std.bytes.load_u16_be(file, last + 4).to_u64()
+}
+
+/// The next samples, each channel as a whole, and how many there are.
+priv fn next_qoa(mut qoa: QoaFile, file: [u8], mut planes: [f32], stride: u64) -> u64 fails { BadFile } {
+    if qoa.next >= qoa.frames { return 0 }
+    let at = QOA_HEAD + qoa_bytes(qoa.channels, qoa.next)
+    let count = std.num.min(qoa.frames - qoa.next, QOA_BLOCK)
+    if file[at].to_u64() != qoa.channels || std.bytes.load_u16_be(file, at + 4).to_u64() != count {
+        fail BadFile { why: "The file is damaged in the frame at byte $at." }
+    }
+    let slices = at + QOA_FRAME_HEAD + QOA_STATE * qoa.channels
+    for c in 0..qoa.channels {
+        let expects = read_expects(file, at + QOA_FRAME_HEAD + QOA_STATE * c)
+        let from = slices + SLICE_BYTES * c
+        let into = c * stride
+        read_slices(mut planes[into..into + count], file, from, SLICE_BYTES * qoa.channels, expects)
+    }
+    qoa.next += count
+    count
+}
+
+priv fn read_expects(file: [u8], at: u64) -> Expects {
+    let expects = Expects {}
+    for i in 0..4 {
+        expects.last[i] = std.bytes.load_i16_be(file, at + i * 2).to_i32()
+        expects.weights[i] = std.bytes.load_i16_be(file, at + 8 + i * 2).to_i32()
+    }
+    expects
+}
+
+/// Reads the slices of one channel, which stand `step` bytes apart.
+priv fn read_slices(mut out: [f32], file: [u8], from: u64, step: u64, before: Expects) {
+    let expects = before
+    let at = from
+    for k in 0..slices_for(out.len()) {
+        let start = k * SLICE_SAMPLES
+        let slice = std.bytes.load_u64_be(file, at)
+        let steps = QOA_STEPS[slice >> 60]
+        for i in start..std.num.min(start + SLICE_SAMPLES, out.len()) {
+            let code = slice >> 57 - (i - start) * 3 & 7
+            out[i] = next_expected(mut expects, steps[code]).to_f32() / 32768.0
+        }
+        at += step
+    }
+}
+
+/// The next sample, which is `off` from what was expected. The weights learn from that.
+@inline
+@overflow(wrap)
+priv fn next_expected(mut expects: Expects, off: i32) -> i32 {
+    let sample = std.num.clamp(expectation(expects) + off, -32_768, 32_767)
+    let lesson = off >> 4
+    for i in 0..4 {
+        let up = if expects.last[i] < 0 { -lesson } else { lesson }
+        expects.weights[i] += up
+    }
+    expects.last = [expects.last[1], expects.last[2], expects.last[3], sample]
+    sample
+}
+
+@inline
+@overflow(wrap)
+priv fn expectation(expects: Expects) -> i32 {
+    let sum: i32 = 0
+    for i in 0..4 { sum += expects.last[i] * expects.weights[i] }
+    sum >> 13
+}
+
+/// Goes to the block with this frame. Returns how many frames of the block come before it.
+priv fn qoa_go_to(mut qoa: QoaFile, goal: u64) -> u64 {
+    if goal >= qoa.frames {
+        qoa.next = qoa.frames
+        return 0
+    }
+    qoa.next = goal / QOA_BLOCK * QOA_BLOCK
+    goal - qoa.next
+}

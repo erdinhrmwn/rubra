@@ -1,0 +1,129 @@
+/// The three packets that a file of Vorbis begins with. Section 4.2 of the specification.
+namespace rubra.audio
+
+/// Behind the kind of a packet and "vorbis".
+priv const PACKET_HEAD: u64 = 7
+/// Bytes of the first packet.
+priv const FIRST_PACKET: u64 = 30
+/// The shortest and the longest block, as powers of two.
+priv const SHORTEST_POWER: u64 = 6
+priv const LONGEST_POWER: u64 = 13
+
+/// How the channels of a block belong together.
+priv struct Mapping {
+    /// Pairs of channels that were packed as size and angle.
+    pairs: Vec<(u64, u64)>
+    /// Which part each channel is in, and the floor and residue of each part.
+    parts: [u64; 8]
+    floors: Vec<u64>
+    residues: Vec<u64>
+}
+
+/// A kind of block.
+@derive(Copy)
+priv struct Mode {
+    is_long: bool
+    mapping: u64
+}
+
+/// All that is needed to read the packets with sound.
+priv struct VorbisSetup {
+    channels: u64 = 0
+    rate: u32 = 0
+    /// Samples in a short and in a long block.
+    sizes: [u64; 2] = [0; 2]
+    books: Vec<Codebook> = []
+    floors: Vec<Floor> = []
+    residues: Vec<Residue> = []
+    mappings: Vec<Mapping> = []
+    modes: Vec<Mode> = []
+}
+
+/// Whether a packet is one of the first three: 1, 3 or 5.
+priv fn is_head(packet: [u8], kind: u8) -> bool {
+    packet.len() >= PACKET_HEAD && packet[0] == kind && has_at(packet, 1, b"vorbis")
+}
+
+/// Reads channels, rate and the lengths of blocks.
+priv fn read_first_packet(packet: [u8]) -> VorbisSetup fails { BadFile } {
+    if !is_head(packet, 1) || packet.len() < FIRST_PACKET {
+        fail BadFile { why: "The file is broken in its first packet." }
+    }
+    let channels = packet[11].to_u64()
+    let rate = std.bytes.load_u32_le(packet, 12)
+    let powers = packet[28].to_u64()
+    check_channels(channels)?
+    check_rate(rate)?
+    let (short, long) = (powers % 16, powers / 16)
+    if short < SHORTEST_POWER || long > LONGEST_POWER || short > long {
+        fail BadFile { why: "The file has blocks of a length that cannot be." }
+    }
+    VorbisSetup { channels, rate, sizes: [1u64 << short, 1u64 << long] }
+}
+
+/// Reads books, floors, residues, mappings and modes.
+priv fn read_third_packet(mut setup: VorbisSetup, packet: [u8]) fails { BadFile } {
+    if !is_head(packet, 5) { fail broken_setup() }
+    let bits = bits_of(PACKET_HEAD, packet.len())
+    let costs = BookCosts {}
+    for _ in 0..=take_low(mut bits, packet, 8) { setup.books.push(read_book(packet, mut bits, mut costs)?) }
+    // A list of transforms that was never put to use.
+    for _ in 0..=take_low(mut bits, packet, 6) { let _ = take_low(mut bits, packet, 16) }
+    for _ in 0..=take_low(mut bits, packet, 6) {
+        setup.floors.push(read_floor(packet, mut bits, setup.books.len())?)
+    }
+    for _ in 0..=take_low(mut bits, packet, 6) {
+        setup.residues.push(read_residue(packet, mut bits, setup.books)?)
+    }
+    for _ in 0..=take_low(mut bits, packet, 6) { setup.mappings.push(read_mapping(packet, mut bits, setup)?) }
+    for _ in 0..=take_low(mut bits, packet, 6) {
+        let is_long = take_low(mut bits, packet, 1) == 1
+        let kinds = take_low(mut bits, packet, 32)
+        let mapping = take_low(mut bits, packet, 8).to_u64()
+        if kinds != 0 || mapping >= setup.mappings.len() { fail broken_setup() }
+        setup.modes.push(Mode { is_long, mapping })
+    }
+    let is_framed = take_low(mut bits, packet, 1) == 1
+    if !is_framed || is_past_end(bits) { fail broken_setup() }
+}
+
+priv fn broken_setup() -> BadFile {
+    BadFile { why: "The file is broken where it says how its sound is packed." }
+}
+
+priv fn read_mapping(packet: [u8], mut bits: Bits, setup: VorbisSetup) -> Mapping fails { BadFile } {
+    if take_low(mut bits, packet, 16) != 0 { fail broken_setup() }
+    let count: u64 = 1
+    if take_low(mut bits, packet, 1) == 1 { count = take_low(mut bits, packet, 4).to_u64() + 1 }
+
+    let pairs: Vec<(u64, u64)> = []
+    if take_low(mut bits, packet, 1) == 1 {
+        let width = bits_for(setup.channels - 1)
+        for _ in 0..=take_low(mut bits, packet, 8) {
+            let size = take_low(mut bits, packet, width).to_u64()
+            let angle = take_low(mut bits, packet, width).to_u64()
+            if size == angle || size >= setup.channels || angle >= setup.channels { fail broken_setup() }
+            pairs.push((size, angle))
+        }
+    }
+    if take_low(mut bits, packet, 2) != 0 { fail broken_setup() }
+
+    let parts: [u64; 8] = [0; 8]
+    if count > 1 {
+        for c in 0..setup.channels {
+            parts[c] = take_low(mut bits, packet, 4).to_u64()
+            if parts[c] >= count { fail broken_setup() }
+        }
+    }
+    let floors: Vec<u64> = []
+    let residues: Vec<u64> = []
+    for _ in 0..count {
+        let _ = take_low(mut bits, packet, 8)
+        floors.push(take_low(mut bits, packet, 8).to_u64())
+        residues.push(take_low(mut bits, packet, 8).to_u64())
+    }
+    let has_floors = floors.all({ i => i < setup.floors.len() })
+    let has_residues = residues.all({ i => i < setup.residues.len() })
+    if !has_floors || !has_residues { fail broken_setup() }
+    Mapping { pairs, parts, floors, residues }
+}

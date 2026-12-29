@@ -1,0 +1,193 @@
+namespace rubra.audio
+
+/// The checksum of all samples as whole numbers, as an encoder writes it into the head of the file.
+priv fn sum_of_samples(file: [u8]) -> [u8; 16] fails { BadFile } {
+    let (flac, facts) = open_flac(file)?
+    let planes: Vec<f32> = Vec.filled(facts.channels * facts.most, 0.0)
+    let bytes: Vec<u8> = []
+    while true {
+        let count = next_flac(mut flac, file, mut planes, facts.most)?
+        if count == 0 { break }
+        for i in 0..count {
+            for c in 0..flac.channels {
+                let x = flac.samples[c * flac.most + i]
+                for byte in 0..(flac.depth + 7) / 8 { bytes.push((x >> (byte * 8).to_i64()).to_u8()) }
+            }
+        }
+    }
+    std.crypto.md5(bytes)
+}
+
+test "audio.flac: every sample is the one that the reference encoder was given" {
+    provide { std.sys.Host } {
+        for name in ["two_16", "one_24", "one_8", "two_32", "six_16"] {
+            let file = test_file("$name.flac")?
+            let sum = sum_of_samples(file)?
+            // Behind the marks, and 18 bytes of other facts.
+            assert file[26..42].eq(sum)
+        }
+    }
+}
+
+test "audio.flac: it can be read as it plays, and from any place, to the sample" {
+    provide { std.sys.Host } {
+        let facts: [(str, u64, u32); 3] = [
+            ("two_16", 11_025, 44_100)
+            ("one_24", 5760, 48_000)
+            ("six_16", 2205, 22_050)
+        ]
+        for (name, frames, rate) in facts {
+            let file = test_file("$name.flac")?
+            let whole = Clip.open(file)?
+            let stream = Stream.open(move file)?
+            assert stream.format() == .Flac && stream.frames() == frames && stream.rate() == rate
+            assert whole.frames() == frames && all_of(mut stream).view_of().eq(whole.samples)
+            assert_exact_from_anywhere(mut stream, whole.samples)
+            assert_reads_without_memory(mut stream)
+        }
+    }
+}
+
+test "audio.flac: the notes say which part to repeat" {
+    provide { std.sys.Host } {
+        assert Stream.open(test_file("two_16.flac")?)?.repeated_part() is .Some((2000, 10_000))
+        assert Stream.open(test_file("one_24.flac")?)?.repeated_part().is_none()
+    }
+}
+
+/// The head of a FLAC file with one channel of 8 bits at 48,000 a second.
+priv fn flac_head(most: u64, frames: u64) -> Vec<u8> {
+    let pen = Pen {}
+    write_high(mut pen, 0x664C_6143, 32)
+    write_high(mut pen, LAST_PART.to_u64() << 24 | FACTS_SIZE, 32)
+    write_high(mut pen, 16, 16)
+    write_high(mut pen, most, 16)
+    write_high(mut pen, 0, 48)
+    write_high(mut pen, 48_000, 20)
+    // One channel, and 8 bits.
+    write_high(mut pen, 7, 8)
+    write_high(mut pen, frames, 36)
+    write_high(mut pen, 0, 64)
+    write_high(mut pen, 0, 64)
+    pen.bytes
+}
+
+/// A frame of a file whose blocks are of different lengths. `write` puts down its one channel.
+priv fn flac_frame(first: u64, count: u64, write: (mut Pen) -> ()) -> Vec<u8> {
+    let pen = Pen {}
+    write_high(mut pen, FRAME_MARK.to_u64() << 1 | 1, 16)
+    // The length stands behind in 8 bits, less 1. The rate, one channel, and the depth are as in the facts.
+    write_high(mut pen, 0x6000, 16)
+    // Two bytes are enough for a number below 2048.
+    write_high(mut pen, 0xC0 | first >> 6, 8)
+    write_high(mut pen, 0x80 | first & 0x3F, 8)
+    write_high(mut pen, count - 1, 8)
+    write_high(mut pen, sum_of_8(pen.bytes).to_u64(), 8)
+    write(mut pen)
+    pen.used = BITS_IN_BYTE
+    write_high(mut pen, sum_of_16(pen.bytes).to_u64(), 16)
+    pen.bytes
+}
+
+/// Blocks of 16, 40 and 24 samples: plain ones; with two zeros at the end of each; and steps in plain bits.
+priv fn uneven_flac(frames: u64) -> Vec<u8> {
+    let file = flac_head(40, frames)
+    file.append_copy(flac_frame(0, 16, {
+        mut pen =>
+        write_high(mut pen, 0b0_000001_0, 8)
+        for i in 0..16 { write_high(mut pen, i, 8) }
+    }))
+    file.append_copy(flac_frame(16, 40, {
+        mut pen =>
+        // Two bits less: a run of one zero, and a one.
+        write_high(mut pen, 0b0_000001_1_01, 10)
+        for i in 16..56 { write_high(mut pen, i % 32, 6) }
+    }))
+    file.append_copy(flac_frame(56, 24, {
+        mut pen =>
+        // One sample as it is, and 23 steps of 1 in 2 bits each, which the escape code 15 announces.
+        write_high(mut pen, 0b0_001001_0, 8)
+        write_high(mut pen, 5, 8)
+        write_high(mut pen, 0b00_0000_1111_00010, 15)
+        for _ in 0..23 { write_high(mut pen, 1, 2) }
+    }))
+    file
+}
+
+test "audio.flac: blocks of any length, wasted bits and plain steps are read, and may go without a length" {
+    // 0 as the length says that it is not known.
+    for frames in [80u64, 0] {
+        let stream = Stream.open(uneven_flac(frames))?
+        assert stream.frames() == 80
+        let all = all_of(mut stream)
+        for i in 0..80 {
+            let wanted = if i < 16 { i } else if i < 56 { i % 32 * 4 } else { 5 + i - 56 }
+            assert all[i * TWO] == wanted.to_f32() / 128.0
+        }
+        assert_exact_from_anywhere(mut stream, all)
+    }
+}
+
+test "audio.flac: what is broken is refused with a reason" {
+    let good = uneven_flac(80)
+    assert reason_against(good) == "it was opened"
+    assert reason_against(good[0..30]).contains("does not say what is in it")
+    assert reason_against(good[0..good.len() - 1]).contains("cut off")
+    assert reason_against(uneven_flac(81)).contains("no frame of FLAC")
+    let damaged = good.clone()
+    damaged[60] = 99
+    assert reason_against(damaged).contains("checksum is wrong")
+    let without_rate = good.clone()
+    for i in 18..21 { without_rate[i] = 0 }
+    assert reason_against(without_rate).contains("0 samples a second")
+    assert reason_against(uneven_flac(1 << 35)).contains("too many for memory")
+}
+
+/// Where the frames of a file begin, where the head of each ends, and where the frame does.
+priv fn frame_marks(file: [u8]) -> Vec<u64> fails { BadFile } {
+    let (flac, _) = open_flac(file)?
+    let marks: Vec<u64> = []
+    while flac.next < flac.frames {
+        let bits = bits_of(flac.at, file.len())
+        let _ = read_frame_head(flac, file, mut bits)
+        let frame = read_flac_frame(mut flac, file, flac.at)?
+        for mark in [frame.from, bits.at / BITS_IN_BYTE, frame.end] { marks.push(mark) }
+        flac.at = frame.end
+        flac.next += frame.count
+    }
+    marks
+}
+
+priv fn repair_flac(mut file: Vec<u8>, marks: [u64]) {
+    for i in 0..marks.len() / 3 {
+        let (from, head, end) = (marks[i * 3], marks[i * 3 + 1], marks[i * 3 + 2])
+        if end > file.len() { return }
+        file[head - 1] = sum_of_8(file[from..head - 1]).to_u8()
+        file.put_u16_be(end - 2, sum_of_16(file[from..end - 2]).to_u16())
+    }
+}
+
+test "audio.flac: thousands of damaged files with right checksums stop nothing" {
+    provide { std.sys.Host } {
+        let small = uneven_flac(80)
+        let marks = frame_marks(small)?
+        let opened = opened_of_damaged(small, Damage { copies: 3000, spared: 4, marks, repair: repair_flac })
+        assert opened > 1000 && opened < 3000
+        let real = test_file("one_8.flac")?
+        let marks = frame_marks(real)?
+        let opened = opened_of_damaged(real, Damage { copies: 300, spared: 4, marks, repair: repair_flac })
+        assert opened > 100
+    }
+}
+
+test "audio.flac: damage further on ends the sound and is told" {
+    let file = uneven_flac(80)
+    let at = file.len() - 5
+    file[at] = ~file[at]
+    let stream = Stream.open(move file)?
+    let out: Vec<f32> = Vec.filled(200, 0.0)
+    // The first two blocks are good.
+    assert stream.read(mut out) == 56 && stream.position() == 56
+    assert stream.is_over()
+    assert stream.problem() is .Some(BadFile { why }) && why.contains("checksum")
+}

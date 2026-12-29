@@ -1,0 +1,126 @@
+/// From up to eight loudspeakers down to two. Every format has its own order of channels.
+namespace rubra.audio
+
+/// Where the loudspeaker of a channel stands.
+@derive(Copy, Eq)
+priv enum Seat {
+    Left
+    Right
+    Middle
+    BackLeft
+    BackRight
+    BackMiddle
+    /// Only the deepest notes. Two loudspeakers play these from the other channels already.
+    Deep
+}
+
+/// Channels in the order of FLAC, QOA and of WAV without a mask, by how many there are.
+priv const USUAL_SEATS: [[Seat; 8]; 8] = [
+    [.Middle, .Deep, .Deep, .Deep, .Deep, .Deep, .Deep, .Deep]
+    [.Left, .Right, .Deep, .Deep, .Deep, .Deep, .Deep, .Deep]
+    [.Left, .Right, .Middle, .Deep, .Deep, .Deep, .Deep, .Deep]
+    [.Left, .Right, .BackLeft, .BackRight, .Deep, .Deep, .Deep, .Deep]
+    [.Left, .Right, .Middle, .BackLeft, .BackRight, .Deep, .Deep, .Deep]
+    [.Left, .Right, .Middle, .Deep, .BackLeft, .BackRight, .Deep, .Deep]
+    [.Left, .Right, .Middle, .Deep, .BackMiddle, .BackLeft, .BackRight, .Deep]
+    [.Left, .Right, .Middle, .Deep, .BackLeft, .BackRight, .BackLeft, .BackRight]
+]
+/// The same in the order of Vorbis, section 4.3.9 of its specification: the middle comes before the right.
+priv const VORBIS_SEATS: [[Seat; 8]; 8] = [
+    [.Middle, .Deep, .Deep, .Deep, .Deep, .Deep, .Deep, .Deep]
+    [.Left, .Right, .Deep, .Deep, .Deep, .Deep, .Deep, .Deep]
+    [.Left, .Middle, .Right, .Deep, .Deep, .Deep, .Deep, .Deep]
+    [.Left, .Right, .BackLeft, .BackRight, .Deep, .Deep, .Deep, .Deep]
+    [.Left, .Middle, .Right, .BackLeft, .BackRight, .Deep, .Deep, .Deep]
+    [.Left, .Middle, .Right, .BackLeft, .BackRight, .Deep, .Deep, .Deep]
+    [.Left, .Middle, .Right, .BackLeft, .BackRight, .BackMiddle, .Deep, .Deep]
+    [.Left, .Middle, .Right, .BackLeft, .BackRight, .BackLeft, .BackRight, .Deep]
+]
+/// The seats that the bits of a mask in a WAV file stand for, from the lowest bit on.
+priv const MASK_SEATS: [Seat; 11] = [
+    .Left
+    .Right
+    .Middle
+    .Deep
+    .BackLeft
+    .BackRight
+    .Left
+    .Right
+    .BackMiddle
+    .BackLeft
+    .BackRight
+]
+
+/// 3 dB down, by which two loudspeakers are together as loud as one.
+priv const HALF_POWER: f32 = 0.70710678
+/// What comes from behind in the middle goes to both sides, and is behind as well: twice 3 dB.
+priv const QUARTER_POWER: f32 = 0.5
+
+/// How loud each channel is on the left and on the right.
+@derive(Copy)
+priv struct Fold {
+    channels: u64 = 1
+    left: [f32; 8] = [1.0; 8]
+    right: [f32; 8] = [1.0; 8]
+}
+
+/// How loud a seat is on the side where it stands or, with the names swapped, on the other.
+priv fn share_of(seat: Seat, front: Seat, back: Seat) -> f32 {
+    if seat == front { return 1.0 }
+    if seat == .Middle || seat == back { return HALF_POWER }
+    if seat == .BackMiddle { return QUARTER_POWER }
+    0.0
+}
+
+/// Folds channels in this order. The loudest that can come out is 1, as long as the channels keep to that.
+priv fn fold_of(channels: u64, seats: [Seat; 8]) -> Fold {
+    let fold = Fold { channels }
+    if channels <= 1 { return fold }
+    let left_sum: f32 = 0.0
+    let right_sum: f32 = 0.0
+    for i in 0..channels {
+        fold.left[i] = share_of(seats[i], .Left, .BackLeft)
+        fold.right[i] = share_of(seats[i], .Right, .BackRight)
+        left_sum += fold.left[i]
+        right_sum += fold.right[i]
+    }
+    let most = std.num.max(std.num.max(left_sum, right_sum), 1.0)
+    for i in 0..channels {
+        fold.left[i] /= most
+        fold.right[i] /= most
+    }
+    fold
+}
+
+/// Folds channels in the order that most formats have.
+priv fn usual_fold(channels: u64) -> Fold { fold_of(channels, USUAL_SEATS[channels - 1]) }
+
+/// Folds channels in the order of Vorbis.
+priv fn vorbis_fold(channels: u64) -> Fold { fold_of(channels, VORBIS_SEATS[channels - 1]) }
+
+/// Folds the channels that a mask names. A mask that does not fit gives the usual order.
+priv fn masked_fold(channels: u64, mask: u32) -> Fold {
+    let seats: [Seat; 8] = [.Deep; 8]
+    let found: u64 = 0
+    for bit in 0..MASK_SEATS.len().to_u32() {
+        if mask >> bit & 1 == 0 || found == channels { continue }
+        seats[found] = MASK_SEATS[bit]
+        found += 1
+    }
+    if found < channels { usual_fold(channels) } else { fold_of(channels, seats) }
+}
+
+/// Folds a block of `count` samples a channel into two, left and right in turn. Each channel stands as a
+/// whole in `planes`, one every `stride` samples.
+priv fn fold_planes(mut out: [f32], fold: Fold, planes: [f32], stride: u64, count: u64) {
+    std.slice.fill(mut out[0..count * 2], 0.0)
+    for c in 0..fold.channels {
+        let left = fold.left[c]
+        let right = fold.right[c]
+        let from = planes[c * stride..c * stride + count]
+        for i in 0..count {
+            out[i * 2] += from[i] * left
+            out[i * 2 + 1] += from[i] * right
+        }
+    }
+}

@@ -1,0 +1,113 @@
+/// How music gets from its file into the blocks of the mixer, and from the end of a part back to its start.
+namespace rubra.audio
+
+/// Lets a piece begin at this frame.
+priv fn move_piece(mut piece: Piece, frame: u64) {
+    piece.stream.go_to(frame)
+    piece.heard = piece.stream.position().to_f64()
+    // Before the first frame there is silence.
+    piece.near[0] = 0.0
+    piece.near[1] = 0.0
+    piece.count = BEFORE
+    piece.real = BEFORE
+    piece.offset = BEFORE.to_f64()
+}
+
+/// Mixes the next block of all music.
+priv fn mix_music(mut mixer: Mixer) {
+    for i in 0..mixer.pieces.len() {
+        if !is_heard(mixer.pieces[i]) { continue }
+        let is_over = fade_on(mut mixer.pieces[i].strip.fade)
+        mix_piece(mut mixer, i, piece_aim(mixer, i))
+        if is_over { rewind_piece(mut mixer.pieces[i]) }
+    }
+}
+
+priv fn piece_aim(mixer: Mixer, at: u64) -> Aim {
+    let pace = mixer.pieces[at].stream.rate().to_f32() / mixer.rate.to_f32()
+    aim_of(mixer.pieces[at].strip, mixer.ears, pace, mixer.rate)
+}
+
+/// Mixes a block that ends in silence, for the next block to begin with.
+priv fn quieten_piece(mut mixer: Mixer, at: u64) {
+    let aim = piece_aim(mixer, at)
+    mix_piece(mut mixer, at, Aim { left: 0.0, right: 0.0, ..aim })
+}
+
+/// Lets a piece end within one block, if it is heard at all.
+priv fn end_piece(mut mixer: Mixer, at: u64) {
+    if is_heard(mixer.pieces[at]) { quieten_piece(mut mixer, at) }
+    rewind_piece(mut mixer.pieces[at])
+}
+
+priv fn rewind_piece(mut piece: Piece) {
+    piece.strip.is_on = false
+    piece.strip.is_paused = false
+    piece.heard = 0.0
+}
+
+/// Mixes a block of one piece, and ends it where its file ends.
+priv fn mix_piece(mut mixer: Mixer, at: u64, aim: Aim) {
+    let bus = bus_index(mixer.pieces[at].strip.how.bus)
+    let offset = mixer.pieces[at].offset
+    let needed = frames_needed(mixer.pieces[at].strip, offset, aim.speed)
+    read_ahead(mut mixer.pieces[at], needed)
+
+    let strip = mixer.pieces[at].strip
+    let end = blend(
+        mut mixer.desks[bus].samples,
+        mut mixer.line,
+        mut strip,
+        mixer.pieces[at].near,
+        offset,
+        aim,
+    )
+    mixer.pieces[at].strip = strip
+    let is_over = go_on(mut mixer.pieces[at], end)
+    if is_over { rewind_piece(mut mixer.pieces[at]) }
+}
+
+/// Moves on in what was read, and drops what is played. True when nothing of the piece is left.
+priv fn go_on(mut piece: Piece, end: f64) -> bool {
+    piece.heard += end - piece.offset
+    let part = piece.stream.part
+    let last = part.end.to_f64()
+    if repeats(piece) && piece.heard >= last {
+        let first = (part.start + part.crossfade).to_f64()
+        piece.heard = first + (piece.heard - last) % (last - first)
+    }
+    let played = end.to_u64() - BEFORE
+    let is_over = piece.real < piece.count && end.to_u64() >= piece.real
+    piece.near.copy_within(0, played * TWO, (piece.count - played) * TWO)
+    piece.count -= played
+    piece.real = if piece.real > played { piece.real - played } else { 0 }
+    piece.offset = end - played.to_f64()
+    is_over
+}
+
+/// Whether it is to go on for ever, and is long enough for that.
+priv fn repeats(piece: Piece) -> bool { piece.strip.how.loops && is_long_enough(piece.stream.part) }
+
+/// Reads until so many frames are there. Behind the end of the piece they are silent.
+priv fn read_ahead(mut piece: Piece, needed: u64) {
+    while piece.count < needed {
+        let read = read_piece(mut piece, needed)
+        if read == 0 {
+            std.slice.fill(mut piece.near[piece.count * TWO..needed * TWO], 0.0)
+            piece.count = needed
+            return
+        }
+        piece.count += read
+        piece.real = piece.count
+    }
+}
+
+/// Reads on, and at the end of the part that is repeated from its start. Returns how many frames came, and 0
+/// at the end of the piece.
+priv fn read_piece(mut piece: Piece, needed: u64) -> u64 {
+    // Once there is silence in it, nothing more comes.
+    if piece.real < piece.count { return 0 }
+    let (from, to) = (piece.count * TWO, needed * TWO)
+    if repeats(piece) { return read_repeated(mut piece.stream, mut piece.near[from..to]) }
+    piece.stream.read(mut piece.near[from..to])
+}
