@@ -57,6 +57,8 @@ priv fn new_yard() -> Yard {
 - **It knows no stage**, neither the one for 3D nor the flat one, so both kinds of games can have it.
 - **The window stays with the package of the system.** `rubra.game` gets its input, sheet and picture, and knows no system. So the game is the same everywhere, and only `main` differs: under 20 lines for each
   system, when the rest is in a function of its own.
+- **A game for a browser has to be divided like that**, as [a page has no loop](../web/README.md#how-it-is-meant). The example above keeps its loop, which is shorter, and stays on the Mac. From 6a on
+  `rubra new` begins a game that is divided: a struct with all that it remembers, a function for one frame, and `main`.
 - **`play.seconds` is the time for the game.** It is 0 while a menu is open and less in slow motion, so a game that uses it can be paused without another line.
 - **`.Start` comes when a game begins**, the first time and after "Start again".
 - **`play.pressed` keeps quiet while a menu is open.** Keys that were changed in the settings are in there already.
