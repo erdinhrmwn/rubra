@@ -1,0 +1,133 @@
+/// How things are put into a picture over what is there already, and shaders of the game's own.
+namespace rubra.draw
+
+/// How the colour of a thing is mixed with what is behind it.
+@derive(Copy, Eq, Hash)
+pub enum Mixing {
+    Solid
+    /// As much of it is seen as its colour is solid, such as glass or smoke. These are drawn after all solid
+    /// things, and those furthest away first.
+    SeeThrough
+    /// Its light is added to what is there, such as sparks, flames and rays.
+    Added
+}
+
+/// Which side of a thing is seen.
+@derive(Copy, Eq, Hash)
+pub enum Side {
+    Outside
+    Inside
+    Both
+}
+
+/// How a material is put into a picture. `states_of` says what fits a material, so a game only names what is
+/// to be different.
+@derive(Copy, Eq, Hash)
+pub struct States {
+    pub mixing: Mixing = .Solid
+    pub side: Side = .Outside
+    /// Whether it hides what is behind it and is drawn later. What is seen through does not.
+    pub hides: bool = true
+    /// Whether things in front hide it. A mark over the head of a figure may shine through walls.
+    pub is_hidden: bool = true
+}
+
+/// What fits a material when a game says nothing else.
+pub fn states_of(material: rubra.model.Material) -> States {
+    let is_blended = material.see_through is .Blended
+    States {
+        mixing: if is_blended { .SeeThrough } else { .Solid }
+        side: if material.is_two_sided { .Both } else { .Outside }
+        hides: !is_blended
+    }
+}
+
+/// Whether something is simply there, and can be drawn in any order.
+priv fn is_simple(states: States) -> bool { states.mixing == .Solid && states.is_hidden }
+
+/// A shader of the game's own, which was given to a picture with `keep_shader`.
+@derive(Copy, Eq, Hash)
+pub struct ShaderId { index: u32 }
+
+/// A shader of the game's own, as text that is put into those of Rubra.
+pub struct KeptShader {
+    pub source: str
+    /// Whether it asks how far away the things behind it are.
+    pub needs_depth: bool
+    /// Two with the same number are the same.
+    pub mark: u64
+}
+
+/// How many times four numbers a material has for a shader of the game.
+pub const VALUES_OF_SHADER: u64 = 4
+
+/// What a material can have besides what it is made of.
+@derive(Copy)
+pub struct Extras {
+    /// How it is put into the picture, or what fits it.
+    pub states: Option<States> = .None
+    pub shader: Option<ShaderId> = .None
+    /// `material.values` in the shader of the game. `set_values` changes them.
+    pub values: [math.Vec4; 4] = [math.Vec4.ZERO, math.Vec4.ZERO, math.Vec4.ZERO, math.Vec4.ZERO]
+}
+
+/// Keeps a shader in WGSL for materials. It has one of these functions, or both:
+///
+///     // Moves a corner in the world, for the eye and for shadows alike.
+///     fn moved(corner: Moved) -> Moved { .. }
+///     // Changes what a dot of the surface is like, before light falls on it.
+///     fn painted(seen: Seen, own: Surface) -> Surface { .. }
+///
+/// The pictures of the material are there as `colour_image` with `colour_sampler`, and likewise `surface`,
+/// `bumps`, `shade` and `glow`. `material.values` has the numbers of the game, and `seconds()` the time.
+/// `cloudy(place)` is something between 0 and 1 that changes slowly from place to place, `sky_in(way, rough)`
+/// what the sky looks like that way, and `depth_behind(seen)` how many metres from the eye the solid things
+/// behind a dot are, for something that is seen through. A mistake is told with its line in `source`.
+pub fn Picture.keep_shader(mut picture: Picture, source: str) -> ShaderId fails { rubra.shader.Mistake } {
+    let before = lines_in(before_piece(true))
+    let checked = try rubra.shader.read(solid_shader(true, source))
+    if checked is .Err(wrong) {
+        let line = if wrong.line > before { wrong.line - before } else { 0 }
+        fail rubra.shader.Mistake { line, why: wrong.why.clone() }
+    }
+    keep_checked_shader(mut picture, source)
+}
+
+/// Keeps a shader that is known to be right. The same one is only kept once.
+priv fn keep_checked_shader(mut picture: Picture, source: str) -> ShaderId {
+    let mark = std.hash.xxh64(std.bytes.of_str(source), 0)
+    for i in 0..picture.shaders.len() {
+        if picture.shaders[i].mark == mark { return ShaderId { index: i.to_u32() } }
+    }
+    let needs_depth = source.contains("depth_behind")
+    picture.shaders.push(KeptShader { source: source.clone(), needs_depth, mark })
+    ShaderId { index: (picture.shaders.len() - 1).to_u32() }
+}
+
+priv fn lines_in(text: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { count += 1 }
+    }
+    count
+}
+
+/// Changes the numbers that a material has for the shader of the game.
+pub fn Picture.set_values(
+    mut picture: Picture,
+    material: MaterialId,
+    values: [math.Vec4; 4],
+) requires material.index.to_u64() < picture.materials.len() {
+    let at = material.index.to_u64()
+    let first = picture.materials[at].numbers.len() - VALUES_OF_SHADER * 4
+    for i in 0..VALUES_OF_SHADER {
+        let four = [values[i].x, values[i].y, values[i].z, values[i].w]
+        for k in 0..4 { picture.materials[at].numbers[first + i * 4 + k] = four[k] }
+    }
+}
+
+/// All shaders of the game, for the package that draws.
+pub fn Picture.kept_shaders(picture: Picture) -> [KeptShader] from { picture } { picture.shaders.view_of() }
+
+/// The place of a shader among those that are kept.
+pub fn ShaderId.number(id: ShaderId) -> u64 { id.index.to_u64() }

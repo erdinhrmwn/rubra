@@ -1,0 +1,253 @@
+/// Marks on ground and walls that fade: tracks, scorches, and the holes of shots.
+namespace rubra.draw
+
+/// How far a mark lies above a wall, so that the two do not flicker. It is too little to be seen from the
+/// side.
+priv const ABOVE_WALL: f32 = 0.003
+/// The same above ground that is not flat. The pieces of a mark cut through a hill, by less than this if it
+/// is no rounder than a ball of two metres.
+priv const ABOVE_GROUND: f32 = 0.01
+/// How long the sides of the pieces are of which a mark on the ground is made.
+priv const SIDE_OF_PIECE: f32 = 0.25
+/// More pieces along a side than this are not made, so that a huge mark does not cost too much.
+priv const MOST_PIECES: f32 = 16.0
+/// How far away on each side the ground is looked at to know how steep it is.
+priv const TO_EACH_SIDE: f32 = 0.1
+/// Cells for finding marks that lie on each other. Most marks are smaller.
+priv const CELL_OF_MARKS: f32 = 1.0
+/// A surface that is steeper than this has its upper side towards the sky, and one that is flatter to the
+/// north. It is about 45 degrees, where both are equally far from its normal.
+priv const LEVEL: f32 = 0.7
+
+/// A mark on something.
+///
+///     holes.add(rubra.draw.Mark { place: hit.place, normal: hit.normal, size: math.Vec2.splat(0.1) })
+@derive(Copy)
+pub struct Mark {
+    /// Its middle, on the surface.
+    pub place: math.Vec3
+    /// Which way the surface looks, of any length.
+    pub normal: math.Vec3 = math.Vec3.Y
+    /// How wide and how high it is, in metres.
+    pub size: math.Vec2 = math.Vec2.ONE
+    /// By how much it is turned against the clock, as seen from in front of it. Without that its upper side
+    /// is towards the sky, or on the ground to the north, which is against `z`.
+    pub turn: f32 = 0.0
+    /// It tints the picture of the material. What was hit can say it.
+    pub colour: rubra.core.Colour = rubra.core.Colour.BLACK
+    /// After so many seconds it is gone. It may be endless.
+    pub lifetime: f32 = 20.0
+    /// So many seconds before its end it begins to fade.
+    pub fading: f32 = 3.0
+    /// How many seconds it has been there.
+    pub age: f32 = 0.0
+}
+
+/// How much of a mark is still seen, from 1 down to 0 at its end.
+pub fn Mark.strength(mark: Mark) -> f32 {
+    let left = std.f32.max(mark.lifetime - mark.age, 0.0)
+    // One that is shorter than it would fade does so all the time.
+    let fading = std.f32.min(mark.fading, mark.lifetime)
+    if left >= fading { 1.0 } else { left / fading }
+}
+
+/// Up to so many marks with the same material. A game has one of these for each kind of mark, and one for the
+/// ground and one for walls.
+pub struct Marks {
+    /// The oldest first.
+    priv all: Vec<Mark>
+    priv capacity: u64
+    /// Finds marks that lie on each other.
+    priv grid: rubra.core.Grid
+    priv bounds: Vec<rubra.core.Bounds>
+    /// For each mark, the oldest one of those that it is drawn with.
+    priv groups: Vec<u32>
+    /// The group of each mark and its number, as one number to sort by.
+    priv order: Vec<u64>
+    priv corners: Vec<LooseCorner>
+    priv triangles: Vec<u32>
+}
+
+/// Room for `capacity` marks.
+pub fn Marks.new(capacity: u64 = 256) -> Marks requires capacity > 0 {
+    Marks {
+        all: Vec.with_capacity(capacity)
+        capacity
+        grid: rubra.core.Grid.new(CELL_OF_MARKS)
+        bounds: []
+        groups: []
+        order: []
+        corners: []
+        triangles: []
+    }
+}
+
+/// Leaves a mark. When there is no room, the oldest one goes.
+pub fn Marks.add(mut marks: Marks, mark: Mark) requires
+    mark.size.x > 0.0 && mark.size.y > 0.0 && mark.lifetime > 0.0
+{
+    assert mark.place.is_finite() && mark.size.is_finite()
+    if marks.all.len() == marks.capacity {
+        // There is always one, as there is room for at least one.
+        let .Ok(_) = try marks.all.remove(0) else { return }
+    }
+    marks.all.push(mark)
+}
+
+/// Lets time pass for all marks, and takes away those whose time is over.
+pub fn Marks.update(mut marks: Marks, seconds: f32) requires seconds >= 0.0 {
+    for i in 0..marks.all.len() { marks.all[i].age += seconds }
+    marks.all.retain({ mark => mark.age < mark.lifetime })
+}
+
+/// Takes all marks away.
+pub fn Marks.clear(mut marks: Marks) { marks.all.clear() }
+
+/// All marks that are there, the oldest first.
+pub fn Marks.each(marks: Marks) -> [Mark] from { marks } { marks.all.view_of() }
+
+/// How many marks there is room for.
+pub fn Marks.capacity(marks: Marks) -> u64 { marks.capacity }
+
+/// Draws the marks in this frame, each as a flat square on its surface. Newer ones lie on older ones. The
+/// material has to be one that is seen through or adds its light, as others cannot fade.
+pub fn Marks.draw(mut marks: Marks, mut picture: Picture, material: MaterialId = UNLIT) requires
+    material.index.to_u64() < picture.materials.len()
+    && picture.materials[material.index.to_u64()].states.mixing != .Solid
+{
+    marks.put_down(mut picture, material, true, { spot, normal =>
+        (spot.add(normal.scale(ABOVE_WALL)), normal)
+    })
+}
+
+/// Draws the marks in this frame so that they follow the shape of the ground, whatever their normals and
+/// their heights are. `height` says how high the ground is at `x` and `z`. It has to be the ground that is
+/// seen, as a mark lies only a centimetre above it.
+///
+///     tracks.draw_on_ground(mut picture, { x, z => land.height_at(x, z) }, tyre)
+pub fn Marks.draw_on_ground(
+    mut marks: Marks,
+    mut picture: Picture,
+    height: (f32, f32) -> f32,
+    material: MaterialId = UNLIT,
+) requires
+    material.index.to_u64() < picture.materials.len()
+    && picture.materials[material.index.to_u64()].states.mixing != .Solid
+{
+    marks.put_down(mut picture, material, false, { spot, _ =>
+        let along_x = height(spot.x + TO_EACH_SIDE, spot.z) - height(spot.x - TO_EACH_SIDE, spot.z)
+        let along_z = height(spot.x, spot.z + TO_EACH_SIDE) - height(spot.x, spot.z - TO_EACH_SIDE)
+        let normal = vec(-along_x, 2.0 * TO_EACH_SIDE, -along_z).normalize_or_zero()
+        (vec(spot.x, height(spot.x, spot.z), spot.z).add(normal.scale(ABOVE_GROUND)), normal)
+    })
+}
+
+/// Draws all marks. `settle` says where a spot of a mark comes to lie, and which way the surface looks there.
+///
+/// Whatever is seen through is sorted by its distance, which would mix up marks that lie on each other. So
+/// those are put into one shape, in their order. All others are drawn on their own, so that smoke comes right
+/// in front of some and behind others.
+priv fn Marks.put_down(
+    mut marks: Marks,
+    mut picture: Picture,
+    material: MaterialId,
+    is_flat: bool,
+    settle: (math.Vec3, math.Vec3) -> (math.Vec3, math.Vec3),
+) {
+    marks.find_groups(is_flat)
+    let count = marks.order.len()
+    for at in 0..count {
+        let group = marks.order[at] >> 32
+        let mark = marks.all[marks.order[at] & 0xffff_ffff]
+        let is_first = at == 0 || marks.order[at - 1] >> 32 != group
+        let is_last = at + 1 == count || marks.order[at + 1] >> 32 != group
+        let normal = if is_flat { mark.normal.try_normalize() ?? math.Vec3.Y } else { math.Vec3.Y }
+        let (right, up) = sides_of(mark, normal)
+        let light = mark.colour.to_light()
+        light.w *= mark.strength()
+        if is_flat && is_first && is_last {
+            // Squares are cheaper than shapes, and most marks lie alone.
+            let (place, _) = settle(mark.place, normal)
+            picture.lit_square(place, right, up, light, material)
+            continue
+        }
+
+        if is_first {
+            marks.corners.clear()
+            marks.triangles.clear()
+        }
+        let across = if is_flat { 1 } else { pieces_for(mark.size.x) }
+        let down = if is_flat { 1 } else { pieces_for(mark.size.y) }
+        add_pieces(mut marks.triangles, marks.corners.len(), across, down)
+        for j in 0..=down {
+            for i in 0..=across {
+                let uv = math.Vec2 { x: i.to_f32() / across.to_f32(), y: j.to_f32() / down.to_f32() }
+                let spot = mark.place.add(right.scale(uv.x - 0.5)).add(up.scale(0.5 - uv.y))
+                let (place, looks) = settle(spot, normal)
+                marks.corners.push(LooseCorner { place, normal: looks, uv, light })
+            }
+        }
+        if is_last { picture.loose(marks.corners, marks.triangles, material) }
+    }
+}
+
+/// The whole width and the whole height of a mark on a surface.
+priv fn sides_of(mark: Mark, normal: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let upwards = if std.f32.abs(normal.y) > LEVEL { math.Vec3.NEG_Z } else { math.Vec3.Y }
+    let up = upwards.sub(normal.scale(upwards.dot(normal))).normalize_or_zero()
+    let right = up.cross(normal)
+    let (sine, cosine) = std.f32.sin_cos(mark.turn)
+    let along = right.scale(cosine).add(up.scale(sine)).scale(mark.size.x)
+    let across = up.scale(cosine).sub(right.scale(sine)).scale(mark.size.y)
+    (along, across)
+}
+
+priv fn pieces_for(side: f32) -> u64 {
+    std.f32.clamp(std.f32.ceil(side / SIDE_OF_PIECE), 1.0, MOST_PIECES).to_u64()
+}
+
+/// The triangles of a sheet whose corners go to the right first and then down.
+priv fn add_pieces(mut triangles: Vec<u32>, first: u64, across: u64, down: u64) {
+    for j in 0..down {
+        for i in 0..across {
+            let here = (first + j * (across + 1) + i).to_u32()
+            let below = here + across.to_u32() + 1
+            for corner in [here, below, below + 1, here, below + 1, here + 1] { triangles.push(corner) }
+        }
+    }
+}
+
+/// Finds out which marks may lie on each other, by a circle around each as seen from above, and sorts them by
+/// group and then by age.
+priv fn Marks.find_groups(mut marks: Marks, is_flat: bool) {
+    marks.bounds.clear()
+    marks.groups.clear()
+    marks.order.clear()
+    for i in 0..marks.all.len() {
+        let middle = math.Vec2 { x: marks.all[i].place.x, y: marks.all[i].place.z }
+        marks.bounds.push(rubra.core.Bounds.around(middle, math.Vec2.splat(marks.all[i].size.length() / 2.0)))
+        marks.groups.push(i.to_u32())
+    }
+    marks.grid.fill(marks.bounds)
+    // Taken out while the marks are looked at, and put back.
+    let groups = std.mem.take(mut marks.groups)
+    marks.grid.pairs({ one, other =>
+        let (a, b) = (marks.all[one.to_u64()], marks.all[other.to_u64()])
+        let reach = (a.size.length() + b.size.length()) / 2.0
+        // On the floor above it is another place. The heights of marks on the ground say nothing.
+        if !is_flat || a.place.distance_sq(b.place) <= reach * reach {
+            let (first, second) = (group_of(groups, one), group_of(groups, other))
+            groups[std.num.max(first, second).to_u64()] = std.num.min(first, second)
+        }
+    })
+    for i in 0..groups.len() { marks.order.push((group_of(groups, i.to_u32()).to_u64() << 32) | i) }
+    marks.groups = move groups
+    marks.order.sort_unstable()
+}
+
+/// Follows the marks to the oldest one of a group, which points at itself.
+priv fn group_of(groups: Vec<u32>, mark: u32) -> u32 {
+    let at = mark
+    while groups[at.to_u64()] != at { at = groups[at.to_u64()] }
+    at
+}

@@ -1,0 +1,334 @@
+/// Many small things that fly for a moment: sparks, smoke, dust, splinters and rain.
+namespace rubra.draw
+
+/// How often a particle can bounce within one step. What bounces more often than that lies in a corner.
+priv const MOST_BOUNCES: u64 = 4
+/// Metres that are kept between a particle and what it bounced off, so that it is not found within it by the
+/// next step. Nobody sees a millimetre.
+priv const OFF_WALL: f32 = 0.001
+
+/// What particles are like. Of two numbers the first is the least and the second the most, and chance picks
+/// one between them for each particle.
+///
+/// `drag`, `gravity`, `bounce` and `stretch` hold for all particles that fly. The rest is settled when one
+/// begins, so a game may change it between two bursts: `sparks.kind.way = wall.normal`.
+@derive(Copy)
+pub struct ParticleKind {
+    /// Seconds until it is gone.
+    pub life: [f32; 2] = [0.5, 1.0]
+    /// The way that they fly at first, of any length.
+    pub way: math.Vec3 = math.Vec3.Y
+    /// How far they fly off that way, in radians. 0 is a jet, and `std.f32.PI` is every way there is.
+    pub spread: f32 = 0.5
+    /// Metres per second at the beginning.
+    pub speed: [f32; 2] = [1.0, 3.0]
+    /// Metres along each side at the beginning.
+    pub size: [f32; 2] = [0.05, 0.1]
+    /// How many times that large it is at its end: 0 for a spark that shrinks away, and 4 for smoke.
+    pub grows_to: f32 = 1.0
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+    /// Its colour at the end, or nothing when it is to keep its colour and vanish slowly.
+    pub fades_to: Option<rubra.core.Colour> = .None
+    /// How much the air holds it back. With 1 a third of its speed is left after a second, and with 0 all.
+    pub drag: f32 = 0.0
+    /// What is added to its speed in each second. Smoke rises, so there it points up.
+    pub gravity: math.Vec3 = math.Vec3 { x: 0.0, y: -9.81, z: 0.0 }
+    /// How much of its speed is left when it hits something: with 0 it stays there, and with 1 it loses
+    /// nothing.
+    pub bounce: f32 = 0.4
+    /// Seconds of its way that it is drawn along, as sparks are when a camera sees them. 0 leaves it square.
+    pub stretch: f32 = 0.0
+}
+
+/// One that flies. Whoever wants to hang a lamp or a sound on it finds here where it is.
+@derive(Copy)
+pub struct Particle {
+    pub place: math.Vec3
+    /// Metres per second along each axis.
+    pub speed: math.Vec3
+    /// Seconds since it began. Below 0 it begins within the next step, and is not seen yet.
+    pub age: f32
+    /// Seconds from its beginning to its end.
+    pub life: f32
+    pub size: f32
+    pub end_size: f32
+    /// Amounts of light at the beginning and at the end, and how solid it is.
+    pub light: math.Vec4
+    pub end_light: math.Vec4
+}
+
+/// What is in the way of a particle.
+@derive(Copy)
+pub struct Obstacle {
+    /// Where the particle meets it.
+    pub place: math.Vec3
+    /// Straight away from it, of any length.
+    pub normal: math.Vec3
+}
+
+/// Particles of one kind, with room for so many and never more.
+///
+///     let sparks = rubra.draw.Particles.new(500, rubra.draw.ParticleKind { stretch: 0.02 })
+///     sparks.burst(place, 40)
+///     // In every frame:
+///     sparks.step(clock.seconds)
+///     picture.particles(sparks, rubra.draw.SHINING)
+pub struct Particles {
+    pub kind: ParticleKind
+    priv flying: Vec<Particle>
+    priv most: u64
+    priv chance: rubra.core.Random
+}
+
+/// Something that gives off particles all the time, such as a chimney. Each has one of its own, and they may
+/// share their particles.
+@derive(Copy)
+pub struct Stream {
+    /// How many begin in a second. It may change at any time, and 0 turns it off.
+    pub per_second: f32
+    /// Where it was before.
+    priv before: Option<math.Vec3> = .None
+    /// How much has to flow until the next one begins, in particles.
+    priv until_next: f64 = 0.0
+}
+
+/// A stream that lets so many particles begin in a second.
+pub fn Stream.new(per_second: f32) -> Stream requires per_second >= 0.0 && per_second < std.f32.INFINITY {
+    Stream { per_second }
+}
+
+/// Room for `most` particles. The same seed gives the same particles again.
+pub fn Particles.new(most: u64, kind: ParticleKind = ParticleKind {}, seed: u64 = 1) -> Particles {
+    Particles { kind, flying: Vec.with_capacity(most), most, chance: rubra.core.Random.new(seed) }
+}
+
+/// Lets `count` particles begin at a place, all at once. Those that find no room are left out.
+pub fn Particles.burst(mut particles: Particles, at: math.Vec3, count: u64) {
+    let dress = dress_of(particles.kind)
+    for _ in 0..std.num.min(count, particles.most - particles.flying.len()) {
+        particles.begin(dress, at, 0.0)
+    }
+}
+
+/// Lets a stream flow for the seconds of a step, while it moves from where it was to `at`. Call it before
+/// `step`, with the same seconds. The particles come evenly in time and along the way, at any frame rate.
+///
+///     smoke.stream(mut chimney, place, clock.seconds)
+///
+/// When its source is set somewhere else, begin with a new `Stream`, or there are particles all the way.
+pub fn Particles.stream(
+    mut particles: Particles,
+    mut stream: Stream,
+    at: math.Vec3,
+    seconds: f32,
+) requires stream.per_second >= 0.0 && stream.per_second < std.f32.INFINITY {
+    let before = stream.before ?? at
+    stream.before = .Some(at)
+    if !(seconds > 0.0 && seconds.is_finite()) || stream.per_second == 0.0 { return }
+
+    let (rate, passed) = (stream.per_second.to_f64(), seconds.to_f64())
+    let due = std.num.max(std.f64.ceil(rate * passed - stream.until_next), 0.0)
+    // After a very long step, those that would be gone by now need not begin.
+    let longest = std.f32.max(particles.kind.life[0], particles.kind.life[1]).to_f64()
+    let gone = std.num.max(std.f64.ceil(rate * (passed - longest) - stream.until_next), 0.0)
+    let dress = dress_of(particles.kind)
+    for i in 0..particles.most - particles.flying.len() {
+        let number = gone + i.to_f64()
+        if number >= due { break }
+        let moment = ((stream.until_next + number) / rate).to_f32()
+        particles.begin(dress, before.lerp(at, moment / seconds), -moment)
+    }
+    stream.until_next = std.num.max(stream.until_next + due - rate * passed, 0.0)
+}
+
+/// Moves all particles on by the seconds of a step, and takes out those that are at their end. They fly
+/// through everything. Where they are depends on the time that passed, and not on how many steps it took.
+pub fn Particles.step(
+    mut particles: Particles,
+    seconds: f32,
+) requires particles.kind.drag >= 0.0 && particles.kind.bounce >= 0.0 && particles.kind.bounce <= 1.0 {
+    particles.step_against(seconds) { _, _ => .None }
+}
+
+/// The same in a world that they bounce off. `obstacle` is asked with where a particle is and where it wants
+/// to be, and answers with what is in the way, or nothing.
+///
+///     sparks.step_against(clock.seconds) { from, to => floor_between(from, to) }
+pub fn Particles.step_against(
+    mut particles: Particles,
+    seconds: f32,
+    obstacle: (math.Vec3, math.Vec3) -> Option<Obstacle>,
+) requires particles.kind.drag >= 0.0 && particles.kind.bounce >= 0.0 && particles.kind.bounce <= 1.0 {
+    if !(seconds > 0.0 && seconds.is_finite()) { return }
+    let kind = particles.kind
+    let usual = flight_for(kind.drag, seconds)
+    let i: u64 = 0
+    while i < particles.flying.len() {
+        let was = particles.flying[i].age
+        let age = was + seconds
+        particles.flying[i].age = age
+        let is_over = age >= particles.flying[i].life
+        if !is_over && age > 0.0 {
+            // One that began within this step has flown only since then.
+            let time = std.f32.min(age, seconds)
+            let flight = if was < 0.0 { flight_for(kind.drag, time) } else { usual }
+            fly(mut particles.flying[i], kind, time, flight, obstacle)
+        }
+        // Some are so far away that numbers end.
+        if is_over || !is_somewhere(particles.flying[i]) {
+            let last = particles.flying.len() - 1
+            particles.flying.swap(i, last)
+            particles.flying.truncate(last)
+            continue
+        }
+        i += 1
+    }
+}
+
+priv fn is_somewhere(one: Particle) -> bool { one.place.is_finite() && one.speed.is_finite() }
+
+/// All that fly, in no order that means anything.
+pub fn Particles.all(particles: Particles) -> [Particle] from { particles } { particles.flying.view_of() }
+
+/// Takes them all out at once.
+pub fn Particles.clear(mut particles: Particles) { particles.flying.clear() }
+
+/// Draws particles in this frame, each as a square that faces the eye. `SHINING` suits sparks and flames, and
+/// smoke wants a material with a soft picture.
+pub fn Picture.particles(
+    mut picture: Picture,
+    particles: Particles,
+    material: MaterialId = UNLIT,
+) requires material.index.to_u64() < picture.materials.len() {
+    let (right, up) = picture.sides_to_eye()
+    for i in 0..particles.flying.len() {
+        let one: view Particle = particles.flying[i]
+        if one.age < 0.0 { continue }
+        let part = one.age / one.life
+        let size = std.f32.lerp(one.size, one.end_size, part)
+        if !(size > 0.0) { continue }
+        let light = one.light.lerp(one.end_light, part)
+        // How fast it goes over the picture. What comes straight at the eye is not stretched.
+        let (across, upwards) = (one.speed.dot(right), one.speed.dot(up))
+        let fast = std.f32.sqrt(across * across + upwards * upwards)
+        if particles.kind.stretch <= 0.0 || fast <= 0.0 {
+            picture.lit_square(one.place, right.scale(size), up.scale(size), light, material)
+            continue
+        }
+        let (cosine, sine) = (across / fast, upwards / fast)
+        let along = right.scale(cosine).add(up.scale(sine)).scale(size + fast * particles.kind.stretch)
+        let aside = up.scale(cosine).sub(right.scale(sine)).scale(size)
+        picture.lit_square(one.place, along, aside, light, material)
+    }
+}
+
+/// What all particles of a burst have in common, so that it is worked out once.
+@derive(Copy)
+priv struct Dress { light: math.Vec4, end_light: math.Vec4, way: math.Vec3, right: math.Vec3, up: math.Vec3 }
+
+priv fn dress_of(kind: ParticleKind) -> Dress {
+    let light = kind.colour.to_light()
+    let end_light = if kind.fades_to is .Some(end) { end.to_light() } else { light.truncate().extend(0.0) }
+    let way = kind.way.try_normalize() ?? math.Vec3.Y
+    // Any side will do, but for one that lies along the way.
+    let beside = if std.f32.abs(way.y) < 0.9 { math.Vec3.Y } else { math.Vec3.X }
+    let right = way.cross(beside).normalize_or_zero()
+    Dress { light, end_light, way, right, up: right.cross(way) }
+}
+
+/// Puts one in. The caller sees to it that there is room.
+priv fn Particles.begin(mut particles: Particles, dress: Dress, at: math.Vec3, age: f32) {
+    let kind = particles.kind
+    let life = particles.chance.between(kind.life[0], kind.life[1])
+    let speed = particles.chance.between(kind.speed[0], kind.speed[1])
+    let size = particles.chance.between(kind.size[0], kind.size[1])
+    let way = way_within(dress, kind.spread, particles.chance.fraction(), particles.chance.fraction())
+    if !(life > 0.0) || !at.is_finite() { return }
+    particles.flying.push(Particle {
+        place: at
+        speed: way.scale(speed)
+        age
+        life
+        size
+        end_size: size * kind.grows_to
+        light: dress.light
+        end_light: dress.end_light
+    })
+}
+
+/// A way that is at most `spread` off the way of the kind. Each piece of that part of a ball gets as many.
+priv fn way_within(dress: Dress, spread: f32, first: f32, second: f32) -> math.Vec3 {
+    let widest = std.f32.cos(std.f32.clamp(spread, 0.0, std.f32.PI))
+    let ahead = 1.0 - first * (1.0 - widest)
+    let aside = std.f32.sqrt(std.f32.max(1.0 - ahead * ahead, 0.0))
+    let (sine, cosine) = std.f32.sin_cos(second * std.f32.TAU)
+    let round = dress.right.scale(cosine).add(dress.up.scale(sine))
+    dress.way.scale(ahead).add(round.scale(aside))
+}
+
+/// What some seconds do to anything that flies: how much of its speed is left, how many seconds of its speed
+/// it went, and what gravity adds to its place and to its speed.
+@derive(Copy)
+priv struct Flight { left: f32, went: f32, fell: f32 }
+
+/// The exact answer for a drag that grows with the speed, dv/dt = gravity - drag * v. Small steps and large
+/// ones therefore lead to the same place.
+priv fn flight_for(drag: f32, seconds: f32) -> Flight {
+    let (time, held) = (seconds.to_f64(), drag.to_f64() * seconds.to_f64())
+    // So close to none, the formulas below divide nothing by nothing. This is how they begin as a series.
+    if held < 0.0001 {
+        let went = time * (1.0 - held / 2.0)
+        let fell = time * time * (0.5 - held / 6.0)
+        return Flight { left: (1.0 - held).to_f32(), went: went.to_f32(), fell: fell.to_f32() }
+    }
+    let lost = -std.f64.expm1(-held)
+    let went = time * lost / held
+    let fell = time * time * (held - lost) / (held * held)
+    Flight { left: (1.0 - lost).to_f32(), went: went.to_f32(), fell: fell.to_f32() }
+}
+
+/// Moves one particle, and lets it bounce off what is in the way.
+priv fn fly(
+    mut one: Particle,
+    kind: ParticleKind,
+    seconds: f32,
+    first: Flight,
+    obstacle: (math.Vec3, math.Vec3) -> Option<Obstacle>,
+) {
+    let (time, flight) = (seconds, first)
+    for _ in 0..MOST_BOUNCES {
+        let goal = one.place.add(one.speed.scale(flight.went)).add(kind.gravity.scale(flight.fell))
+        let .Some(met) = obstacle(one.place, goal) else {
+            one.place = goal
+            one.speed = one.speed.scale(flight.left).add(kind.gravity.scale(flight.went))
+            return
+        }
+        let way = goal.sub(one.place)
+        let away = met.normal.try_normalize() ?? way.neg().normalize_or_zero()
+        // A normal that looks the wrong way would push it through.
+        let normal = if away.dot(way) > 0.0 { away.neg() } else { away }
+        let long = way.length()
+        let part = if long > 0.0 { std.f32.min(met.place.distance(one.place) / long, 1.0) } else { 0.0 }
+
+        let until = flight_for(kind.drag, time * part)
+        let fast = one.speed.scale(until.left).add(kind.gravity.scale(until.went))
+        let against = std.f32.min(fast.dot(normal), 0.0)
+        one.speed = fast.sub(normal.scale(2.0 * against)).scale(kind.bounce)
+        one.place = met.place.add(normal.scale(OFF_WALL))
+        time -= time * part
+
+        // Gravity pulls it back to what it lies on. Keeping off the wall lifts it a little, which costs
+        // speed, or it would hop for ever. When gravity brings it back within the same step, it lies there.
+        let (pulled, off) = (-kind.gravity.dot(normal), one.speed.dot(normal))
+        if pulled > 0.0 {
+            let left = std.f32.sqrt(std.f32.max(off * off - 2.0 * pulled * OFF_WALL, 0.0))
+            if left <= pulled * time / 2.0 {
+                one.speed = math.Vec3.ZERO
+                return
+            }
+            one.speed = one.speed.add(normal.scale(left - off))
+        }
+        if time <= 0.0 { return }
+        flight = flight_for(kind.drag, time)
+    }
+}

@@ -87,7 +87,7 @@ let moss = world.surfaces.add(rubra.physics.Surface { friction: 0.3, is_slippery
 let sound = world.surfaces.of(moss).step_sound
 ```
 
-There are twelve materials to begin with. The numbers for sounds, marks and dust mean whatever the game likes.
+There are twelve materials to begin with. The numbers for sounds, marks and dust mean whatever the game likes. `mark_colour` is what a hit looks like on it, for the marks of `rubra.draw`.
 
 ### Hear what happened
 

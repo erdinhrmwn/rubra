@@ -7,8 +7,8 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; `rubra measure`, which plays for hours and looks where
   things end up.
 - **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The numbers are on the pages of the packages.
-- **Next:** stage 2, whose first four parts of six are built. `rubra.shader` turns WGSL into what Metal wants, `rubra.draw` puts shapes, an eye, lamps, materials, shadows, a sky and fog into a picture, and `rubra.metal` draws
-  that. `rubra.input` has what the player does, `rubra.macos` the window and the loudspeaker, and `rubra new` and `rubra play` begin and play a game. A hall to measure pictures with is in `bench/`. Rubra draws it as the rival there does, but for its sparks, which are next. Shaking a gamepad was never tried on a
+- **Next:** stage 2, whose first five parts of six are built. `rubra.shader` turns WGSL into what Metal wants, `rubra.draw` puts shapes, an eye, lamps, materials, shadows, a sky and fog into a picture, with glass, particles, trails, marks, lines, water and shaders of the game, and `rubra.metal` draws
+  that. `rubra.input` has what the player does, `rubra.macos` the window and the loudspeaker, and `rubra new` and `rubra play` begin and play a game. A hall to measure pictures with is in `bench/`. Rubra draws it in 2.02 ms and the rival in 4.33 ms at its fastest, with the same picture. Shaking a gamepad was never tried on a
   real one. `rubra.audio` (stage 5) and `rubra.model` (stage 3) are built and tested already, as they need nothing of it, but not measured.
 
 | Milestone | Stages | Proof | State |

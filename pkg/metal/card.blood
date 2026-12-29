@@ -21,12 +21,10 @@ priv struct Loaded { corners: Obj, triangles: Obj, count: u64, used: u64 }
 pub struct Card {
     priv device: Obj
     priv queue: Obj
-    /// Pipelines for things without and with pictures, for the sky, and for shadows.
-    priv bare: Obj
-    priv dressed: Obj
+    priv pipelines: Map<PipelineKey, Obj>
     priv sky: Obj
-    priv shadow: Obj
-    priv depth: Obj
+    /// By `depth_number`.
+    priv depths: Vec<Obj>
     priv depth_of_sky: Obj
     priv depth_from_sun: Obj
     priv samplers: Vec<Obj>
@@ -34,6 +32,10 @@ pub struct Card {
     priv shadow_sampler: Obj
     /// One white dot, for where there is no picture.
     priv white: Obj
+    /// The depth of nothing at all, for where nobody knows better.
+    priv no_depth: Obj
+    /// What a picture is drawn on while a shader asks for the depth of what is behind it.
+    priv deep: Option<DeepPaper>
     priv shadows: Obj
     priv shadow_dots: u64
     priv images: Map<ImageKey, LoadedImage>
@@ -55,19 +57,19 @@ pub fn open() -> Card needs { Metal } fails { Problem } {
     Card {
         device
         queue
-        bare: pipeline_of(device, rubra.draw.solid_shader(false), "see", "paint", .Things)?
-        dressed: pipeline_of(device, rubra.draw.solid_shader(true), "see", "paint", .Things)?
+        pipelines: usual_pipelines(device)?
         sky: pipeline_of(device, rubra.draw.sky_shader(), "see_sky", "paint_sky", .Sky)?
-        shadow: pipeline_of(device, rubra.draw.shadow_shader(), "see_from_sun", "", .Shadows)?
         // What is closer to the eye has the larger depth, and the sky has none. Seen from the sun it is the
         // other way round.
-        depth: depth_state(device, GREATER, true)?
+        depths: all_depths(device)?
         depth_of_sky: depth_state(device, EQUAL, false)?
         depth_from_sun: depth_state(device, LESS, true)?
         samplers: all_samplers(device)?
         sky_sampler: sampler_for_sky
         shadow_sampler: shadow_sampler(device)?
         white: white_dot(device, queue)?
+        no_depth: endless_depth(device)?
+        deep: .None
         shadows: shadow_layers(device, 1)?
         shadow_dots: 1
         images: Map.new()
@@ -76,6 +78,38 @@ pub fn open() -> Card needs { Metal } fails { Problem } {
         shots: 0
         seconds: 0.0
     }
+}
+
+/// The pipelines that nearly every game needs, so that no frame has to wait for them.
+priv fn usual_pipelines(device: Obj) -> Map<PipelineKey, Obj> needs { Metal } fails { Problem } {
+    let all: Map<PipelineKey, Obj> = Map.new()
+    let mixings: [rubra.draw.Mixing; 3] = [.Solid, .SeeThrough, .Added]
+    for has_images in [false, true] {
+        let source = rubra.draw.solid_shader(has_images)
+        for mixing in mixings {
+            let made = pipeline_of(device, source, "see", "paint", .Things, mixing)?
+            all.insert(PipelineKey { shader: 0, has_images, mixing, purpose: .Things }, made)
+        }
+    }
+    let shadow = pipeline_of(device, rubra.draw.shadow_shader(), "see_from_sun", "", .Shadows)?
+    all.insert(PipelineKey { shader: 0, has_images: false, mixing: .Solid, purpose: .Shadows }, shadow)
+    all
+}
+
+/// Every way to compare depths, by `depth_number`.
+priv fn all_depths(device: Obj) -> Vec<Obj> needs { Metal } fails { Problem } {
+    let all: Vec<Obj> = []
+    for is_hidden in [false, true] {
+        let compare = if is_hidden { GREATER } else { ALWAYS }
+        for hides in [false, true] { all.push(depth_state(device, compare, hides)?) }
+    }
+    all
+}
+
+priv fn depth_number(states: rubra.draw.States) -> u64 {
+    let hides: u64 = if states.hides { 1 } else { 0 }
+    let is_hidden: u64 = if states.is_hidden { 2 } else { 0 }
+    hides + is_hidden
 }
 
 priv fn white_dot(device: Obj, queue: Obj) -> Obj needs { Metal } fails { Problem } {
@@ -108,105 +142,26 @@ pub fn Card.close(move card: Card) needs { Metal } {
     }
     for one in card.samplers { Metal.release(one) }
     for one in [card.sky_sampler, card.shadow_sampler, card.white, card.shadows] { Metal.release(one) }
-    for one in [card.depth, card.depth_of_sky, card.depth_from_sun] { Metal.release(one) }
-    for one in [card.bare, card.dressed, card.sky, card.shadow] { Metal.release(one) }
+    for key in card.pipelines.keys_view() {
+        if card.pipelines.lookup(key) is .Some(pipeline) { Metal.release(pipeline) }
+    }
+    for one in card.depths { Metal.release(one) }
+    if card.deep is .Some(deep) { release_deep(deep) }
+    for one in [card.no_depth, card.depth_of_sky, card.depth_from_sun, card.sky] { Metal.release(one) }
     for one in [card.queue, card.device] { Metal.release(one) }
 }
 
 /// Seconds that the card itself worked on the last picture.
 pub fn Card.seconds(card: Card) -> f64 { card.seconds }
 
-/// What a pipeline is for.
-@derive(Copy, Eq)
-priv enum Purpose { Things, Sky, Shadows }
-
-/// Makes a pipeline of a shader in WGSL. For shadows there are no dots, only depths.
-priv fn pipeline_of(
-    device: Obj,
-    source: str,
-    corners: str,
-    dots: str,
-    purpose: Purpose = .Things,
-) -> Obj needs { Metal } fails { Problem } {
-    let shader = rubra.shader.read(source) catch {
-        wrong => fail Problem { why: "line ${wrong.line} of a shader: ${wrong.why}" }
-    }
-    let library = library_of(device, shader)?
-    defer Metal.release(library)
-    let how = Metal.new(Metal.pipeline_class())
-    defer Metal.release(how)
-    let see = function_of(library, corners)?
-    defer Metal.release(see)
-    Metal.set_corners(how, see)
-    Metal.set_depth_format(how, DEPTH_FLOAT)
-    if purpose != .Sky {
-        let layout = layout_of_corners()
-        defer Metal.release(layout)
-        Metal.set_layout(how, layout)
-    }
-    if purpose != .Shadows {
-        let paint = function_of(library, dots)?
-        defer Metal.release(paint)
-        Metal.set_dots(how, paint)
-        Metal.set_samples_drawn(how, SAMPLES)
-        Metal.set_dot_format(Metal.at(Metal.colours(how), 0), FOR_EYES)
-    }
-    let error: u64 = 0
-    let made = Metal.pipeline(device, how, mut error)
-    let .Some(pipeline) = made else { fail Problem { why: "the card refused a shader: ${said(error)}" } }
-    pipeline
-}
-
-priv fn library_of(device: Obj, shader: rubra.shader.Shader) -> Obj needs { Metal } fails { Problem } {
-    let text = string(shader.to_metal())?
-    defer Metal.release(text)
-    let error: u64 = 0
-    let made = Metal.library(device, text, .None, mut error)
-    let .Some(library) = made else { fail Problem { why: "Metal refused a shader: ${said(error)}" } }
-    library
-}
-
-priv fn function_of(library: Obj, name: str) -> Obj needs { Metal } fails { Problem } {
-    let text = string(rubra.shader.metal_name(name))?
-    defer Metal.release(text)
-    let .Some(function) = Metal.function(library, text) else {
-        fail Problem { why: "the shader has no function `$name` for a picture" }
-    }
-    function
-}
-
-/// How corners and things lie in memory, in the order of the places in the shader.
-priv fn layout_of_corners() -> Obj needs { Metal } {
-    let layout = Metal.new(Metal.layout_class())
-    let places = [
-        (THREE_FLOATS, 0u64, CORNERS)
-        (THREE_FLOATS, 3, CORNERS)
-        (TWO_FLOATS, 6, CORNERS)
-        (FOUR_FLOATS, 0, THINGS)
-        (FOUR_FLOATS, 4, THINGS)
-        (FOUR_FLOATS, 8, THINGS)
-        (FOUR_FLOATS, 12, THINGS)
-    ]
-    for i in 0..places.len() {
-        let (format, numbers_before, buffer) = places[i]
-        let place = Metal.at(Metal.attributes(layout), i)
-        Metal.set_format(place, format)
-        Metal.set_offset(place, numbers_before * BYTES_OF_FLOAT)
-        Metal.set_buffer(place, buffer)
-    }
-    Metal.set_stride(Metal.at(Metal.layouts(layout), CORNERS), rubra.draw.NUMBERS_OF_CORNER * BYTES_OF_FLOAT)
-    let things = Metal.at(Metal.layouts(layout), THINGS)
-    Metal.set_stride(things, rubra.draw.NUMBERS_OF_THING * BYTES_OF_FLOAT)
-    Metal.set_step(things, FOR_EACH_THING)
-    layout
-}
-
+/// Something to draw on. With samples it only lives while it is drawn on, unless it is kept.
 priv fn texture_of(
     device: Obj,
     format: u64,
     wide: u64,
     high: u64,
     samples: u64,
+    is_kept: bool = false,
 ) -> Obj needs { Metal } fails { Problem } {
     let how = Metal.new(Metal.texture_class())
     defer Metal.release(how)
@@ -216,7 +171,14 @@ priv fn texture_of(
     Metal.set_width(how, wide)
     Metal.set_height(how, high)
     Metal.set_samples(how, samples)
-    Metal.set_storage(how, if has_samples { FLEETING } else { SHARED })
+    let storage = if is_kept {
+        PRIVATE
+    } else if has_samples {
+        FLEETING
+    } else {
+        SHARED
+    }
+    Metal.set_storage(how, storage)
     Metal.set_usage(how, if has_samples { TO_DRAW_ON } else { TO_DRAW_ON | TO_READ })
     let .Some(texture) = Metal.texture(device, how) else {
         fail Problem { why: "the card has no room for a picture of $wide by $high dots" }
@@ -273,35 +235,12 @@ priv fn Card.order_frame(
     picture.lay_out(mut frame, paper.wide, paper.high)
     let orders = Metal.orders(card.queue)
     card.order_shadows(orders, picture, frame)?
-    let pass = pass_onto(picture, paper, onto)
-    defer Metal.release(pass)
-    let painter = Metal.painter(orders, pass)
-    // A painter that was begun has to be ended, also when something went wrong.
-    let drawn = try card.order_things(painter, picture, frame)
-    Metal.end(painter)
+    let lists = lists_of(card, picture, frame)?
+    let drawn = try order_seen(mut card, orders, picture, frame, lists, paper, onto)
+    release_lists(lists)
     drawn?
     card.forget_old()
     orders
-}
-
-/// How the picture itself is begun and ended.
-priv fn pass_onto(picture: rubra.draw.Picture, paper: Paper, onto: Obj) -> Obj needs { Metal } {
-    let pass = Metal.new(Metal.pass_class())
-    let behind = if picture.sky is .Plain(colour) { colour } else { rubra.core.Colour.BLACK }
-    let light = behind.to_light()
-    let (red, green, blue) = (light.x.to_f64(), light.y.to_f64(), light.z.to_f64())
-    let colours = Metal.at(Metal.colours(pass), 0)
-    Metal.set_texture(colours, paper.samples)
-    Metal.set_joined(colours, onto)
-    Metal.set_before(colours, CLEAR)
-    Metal.set_after(colours, JOIN_SAMPLES)
-    Metal.set_clear(colours, Clear { red, green, blue, alpha: 1.0 })
-    let depth = Metal.depth(pass)
-    Metal.set_texture(depth, paper.depths)
-    Metal.set_before(depth, CLEAR)
-    Metal.set_after(depth, FORGET)
-    Metal.set_clear_depth(depth, 0.0)
-    pass
 }
 
 /// Draws how far everything is away from the sun, for each layer.
@@ -328,7 +267,7 @@ priv fn Card.order_shadows(
         Metal.set_after(depth, KEEP)
         Metal.set_clear_depth(depth, 1.0)
         let painter = Metal.painter(orders, pass)
-        let drawn = try card.order_layer(painter, picture, frame.shadows[i], frame.layers[i])
+        let drawn = try card.order_layer(painter, picture, frame, frame.shadows[i], frame.layers[i])
         Metal.end(painter)
         drawn?
     }
@@ -338,130 +277,53 @@ priv fn Card.order_layer(
     mut card: Card,
     painter: Obj,
     picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
     batch: rubra.draw.Batch,
     layer: Vec<f32>,
 ) needs { Metal } fails { Problem } {
     if batch.orders.is_empty() { return () }
-    Metal.use_pipeline(painter, card.shadow)
     Metal.use_depth(painter, card.depth_from_sun)
     Metal.set_beyond(painter, PRESS_FLAT)
     Metal.give_corners(painter, layer, layer.len() * BYTES_OF_FLOAT, rubra.draw.LAYER_AT)
-    let things = card.numbers(batch.things)?
+    // The shader of a game may move corners by the time.
+    Metal.give_corners(painter, frame.globals, frame.globals.len() * BYTES_OF_FLOAT, rubra.draw.GLOBALS_AT)
+    let things = numbers_on(card, batch.things)?
     defer Metal.release(things)
-    for i in 0..batch.orders.len() { card.order_batch(painter, picture, batch.orders[i], things)? }
-}
-
-/// Orders things that have the same mesh. What they are made of has been said before.
-priv fn Card.order_batch(
-    mut card: Card,
-    painter: Obj,
-    picture: rubra.draw.Picture,
-    one: rubra.draw.Order,
-    things: Obj,
-) needs { Metal } fails { Problem } {
-    let mesh = card.loaded(picture.kept()[one.mesh])?
-    let from = one.first * rubra.draw.NUMBERS_OF_THING * BYTES_OF_FLOAT
-    Metal.give_buffer(painter, mesh.corners, 0, CORNERS)
-    Metal.give_buffer(painter, things, from, THINGS)
-    Metal.draw(painter, TRIANGLES, mesh.count, NUMBERS_OF_32_BITS, mesh.triangles, 0, one.count)
+    for i in 0..batch.orders.len() {
+        let one = batch.orders[i]
+        let material: view rubra.draw.KeptMaterial = picture.kept_materials()[one.material]
+        Metal.use_pipeline(painter, pipeline_for(mut card, picture, material, .Shadows)?)
+        if material.shader.is_some() { give_material_to_corners(mut card, painter, picture, material)? }
+        let .Some(mesh) = one.mesh else { continue }
+        order_mesh(mut card, painter, picture, mesh, one, things)?
+    }
 }
 
 /// Numbers on the card for this frame. Let go of them once they are ordered: the orders hold on to them.
-priv fn Card.numbers(card: Card, numbers: Vec<f32>) -> Obj needs { Metal } fails { Problem } {
+priv fn numbers_on(card: Card, numbers: [f32]) -> Obj needs { Metal } fails { Problem } {
+    // Without any there still has to be something there.
+    if numbers.is_empty() { return numbers_on(card, [0.0])? }
     let .Some(made) = Metal.buffer(card.device, numbers, numbers.len() * BYTES_OF_FLOAT, SHARED) else {
         fail Problem { why: "the card has no room for ${numbers.len()} numbers" }
     }
     made
 }
 
-/// Orders everything that the eye sees.
-priv fn Card.order_things(
-    mut card: Card,
-    painter: Obj,
-    picture: rubra.draw.Picture,
-    frame: rubra.draw.Frame,
-) needs { Metal } fails { Problem } {
-    let bytes = frame.globals.len() * BYTES_OF_FLOAT
-    Metal.set_front(painter, AGAINST_THE_CLOCK)
-    Metal.give_corners(painter, frame.globals, bytes, rubra.draw.GLOBALS_AT)
-    Metal.give_dots(painter, frame.globals, bytes, rubra.draw.GLOBALS_AT)
-    let sky = if frame.sky is .Some(id) {
-        load_image(mut card, picture.kept_images()[id.number()], true)?
-    } else {
-        card.white
+/// The same for whole numbers.
+priv fn whole_numbers_on(card: Card, numbers: [u32]) -> Obj needs { Metal } fails { Problem } {
+    if numbers.is_empty() { return whole_numbers_on(card, [0])? }
+    let long = numbers.len() * BYTES_OF_FLOAT
+    let .Some(made) = Metal.buffer_of_corners(card.device, numbers, long, SHARED) else {
+        fail Problem { why: "the card has no room for ${numbers.len()} numbers" }
     }
-    Metal.give_texture(painter, sky, rubra.draw.SKY_AT)
-    Metal.give_sampler(painter, card.sky_sampler, rubra.draw.SKY_SAMPLER_AT)
-    if !frame.solids.orders.is_empty() { card.order_solids(painter, picture, frame)? }
-    if frame.has_sky {
-        // Last, so that only dots are worked out where nothing is.
-        Metal.use_pipeline(painter, card.sky)
-        Metal.use_depth(painter, card.depth_of_sky)
-        Metal.hide(painter, NO_SIDE)
-        Metal.draw_plain(painter, TRIANGLES, 0, 3)
-    }
+    made
 }
 
-priv fn Card.order_solids(
-    mut card: Card,
-    painter: Obj,
-    picture: rubra.draw.Picture,
-    frame: rubra.draw.Frame,
-) needs { Metal } fails { Problem } {
-    Metal.use_depth(painter, card.depth)
-    Metal.give_texture(painter, card.shadows, rubra.draw.SHADOWS_AT)
-    Metal.give_sampler(painter, card.shadow_sampler, rubra.draw.SHADOW_SAMPLER_AT)
-    let things = card.numbers(frame.solids.things)?
-    defer Metal.release(things)
-    let cell_bytes = frame.cells.len() * BYTES_OF_FLOAT
-    let .Some(cells) = Metal.buffer_of_corners(card.device, frame.cells, cell_bytes, SHARED) else {
-        fail Problem { why: "the card has no room for lamps" }
-    }
-    defer Metal.release(cells)
-    Metal.give_buffer_to_dots(painter, cells, 0, rubra.draw.CELLS_AT)
-    // Without a lamp there still has to be something there.
-    let lamps = if frame.lamps.is_empty() { card.numbers([0.0])? } else { card.numbers(frame.lamps)? }
-    defer Metal.release(lamps)
-    Metal.give_buffer_to_dots(painter, lamps, 0, rubra.draw.LAMPS_AT)
-
-    let before: Option<u64> = .None
-    for i in 0..frame.solids.orders.len() {
-        let one = frame.solids.orders[i]
-        if before != .Some(one.material) {
-            card.use_material(painter, picture, one.material)?
-            before = .Some(one.material)
-        }
-        card.order_batch(painter, picture, one, things)?
-    }
-}
-
-/// Says what the next things are made of.
-priv fn Card.use_material(
-    mut card: Card,
-    painter: Obj,
-    picture: rubra.draw.Picture,
-    number: u64,
-) needs { Metal } fails { Problem } {
-    let material: view rubra.draw.KeptMaterial = picture.kept_materials()[number]
-    let has_images = false
-    for one in material.images { has_images = has_images || one.is_some() }
-    Metal.use_pipeline(painter, if has_images { card.dressed } else { card.bare })
-    Metal.hide(painter, if material.is_two_sided { NO_SIDE } else { BACK })
-    let bytes = material.numbers.len() * BYTES_OF_FLOAT
-    Metal.give_dots(painter, material.numbers, bytes, rubra.draw.MATERIAL_AT)
-    if !has_images { return () }
-    for i in 0..rubra.draw.PICTURES_OF_MATERIAL {
-        let (texture, sampler) = if material.images[i] is .Some(use) {
-            // Colour and glow are for the eye, and the others are numbers.
-            let is_for_eyes = i == 0 || i == 4
-            let image = load_image(mut card, picture.kept_images()[use.image.number()], is_for_eyes)?
-            (image, card.samplers[sampler_number(use)])
-        } else {
-            (card.white, card.samplers[0])
-        }
-        Metal.give_texture(painter, texture, rubra.draw.IMAGES_AT + i)
-        Metal.give_sampler(painter, sampler, rubra.draw.SAMPLERS_AT + i)
-    }
+/// The depth of nothing at all.
+priv fn endless_depth(device: Obj) -> Obj needs { Metal } fails { Problem } {
+    let texture = texture_of(device, DEPTH_FLOAT, 1, 1, 1)?
+    Metal.write(texture, Region { width: 1, height: 1 }, 0, [0, 0, 0, 0], BYTES_OF_FLOAT)
+    texture
 }
 
 priv fn Card.forget_old(mut card: Card) needs { Metal } {
@@ -490,7 +352,7 @@ priv fn is_old(mesh: Option<Loaded>, shots: u64) -> bool {
 }
 
 /// A mesh on the card, which is handed over when it is new.
-priv fn Card.loaded(mut card: Card, kept: rubra.draw.KeptMesh) -> Loaded needs { Metal } fails { Problem } {
+priv fn load_mesh(mut card: Card, kept: rubra.draw.KeptMesh) -> Loaded needs { Metal } fails { Problem } {
     if card.meshes.lookup(kept.mark) is .Some(known) {
         let again = Loaded { used: card.shots, ..known }
         card.meshes.insert(kept.mark, again)

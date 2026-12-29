@@ -1,0 +1,150 @@
+/// The shaders for the sky and for fog, which things need as well: they are lit by the one and hidden by the
+/// other.
+namespace rubra.draw
+
+priv const SKY_FUNCTIONS: str = """
+@group(0) @binding(22) var sky_image: texture_2d<f32>;
+@group(0) @binding(11) var sky_sampler: sampler;
+
+fn chance(p: vec3f) -> f32 {
+    let q = fract(p * 0.1031);
+    let r = q + dot(q, q.yzx + 33.33);
+    return fract((r.x + r.y) * r.z);
+}
+
+// Something between 0 and 1 that changes slowly from place to place.
+fn cloudy(p: vec3f) -> f32 {
+    let cell = floor(p);
+    let part = fract(p);
+    let s = part * part * (3.0 - 2.0 * part);
+    let near = mix(
+        mix(chance(cell), chance(cell + vec3f(1.0, 0.0, 0.0)), s.x),
+        mix(chance(cell + vec3f(0.0, 1.0, 0.0)), chance(cell + vec3f(1.0, 1.0, 0.0)), s.x),
+        s.y);
+    let far = mix(
+        mix(chance(cell + vec3f(0.0, 0.0, 1.0)), chance(cell + vec3f(1.0, 0.0, 1.0)), s.x),
+        mix(chance(cell + vec3f(0.0, 1.0, 1.0)), chance(cell + vec3f(1.0, 1.0, 1.0)), s.x),
+        s.y);
+    return mix(near, far, s.z);
+}
+
+// Between the colours of zenith, horizon and ground. The rougher the mirror, the softer the edge.
+fn sky_colours(way: vec3f, rough: f32) -> vec3f {
+    let up = clamp(way.y, -1.0, 1.0);
+    let around = (up * 0.5 + 0.5) * (up * 0.5 + 0.5);
+    let upwards = mix(globals.horizon.rgb, globals.zenith.rgb, sqrt(mix(max(up, 0.0), around, rough)));
+    // The edge lies below the horizon, so that no dark line is seen above level ground.
+    let soft = 0.6 * rough;
+    return mix(globals.ground.rgb, upwards, smoothstep(-soft - 0.04, soft, up));
+}
+
+fn sky_picture(way: vec3f, rough: f32) -> vec3f {
+    let across = atan2(way.x, -way.z) / 6.2831853 + 0.5;
+    let down = acos(clamp(way.y, -1.0, 1.0)) / 3.1415927;
+    let size = vec2f(textureDimensions(sky_image));
+    return textureSampleLevel(sky_image, sky_sampler, vec2f(across, down), rough * log2(size.x)).rgb;
+}
+
+// What comes from the sky in one direction, as a mirror of this roughness sees it.
+fn sky_in(way: vec3f, rough: f32) -> vec3f {
+    if globals.zenith.w > 1.5 { return sky_picture(way, rough); }
+    if globals.zenith.w > 0.5 { return sky_colours(way, rough); }
+    let soft = 0.02 + rough;
+    return mix(globals.below.rgb, globals.above.rgb, smoothstep(-soft, soft, way.y));
+}
+
+fn seconds() -> f32 { return globals.lights_above.w; }
+
+// The colour of the fog on the way to a place, and how much it hides.
+fn fog_before(place: vec3f) -> vec4f {
+    let from_eye = place - globals.eye.xyz;
+    let far = length(from_eye);
+    var clear = 1.0;
+    if globals.fog_by.x > 2.5 {
+        let thick = far * globals.fog_by.y;
+        clear = exp(-thick * thick);
+    } else if globals.fog_by.x > 1.5 {
+        clear = exp(-far * globals.fog_by.y);
+    } else if globals.fog_by.x > 0.5 {
+        clear = 1.0 - saturate((far - globals.fog_by.y) * globals.fog_by.z);
+    }
+    if globals.fog_ground.x > 0.0 {
+        // The fog on the whole way, as it gets thinner with height.
+        let thins = globals.fog_ground.z;
+        let begin = exp(-max(globals.eye.y - globals.fog_ground.y, 0.0) * thins);
+        let end = exp(-max(place.y - globals.fog_ground.y, 0.0) * thins);
+        let fall = (globals.eye.y - place.y) * thins;
+        var middle = (begin + end) * 0.5;
+        if abs(fall) > 0.01 { middle = abs((end - begin) / fall); }
+        clear *= exp(-globals.fog_ground.x * far * middle);
+    }
+    let hidden = (1.0 - clear) * globals.fog.w;
+    if hidden <= 0.0 { return vec4f(); }
+    let veil = mix(globals.fog.rgb, sky_in(from_eye / max(far, 0.001), 0.3), globals.fog_by.w);
+    return vec4f(veil, hidden);
+}
+"""
+
+priv const SKY_STAGES: str = """
+struct SeenSky {
+    @builtin(position) dot: vec4f,
+    @location(0) way: vec3f,
+}
+
+// One triangle over the whole screen, endlessly far away.
+@vertex
+fn see_sky(@builtin(vertex_index) i: u32) -> SeenSky {
+    let across = f32((i << 1u) & 2u) * 2.0 - 1.0;
+    let up = f32(i & 2u) * 2.0 - 1.0;
+    let aside = globals.right.xyz * across + globals.up.xyz * up;
+    return SeenSky(vec4f(across, up, 0.0, 1.0), globals.way.xyz + aside * (1.0 - globals.way.w));
+}
+
+// Curtains of light that move slowly.
+fn northern_lights(way: vec3f) -> vec3f {
+    if way.y < 0.05 { return vec3f(); }
+    let seconds = globals.lights_above.w;
+    let place = way.xz / (way.y + 0.15);
+    var light = vec3f();
+    for (var i = 0; i < 8; i++) {
+        let height = f32(i) / 8.0;
+        let p = place * (1.0 + height * 0.35);
+        let bend = sin(p.x * 1.7 + seconds * 0.11) + 0.5 * sin(p.x * 3.9 - seconds * 0.17 + p.y);
+        // One curtain behind the other.
+        let curtain = exp(-abs(sin(p.y * 1.5 - bend)) * 6.0);
+        let rays = 0.6 + 0.4 * sin(p.x * 23.0 + seconds * 0.9);
+        let colour = mix(globals.lights_below.rgb, globals.lights_above.rgb, height);
+        light += colour * curtain * rays * (1.0 - height);
+    }
+    return light * 0.35 * globals.lights_below.w * smoothstep(0.05, 0.3, way.y);
+}
+
+fn stars(way: vec3f) -> f32 {
+    if way.y < 0.0 { return 0.0; }
+    let fine = way * 160.0;
+    let cell = floor(fine);
+    let one = chance(cell);
+    if one > globals.ground.w * 0.02 { return 0.0; }
+    let aside = vec3f(chance(cell + 7.0), chance(cell + 17.0), chance(cell + 31.0)) - 0.5;
+    let middle = cell + 0.5 + aside * 0.5;
+    let twinkle = 0.75 + 0.25 * sin(globals.lights_above.w * 3.0 + one * 9000.0);
+    return smoothstep(0.35, 0.0, distance(fine, middle)) * twinkle * smoothstep(0.0, 0.15, way.y);
+}
+
+@fragment
+fn paint_sky(seen: SeenSky) -> @location(0) vec4f {
+    let way = normalize(seen.way);
+    var colour = sky_in(way, 0.0);
+    if globals.zenith.w < 1.5 {
+        let towards = max(dot(way, globals.to_sun.xyz), 0.0);
+        colour += globals.sunlight.rgb * globals.horizon.w * (pow(towards, 8.0) * 0.25 + pow(towards, 200.0));
+        // Half a degree across, as the real one.
+        colour += globals.sunlight.rgb * smoothstep(0.99995, 0.99997, towards) * 20.0;
+        if globals.ground.w > 0.0 { colour += vec3f(stars(way)); }
+        if globals.lights_below.w > 0.0 { colour += northern_lights(way); }
+    }
+    // Fog hides the sky where it is thick up to the end, which is where the ground ends.
+    let hidden = globals.fog.w * smoothstep(0.12, 0.0, way.y) * step(0.5, globals.fog_by.x);
+    return vec4f(mix(colour, globals.fog.rgb, hidden * (1.0 - globals.fog_by.w)), 1.0);
+}
+"""

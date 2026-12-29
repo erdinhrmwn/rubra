@@ -1,0 +1,253 @@
+/// What the mouse points at: rays against balls, boxes, triangles and meshes, and balls and boxes against
+/// each other. A ray is where it begins and which way it goes, as `Eye.ray_through` gives it, and the way may
+/// be of any length but 0. Of a box with a box, `math.Aabb.intersects` says whether they touch.
+///
+/// It is reckoned with 64 bits, so that a ray does not slip between two triangles that share an edge.
+namespace rubra.draw
+
+/// A triangle is not hit by a ray that lies along it but for a millionth, here as the square of that. How
+/// things are turned is not known better with 32 bits, and where they meet would be no more than a guess. The
+/// ground is hit from one metre above it as far as a thousand kilometres away.
+priv const FROM_THE_SIDE: f64 = 1.0e-12
+/// How many corners a triangle has.
+priv const CORNERS_OF_FACET: u64 = 3
+
+/// Where a ray met something first.
+@derive(Copy)
+pub struct Hit {
+    /// How many metres it is from where the ray began, no matter how long its direction was.
+    pub distance: f32
+    pub at: math.Vec3
+    /// Which way the surface looks there, on the side that the ray came from. Its length is 1.
+    pub normal: math.Vec3
+    /// Whether the ray came from inside, or for a triangle from behind. It then hit the wall in front of it.
+    pub is_inside: bool
+    /// Which triangle of a mesh it was, counted from 0. A game finds its corners at three times that in
+    /// `Mesh.triangles`. Always 0 for other shapes.
+    pub triangle: u64 = 0
+}
+
+/// Where a ray meets a ball, or nothing when it goes past.
+pub fn ray_to_ball(
+    ray: (math.Vec3, math.Vec3),
+    middle: math.Vec3,
+    radius: f32,
+) -> Option<Hit> requires radius >= 0.0 {
+    let .Some(beam) = beam_of(ray) else { return .None }
+    let centre = math.DVec3.from_f32(middle).sub(beam.from)
+    let along = centre.dot(beam.way)
+    // From the place on the beam that is closest to the middle, it is as far to both sides of the ball.
+    let aside = beam.way.scale(along).sub(centre)
+    let left = radius.to_f64() * radius.to_f64() - aside.length_sq()
+    if !(left >= 0.0) { return .None }
+
+    let half = std.f64.sqrt(left)
+    let is_inside = along - half < 0.0
+    let distance = if is_inside { along + half } else { along - half }
+    if distance < 0.0 { return .None }
+
+    let out = beam.way.scale(distance).sub(centre)
+    // A ball without any size looks to where it is seen from.
+    let normal = if radius > 0.0 { out } else { beam.way.neg() }
+    .Some(hit_on(beam, rubra.core.Placing.SAME, NearestHit { distance, normal, is_inside }))
+}
+
+/// Where a ray meets a box, or nothing when it goes past. The box lies along the axes, and `placing` moves,
+/// turns and stretches it from there. One that is stretched to nothing along an axis is never hit.
+pub fn ray_to_box(
+    ray: (math.Vec3, math.Vec3),
+    area: math.Aabb,
+    placing: rubra.core.Placing = rubra.core.Placing.SAME,
+) -> Option<Hit> {
+    if area.is_empty() || !area.is_finite() { return .None }
+    let .Some(beam) = beam_of(ray) else { return .None }
+    let .Some(inner) = beam_seen_by(beam, placing) else { return .None }
+    let .Some(nearest) = wall_of_box(inner, area) else { return .None }
+    .Some(hit_on(beam, placing, nearest))
+}
+
+/// Where a ray meets a triangle, or nothing when it goes past. Both sides are hit, but not a triangle that is
+/// seen exactly from its edge, or one without area.
+pub fn ray_to_triangle(
+    ray: (math.Vec3, math.Vec3),
+    a: math.Vec3,
+    b: math.Vec3,
+    c: math.Vec3,
+) -> Option<Hit> {
+    let .Some(beam) = beam_of(ray) else { return .None }
+    let nearest = NearestHit {}
+    try_facet(mut nearest, beam, Facet { a, b, c, number: 0 })
+    if !was_hit(nearest) { return .None }
+    .Some(hit_on(beam, rubra.core.Placing.SAME, nearest))
+}
+
+/// Where a ray meets a mesh first, or nothing when it goes past. It tries every triangle, which is right for
+/// a mesh that changes or is asked once. For all others a `MeshTree` gives the same much sooner.
+pub fn ray_to_mesh(
+    ray: (math.Vec3, math.Vec3),
+    mesh: rubra.model.Mesh,
+    placing: rubra.core.Placing = rubra.core.Placing.SAME,
+) -> Option<Hit> {
+    let .Some(beam) = beam_of(ray) else { return .None }
+    let .Some(inner) = beam_seen_by(beam, placing) else { return .None }
+    let nearest = NearestHit {}
+    for number in 0..mesh.triangle_count() {
+        let .Some(triangle) = facet_of(mesh, number) else { continue }
+        try_facet(mut nearest, inner, triangle)
+    }
+    if !was_hit(nearest) { return .None }
+    .Some(hit_on(beam, placing, nearest))
+}
+
+/// Whether two balls overlap or touch.
+pub fn balls_touch(
+    middle: math.Vec3,
+    radius: f32,
+    other: math.Vec3,
+    other_radius: f32,
+) -> bool requires radius >= 0.0 && other_radius >= 0.0 {
+    let reach = radius.to_f64() + other_radius.to_f64()
+    math.DVec3.from_f32(middle).sub(math.DVec3.from_f32(other)).length_sq() <= reach * reach
+}
+
+/// Whether a ball and a box along the axes overlap or touch. An empty box touches nothing.
+pub fn ball_touches_box(
+    middle: math.Vec3,
+    radius: f32,
+    area: math.Aabb,
+) -> bool requires radius >= 0.0 {
+    if area.is_empty() { return false }
+    // The place in the box that is closest to the middle of the ball.
+    let closest = middle.max(area.min).min(area.max)
+    balls_touch(middle, radius, closest, 0.0)
+}
+
+/// A ray in 64 bits. In the world `way` is 1 long. As seen by something that is stretched it is not, so that
+/// the same number of steps along it leads to the same place.
+@derive(Copy)
+priv struct Beam { from: math.DVec3, way: math.DVec3 }
+
+/// The nearest that was hit so far, as seen by the thing itself. `normal` looks out, and may have any length.
+@derive(Copy)
+priv struct NearestHit {
+    /// The largest number that there is means that nothing was hit yet.
+    distance: f64 = std.f64.MAX
+    normal: math.DVec3 = math.DVec3.ZERO
+    is_inside: bool = false
+    triangle: u32 = 0
+}
+
+/// A triangle with its number in the mesh.
+@derive(Copy)
+priv struct Facet { a: math.Vec3, b: math.Vec3, c: math.Vec3, number: u32 }
+
+priv fn was_hit(nearest: NearestHit) -> bool { nearest.distance < std.f64.MAX }
+
+/// Nothing when the ray goes nowhere, or when a part of it is not a number.
+priv fn beam_of(ray: (math.Vec3, math.Vec3)) -> Option<Beam> {
+    let (from, way) = ray
+    if !from.is_finite() { return .None }
+    let .Some(way) = math.DVec3.from_f32(way).try_normalize() else { return .None }
+    .Some(Beam { from: math.DVec3.from_f32(from), way })
+}
+
+/// The same beam as something that is placed there sees it, or nothing when that has no size.
+priv fn beam_seen_by(beam: Beam, placing: rubra.core.Placing) -> Option<Beam> {
+    let scale = math.DVec3.from_f32(placing.scale)
+    if scale.x == 0.0 || scale.y == 0.0 || scale.z == 0.0 { return .None }
+    let back = math.DQuat.from_f32(placing.rotation).inverse()
+    let from = back.mul_vec3(beam.from.sub(math.DVec3.from_f32(placing.position))).div(scale)
+    let way = back.mul_vec3(beam.way).div(scale)
+    if !from.is_finite() || !way.is_finite() { return .None }
+    .Some(Beam { from, way })
+}
+
+/// What a game gets to know, from the beam in the world.
+priv fn hit_on(beam: Beam, placing: rubra.core.Placing, nearest: NearestHit) -> Hit {
+    // What is stretched along an axis looks less in that direction, and not more.
+    let stretched = nearest.normal.div(math.DVec3.from_f32(placing.scale))
+    let out = math.DQuat.from_f32(placing.rotation).mul_vec3(stretched).normalize_or_zero()
+    let normal = if nearest.is_inside { out.neg() } else { out }
+    Hit {
+        distance: nearest.distance.to_f32()
+        at: beam.from.add(beam.way.scale(nearest.distance)).to_f32()
+        normal: normal.to_f32()
+        is_inside: nearest.is_inside
+        triangle: nearest.triangle.to_u64()
+    }
+}
+
+/// The wall through which a beam comes into a box or, when it begins inside, the one through which it leaves.
+priv fn wall_of_box(beam: Beam, area: math.Aabb) -> Option<NearestHit> {
+    let (low, high) = (math.DVec3.from_f32(area.min), math.DVec3.from_f32(area.max))
+    let sides = [
+        (beam.from.x, beam.way.x, low.x, high.x, math.DVec3.X)
+        (beam.from.y, beam.way.y, low.y, high.y, math.DVec3.Y)
+        (beam.from.z, beam.way.z, low.z, high.z, math.DVec3.Z)
+    ]
+    let (into, out_of) = (NearestHit { distance: std.f64.NEG_INFINITY }, NearestHit { is_inside: true })
+    for (from, way, lower, upper, axis) in sides {
+        if way == 0.0 {
+            if from < lower || from > upper { return .None }
+            continue
+        }
+        let (first, second) = if way > 0.0 { (lower, upper) } else { (upper, lower) }
+        let (enters, leaves) = ((first - from) / way, (second - from) / way)
+        let ahead = if way > 0.0 { axis } else { axis.neg() }
+        if enters > into.distance {
+            into.distance = enters
+            into.normal = ahead.neg()
+        }
+        if leaves < out_of.distance {
+            out_of.distance = leaves
+            out_of.normal = ahead
+        }
+    }
+    if into.distance > out_of.distance || out_of.distance < 0.0 { return .None }
+    .Some(if into.distance < 0.0 { out_of } else { into })
+}
+
+/// Puts a triangle in place of the nearest one when the beam meets it sooner. Of two that are as far away the
+/// one with the lower number stays, so that the order in which they are tried does not matter.
+priv fn try_facet(mut nearest: NearestHit, beam: Beam, triangle: Facet) {
+    let a = math.DVec3.from_f32(triangle.a).sub(beam.from)
+    let b = math.DVec3.from_f32(triangle.b).sub(beam.from)
+    let c = math.DVec3.from_f32(triangle.c).sub(beam.from)
+    // On which side of each edge the beam goes past. The triangle on the other side of an edge gets exactly
+    // the opposite there, so that one of the two is always hit. What is not a number is on neither side.
+    let past_a = beam.way.dot(b.cross(c))
+    let past_b = beam.way.dot(c.cross(a))
+    let past_c = beam.way.dot(a.cross(b))
+    let is_left = past_a >= 0.0 && past_b >= 0.0 && past_c >= 0.0
+    let is_right = past_a <= 0.0 && past_b <= 0.0 && past_c <= 0.0
+    if !is_left && !is_right { return }
+
+    // From the corners themselves, as these are exact, so that one without area has no normal at all.
+    let corner = math.DVec3.from_f32(triangle.a)
+    let along_b = math.DVec3.from_f32(triangle.b).sub(corner)
+    let normal = along_b.cross(math.DVec3.from_f32(triangle.c).sub(corner))
+    let turned = normal.dot(beam.way)
+    if turned * turned <= FROM_THE_SIDE * normal.length_sq() * beam.way.length_sq() { return }
+
+    let distance = normal.dot(a) / turned
+    if !(distance >= 0.0) || distance > nearest.distance { return }
+    if distance == nearest.distance && triangle.number > nearest.triangle { return }
+    nearest = NearestHit { distance, normal, is_inside: turned > 0.0, triangle: triangle.number }
+}
+
+/// A triangle of a mesh, or nothing when the mesh is broken there: a corner that does not exist, or whose
+/// place is not a number.
+priv fn facet_of(mesh: rubra.model.Mesh, number: u64) -> Option<Facet> {
+    let first = number * CORNERS_OF_FACET
+    let .Some(a) = corner_of_facet(mesh, first) else { return .None }
+    let .Some(b) = corner_of_facet(mesh, first + 1) else { return .None }
+    let .Some(c) = corner_of_facet(mesh, first + 2) else { return .None }
+    .Some(Facet { a, b, c, number: number.to_u32() })
+}
+
+priv fn corner_of_facet(mesh: rubra.model.Mesh, at: u64) -> Option<math.Vec3> {
+    let corner = mesh.triangles[at].to_u64()
+    if corner >= mesh.positions.len() { return .None }
+    let place = mesh.positions[corner]
+    if place.is_finite() { .Some(place) } else { .None }
+}

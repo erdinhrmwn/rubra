@@ -1,0 +1,150 @@
+/// Shaders as the card runs them, one for each way in which something is drawn.
+namespace rubra.metal
+
+/// What a pipeline is for.
+@derive(Copy, Eq, Hash)
+priv enum Purpose { Things, Loose, Sky, Shadows }
+
+/// Which pipeline: the shader by its mark or 0 for that of Rubra alone, and how it is used.
+@derive(Copy, Eq, Hash)
+priv struct PipelineKey {
+    shader: u64
+    has_images: bool
+    mixing: rubra.draw.Mixing
+    purpose: Purpose
+}
+
+/// The pipeline for a material, which is made when it is first asked for.
+priv fn pipeline_for(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    material: rubra.draw.KeptMaterial,
+    purpose: Purpose,
+) -> Obj needs { Metal } fails { Problem } {
+    let has_images = false
+    for one in material.images { has_images = has_images || one.is_some() }
+    let shader: u64 = 0
+    let piece = ""
+    if material.shader is .Some(id) {
+        let kept: view rubra.draw.KeptShader = picture.kept_shaders()[id.number()]
+        shader = kept.mark
+        piece = kept.source.clone()
+        // The shader of a game may look into any picture.
+        has_images = true
+    }
+    let mixing = material.states.mixing
+    // Shadows are the same with and without pictures.
+    let key = PipelineKey { shader, has_images: has_images && purpose != .Shadows, mixing, purpose }
+    if card.pipelines.lookup(key) is .Some(known) { return known }
+    let made = if purpose == .Shadows {
+        pipeline_of(card.device, rubra.draw.shadow_shader(piece), "see_from_sun", "", .Shadows)?
+    } else {
+        let source = rubra.draw.solid_shader(has_images, piece)
+        pipeline_of(card.device, source, "see", "paint", purpose, material.states.mixing)?
+    }
+    card.pipelines.insert(key, made)
+    made
+}
+
+/// Makes a pipeline of a shader in WGSL. For shadows there are no dots, only depths.
+priv fn pipeline_of(
+    device: Obj,
+    source: str,
+    corners: str,
+    dots: str,
+    purpose: Purpose = .Things,
+    mixing: rubra.draw.Mixing = .Solid,
+) -> Obj needs { Metal } fails { Problem } {
+    let shader = rubra.shader.read(source) catch {
+        wrong => fail Problem { why: "line ${wrong.line} of a shader: ${wrong.why}" }
+    }
+    let library = library_of(device, shader)?
+    defer Metal.release(library)
+    let how = Metal.new(Metal.pipeline_class())
+    defer Metal.release(how)
+    let see = function_of(library, corners)?
+    defer Metal.release(see)
+    Metal.set_corners(how, see)
+    Metal.set_depth_format(how, DEPTH_FLOAT)
+    if purpose != .Sky {
+        let layout = if purpose == .Loose { layout_of_loose_corners() } else { layout_of_corners() }
+        defer Metal.release(layout)
+        Metal.set_layout(how, layout)
+    }
+    if purpose != .Shadows {
+        let paint = function_of(library, dots)?
+        defer Metal.release(paint)
+        Metal.set_dots(how, paint)
+        Metal.set_samples_drawn(how, SAMPLES)
+        set_mixing(Metal.at(Metal.colours(how), 0), mixing)
+    }
+    let error: u64 = 0
+    let made = Metal.pipeline(device, how, mut error)
+    let .Some(pipeline) = made else { fail Problem { why: "the card refused a shader: ${said(error)}" } }
+    pipeline
+}
+
+priv fn set_mixing(colours: Obj, mixing: rubra.draw.Mixing) needs { Metal } {
+    Metal.set_dot_format(colours, FOR_EYES)
+    Metal.set_written(colours, ONLY_COLOURS)
+    if mixing == .Solid { return }
+    Metal.set_mixes(colours, true)
+    Metal.set_new_part(colours, AS_SOLID)
+    Metal.set_old_part(colours, if mixing == .Added { ALL_OF_IT } else { REST })
+}
+
+priv fn library_of(device: Obj, shader: rubra.shader.Shader) -> Obj needs { Metal } fails { Problem } {
+    let text = string(shader.to_metal())?
+    defer Metal.release(text)
+    let error: u64 = 0
+    let made = Metal.library(device, text, .None, mut error)
+    let .Some(library) = made else { fail Problem { why: "Metal refused a shader: ${said(error)}" } }
+    library
+}
+
+priv fn function_of(library: Obj, name: str) -> Obj needs { Metal } fails { Problem } {
+    let text = string(rubra.shader.metal_name(name))?
+    defer Metal.release(text)
+    let .Some(function) = Metal.function(library, text) else {
+        fail Problem { why: "the shader has no function `$name` for a picture" }
+    }
+    function
+}
+
+/// How corners and things lie in memory, in the order of the places in the shader.
+priv fn layout_of_corners() -> Obj needs { Metal } {
+    layout_with((12, THINGS), rubra.draw.NUMBERS_OF_CORNER, FOR_EACH_THING, 1)
+}
+
+/// How loose corners lie in memory. Each has a colour of its own, and all of them stay where they are, which
+/// one thing says for all.
+priv fn layout_of_loose_corners() -> Obj needs { Metal } {
+    layout_with((8, CORNERS), rubra.draw.NUMBERS_OF_LOOSE_CORNER, FOR_ALL, 0)
+}
+
+/// `colour` says how many numbers lie before the colour, and in which list.
+priv fn layout_with(colour: (u64, u64), numbers_of_corner: u64, step: u64, rate: u64) -> Obj needs { Metal } {
+    let layout = Metal.new(Metal.layout_class())
+    let places = [
+        (THREE_FLOATS, 0u64, CORNERS)
+        (THREE_FLOATS, 3, CORNERS)
+        (TWO_FLOATS, 6, CORNERS)
+        (FOUR_FLOATS, 0, THINGS)
+        (FOUR_FLOATS, 4, THINGS)
+        (FOUR_FLOATS, 8, THINGS)
+        (FOUR_FLOATS, colour.0, colour.1)
+    ]
+    for i in 0..places.len() {
+        let (format, numbers_before, buffer) = places[i]
+        let place = Metal.at(Metal.attributes(layout), i)
+        Metal.set_format(place, format)
+        Metal.set_offset(place, numbers_before * BYTES_OF_FLOAT)
+        Metal.set_buffer(place, buffer)
+    }
+    Metal.set_stride(Metal.at(Metal.layouts(layout), CORNERS), numbers_of_corner * BYTES_OF_FLOAT)
+    let things = Metal.at(Metal.layouts(layout), THINGS)
+    Metal.set_stride(things, rubra.draw.NUMBERS_OF_THING * BYTES_OF_FLOAT)
+    Metal.set_step(things, step)
+    Metal.set_step_rate(things, rate)
+    layout
+}

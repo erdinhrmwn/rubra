@@ -1,0 +1,263 @@
+/// Lines in the world: rays, grids, and the edges of boxes, balls and meshes. They show what a game thinks,
+/// such as where a shot goes or how far a body reaches, and what the mouse has picked.
+///
+/// A line is a thin square that is turned to the eye.
+namespace rubra.draw
+
+/// A line gets a new width whenever it has come this many times further away from the eye. So none of it is
+/// more than an eighth wider or thinner than it was told, which nobody sees in lines of a few dots.
+priv const FURTHER: f32 = 1.25
+/// More parts than from the closest that an eye sees to the other end of the world.
+priv const MOST_PARTS_OF_LINE: f32 = 100.0
+
+/// How wide a line is.
+@derive(Copy)
+pub enum Width {
+    /// In dots of the screen, so that it looks the same from close by and from far away.
+    Dots(f32)
+    /// In metres in the world, so that it gets thinner the further away it is.
+    Metres(f32)
+}
+
+/// How lines are drawn.
+@derive(Copy)
+pub struct Pen {
+    pub width: Width = .Dots(2.0)
+    /// How high the picture is, by which a width in dots is found.
+    pub dots_high: f32 = 1080.0
+    /// Its colour is mixed with that of the line. One that is not hidden by what is in front shines through
+    /// walls.
+    pub material: MaterialId = UNLIT
+}
+
+/// What stays the same for all lines that are drawn at once.
+priv struct Stroke {
+    sight: Sight
+    near: f32
+    light: math.Vec4
+    width: Width
+    material: MaterialId
+    /// How many metres a dot is wide: at a distance of one metre, or everywhere for a flat lens.
+    dot: f32
+}
+
+/// Draws a line from `from` to `to` in this frame. One without length, or which points right at the eye, is
+/// not seen.
+///
+///     picture.line(gun, target, rubra.core.Colour.RED)
+pub fn Picture.line(
+    mut picture: Picture,
+    from: math.Vec3,
+    to: math.Vec3,
+    colour: rubra.core.Colour,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0 {
+    let stroke = stroke_with(picture, colour, pen)
+    draw_line(mut picture, stroke, from, to)
+}
+
+/// Draws a line of `length` metres from a place along a way of any length.
+pub fn Picture.ray(
+    mut picture: Picture,
+    from: math.Vec3,
+    way: math.Vec3,
+    length: f32,
+    colour: rubra.core.Colour,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0 {
+    picture.line(from, from.add(way.normalize_or_zero().scale(length)), colour, pen)
+}
+
+/// Draws a level grid around `at`, with so many squares of `size` metres each way.
+pub fn Picture.grid(
+    mut picture: Picture,
+    at: math.Vec3,
+    squares: u64,
+    size: f32,
+    colour: rubra.core.Colour,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0 {
+    let stroke = stroke_with(picture, colour, pen)
+    let half = squares.to_f32() * size / 2.0
+    for i in 0..=squares {
+        let aside = i.to_f32() * size - half
+        draw_line(mut picture, stroke, at.add(vec(aside, 0.0, -half)), at.add(vec(aside, 0.0, half)))
+        draw_line(mut picture, stroke, at.add(vec(-half, 0.0, aside)), at.add(vec(half, 0.0, aside)))
+    }
+}
+
+/// Draws many lines at once, each from its first place to its second, as seen from `placing`. With `edges_of`
+/// these are the edges of a mesh.
+pub fn Picture.lines(
+    mut picture: Picture,
+    ends: [(math.Vec3, math.Vec3)],
+    colour: rubra.core.Colour,
+    placing: rubra.core.Placing = rubra.core.Placing.SAME,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0 {
+    let stroke = stroke_with(picture, colour, pen)
+    let place = placing.to_mat4()
+    for (from, to) in ends {
+        draw_line(mut picture, stroke, place.transform_point3(from), place.transform_point3(to))
+    }
+}
+
+/// Draws the twelve edges of a box along the axes, such as `mesh.extent()`, or of one that is turned and
+/// moved by a placing.
+pub fn Picture.outline_box(
+    mut picture: Picture,
+    box: rubra.model.Extent,
+    colour: rubra.core.Colour,
+    placing: rubra.core.Placing = rubra.core.Placing.SAME,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0 {
+    let stroke = stroke_with(picture, colour, pen)
+    let place = placing.to_mat4()
+    for corner in 0..8 {
+        for axis in 0..3 {
+            let bit = 1u64 << axis.to_u32()
+            // Each edge goes from its lower corner to its higher one, so that it comes up once.
+            if corner & bit != 0 { continue }
+            let from = place.transform_point3(corner_of_box(box, corner))
+            let to = place.transform_point3(corner_of_box(box, corner | bit))
+            draw_line(mut picture, stroke, from, to)
+        }
+    }
+}
+
+/// One of eight corners. Each bit of its number says whether it is at the high end of an axis.
+priv fn corner_of_box(box: rubra.model.Extent, number: u64) -> math.Vec3 {
+    math.Vec3 {
+        x: if number & 1 == 0 { box.low.x } else { box.high.x }
+        y: if number & 2 == 0 { box.low.y } else { box.high.y }
+        z: if number & 4 == 0 { box.low.z } else { box.high.z }
+    }
+}
+
+/// Draws three circles around a ball, one across each axis. For more of them, `edges_of` a `ball_mesh` with
+/// as many sides as the game wants.
+pub fn Picture.outline_ball(
+    mut picture: Picture,
+    at: math.Vec3,
+    radius: f32,
+    colour: rubra.core.Colour,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0 {
+    let stroke = stroke_with(picture, colour, pen)
+    let (x, y) = (radius, 0.0f32)
+    for i in 1..=SIDES {
+        // The last one ends right where the first began.
+        let angle = (i % SIDES).to_f32() / SIDES.to_f32() * 2.0 * std.f32.PI
+        let (sine, cosine) = std.f32.sin_cos(angle)
+        let (next_x, next_y) = (cosine * radius, sine * radius)
+        draw_line(mut picture, stroke, at.add(vec(x, y, 0.0)), at.add(vec(next_x, next_y, 0.0)))
+        draw_line(mut picture, stroke, at.add(vec(0.0, x, y)), at.add(vec(0.0, next_x, next_y)))
+        draw_line(mut picture, stroke, at.add(vec(y, 0.0, x)), at.add(vec(next_y, 0.0, next_x)))
+        x = next_x
+        y = next_y
+    }
+}
+
+/// Every edge of a mesh once, for `Picture.lines`. Work it out once and keep it. Corners at exactly the same
+/// place count as one, as a mesh has several of them wherever its normals or its pictures have a seam.
+/// Triangles of a broken file that name corners which are not there are left out.
+pub fn edges_of(mesh: rubra.model.Mesh) -> Vec<(math.Vec3, math.Vec3)> {
+    let numbers: Map<(u32, u32, u32), u32> = Map.new()
+    let joined = no_mesh()
+    for triangle in 0..mesh.triangles.len() / 3 {
+        let corners = mesh.triangles[triangle * 3..triangle * 3 + 3]
+        let is_whole = true
+        for corner in corners { is_whole = is_whole && corner.to_u64() < mesh.positions.len() }
+        if !is_whole { continue }
+        for corner in corners {
+            let place = mesh.positions[corner.to_u64()]
+            // Adding 0 makes 0 of -0, which is the same place with other bits.
+            let key = ((place.x + 0.0).to_bits(), (place.y + 0.0).to_bits(), (place.z + 0.0).to_bits())
+            let number = numbers.lookup(key) ?? joined.positions.len().to_u32()
+            if number.to_u64() == joined.positions.len() {
+                numbers.insert(key, number)
+                joined.positions.push(place)
+            }
+            joined.triangles.push(number)
+        }
+    }
+
+    let ends: Vec<(math.Vec3, math.Vec3)> = []
+    for (from, to) in joined.edges() {
+        // A triangle without area has an edge without length.
+        if from != to { ends.push((joined.positions[from.to_u64()], joined.positions[to.to_u64()])) }
+    }
+    ends
+}
+
+priv fn stroke_with(picture: Picture, colour: rubra.core.Colour, pen: Pen) -> Stroke {
+    let sight = sight_of(picture.eye, 1.0)
+    Stroke {
+        sight
+        near: picture.eye.near
+        light: colour.to_light()
+        width: pen.width
+        material: pen.material
+        dot: 2.0 * sight.high / pen.dots_high
+    }
+}
+
+priv fn draw_line(mut picture: Picture, stroke: Stroke, from: math.Vec3, to: math.Vec3) {
+    let sight = stroke.sight
+    let to_eye = if sight.is_flat { sight.way.neg() } else { sight.place.sub(from) }
+    // This is the same for the whole line, so its parts lie in one plane.
+    let .Some(aside) = to_eye.cross(to.sub(from)).try_normalize() else { return }
+    let dots = match stroke.width {
+        .Metres(metres) => {
+            draw_part(mut picture, stroke, from, to, aside.scale(metres))
+            return
+        }
+        .Dots(dots) => dots
+    }
+    if sight.is_flat {
+        draw_part(mut picture, stroke, from, to, aside.scale(dots * stroke.dot))
+        return
+    }
+
+    let .Some((start, end)) = part_in_front(stroke, from, to) else { return }
+    // Towards the edges of a wide picture, everything is spread out along the way from the middle.
+    let lean = aside.dot(sight.way)
+    let metres = dots * stroke.dot * std.f32.sqrt(std.f32.max(1.0 - lean * lean, 0.0))
+    let (first, last) = (depth_of(stroke, start), depth_of(stroke, end))
+    let times = std.f32.max(first, last) / std.f32.min(first, last)
+    let wanted = std.f32.ceil(std.f32.ln(times) / std.f32.ln(FURTHER))
+    let parts = std.f32.max(std.f32.min(wanted, MOST_PARTS_OF_LINE), 1.0).to_u64()
+    let begin = start
+    for i in 1..=parts {
+        let next = if i == parts { end } else {
+            let depth = first * std.f32.pow(last / first, i.to_f32() / parts.to_f32())
+            start.lerp(end, (depth - first) / (last - first))
+        }
+        let middle = depth_of(stroke, begin.lerp(next, 0.5))
+        draw_part(mut picture, stroke, begin, next, aside.scale(metres * middle))
+        begin = next
+    }
+}
+
+priv fn draw_part(mut picture: Picture, stroke: Stroke, from: math.Vec3, to: math.Vec3, aside: math.Vec3) {
+    picture.lit_square(from.lerp(to, 0.5), to.sub(from), aside, stroke.light, stroke.material)
+}
+
+/// How far in front of the eye a place is. It is never closer than what the eye can see.
+priv fn depth_of(stroke: Stroke, place: math.Vec3) -> f32 {
+    std.f32.max(place.sub(stroke.sight.place).dot(stroke.sight.way), stroke.near)
+}
+
+/// The part of a line that is not behind the eye.
+priv fn part_in_front(
+    stroke: Stroke,
+    from: math.Vec3,
+    to: math.Vec3,
+) -> Option<(math.Vec3, math.Vec3)> {
+    let first = from.sub(stroke.sight.place).dot(stroke.sight.way) - stroke.near
+    let last = to.sub(stroke.sight.place).dot(stroke.sight.way) - stroke.near
+    if first <= 0.0 && last <= 0.0 { return .None }
+    if first >= 0.0 && last >= 0.0 { return .Some((from, to)) }
+    let cut = from.lerp(to, first / (first - last))
+    if first < 0.0 { .Some((cut, to)) } else { .Some((from, cut)) }
+}

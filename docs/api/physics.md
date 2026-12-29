@@ -1202,6 +1202,8 @@ pub struct Surface {
     pub scrape_sound: u16 = 0
     pub step_sound: u16 = 0
     pub mark: u16 = 0
+    /// What a shot or a hit leaves on it looks like, for `rubra.draw.Marks`.
+    pub mark_colour: rubra.core.Colour = rubra.core.Colour { r: 40, g: 38, b: 36, a: 200 }
     pub dust: u16 = 0
 }
 ```

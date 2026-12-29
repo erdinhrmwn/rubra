@@ -1,0 +1,271 @@
+/// A tree of boxes around the triangles of a mesh, to find out what the mouse points at without trying all of
+/// them.
+namespace rubra.draw
+
+/// So many triangles or fewer are tried one by one, as further boxes would take as long.
+priv const FEW_FACETS: u32 = 4
+/// So many times a box is cut where its middle is. What is still large then, as with triangles that become
+/// smaller and smaller, is shared out evenly.
+priv const MOST_CUTS: u32 = 32
+/// How much larger a box is taken than it is, as a part of the largest number that went into the sum. It is
+/// more than 64 bits round, so that no box is missed whose triangle is hit, and less than anyone sees.
+priv const ROOM_AROUND: f64 = 1.0e-12
+
+/// Finds what a ray hits in a mesh, and what is within a box, without trying every triangle. A game makes it
+/// once for each mesh and keeps it. It has the corners in it, so the mesh need not be kept, and it does not
+/// follow when the mesh changes.
+pub struct MeshTree {
+    /// The first is around everything. Empty when the mesh is.
+    priv nodes: Vec<TreeBox>
+    /// Those of one box lie next to each other.
+    priv triangles: Vec<Facet>
+}
+
+/// The boxes that a search has yet to look into. One more than the tree is deep is enough room, and that is
+/// at most `MOST_CUTS` and the 30 times that four thousand million triangles can be halved until few are
+/// left.
+priv struct Unsearched { nodes: [u32; 64], distances: [f64; 64], count: u64 }
+
+priv fn Unsearched.push(mut waiting: Unsearched, node: u32, distance: f64) {
+    waiting.nodes[waiting.count] = node
+    waiting.distances[waiting.count] = distance
+    waiting.count += 1
+}
+
+/// A box, and what is in it: triangles, or two smaller boxes that lie next to each other.
+@derive(Copy)
+priv struct TreeBox {
+    area: rubra.model.Extent
+    /// The first triangle, or the first of the two boxes.
+    first: u32
+    /// How many triangles there are, or 0 when it holds boxes.
+    count: u32
+}
+
+/// Sorts the triangles of a mesh into a tree. Those of a broken file whose corners do not exist are left out.
+pub fn MeshTree.new(mesh: rubra.model.Mesh) -> MeshTree {
+    let triangles: Vec<Facet> = Vec.with_capacity(mesh.triangle_count())
+    for number in 0..mesh.triangle_count() {
+        if facet_of(mesh, number) is .Some(triangle) { triangles.push(triangle) }
+    }
+    let nodes: Vec<TreeBox> = []
+    if triangles.is_empty() { return MeshTree { nodes: move nodes, triangles: move triangles } }
+
+    // Every box begins with triangles in it, and those with too many are cut when their turn comes.
+    nodes.push(box_over(triangles, 0, triangles.len().to_u32()))
+    let depths: Vec<u32> = [0]
+    let at: u64 = 0
+    while at < nodes.len() {
+        let node = nodes[at]
+        if node.count > FEW_FACETS {
+            let half = part_box(mut triangles, node, depths[at] < MOST_CUTS)
+            nodes[at] = TreeBox { area: node.area, first: nodes.len().to_u32(), count: 0 }
+            nodes.push(box_over(triangles, node.first, half))
+            nodes.push(box_over(triangles, node.first + half, node.count - half))
+            for _ in 0..2 { depths.push(depths[at] + 1) }
+        }
+        at += 1
+    }
+    MeshTree { nodes: move nodes, triangles: move triangles }
+}
+
+/// The box around the mesh, as the mesh itself sees it. Empty when there is nothing in it.
+pub fn MeshTree.bounds(tree: MeshTree) -> math.Aabb {
+    if tree.nodes.is_empty() { return math.Aabb.EMPTY }
+    let area = tree.nodes[0].area
+    math.Aabb { min: area.low, max: area.high }
+}
+
+/// How many triangles can be hit, without those that were left out as broken.
+pub fn MeshTree.triangle_count(tree: MeshTree) -> u64 { tree.triangles.len() }
+
+/// How many boxes the tree is made of, to see how much it holds.
+pub fn MeshTree.node_count(tree: MeshTree) -> u64 { tree.nodes.len() }
+
+/// Where a ray meets the mesh first, or nothing when it goes past. `placing` is where the mesh stands in the
+/// world. It may be turned, and stretched differently along each axis. It asks for no memory.
+///
+///     let hit = tree.hit(eye.ray_through(mouse, 1280, 720), placing)
+pub fn MeshTree.hit(
+    tree: MeshTree,
+    ray: (math.Vec3, math.Vec3),
+    placing: rubra.core.Placing = rubra.core.Placing.SAME,
+) -> Option<Hit> {
+    if tree.nodes.is_empty() { return .None }
+    let .Some(beam) = beam_of(ray) else { return .None }
+    let .Some(inner) = beam_seen_by(beam, placing) else { return .None }
+
+    let nearest = NearestHit {}
+    let ready = through_boxes(inner, tree.nodes[0].area)
+    let waiting = Unsearched { nodes: [0; 64], distances: [0.0; 64], count: 0 }
+    waiting.push(0, distance_to(ready, tree.nodes[0].area))
+    while waiting.count > 0 {
+        waiting.count -= 1
+        if waiting.distances[waiting.count] > nearest.distance { continue }
+        let node = tree.nodes[waiting.nodes[waiting.count].to_u64()]
+        if node.count > 0 {
+            for i in node.first..node.first + node.count {
+                try_facet(mut nearest, inner, tree.triangles[i.to_u64()])
+            }
+            continue
+        }
+
+        // The nearer one goes on top, as a hit in it often spares the other one.
+        let (one, other) = (node.first, node.first + 1)
+        let to_one = distance_to(ready, tree.nodes[one.to_u64()].area)
+        let to_other = distance_to(ready, tree.nodes[other.to_u64()].area)
+        if to_one <= to_other {
+            waiting.push(other, to_other)
+            waiting.push(one, to_one)
+        } else {
+            waiting.push(one, to_one)
+            waiting.push(other, to_other)
+        }
+    }
+    if !was_hit(nearest) { return .None }
+    .Some(hit_on(beam, placing, nearest))
+}
+
+/// The numbers of all triangles that are within a box or touch it, into `found`, which is emptied before. The
+/// box is as the mesh itself sees it. It stops after `most`, and 1 is enough to know whether there are any.
+pub fn MeshTree.within(
+    tree: MeshTree,
+    mut found: Vec<u64>,
+    area: math.Aabb,
+    most: u64 = std.u64.MAX,
+) {
+    found.clear()
+    if tree.nodes.is_empty() || !area.intersects(tree.bounds()) { return }
+    // Nothing is outside of the tree, and so a box without an end becomes one that can be reckoned with.
+    let all = tree.nodes[0].area
+    let closer = rubra.model.Extent { low: area.min.max(all.low), high: area.max.min(all.high) }
+
+    let waiting = Unsearched { nodes: [0; 64], distances: [0.0; 64], count: 0 }
+    waiting.push(0, 0.0)
+    while waiting.count > 0 {
+        waiting.count -= 1
+        let node = tree.nodes[waiting.nodes[waiting.count].to_u64()]
+        if !extents_touch(node.area, closer) { continue }
+        if node.count == 0 {
+            waiting.push(node.first + 1, 0.0)
+            waiting.push(node.first, 0.0)
+            continue
+        }
+        for i in node.first..node.first + node.count {
+            let triangle = tree.triangles[i.to_u64()]
+            if !is_facet_in(triangle, closer) { continue }
+            if found.len() == most { return }
+            found.push(triangle.number.to_u64())
+        }
+    }
+}
+
+priv fn box_over(triangles: [Facet], first: u32, count: u32) -> TreeBox {
+    let area = around_facet(triangles[first.to_u64()])
+    for i in first..first + count {
+        let triangle = triangles[i.to_u64()]
+        area = area.with(triangle.a).with(triangle.b).with(triangle.c)
+    }
+    TreeBox { area, first, count }
+}
+
+priv fn around_facet(triangle: Facet) -> rubra.model.Extent {
+    rubra.model.Extent { low: triangle.a, high: triangle.a }.with(triangle.b).with(triangle.c)
+}
+
+/// Sorts the triangles of a box into two groups, and says how many are in the first. They are parted where
+/// the middle of all their middles is, along the axis on which these are furthest apart. Where that is not
+/// wanted, or all are in the same place, each group gets half of them.
+// ponytail: weighing how large the boxes become would spare a search some steps in a mesh with large and
+// small triangles side by side. It has to come when `rubra bench` shows that picking takes time.
+priv fn part_box(mut triangles: Vec<Facet>, node: TreeBox, is_by_place: bool) -> u32 {
+    let even = node.count / 2
+    if !is_by_place { return even }
+    let (first, end) = (node.first.to_u64(), (node.first + node.count).to_u64())
+    let start = around_facet(triangles[first]).middle()
+    let middles = rubra.model.Extent { low: start, high: start }
+    for i in first..end { middles = middles.with(around_facet(triangles[i]).middle()) }
+
+    let axis = longest_axis(middles.size())
+    let border = middles.middle().dot(axis)
+    let next = first
+    for i in first..end {
+        let triangle = triangles[i]
+        if around_facet(triangle).middle().dot(axis) >= border { continue }
+        triangles[i] = triangles[next]
+        triangles[next] = triangle
+        next += 1
+    }
+    if next == first || next == end { return even }
+    (next - first).to_u32()
+}
+
+priv fn longest_axis(size: math.Vec3) -> math.Vec3 {
+    if size.x >= size.y && size.x >= size.z { return math.Vec3.X }
+    if size.y >= size.z { math.Vec3.Y } else { math.Vec3.Z }
+}
+
+/// A beam, made ready for going through many boxes.
+priv struct BeamAtBoxes {
+    /// Where it begins, a little too far to the low side and to the high side, which makes every box larger.
+    low: math.DVec3
+    high: math.DVec3
+    /// How many steps along the beam each metre takes along the axes. Endless where it does not go that way.
+    steps: math.DVec3
+}
+
+priv fn through_boxes(beam: Beam, all: rubra.model.Extent) -> BeamAtBoxes {
+    let reach = math.DVec3.from_f32(all.low.abs().max(all.high.abs())).add(beam.from.abs())
+    let room = math.DVec3.splat(std.f64.max(std.f64.max(reach.x, reach.y), reach.z) * ROOM_AROUND)
+    BeamAtBoxes { low: beam.from.sub(room), high: beam.from.add(room), steps: math.DVec3.ONE.div(beam.way) }
+}
+
+/// How many steps it is along the beam to a box, 0 from inside of it, and endless when the beam goes past.
+priv fn distance_to(ready: BeamAtBoxes, area: rubra.model.Extent) -> f64 {
+    let low = math.DVec3.from_f32(area.low).sub(ready.high).mul(ready.steps)
+    let high = math.DVec3.from_f32(area.high).sub(ready.low).mul(ready.steps)
+    // `max` and `min` leave out what is not a number, as comes of endless steps over no distance.
+    let enters = std.f64.max(by_way(low.x, high.x, ready.steps.x), by_way(low.y, high.y, ready.steps.y))
+    let leaves = std.f64.min(by_way(high.x, low.x, ready.steps.x), by_way(high.y, low.y, ready.steps.y))
+    let near = std.f64.max(std.f64.max(enters, by_way(low.z, high.z, ready.steps.z)), 0.0)
+    let far = std.f64.min(leaves, by_way(high.z, low.z, ready.steps.z))
+    if near <= far { near } else { std.f64.INFINITY }
+}
+
+/// The first when the beam goes up along an axis, and the second when it goes down.
+@inline(always)
+priv fn by_way(up: f64, down: f64, steps: f64) -> f64 { if steps < 0.0 { down } else { up } }
+
+priv fn extents_touch(one: rubra.model.Extent, other: rubra.model.Extent) -> bool {
+    one.low.x <= other.high.x && one.high.x >= other.low.x &&
+        one.low.y <= other.high.y && one.high.y >= other.low.y &&
+        one.low.z <= other.high.z && one.high.z >= other.low.z
+}
+
+/// Whether any part of a triangle is in a box or touches it. Two such shapes are apart only when there is a
+/// gap between their shadows along a side of the box, along the way that the triangle looks, or across one of
+/// its edges and a side of the box.
+priv fn is_facet_in(triangle: Facet, area: rubra.model.Extent) -> bool {
+    if !extents_touch(around_facet(triangle), area) { return false }
+    let (low, high) = (math.DVec3.from_f32(area.low), math.DVec3.from_f32(area.high))
+    let (middle, half) = (low.add(high).scale(0.5), high.sub(low).scale(0.5))
+    let a = math.DVec3.from_f32(triangle.a).sub(middle)
+    let b = math.DVec3.from_f32(triangle.b).sub(middle)
+    let c = math.DVec3.from_f32(triangle.c).sub(middle)
+    if is_gap(b.sub(a).cross(c.sub(a)), a, b, c, half) { return false }
+    for edge in [b.sub(a), c.sub(b), a.sub(c)] {
+        for side in [math.DVec3.X, math.DVec3.Y, math.DVec3.Z] {
+            if is_gap(edge.cross(side), a, b, c, half) { return false }
+        }
+    }
+    true
+}
+
+/// Whether there is a gap along `axis` between a triangle and a box around the middle of the world.
+priv fn is_gap(axis: math.DVec3, a: math.DVec3, b: math.DVec3, c: math.DVec3, half: math.DVec3) -> bool {
+    let (at_a, at_b, at_c) = (a.dot(axis), b.dot(axis), c.dot(axis))
+    let reach = half.dot(axis.abs())
+    let first = std.f64.min(std.f64.min(at_a, at_b), at_c)
+    let last = std.f64.max(std.f64.max(at_a, at_b), at_c)
+    first > reach || last < -reach
+}

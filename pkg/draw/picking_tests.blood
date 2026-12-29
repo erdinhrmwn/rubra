@@ -1,0 +1,239 @@
+/// Rays, balls and boxes against formulas that go another way.
+namespace rubra.draw
+
+/// Numbers of 32 bits are right to about so much at the distances in these tests.
+priv const ABOUT: f32 = 0.0005
+
+priv fn is_about(one: math.Vec3, other: math.Vec3) -> bool { one.distance(other) < ABOUT }
+
+/// A ray that begins up to `wide` away along each axis, more often close by, with a direction between tiny
+/// and long. Every fourth goes along an axis, with zeros in its direction.
+priv fn some_ray(mut state: u64, wide: f32) -> (math.Vec3, math.Vec3) {
+    let close = some(mut state)
+    let from = somewhere(mut state, wide * close)
+    let long = std.f32.exp2(some(mut state) * 40.0 - 20.0)
+    let goal = somewhere(mut state, wide / 4.0)
+    let way = goal.sub(from).normalize_or_zero()
+    if some(mut state) > 0.25 { return (from, way.scale(long)) }
+    let axes = [math.Vec3.X, math.Vec3.NEG_X, math.Vec3.Y, math.Vec3.NEG_Y, math.Vec3.Z, math.Vec3.NEG_Z]
+    let axis = axes[(some(mut state) * 5.99).to_u64()]
+    (goal.sub(axis.scale(wide * close)), axis.scale(long))
+}
+
+/// Turned, moved, and stretched differently along each axis. Every other one is mirrored.
+priv fn some_placing(mut state: u64) -> rubra.core.Placing {
+    let axis = somewhere(mut state, 1.0).normalize_or_zero()
+    let scale = vec(0.3 + some(mut state) * 2.0, 0.3 + some(mut state) * 2.0, 0.3 + some(mut state) * 2.0)
+    let is_mirrored = some(mut state) < 0.5
+    rubra.core.Placing {
+        position: somewhere(mut state, 5.0)
+        rotation: math.Quat.from_axis_angle(axis, some(mut state) * 6.0)
+        scale: if is_mirrored { vec(-scale.x, scale.y, scale.z) } else { scale }
+    }
+}
+
+/// The mesh as it stands in the world, by way of the matrix that it is drawn with.
+priv fn put_there(mesh: rubra.model.Mesh, placing: rubra.core.Placing) -> rubra.model.Mesh {
+    let matrix = placing.to_mat4()
+    let there = no_mesh()
+    for place in mesh.positions {
+        let at = matrix.mul_vec4(place.extend(1.0))
+        there.positions.push(vec(at.x, at.y, at.z))
+    }
+    for corner in mesh.triangles { there.triangles.push(corner) }
+    there
+}
+
+test "draw.picking: a ray hits a ball where it first crosses its surface, from outside and from inside" {
+    let state: u64 = 21
+    let (hits, inside): (u64, u64) = (0, 0)
+    for _ in 0..4000 {
+        let ray = some_ray(mut state, 10.0)
+        let (middle, radius) = (somewhere(mut state, 3.0), 0.2 + some(mut state) * 6.0)
+        let way = ray.1.normalize_or_zero()
+        let is_within = ray.0.distance(middle) < radius
+        // How close the ray comes to the middle, by the closest place that is not behind its beginning.
+        let along = std.f32.max(middle.sub(ray.0).dot(way), 0.0)
+        let closest = ray.0.add(way.scale(along)).distance(middle)
+        // Too close to call with 32 bits.
+        if std.f32.abs(closest - radius) < 0.001 { continue }
+        let found = ray_to_ball(ray, middle, radius)
+        assert found.is_some() == (is_within || closest < radius)
+        let .Some(hit) = found else { continue }
+        hits += 1
+        if hit.is_inside { inside += 1 }
+        let out = hit.at.sub(middle).normalize_or_zero()
+        assert std.f32.abs(hit.at.distance(middle) - radius) < ABOUT
+        assert is_about(hit.at, ray.0.add(way.scale(hit.distance)))
+        assert hit.distance >= 0.0 && hit.is_inside == is_within
+        // Going in on the way there, or out when it began inside: so there was no crossing before this one.
+        assert (out.dot(way) > 0.0) == is_within
+        assert is_about(hit.normal, if is_within { out.neg() } else { out }) || radius < 0.3
+    }
+    assert hits > 1000 && inside > 200
+}
+
+test "draw.picking: a ray hits a box where another formula says, and leaves it through the wall ahead" {
+    let state: u64 = 22
+    let (hits, inside): (u64, u64) = (0, 0)
+    for _ in 0..4000 {
+        let ray = some_ray(mut state, 8.0)
+        let area = math.Aabb.EMPTY.expand(somewhere(mut state, 4.0)).expand(somewhere(mut state, 4.0))
+        let is_within = area.contains(ray.0)
+        let way = ray.1.normalize_or_zero()
+        let reached = math.Ray.new(ray.0, way).intersect_aabb(area)
+        let found = ray_to_box(ray, area)
+        assert found.is_some() == reached.is_some()
+        let .Some(hit) = found else { continue }
+        hits += 1
+        assert hit.is_inside == is_within
+        assert is_about(hit.at, ray.0.add(way.scale(hit.distance)))
+        if !is_within { assert std.f32.abs(hit.distance - (reached ?? -1.0)) < ABOUT }
+        if is_within { inside += 1 }
+        // It is on the wall that the normal says, and that wall is seen from the front.
+        let wall = area.center().add(area.extents().mul(hit.normal.scale(if is_within { -0.5 } else { 0.5 })))
+        assert std.f32.abs(hit.normal.length() - 1.0) < 0.0001 && hit.normal.dot(way) < 0.0
+        assert std.f32.abs(hit.at.sub(wall).dot(hit.normal)) < ABOUT
+        // One that began in the box is out of it a step later.
+        assert !is_within || !area.contains(hit.at.add(way.scale(0.002)))
+    }
+    assert hits > 900 && inside > 100
+}
+
+test "draw.picking: a box that is moved, turned and stretched is hit like its sides in the world" {
+    let state: u64 = 23
+    let (hits, inside): (u64, u64) = (0, 0)
+    let crate = cube_mesh(vec(2.0, 1.0, 3.0))
+    let area = math.Aabb { min: vec(-1.0, -0.5, -1.5), max: vec(1.0, 0.5, 1.5) }
+    for _ in 0..3000 {
+        let placing = some_placing(mut state)
+        let (from, way) = some_ray(mut state, 8.0)
+        let ray = (from.add(placing.position), way)
+        let sides = ray_to_mesh(ray, put_there(crate, placing))
+        let found = ray_to_box(ray, area, placing)
+        // Where they do not agree the ray just touches an edge.
+        if found.is_some() != sides.is_some() {
+            let smaller = math.Aabb { min: area.min.scale(0.999), max: area.max.scale(0.999) }
+            let larger = math.Aabb { min: area.min.scale(1.001), max: area.max.scale(1.001) }
+            assert ray_to_box(ray, smaller, placing).is_none() && ray_to_box(ray, larger, placing).is_some()
+            continue
+        }
+        let .Some(hit) = found else { continue }
+        let .Some(side) = sides else { continue }
+        hits += 1
+        if hit.is_inside { inside += 1 }
+        assert std.f32.abs(hit.distance - side.distance) < ABOUT && is_about(hit.at, side.at)
+        assert is_about(hit.normal, side.normal)
+    }
+    assert hits > 1000 && inside > 50
+}
+
+test "draw.picking: a ray that is aimed at a place in a triangle hits it there, and beside it nothing" {
+    let state: u64 = 24
+    let (hits, tried): (u64, u64) = (0, 0)
+    for _ in 0..8000 {
+        let (a, b, c) = (somewhere(mut state, 4.0), somewhere(mut state, 4.0), somewhere(mut state, 4.0))
+        let from = somewhere(mut state, 10.0)
+        let (u, v) = (some(mut state) * 2.0 - 0.5, some(mut state) * 2.0 - 0.5)
+        let goal = a.add(b.sub(a).scale(u)).add(c.sub(a).scale(v))
+        let way = goal.sub(from)
+        let normal = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+        let slant = std.f32.abs(normal.dot(way.normalize_or_zero()))
+        let to_edge = std.f32.min(std.f32.min(u, v), 1.0 - u - v)
+        // Too close to call with 32 bits.
+        if slant < 0.05 || std.f32.abs(to_edge) < 0.001 { continue }
+        let found = ray_to_triangle((from, way.scale(0.01)), a, b, c)
+        assert found.is_some() == (to_edge > 0.0)
+        assert ray_to_triangle((from, way.neg()), a, b, c).is_none()
+        tried += 1
+        let .Some(hit) = found else { continue }
+        hits += 1
+        let is_behind = normal.dot(way) > 0.0
+        assert hit.at.distance(goal) < 0.002 && std.f32.abs(hit.distance - way.length()) < 0.002
+        assert hit.is_inside == is_behind
+        assert hit.normal.distance(if is_behind { normal.neg() } else { normal }) < 0.01
+    }
+    assert hits > 500 && tried > hits + 500
+}
+
+test "draw.picking: a direction may have any length and zeros in it, and one that goes nowhere hits nothing" {
+    let tree = MeshTree.new(cube_mesh())
+    let area = math.Aabb { min: vec(-0.5, -0.5, -0.5), max: vec(0.5, 0.5, 0.5) }
+    let from = vec(0.1, 0.2, 5.0)
+    for long in [1.0e-42f32, 1.0e-20, 1.0, 1.0e20, 1.0e38] {
+        let ray = (from, vec(0.0, 0.0, -long))
+        for found in [tree.hit(ray), ray_to_box(ray, area), ray_to_ball(ray, vec(0.1, 0.2, 0.0), 0.5)] {
+            let .Some(hit) = found else { assert false }
+            assert std.f32.abs(hit.distance - 4.5) < ABOUT && is_about(hit.at, vec(0.1, 0.2, 0.5))
+            assert is_about(hit.normal, math.Vec3.Z) && !hit.is_inside
+        }
+    }
+    // Exactly along a wall, with two zeros in the direction, is still a hit, and just beside it is none.
+    for (x, is_hit) in [(0.5f32, true), (-0.5, true), (0.500_001, false), (-0.500_001, false)] {
+        assert ray_to_box((vec(x, 0.0, 5.0), vec(0.0, -0.0, -1.0)), area).is_some() == is_hit
+        assert ray_to_box((vec(x, 0.0, 5.0), vec(-0.0, 0.0, -1.0)), area).is_some() == is_hit
+        assert ray_to_box((vec(x, 0.0, 5.0), vec(0.0, 0.0, 1.0)), area).is_none()
+    }
+    for way in [math.Vec3.ZERO, vec(std.f32.NAN, 0.0, 1.0), vec(0.0, 0.0, std.f32.INFINITY)] {
+        assert tree.hit((math.Vec3.ZERO, way)).is_none() && ray_to_box((math.Vec3.ZERO, way), area).is_none()
+        assert ray_to_ball((math.Vec3.ZERO, way), math.Vec3.ZERO, 1.0).is_none()
+    }
+    assert tree.hit((vec(std.f32.NAN, 0.0, 0.0), math.Vec3.X)).is_none()
+    let flat = rubra.core.Placing { scale: vec(1.0, 0.0, 1.0) }
+    assert tree.hit((from, math.Vec3.NEG_Z), flat).is_none()
+    assert ray_to_box((from, math.Vec3.NEG_Z), area, flat).is_none()
+}
+
+test "draw.picking: balls and boxes touch each other when they are no further apart than they reach" {
+    let state: u64 = 31
+    let (touching, corners): (u64, u64) = (0, 0)
+    for _ in 0..4000 {
+        let area = math.Aabb.EMPTY.expand(somewhere(mut state, 4.0)).expand(somewhere(mut state, 4.0))
+        let (middle, radius) = (somewhere(mut state, 5.0), some(mut state) * 4.0)
+        // How far it is beyond the walls along each axis.
+        let beyond = area.min.sub(middle).max(middle.sub(area.max)).max(math.Vec3.ZERO)
+        if std.f32.abs(beyond.length() - radius) < ABOUT { continue }
+        let does_touch = ball_touches_box(middle, radius, area)
+        assert does_touch == (beyond.length() < radius)
+        if does_touch { touching += 1 }
+        // Close enough along each axis, but not around the corner.
+        let reach = math.Vec3.splat(radius)
+        let around = math.Aabb { min: middle.sub(reach), max: middle.add(reach) }
+        if around.intersects(area) && !does_touch { corners += 1 }
+        assert !does_touch || around.intersects(area)
+    }
+    assert touching > 500 && corners > 100
+    assert !ball_touches_box(math.Vec3.ZERO, 9.0, math.Aabb.EMPTY)
+
+    // 3, 4 and 12 are 13 apart.
+    assert balls_touch(math.Vec3.ONE, 6.0, vec(4.0, 5.0, 13.0), 7.0)
+    assert !balls_touch(math.Vec3.ONE, 6.0, vec(4.0, 5.0, 13.0), 6.999)
+    assert balls_touch(math.Vec3.ONE, 9.0, math.Vec3.ONE, 0.0)
+
+    let crate = math.Aabb { min: math.Vec3.ZERO, max: math.Vec3.ONE }
+    assert crate.intersects(math.Aabb { min: vec(1.0, 0.5, 0.5), max: vec(2.0, 2.0, 2.0) })
+    assert !crate.intersects(math.Aabb { min: vec(1.001, 0.5, 0.5), max: vec(2.0, 2.0, 2.0) })
+}
+
+test "draw.picking: the mouse picks what is seen under it, and the nearer of two" {
+    let crate = MeshTree.new(cube_mesh())
+    let state: u64 = 32
+    let picked: u64 = 0
+    for lens in [Lens.Wide { fov: 1.0 }, Lens.Flat { high: 12.0 }] {
+        for _ in 0..200 {
+            let place = somewhere(mut state, 5.0).add(vec(0.0, 0.0, 12.0))
+            let eye = Eye { place, goal: math.Vec3.ZERO, lens }
+            let near = rubra.core.Placing.at(somewhere(mut state, 2.0))
+            let away = near.position.sub(eye.place).normalize_or_zero()
+            let far = rubra.core.Placing.at(near.position.add(away.scale(4.0)))
+            let .Some(mouse) = eye.dot_of(near.position, 1280, 720) else { continue }
+            let ray = eye.ray_through(mouse, 1280, 720)
+            let .Some(hit) = crate.hit(ray, near) else { assert false }
+            picked += 1
+            // A crate of 1 metre is hit no further from its middle than its corners are.
+            assert hit.at.distance(near.position) < 0.867
+            if crate.hit(ray, far) is .Some(other) { assert other.distance > hit.distance }
+        }
+    }
+    assert picked > 300
+}

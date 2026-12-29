@@ -41,11 +41,17 @@ Rubra has its own delta, as a game chooses one for each component. The fastest w
 **Pictures** are of the hall in `hall.blood`: 400 boxes, 100 figures of 12 parts each that walk, 30 lamps that go around, a sun with shadows in two layers, and 5,000 sparks that are seen
 through. Each has 2560 by 1440 dots with 4 samples. 600 frames follow each other as fast as they can, without a window and without waiting for a display, and the clock stops when the card is
 done with the last one. Two layers of shadows have 2048 dots along each side, and reach 20 and 60 metres. Everything moves by the same formulas, and how the last frame looks in each engine lies
-in `dist/` for whoever wants to see that they did the same work. The hall was written before Rubra could draw its lamps, shadows and sparks, and still without the sparks it takes 2.07 ms. That is no comparison before it draws them as well. The figures are made of stiff
+in `dist/` for whoever wants to see that they did the same work. The hall was written before Rubra could draw its lamps, shadows and sparks. The figures are made of stiff
 parts until stage 3 brings bones.
 
-Bevy draws a frame in 4.30 ms at its fastest, which is on one thread, with orders straight from the processor and all sparks in one mesh. As it comes it takes 4.51 ms, with sparks as entities
-4.35, on all threads 4.35, and 6.0 when each frame waits for the card. Each is the middle of three runs on 29 December 2026 on a MacBook with an M5.
+| Engine | ms for a frame |
+|---|---:|
+| Rubra | 2.02 |
+| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, all threads | 4.33 (+114%) |
+| Bevy 0.20.1 as it comes, on one thread | 4.48 (+122%) |
+
+Each is the middle of three runs on 29 December 2026 on a MacBook with an M5. Rubra draws on one thread. The two pictures are nearly the same: one dot in 800 differs by more than a tenth of
+the whole range, most of them at the edges of shadows. Rubra also sorts all sparks by distance, which one mesh does not.
 
 A delta of +7% means that the rival takes 7% longer. Times change by some percent from run to run, so below 10% it is close to a draw.
 

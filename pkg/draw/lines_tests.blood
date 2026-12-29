@@ -1,0 +1,335 @@
+/// Lines as they come out on the screen: how wide they are, what they cover, and how many there are.
+namespace rubra.draw
+
+priv const SCREEN_WIDE: u64 = 1600
+priv const SCREEN_HIGH: u64 = 900
+
+/// A square of a line as it was put into a picture.
+@derive(Copy)
+priv struct LinePart { from: math.Vec3, to: math.Vec3, aside: math.Vec3, out: math.Vec3 }
+
+/// All parts of lines that are made of a material, in the order in which they were drawn.
+priv fn line_parts(picture: Picture, material: MaterialId = UNLIT) -> Vec<LinePart> {
+    let parts: Vec<LinePart> = []
+    let kept: view KeptMesh = picture.kept()[picture.square.index.to_u64()]
+    for i in 0..kept.crowds.len() {
+        if kept.crowds[i].material != material.index { continue }
+        let n = kept.crowds[i].things.view_of()
+        for k in 0..n.len() / NUMBERS_OF_THING {
+            let at = k * NUMBERS_OF_THING
+            let along = vec(n[at], n[at + 4], n[at + 8])
+            let middle = vec(n[at + 3], n[at + 7], n[at + 11])
+            parts.push(LinePart {
+                from: middle.sub(along.scale(0.5))
+                to: middle.add(along.scale(0.5))
+                aside: vec(n[at + 1], n[at + 5], n[at + 9])
+                out: vec(n[at + 2], n[at + 6], n[at + 10])
+            })
+        }
+    }
+    parts
+}
+
+/// How many dots a part of a line is wide at a place on it, straight across the line on the screen.
+priv fn dots_across(eye: Eye, part: LinePart, place: math.Vec3) -> Option<f32> {
+    let half = part.aside.scale(0.5)
+    let .Some(one) = eye.dot_of(place.sub(half), SCREEN_WIDE, SCREEN_HIGH) else { return .None }
+    let .Some(other) = eye.dot_of(place.add(half), SCREEN_WIDE, SCREEN_HIGH) else { return .None }
+    let .Some(from) = eye.dot_of(part.from, SCREEN_WIDE, SCREEN_HIGH) else { return .None }
+    let .Some(to) = eye.dot_of(part.to, SCREEN_WIDE, SCREEN_HIGH) else { return .None }
+    let .Some(along) = to.sub(from).try_normalize() else { return .None }
+    // One that is short on the screen has no direction that numbers could tell.
+    if to.distance(from) < 2.0 { return .None }
+    let apart = other.sub(one)
+    .Some(std.f32.abs(apart.x * along.y - apart.y * along.x))
+}
+
+priv fn is_on_screen(eye: Eye, place: math.Vec3) -> bool {
+    let .Some(dot) = eye.dot_of(place, SCREEN_WIDE, SCREEN_HIGH) else { return false }
+    dot.x >= 0.0 && dot.x < SCREEN_WIDE.to_f32() && dot.y >= 0.0 && dot.y < SCREEN_HIGH.to_f32()
+}
+
+test "draw.lines: a line is as many dots wide as it says, near and far and through both lenses" {
+    let state: u64 = 21
+    let pen = Pen { width: .Dots(4.0), dots_high: SCREEN_HIGH.to_f32() }
+    for lens in [Lens.Wide { fov: 0.6 }, Lens.Wide { fov: 1.9 }, Lens.Flat { high: 30.0 }] {
+        let checked: u64 = 0
+        let (nearest, furthest) = (1000.0f32, 0.0f32)
+        for i in 0..400 {
+            let picture = Picture.new()
+            // Eyes far outside of a small world see it from far away.
+            let place = somewhere(mut state, if i % 2 == 0 { 8.0 } else { 150.0 })
+            picture.eye = Eye { place, goal: somewhere(mut state, 5.0), lens }
+            picture.line(somewhere(mut state, 10.0), somewhere(mut state, 10.0), rubra.core.Colour.RED, pen)
+            for part in line_parts(picture) {
+                let middle = part.from.lerp(part.to, 0.5)
+                if !is_on_screen(picture.eye, middle) { continue }
+                let distance = middle.distance(place)
+                if distance < 0.5 { continue }
+                let .Some(dots) = dots_across(picture.eye, part, middle) else { continue }
+                assert std.f32.abs(dots - 4.0) < 0.05
+                for end in [part.from, part.to] {
+                    // As far off as the comment on `FURTHER` says.
+                    let .Some(at_end) = dots_across(picture.eye, part, end) else { continue }
+                    assert at_end > 4.0 * 0.87 && at_end < 4.0 * 1.13
+                }
+                checked += 1
+                nearest = std.f32.min(nearest, distance)
+                furthest = std.f32.max(furthest, distance)
+            }
+        }
+        assert checked > 100 && nearest < 5.0 && furthest > 100.0
+    }
+}
+
+test "draw.lines: the parts of a line cover it from end to end, but for what is behind the eye" {
+    let state: u64 = 22
+    let cut: u64 = 0
+    for _ in 0..300 {
+        let picture = Picture.new()
+        picture.eye = Eye { place: somewhere(mut state, 10.0), goal: somewhere(mut state, 10.0) }
+        let sight = sight_of(picture.eye, 1.0)
+        let (from, to) = (somewhere(mut state, 40.0), somewhere(mut state, 40.0))
+        picture.line(from, to, rubra.core.Colour.RED)
+        let parts = line_parts(picture)
+        let depths = [from.sub(sight.place).dot(sight.way), to.sub(sight.place).dot(sight.way)]
+        if depths[0] < 0.0 && depths[1] < 0.0 {
+            assert parts.is_empty()
+            continue
+        }
+        assert !parts.is_empty()
+        for i in 1..parts.len() { assert parts[i].from.distance(parts[i - 1].to) < 0.001 }
+        let ends = [(parts[0].from, from), (parts[parts.len() - 1].to, to)]
+        for i in 0..2 {
+            let (drawn, wanted) = ends[i]
+            // It lies on the line, and is its end unless that is behind the eye.
+            assert drawn.sub(from).cross(to.sub(from).normalize_or_zero()).length() < 0.001
+            if depths[i] >= picture.eye.near {
+                assert drawn.distance(wanted) < 0.001
+            } else {
+                assert std.f32.abs(drawn.sub(sight.place).dot(sight.way) - picture.eye.near) < 0.001
+                cut += 1
+            }
+        }
+    }
+    assert cut > 50
+}
+
+test "draw.lines: a line in metres is as wide as it says, and its front is towards the eye" {
+    let state: u64 = 23
+    for lens in [Lens.Wide { fov: 1.0 }, Lens.Flat { high: 10.0 }] {
+        for _ in 0..50 {
+            let picture = Picture.new()
+            picture.eye = Eye { place: somewhere(mut state, 10.0), goal: somewhere(mut state, 10.0), lens }
+            let (from, to) = (somewhere(mut state, 20.0), somewhere(mut state, 20.0))
+            picture.line(from, to, rubra.core.Colour.RED, Pen { width: .Metres(0.25) })
+            let parts = line_parts(picture)
+            assert parts.len() == 1
+            let part = parts[0]
+            assert part.from.distance(from) < 0.0001 && part.to.distance(to) < 0.0001
+            assert std.f32.abs(part.aside.length() - 0.25) < 0.0001
+            let way = sight_of(picture.eye, 1.0).way
+            let to_eye = if lens is .Flat { high: _ } { way.neg() } else { picture.eye.place.sub(from) }
+            // Seen from the eye it is not at a slant: the way to the eye has no part along its width.
+            assert std.f32.abs(part.aside.dot(to_eye)) < 0.0001 * to_eye.length()
+            assert part.out.dot(to_eye) > 0.0
+        }
+    }
+}
+
+test "draw.lines: lines without length, at the eye and behind it do no harm" {
+    for lens in [Lens.Wide { fov: 1.0 }, Lens.Flat { high: 10.0 }] {
+        let picture = Picture.new()
+        picture.eye = Eye { place: vec(0.0, 0.0, 5.0), goal: math.Vec3.ZERO, lens }
+        let red = rubra.core.Colour.RED
+        picture.line(math.Vec3.ONE, math.Vec3.ONE, red)
+        picture.line(math.Vec3.ZERO, vec(0.0, 0.0, 20.0), red)
+        picture.line(picture.eye.place, picture.eye.goal, red)
+        picture.ray(math.Vec3.ONE, math.Vec3.ZERO, 10.0, red)
+        picture.grid(math.Vec3.ZERO, 0, 1.0, red)
+        picture.lines([], red)
+        assert line_parts(picture).is_empty()
+        // One that goes on for a very long time ends, in no more parts than there may be.
+        picture.line(vec(1.0, 0.0, 5.0), vec(1.0e30, 0.0, -1.0e30), red)
+        let count = line_parts(picture).len().to_f32()
+        assert count > 0.0 && count <= MOST_PARTS_OF_LINE
+    }
+}
+
+test "draw.lines: a ray goes from its place along its way, as far as it says" {
+    let picture = Picture.new()
+    picture.ray(vec(1.0, 0.0, 0.0), vec(0.0, 7.0, 0.0), 3.0, rubra.core.Colour.RED, thin())
+    let parts = line_parts(picture)
+    assert parts.len() == 1
+    assert parts[0].from.distance(vec(1.0, 0.0, 0.0)) < 0.0001
+    assert parts[0].to.distance(vec(1.0, 3.0, 0.0)) < 0.0001
+}
+
+/// A pen that draws each line as one square, so that they can be counted.
+priv fn thin() -> Pen { Pen { width: .Metres(0.01) } }
+
+/// The names of the two ends of each line, the smaller one first, so that the same line has the same name.
+priv fn line_names(picture: Picture) -> Set<(str, str)> {
+    let names: Set<(str, str)> = Set.new()
+    for part in line_parts(picture) {
+        let (one, other) = (place_name(part.from), place_name(part.to))
+        let _ = names.insert(if one < other { (one, other) } else { (other, one) })
+    }
+    names
+}
+
+test "draw.lines: the outline of a box has twelve edges, also when it is turned" {
+    let box = rubra.model.Extent { low: vec(-1.0, 0.0, 2.0), high: vec(1.0, 3.0, 7.0) }
+    let turned = rubra.core.Placing {
+        position: vec(4.0, 1.0, -2.0)
+        rotation: math.Quat.from_axis_angle(vec(0.6, 0.8, 0.0), 0.7)
+        scale: vec(1.0, 2.0, 0.5)
+    }
+    for placing in [rubra.core.Placing.SAME, turned] {
+        let picture = Picture.new()
+        picture.outline_box(box, rubra.core.Colour.RED, placing, thin())
+        let parts = line_parts(picture)
+        assert parts.len() == 12 && line_names(picture).len() == 12
+        // Four go along each side of the box, and are as long as that.
+        let size = box.size().mul(placing.scale)
+        let sides = [(math.Vec3.X, size.x), (math.Vec3.Y, size.y), (math.Vec3.Z, size.z)]
+        for (axis, long) in sides {
+            let way = placing.rotation.mul_vec3(axis).scale(long)
+            let found: u64 = 0
+            for part in parts {
+                if part.to.sub(part.from).distance(way) < 0.001 { found += 1 }
+            }
+            assert found == 4
+        }
+        // The corner that is lowest in the box and the one opposite have three edges each.
+        for corner in [box.low, box.high] {
+            let place = placing.to_mat4().transform_point3(corner)
+            let count: u64 = 0
+            for part in parts {
+                if part.from.distance(place) < 0.001 || part.to.distance(place) < 0.001 { count += 1 }
+            }
+            assert count == 3
+        }
+    }
+}
+
+test "draw.lines: a grid has a line on both sides of each square, and lies around its middle" {
+    let picture = Picture.new()
+    picture.grid(vec(10.0, 1.0, 20.0), 4, 0.5, rubra.core.Colour.GREEN, thin())
+    let parts = line_parts(picture)
+    assert parts.len() == 10 && line_names(picture).len() == 10
+    for i in 0..5 {
+        let aside = i.to_f32() * 0.5 - 1.0
+        let found: u64 = 0
+        for part in parts {
+            let along_z = part.from.distance(vec(10.0 + aside, 1.0, 19.0)) < 0.001
+                && part.to.distance(vec(10.0 + aside, 1.0, 21.0)) < 0.001
+            let along_x = part.from.distance(vec(9.0, 1.0, 20.0 + aside)) < 0.001
+                && part.to.distance(vec(11.0, 1.0, 20.0 + aside)) < 0.001
+            if along_z || along_x { found += 1 }
+        }
+        assert found == 2
+    }
+}
+
+test "draw.lines: the outline of a ball is three closed circles as large as the ball" {
+    let picture = Picture.new()
+    let at = vec(1.0, 2.0, 3.0)
+    picture.outline_ball(at, 2.0, rubra.core.Colour.RED, thin())
+    let parts = line_parts(picture)
+    assert parts.len() == SIDES * 3 && line_names(picture).len() == SIDES * 3
+    let across = [0u64, 0, 0]
+    let ends: Map<str, u64> = Map.new()
+    for part in parts {
+        for place in [part.from, part.to] {
+            assert std.f32.abs(place.distance(at) - 2.0) < 0.0001
+            let name = place_name(place)
+            ends.insert(name.clone(), (ends.lookup(name) ?? 0) + 1)
+        }
+        let (from, to) = (part.from.sub(at), part.to.sub(at))
+        // A line of a circle has both ends in the plane across its axis.
+        if std.f32.abs(from.x) < 0.0001 && std.f32.abs(to.x) < 0.0001 { across[0] += 1 }
+        if std.f32.abs(from.y) < 0.0001 && std.f32.abs(to.y) < 0.0001 { across[1] += 1 }
+        if std.f32.abs(from.z) < 0.0001 && std.f32.abs(to.z) < 0.0001 { across[2] += 1 }
+    }
+    assert across == [SIDES, SIDES, SIDES]
+    // Where a line ends another goes on, and where two circles meet there are four ends.
+    let crossings: u64 = 0
+    let is_closed = true
+    ends.for_each({ _, count =>
+        if count == 4 { crossings += 1 } else {
+            if count != 2 { is_closed = false }
+        }
+    })
+    assert is_closed && crossings == 6
+}
+
+test "draw.lines: a mesh has each edge once, however many triangles and corners share it" {
+    // Twelve edges, and one across each of the six sides, which are two triangles.
+    assert edges_of(cube_mesh()).len() == 18
+    // On a closed shape every edge has two triangles, and every triangle three edges.
+    for mesh in [cube_mesh(vec(1.0, 2.0, 3.0)), ball_mesh(1.0, 16), ring_mesh(1.0, 0.4, 16, 8)] {
+        let ends = edges_of(mesh)
+        assert ends.len() == mesh.triangle_count() * 3 / 2
+        let picture = Picture.new()
+        let placing = rubra.core.Placing { position: vec(0.0, 3.0, 0.0), scale: math.Vec3.splat(2.0) }
+        picture.lines(ends, rubra.core.Colour.WHITE, placing, thin())
+        assert line_names(picture).len() == ends.len()
+        // They go where the mesh is drawn.
+        let extent = mesh.extent()
+        for part in line_parts(picture) {
+            let place = part.from.sub(placing.position).scale(0.5)
+            assert place.clamp(extent.low, extent.high).distance(place) < 0.0001
+        }
+    }
+    let folded = no_mesh()
+    folded.positions = [math.Vec3.ZERO, math.Vec3.X, math.Vec3.X, vec(-0.0, 0.0, 0.0)]
+    folded.triangles = [0, 1, 2, 3, 2, 1]
+    assert edges_of(folded).len() == 1
+}
+
+test "draw.lines: a line has its colour, and shines through walls when its material does" {
+    let picture = Picture.new()
+    let look = rubra.model.Material { is_unlit: true, is_two_sided: true, see_through: .Blended }
+    let states = States { mixing: .SeeThrough, side: .Both, hides: false, is_hidden: false }
+    let through_walls = picture.keep_material(look, [], Extras { states: .Some(states) })
+    let gold = rubra.core.Colour.GOLD
+    picture.line(math.Vec3.ZERO, math.Vec3.X, gold, Pen { material: through_walls })
+    let frame = Frame.new()
+    picture.lay_out(mut frame, SCREEN_WIDE, SCREEN_HIGH)
+    assert frame.see_through.orders.len() == 1
+    assert !picture.kept_materials()[frame.see_through.orders[0].material].states.is_hidden
+    let light = gold.to_light()
+    assert frame.see_through.things[12..16] == [light.x, light.y, light.z, light.w]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn draw_lines_again(mut picture: Picture, ends: Vec<(math.Vec3, math.Vec3)>) {
+    picture.clear()
+    let red = rubra.core.Colour.RED
+    picture.grid(math.Vec3.ZERO, 20, 1.0, red)
+    picture.outline_box(rubra.model.Extent { low: math.Vec3.ZERO, high: math.Vec3.ONE }, red)
+    picture.outline_ball(math.Vec3.ZERO, 1.0, red)
+    picture.lines(ends, red)
+}
+
+test "draw.lines: drawing as many lines as before asks for no memory" {
+    let picture = Picture.new()
+    let ends = edges_of(ball_mesh())
+    let red = rubra.core.Colour.RED
+    picture.grid(math.Vec3.ZERO, 20, 1.0, red)
+    picture.outline_box(rubra.model.Extent { low: math.Vec3.ZERO, high: math.Vec3.ONE }, red)
+    picture.outline_ball(math.Vec3.ZERO, 1.0, red)
+    picture.lines(ends, red)
+    let count = line_parts(picture).len()
+    draw_lines_again(mut picture, ends)
+    assert line_parts(picture).len() == count && count > ends.len()
+}
+
+test "draw.lines: a broken mesh gives the edges of what is whole in it" {
+    let broken = rubra.model.Mesh {
+        positions: [vec(0.0, 0.0, 0.0), vec(1.0, 0.0, 0.0), vec(0.0, 1.0, 0.0)]
+        triangles: [0, 1, 2, 0, 1, 99, 2, 1]
+    }
+    assert edges_of(broken).len() == 3
+}

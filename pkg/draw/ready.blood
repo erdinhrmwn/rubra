@@ -1,0 +1,190 @@
+/// Materials that move or grow by themselves: water, leaves in the wind, and rock in layers. They are made
+/// with the shaders that any game can write for `keep_shader`, and `Picture.seconds` moves them.
+namespace rubra.draw
+
+/// Water with waves. Draw it with a level mesh that has enough parts for the waves, such as
+/// `plane_mesh(100.0, 100.0, 200)`.
+@derive(Copy)
+pub struct Water {
+    /// Its colour where the ground is close below it, and where it is not seen any more.
+    pub shallow: rubra.core.Colour = rubra.core.Colour { r: 70, g: 170, b: 170 }
+    pub deep: rubra.core.Colour = rubra.core.Colour { r: 8, g: 52, b: 88 }
+    /// Through so many metres of water most of what is behind it is hidden.
+    pub clear: f32 = 1.5
+    /// How high the largest wave is above still water, and how far it is to the next one, in metres.
+    pub height: f32 = 0.25
+    pub length: f32 = 9.0
+    /// The way that the waves go, in x and z.
+    pub way: math.Vec2 = math.Vec2 { x: 1.0, y: 0.3 }
+    /// So many metres of foam lie where the water meets something.
+    pub foam: f32 = 0.35
+}
+
+/// Keeps water as a material.
+pub fn Picture.keep_water(
+    mut picture: Picture,
+    water: Water = Water {},
+) -> MaterialId requires water.clear > 0.0 && water.length > 0.0 && water.height >= 0.0 && water.foam >= 0.0 {
+    let way = water.way.try_normalize() ?? math.Vec2.X
+    let values = [
+        water.shallow.to_light().truncate().extend(water.clear)
+        water.deep.to_light().truncate().extend(water.foam)
+        math.Vec4.new(way.x, way.y, water.height, water.length)
+        math.Vec4.ZERO
+    ]
+    let own = rubra.model.Material { metal: 0.0, roughness: 0.08, bending: 1.33, see_through: .Blended }
+    let shader = keep_checked_shader(mut picture, WATER)
+    picture.keep_material(own, [], Extras { shader: .Some(shader), values })
+}
+
+/// Waves of different lengths that go in slightly different ways. Long ones are faster, as on the sea.
+/// The mesh follows the four long ones, and light also shows the short ones between its corners.
+priv const WATER: str = """
+struct Wave { height: f32, slope: vec2f }
+
+fn waves_at(place: vec2f, count: i32) -> Wave {
+    let main = material.values[2];
+    var sum = Wave(0.0, vec2f());
+    var long = main.w;
+    // All of them together are as high as was asked for.
+    var high = main.z * 0.53;
+    var turn = 0.0;
+    for (var i = 0; i < count; i++) {
+        let way = vec2f(main.x * cos(turn) - main.y * sin(turn), main.x * sin(turn) + main.y * cos(turn));
+        let often = 6.2831853 / long;
+        let angle = dot(way, place) * often - sqrt(9.81 * often) * seconds() + turn * 5.0;
+        sum.height += sin(angle) * high;
+        sum.slope += way * (cos(angle) * high * often);
+        long *= 0.57;
+        high *= 0.52;
+        turn = turn * -1.3 + 0.7;
+    }
+    return sum;
+}
+
+fn moved(corner: Moved) -> Moved {
+    var made = corner;
+    let wave = waves_at(corner.place.xz, 4);
+    made.place.y += wave.height;
+    return made;
+}
+
+fn painted(seen: Seen, own: Surface) -> Surface {
+    var made = own;
+    // Worked out for each dot, so that waves shine right between corners as well.
+    let slope = waves_at(seen.place.xz, 7).slope;
+    made.normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
+    let from_eye = seen.place - globals.eye.xyz;
+    let far = dot(from_eye, globals.way.xyz);
+    // How far the eye looks through water, and how deep it is there.
+    let behind = max(depth_behind(seen) - far, 0.0);
+    let through = behind * select(length(from_eye) / max(far, 0.001), 1.0, globals.way.w > 0.5);
+    let hidden = 1.0 - exp(-through / material.values[0].w);
+    let foam_wide = max(material.values[1].w, 0.0001);
+    let edge = 1.0 - saturate(behind / foam_wide);
+    let bubbles = cloudy(vec3f(seen.place.xz * 7.0, seconds() * 1.5));
+    let foam = step(0.0001, material.values[1].w) * smoothstep(0.35, 0.7, edge * (0.3 + bubbles));
+    let colour = mix(material.values[0].rgb, material.values[1].rgb, hidden);
+    // Seen along its surface it is a mirror, and nothing below it is seen.
+    let side = pow(1.0 - saturate(dot(made.normal, -normalize(from_eye))), 5.0);
+    made.colour = vec4f(mix(colour, vec3f(0.9), foam), max(max(hidden, foam), side)) * seen.colour;
+    made.rough = mix(own.rough, 0.9, foam);
+    return made;
+}
+"""
+
+/// Wind that moves leaves, grass and trees.
+@derive(Copy)
+pub struct Wind {
+    /// The way that it blows, in x and z.
+    pub way: math.Vec2 = math.Vec2 { x: 1.0, y: 0.4 }
+    /// How far something bends that is one metre high, in metres.
+    pub strength: f32 = 0.08
+    /// How often it comes and goes in a second.
+    pub gusts: f32 = 0.35
+    /// How far single leaves tremble, in metres.
+    pub flutter: f32 = 0.015
+}
+
+/// Keeps a material for something that stands on the ground at the height 0 of its mesh and bends in the
+/// wind, the more the higher it is. Its shadow moves with it.
+pub fn Picture.keep_leaves(
+    mut picture: Picture,
+    material: rubra.model.Material,
+    images: [ImageId] = [],
+    wind: Wind = Wind {},
+) -> MaterialId {
+    let way = wind.way.try_normalize() ?? math.Vec2.X
+    let zero = math.Vec4.ZERO
+    let bends = math.Vec4.new(way.x, way.y, wind.strength, wind.gusts)
+    let values = [bends, math.Vec4.new(wind.flutter, 0.0, 0.0, 0.0), zero, zero]
+    let shader = keep_checked_shader(mut picture, LEAVES)
+    picture.keep_material(material, images, Extras { shader: .Some(shader), values })
+}
+
+priv const LEAVES: str = """
+fn moved(corner: Moved) -> Moved {
+    var made = corner;
+    let wind = material.values[0];
+    let high = max(corner.own.y, 0.0);
+    // Gusts go over the land, so what stands further on bends later.
+    let along = dot(corner.place.xz, wind.xy);
+    let gust = seconds() * wind.w * 6.2831853 - along * 0.35;
+    let bend = wind.z * high * high * (0.6 + 0.3 * sin(gust) + 0.1 * sin(gust * 2.7 + 1.3));
+    made.place.x += wind.x * bend;
+    made.place.z += wind.y * bend;
+    // It bends and does not get longer.
+    made.place.y -= min(bend * bend / max(2.0 * high, 0.001), high);
+    let own_time = seconds() * 9.0 + dot(corner.place, vec3f(7.0, 5.0, 9.0));
+    let shake = material.values[1].x * min(high, 1.0);
+    made.place += vec3f(sin(own_time), sin(own_time * 1.3), cos(own_time * 0.9)) * shake;
+    return made;
+}
+"""
+
+/// Rock or clay in layers of three colours.
+@derive(Copy)
+pub struct Rock {
+    pub light: rubra.core.Colour = rubra.core.Colour { r: 205, g: 160, b: 115 }
+    pub middle: rubra.core.Colour = rubra.core.Colour { r: 168, g: 104, b: 68 }
+    pub dark: rubra.core.Colour = rubra.core.Colour { r: 110, g: 66, b: 50 }
+    /// How thick a layer is on average, in metres, and how far it goes up and down.
+    pub thickness: f32 = 0.6
+    pub bends: f32 = 0.5
+}
+
+/// Keeps rock as a material. Its layers go through everything that is made of it, as they lie in the world
+/// and not on a mesh, so parts of a cliff fit together.
+pub fn Picture.keep_rock(
+    mut picture: Picture,
+    rock: Rock = Rock {},
+) -> MaterialId requires rock.thickness > 0.0 {
+    let values = [
+        rock.light.to_light().truncate().extend(rock.thickness)
+        rock.middle.to_light().truncate().extend(rock.bends)
+        rock.dark.to_light().truncate().extend(0.0)
+        math.Vec4.ZERO
+    ]
+    let shader = keep_checked_shader(mut picture, ROCK)
+    let own = rubra.model.Material { metal: 0.0, roughness: 0.95 }
+    picture.keep_material(own, [], Extras { shader: .Some(shader), values })
+}
+
+priv const ROCK: str = """
+fn painted(seen: Seen, own: Surface) -> Surface {
+    var made = own;
+    let place = seen.place;
+    let bends = (cloudy(vec3f(place.x * 0.3, 7.0, place.z * 0.3)) - 0.5) * 2.0 * material.values[1].w;
+    let high = (place.y + bends) / material.values[0].w;
+    let layer = floor(high);
+    let kind = chance(vec3f(layer, 3.0, 11.0));
+    var colour = mix(material.values[2].rgb, material.values[1].rgb, smoothstep(0.15, 0.4, kind));
+    colour = mix(colour, material.values[0].rgb, smoothstep(0.6, 0.85, kind));
+    // A dark line where one layer lies on the next, and small grains.
+    let part = high - layer;
+    let edge = smoothstep(0.0, 0.08, part) * smoothstep(0.0, 0.08, 1.0 - part);
+    let grain = 0.85 + 0.3 * cloudy(place * 12.0);
+    made.colour = vec4f(colour * mix(0.6, 1.0, edge) * grain, 1.0) * seen.colour;
+    return made;
+}
+"""

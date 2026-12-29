@@ -1,0 +1,476 @@
+/// Particles that fall, slow down and bounce as the formulas say, whatever the frame rate is.
+namespace rubra.draw
+
+/// Frames in a second, for tests that have to come out the same at each.
+priv const RATES: [u64; 3] = [30, 60, 144]
+
+/// One that begins at rest or straight along its way, with nothing left to chance.
+priv fn certain(way: math.Vec3, speed: f32, life: f32 = 100.0) -> ParticleKind {
+    ParticleKind { way, spread: 0.0, speed: [speed, speed], life: [life, life], size: [0.1, 0.1] }
+}
+
+/// What a particle meets first in a room whose walls are `half` metres from the middle.
+priv fn wall_of_room(half: f32, from: math.Vec3, to: math.Vec3) -> Option<Obstacle> {
+    let nearest: f32 = 2.0
+    let normal = math.Vec3.ZERO
+    for way in [math.Vec3.X, math.Vec3.NEG_X, math.Vec3.Y, math.Vec3.NEG_Y, math.Vec3.Z, math.Vec3.NEG_Z] {
+        let (before, after) = (from.dot(way), to.dot(way))
+        if after <= half || after <= before { continue }
+        let part = std.f32.max((half - before) / (after - before), 0.0)
+        if part >= nearest { continue }
+        nearest = part
+        normal = way.neg()
+    }
+    if nearest > 1.0 { return .None }
+    .Some(Obstacle { place: from.lerp(to, nearest), normal })
+}
+
+/// The ground at a height of 0.
+priv fn ground(from: math.Vec3, to: math.Vec3) -> Option<Obstacle> {
+    if to.y >= 0.0 || to.y >= from.y { return .None }
+    let part = std.f32.clamp(from.y / (from.y - to.y), 0.0, 1.0)
+    .Some(Obstacle { place: from.lerp(to, part), normal: math.Vec3.Y })
+}
+
+/// The numbers of all squares in a picture that are made of this material.
+priv fn squares_of(picture: Picture, material: MaterialId) -> Vec<f32> {
+    for crowd in picture.meshes[picture.square.index.to_u64()].crowds {
+        if crowd.material == material.index { return crowd.things.clone() }
+    }
+    []
+}
+
+/// The side of a square that lies in this column of its numbers.
+priv fn side_of_square(numbers: Vec<f32>, square: u64, column: u64) -> math.Vec3 {
+    let first = square * NUMBERS_OF_THING + column
+    vec(numbers[first], numbers[first + 4], numbers[first + 8])
+}
+
+test "draw.particles: they fall as far as the formula says, at any frame rate" {
+    let start = vec(1.0, 2.0, 3.0)
+    // Two seconds of gravity, and of 5 m/s along x.
+    let expected = start.add(vec(10.0, -9.81 * 4.0 / 2.0, 0.0))
+    for rate in RATES {
+        let particles = Particles.new(1, certain(math.Vec3.X, 5.0))
+        particles.burst(start, 1)
+        for _ in 0..rate * 2 { particles.step(1.0 / rate.to_f32()) }
+        assert particles.all()[0].place.distance(expected) < 0.002
+        assert particles.all()[0].speed.distance(vec(5.0, -19.62, 0.0)) < 0.001
+    }
+}
+
+test "draw.particles: air holds them back by the same amount at any frame rate" {
+    let kind = ParticleKind { drag: 3.0, ..certain(vec(1.0, 1.0, 0.0), 8.0) }
+    // The plain way: a million tiny steps of dv/dt = gravity - drag * v.
+    let (x, y) = (0.0f64, 0.0f64)
+    let (across, up) = (8.0f64 / std.f64.sqrt(2.0), 8.0f64 / std.f64.sqrt(2.0))
+    let tiny = 0.000_001f64
+    for _ in 0..1_000_000 {
+        across -= 3.0 * across * tiny
+        up -= (9.81 + 3.0 * up) * tiny
+        x += across * tiny
+        y += up * tiny
+    }
+    let expected = vec(x.to_f32(), y.to_f32(), 0.0)
+    for rate in [1u64, 30, 60, 144] {
+        let particles = Particles.new(1, kind)
+        particles.burst(math.Vec3.ZERO, 1)
+        for _ in 0..rate { particles.step(1.0 / rate.to_f32()) }
+        assert particles.all()[0].place.distance(expected) < 0.0001
+        assert particles.all()[0].speed.distance(vec(across.to_f32(), up.to_f32(), 0.0)) < 0.0001
+    }
+    // In the end it falls at gravity / drag.
+    let particles = Particles.new(1, kind)
+    particles.burst(math.Vec3.ZERO, 1)
+    particles.step(20.0)
+    assert std.f32.abs(particles.all()[0].speed.y + 9.81 / 3.0) < 0.0001
+}
+
+test "draw.particles: hardly any drag is nearly the same as none" {
+    let places = [ {
+        let particles = Particles.new(1, ParticleKind { drag, ..certain(math.Vec3.X, 5.0) })
+        particles.burst(math.Vec3.ZERO, 1)
+        particles.step(1.0)
+        particles.all()[0].place
+    } for drag in [0.0f32, 0.000_001, 0.000_09, 0.000_11] ]
+    // A drag of k takes about k * v * t^2 / 2 of the way: 5 / 2 for x, and 9.81 / 6 for y.
+    for (i, drag) in [(1u64, 0.000_001f32), (2, 0.000_09), (3, 0.000_11)] {
+        let lost = places[0].sub(places[i])
+        assert std.f32.abs(lost.x - 2.5 * drag) < 0.000_002
+        assert std.f32.abs(lost.y + 9.81 / 6.0 * drag) < 0.000_002
+    }
+}
+
+test "draw.particles: a stream comes evenly in time and along the way of its source, at any frame rate" {
+    // They stay where they began, so that their places tell when that was. In a second 65 of them begin.
+    let kind = ParticleKind { gravity: math.Vec3.ZERO, ..certain(math.Vec3.X, 0.0) }
+    for rate in RATES {
+        let particles = Particles.new(200, kind)
+        let stream = Stream.new(64.5)
+        for frame in 0..=rate {
+            // The first call only says where the source is, as no time has passed.
+            let seconds: f32 = if frame == 0 { 0.0 } else { 1.0 / rate.to_f32() }
+            particles.stream(mut stream, vec(3.0 * frame.to_f32() / rate.to_f32(), 0.0, 0.0), seconds)
+            particles.step(seconds)
+        }
+        assert particles.all().len() == 65
+        for i in 0..65 {
+            let one = particles.all()[i]
+            let begin = i.to_f32() / 64.5
+            assert std.f32.abs(one.age - (1.0 - begin)) < 0.0001
+            assert std.f32.abs(one.place.x - 3.0 * begin) < 0.0001
+        }
+    }
+}
+
+test "draw.particles: a stream looks the same at any frame rate while its particles fly" {
+    for rate in RATES {
+        let kind = ParticleKind { drag: 1.0, ..certain(math.Vec3.X, 2.0, 0.5) }
+        let particles = Particles.new(200, kind)
+        let stream = Stream.new(100.5)
+        for _ in 0..rate {
+            particles.stream(mut stream, math.Vec3.ZERO, 1.0 / rate.to_f32())
+            particles.step(1.0 / rate.to_f32())
+        }
+        // Those of the last half second are there: half of 100.5.
+        assert particles.all().len() == 50
+        for one in particles.all() {
+            // 2 m/s against a drag of 1.
+            assert std.f32.abs(one.place.x - 2.0 * (1.0 - std.f32.exp(-one.age))) < 0.0001
+        }
+    }
+}
+
+test "draw.particles: a stream can be turned off and on, and changes its rate without a jump" {
+    let kind = ParticleKind { gravity: math.Vec3.ZERO, ..certain(math.Vec3.X, 0.0) }
+    let particles = Particles.new(1000, kind)
+    let stream = Stream.new(10.5)
+    for (rate, whole) in [(10.5f32, 11u64), (0.0, 11), (100.0, 111)] {
+        stream.per_second = rate
+        for _ in 0..50 {
+            particles.stream(mut stream, math.Vec3.ZERO, 0.02)
+            particles.step(0.02)
+        }
+        assert particles.all().len() == whole
+    }
+}
+
+test "draw.particles: chance stays within the ranges, reaches their ends, and prefers no side" {
+    let kind = ParticleKind {
+        life: [2.0, 4.0]
+        speed: [1.0, 3.0]
+        size: [0.1, 0.3]
+        way: vec(1.0, 2.0, -2.0)
+        spread: 0.5
+        grows_to: 2.0
+    }
+    let particles = Particles.new(4000, kind)
+    particles.burst(math.Vec3.ZERO, 4000)
+    let way = kind.way.normalize_or_zero()
+    let (slowest, fastest, widest) = (9.0f32, 0.0f32, 0.0f32)
+    let middle = math.Vec3.ZERO
+    let inner: u64 = 0
+    for one in particles.all() {
+        let speed = one.speed.length()
+        slowest = std.f32.min(slowest, speed)
+        fastest = std.f32.max(fastest, speed)
+        let ahead = one.speed.dot(way) / speed
+        widest = std.f32.max(widest, std.f32.acos(std.f32.min(ahead, 1.0)))
+        if ahead > (1.0 + std.f32.cos(0.5)) / 2.0 { inner += 1 }
+        middle = middle.add(one.speed.scale(1.0 / speed))
+        assert one.life >= 2.0 && one.life < 4.0 && one.size >= 0.1 && one.size < 0.3
+        assert std.f32.abs(one.end_size - 2.0 * one.size) < 0.0001
+    }
+    assert slowest >= 0.9999 && slowest < 1.01 && fastest > 2.99 && fastest < 3.0001
+    assert widest > 0.49 && widest < 0.5005
+    // Half of the area of that part of a ball lies within half its height. Chance is off by 32 in one case of
+    // three.
+    assert inner > 1850 && inner < 2150
+    assert middle.normalize_or_zero().distance(way) < 0.02
+}
+
+test "draw.particles: every way there is means as many on each side" {
+    let kind = ParticleKind { spread: std.f32.PI, speed: [1.0, 1.0] }
+    let particles = Particles.new(6000, kind)
+    particles.burst(math.Vec3.ZERO, 6000)
+    let sum = math.Vec3.ZERO
+    let squares = math.Vec3.ZERO
+    for one in particles.all() {
+        sum = sum.add(one.speed)
+        squares = squares.add(one.speed.mul(one.speed))
+    }
+    assert sum.length() / 6000.0 < 0.03
+    for square in [squares.x, squares.y, squares.z] { assert std.f32.abs(square / 6000.0 - 1.0 / 3.0) < 0.02 }
+}
+
+test "draw.particles: the same seed gives the same particles, and another one others" {
+    let pools = [ Particles.new(50, ParticleKind {}, seed) for seed in [7u64, 7, 8] ]
+    for i in 0..3 {
+        let stream = Stream.new(299.5)
+        pools[i].burst(math.Vec3.ZERO, 10)
+        pools[i].stream(mut stream, math.Vec3.X, 0.1)
+        pools[i].step(0.1)
+    }
+    assert pools[0].all().len() == 40
+    let others: u64 = 0
+    for i in 0..40 {
+        assert pools[0].all()[i].place == pools[1].all()[i].place
+        if pools[0].all()[i].place != pools[2].all()[i].place { others += 1 }
+    }
+    assert others == 40
+}
+
+test "draw.particles: a full pool takes no more, and has room again when some are gone" {
+    let particles = Particles.new(100, certain(math.Vec3.Y, 1.0, 1.0))
+    particles.burst(math.Vec3.ZERO, 70)
+    particles.burst(math.Vec3.X, 250)
+    assert particles.all().len() == 100
+    assert particles.all()[69].place == math.Vec3.ZERO && particles.all()[70].place == math.Vec3.X
+    let stream = Stream.new(1000.0)
+    particles.stream(mut stream, math.Vec3.ZERO, 0.5)
+    assert particles.all().len() == 100
+    particles.step(1.0)
+    assert particles.all().is_empty()
+    particles.burst(math.Vec3.ZERO, 3)
+    assert particles.all().len() == 3
+    particles.clear()
+    assert particles.all().is_empty()
+    let none = Particles.new(0)
+    none.burst(math.Vec3.ZERO, 5)
+    none.stream(mut stream, math.Vec3.ZERO, 0.5)
+    none.step(0.1)
+    assert none.all().is_empty()
+}
+
+test "draw.particles: no time, a very long time, and no life at all are fine" {
+    let particles = Particles.new(100, certain(math.Vec3.X, 1.0, 1.0))
+    particles.burst(math.Vec3.ZERO, 1)
+    for seconds in [0.0f32, -1.0, std.f32.NAN, std.f32.INFINITY] {
+        particles.step(seconds)
+        assert particles.all()[0].place == math.Vec3.ZERO && particles.all()[0].age == 0.0
+    }
+    particles.step(1.0e30)
+    assert particles.all().is_empty()
+
+    // Of a million, those of the last second are left, as far as there is room.
+    let stream = Stream.new(50.0)
+    particles.stream(mut stream, vec(20000.0, 0.0, 0.0), 20000.0)
+    assert particles.all().len() == 50
+    particles.step(20000.0)
+    for one in particles.all() { assert one.age >= 0.0 && one.age < 1.0 }
+    assert particles.all().len() >= 49
+
+    let endless = Particles.new(1, certain(math.Vec3.X, 1.0, 1.0e38))
+    endless.burst(math.Vec3.ZERO, 1)
+    endless.step(1.0e30)
+    assert endless.all().is_empty()
+
+    let short = Particles.new(10, certain(math.Vec3.X, 1.0, 0.0))
+    short.burst(math.Vec3.ZERO, 5)
+    assert short.all().is_empty()
+    let lost = Particles.new(10)
+    lost.burst(vec(std.f32.NAN, 0.0, 0.0), 5)
+    assert lost.all().is_empty()
+}
+
+test "draw.particles: a ball bounces as high as the formula says, at any frame rate, and comes to rest" {
+    for rate in [30u64, 60, 144, 1000] {
+        let kind = ParticleKind { bounce: 0.8, ..certain(math.Vec3.Y, 0.0) }
+        let particles = Particles.new(1, kind)
+        particles.burst(vec(0.0, 2.0, 0.0), 1)
+        let tops: Vec<f32> = []
+        let (highest, was_rising) = (0.0f32, false)
+        for _ in 0..rate * 12 {
+            particles.step_against(1.0 / rate.to_f32()) { from, to => ground(from, to) }
+            let one = particles.all()[0]
+            assert one.place.y >= 0.0
+            if one.speed.y > 0.0 {
+                // Where it would turn, as a frame seldom falls on that moment.
+                highest = one.place.y + one.speed.y * one.speed.y / (2.0 * 9.81)
+                was_rising = true
+            } else if was_rising {
+                tops.push(highest)
+                was_rising = false
+            }
+        }
+        // What is left of the speed is left twice of the height.
+        let expected: f32 = 2.0
+        for i in 0..4 {
+            expected *= 0.8 * 0.8
+            assert std.f32.abs(tops[i] - expected) < 0.012
+        }
+        // Then it lies on the ground, but for the millimetre that it is kept off.
+        for _ in 0..rate {
+            particles.step_against(1.0 / rate.to_f32()) { from, to => ground(from, to) }
+            assert particles.all()[0].place.y >= 0.0 && particles.all()[0].place.y < 0.0011
+        }
+    }
+}
+
+/// A wall that everything with a larger x is behind.
+priv fn wall_at(x: f32, normal: math.Vec3, from: math.Vec3, to: math.Vec3) -> Option<Obstacle> {
+    if to.x <= x { return .None }
+    let part = std.f32.clamp((x - from.x) / (to.x - from.x), 0.0, 1.0)
+    .Some(Obstacle { place: from.lerp(to, part), normal })
+}
+
+test "draw.particles: a bounce turns the speed about the wall, and only as much is left as was said" {
+    // A normal may have any length, may look the wrong way, and may even be missing.
+    for normal in [math.Vec3.NEG_X, vec(-7.0, 0.0, 0.0), math.Vec3.X] {
+        for bounce in [0.0f32, 0.5, 1.0] {
+            let kind = ParticleKind { bounce, gravity: math.Vec3.ZERO, ..certain(vec(3.0, 4.0, 0.0), 5.0) }
+            let particles = Particles.new(1, kind)
+            particles.burst(math.Vec3.ZERO, 1)
+            // It meets the wall after a third of a second, 4 / 3 above where it began, and flies for two
+            // thirds.
+            particles.step_against(1.0) { from, to => wall_at(1.0, normal, from, to) }
+            let one = particles.all()[0]
+            let speed = vec(-3.0 * bounce, 4.0 * bounce, 0.0)
+            let place = vec(1.0, 4.0 / 3.0, 0.0).add(speed.scale(2.0 / 3.0))
+            assert one.speed.distance(speed) < 0.0001 && one.place.distance(place) < 0.0011
+            assert one.place.x < 1.0
+        }
+    }
+    let particles = Particles.new(1, ParticleKind { gravity: math.Vec3.ZERO, ..certain(math.Vec3.X, 5.0) })
+    particles.burst(math.Vec3.ZERO, 1)
+    particles.step_against(1.0) { from, to => wall_at(1.0, math.Vec3.ZERO, from, to) }
+    assert particles.all()[0].speed.distance(vec(-2.0, 0.0, 0.0)) < 0.0001
+}
+
+test "draw.particles: none gets out of a room, however fast it is and however long a step takes" {
+    for bounce in [0.0f32, 0.6, 1.0] {
+        for seconds in [0.004f32, 0.016, 0.1, 1.0] {
+            let kind = ParticleKind { life: [50.0, 60.0], speed: [0.0, 40.0], spread: std.f32.PI, bounce }
+            let particles = Particles.new(200, kind)
+            particles.burst(math.Vec3.ZERO, 200)
+            for _ in 0..40 {
+                particles.step_against(seconds) { from, to => wall_of_room(1.0, from, to) }
+                for one in particles.all() {
+                    let far = one.place.abs()
+                    assert std.f32.max(far.x, std.f32.max(far.y, far.z)) <= 1.0
+                }
+            }
+            assert particles.all().len() == 200
+        }
+    }
+}
+
+test "draw.particles: a wall is only asked about where particles fly" {
+    let particles = Particles.new(10, ParticleKind { gravity: math.Vec3.ZERO, ..certain(math.Vec3.X, 10.0) })
+    particles.burst(math.Vec3.ZERO, 3)
+    let asked: u64 = 0
+    particles.step_against(0.1) { from, to =>
+        assert from == math.Vec3.ZERO && to.distance(math.Vec3.X) < 0.0001
+        asked += 1
+        .None
+    }
+    assert asked == 3
+}
+
+test "draw.particles: they face the eye, and go from their first size and colour to the last" {
+    let picture = Picture.new()
+    picture.look(vec(4.0, 3.0, 5.0), vec(0.0, 1.0, 0.0))
+    let kind = ParticleKind {
+        gravity: math.Vec3.ZERO
+        grows_to: 3.0
+        colour: rubra.core.Colour.new(255, 0, 0)
+        fades_to: .Some(rubra.core.Colour.new(0, 0, 255, 0))
+        ..certain(math.Vec3.X, 0.0, 2.0)
+    }
+    let particles = Particles.new(10, kind)
+    particles.burst(vec(1.0, 2.0, 3.0), 1)
+    particles.step(0.5)
+    picture.particles(particles, SHINING)
+    assert squares_of(picture, UNLIT).is_empty()
+    let numbers = squares_of(picture, SHINING)
+    assert numbers.len() == NUMBERS_OF_THING
+    // After a quarter of its life: 0.1 + a quarter of the way to 0.3.
+    let (right, up) = picture.sides_to_eye()
+    assert side_of_square(numbers, 0, 0).distance(right.scale(0.15)) < 0.0001
+    assert side_of_square(numbers, 0, 1).distance(up.scale(0.15)) < 0.0001
+    assert side_of_square(numbers, 0, 3) == vec(1.0, 2.0, 3.0)
+    let to_eye = picture.eye.place.sub(picture.eye.goal).normalize_or_zero()
+    assert side_of_square(numbers, 0, 2).distance(to_eye) < 0.0001
+    for (i, light) in [(12u64, 0.75f32), (13, 0.0), (14, 0.25), (15, 0.75)] {
+        assert std.f32.abs(numbers[i] - light) < 0.0001
+    }
+}
+
+test "draw.particles: without a last colour they keep theirs and vanish" {
+    let picture = Picture.new()
+    let colour = rubra.core.Colour.ORANGE
+    let particles = Particles.new(1, ParticleKind { colour, ..certain(math.Vec3.X, 0.0, 4.0) })
+    particles.burst(math.Vec3.ZERO, 1)
+    particles.step(3.0)
+    picture.particles(particles)
+    let numbers = squares_of(picture, UNLIT)
+    let light = colour.to_light()
+    assert std.f32.abs(numbers[12] - light.x) < 0.0001 && std.f32.abs(numbers[13] - light.y) < 0.0001
+    assert std.f32.abs(numbers[14] - light.z) < 0.0001 && std.f32.abs(numbers[15] - 0.25) < 0.0001
+}
+
+test "draw.particles: a spark is drawn along its way over the picture" {
+    // The eye looks along -Z, so the speed along Z is not seen.
+    let picture = Picture.new()
+    picture.look(vec(0.0, 0.0, 10.0), math.Vec3.ZERO)
+    let kind = ParticleKind { stretch: 0.1, gravity: math.Vec3.ZERO, ..certain(vec(3.0, 4.0, 12.0), 13.0) }
+    let particles = Particles.new(2, kind)
+    particles.burst(math.Vec3.ZERO, 1)
+    // This one comes straight at the eye.
+    particles.kind.way = math.Vec3.Z
+    particles.burst(math.Vec3.X, 1)
+    picture.particles(particles)
+    let numbers = squares_of(picture, UNLIT)
+    // 5 m/s for a tenth of a second, and 0.1 of its own.
+    assert side_of_square(numbers, 0, 0).distance(vec(0.6, 0.8, 0.0).scale(0.6)) < 0.0001
+    assert side_of_square(numbers, 0, 1).distance(vec(-0.8, 0.6, 0.0).scale(0.1)) < 0.0001
+    assert side_of_square(numbers, 1, 0).distance(vec(0.1, 0.0, 0.0)) < 0.0001
+}
+
+test "draw.particles: one that has not begun yet, or has no size, is not drawn" {
+    let picture = Picture.new()
+    let particles = Particles.new(20, certain(math.Vec3.X, 1.0))
+    let stream = Stream.new(10.0)
+    particles.stream(mut stream, math.Vec3.ZERO, 0.95)
+    assert particles.all().len() == 10
+    picture.particles(particles)
+    // The first begins at once, and the others while the step goes on.
+    assert squares_of(picture, UNLIT).len() == NUMBERS_OF_THING
+    particles.step(0.55)
+    picture.clear()
+    picture.particles(particles)
+    assert squares_of(picture, UNLIT).len() == 6 * NUMBERS_OF_THING
+
+    let nothing = Particles.new(5, ParticleKind { size: [0.0, 0.0] })
+    nothing.burst(math.Vec3.ZERO, 5)
+    picture.clear()
+    picture.particles(nothing)
+    assert squares_of(picture, UNLIT).is_empty()
+}
+
+/// A frame of a game with many sparks: some begin, all move, and all are drawn.
+@budget(max_heap_allocs: 0)
+priv fn spray(mut picture: Picture, mut particles: Particles, mut stream: Stream) {
+    particles.burst(math.Vec3.ZERO, 50)
+    particles.stream(mut stream, math.Vec3.X, 0.016)
+    particles.step_against(0.016) { from, to => ground(from, to) }
+    picture.clear()
+    picture.particles(particles, SHINING)
+}
+
+test "draw.particles: 5000 of them fly and are drawn without asking for memory" {
+    let picture = Picture.new()
+    picture.look(vec(0.0, 1.0, 30.0), math.Vec3.ZERO)
+    let kind = ParticleKind { life: [50.0, 60.0], stretch: 0.02 }
+    let particles = Particles.new(5000, kind)
+    let stream = Stream.new(1000.0)
+    particles.burst(math.Vec3.ZERO, 5000)
+    picture.particles(particles, SHINING)
+    for _ in 0..20 { spray(mut picture, mut particles, mut stream) }
+    assert particles.all().len() == 5000
+    assert squares_of(picture, SHINING).len() == 5000 * NUMBERS_OF_THING
+    // All of them lie in one order for the card.
+    let frame = Frame.new()
+    picture.lay_out(mut frame, 640, 360)
+    assert frame.see_through.orders.len() == 1 && frame.see_through.orders[0].count == 5000
+}

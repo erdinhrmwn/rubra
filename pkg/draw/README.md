@@ -65,7 +65,191 @@ pub fn main() -> u8 {
 | Sky | `sky`: one colour, colours from the ground to the zenith with sun, stars and northern lights, or a picture of the game's own. Things are lit by it, and mirrors show it, blurred on rough ones |
 | Fog | `fog`: by distance in three ways, on the ground, and mixed with the sky |
 
-Lamps throw no shadows. Mirrors show the sky, and not what stands around them. Glass and other things that are seen through come later in stage 2.
+Lamps throw no shadows. Mirrors show the sky, and not what stands around them. 
+## Glass, sparks and marks
+
+A material with `see_through: .Blended` lets shine through what is behind it, as far as its colour is not solid. Such things are sorted by themselves, the furthest first. `Extras` say more about
+how a material is put into the picture:
+
+```blood
+namespace glass
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, rubra.metal.Metal } {
+        let picture = rubra.draw.Picture.new()
+        let glass = picture.keep_material(rubra.model.Material { metal: 0.0, roughness: 0.05, see_through: .Blended })
+        let on_top = rubra.draw.Extras { states: .Some(rubra.draw.States { is_hidden: false }) }
+        let arrow = picture.keep_material(rubra.model.Material { is_unlit: true }, [], on_top)
+        picture.look(math.Vec3.new(0.0, 1.0, 5.0), math.Vec3.ZERO)
+        picture.ball(math.Vec3.ZERO, 1.0, rubra.core.Colour.new(120, 200, 255, 90), glass)
+        picture.cube(math.Vec3.new(0.0, 0.0, -2.0), 0.5, rubra.core.Colour.GOLD, arrow)
+        picture.sprite(math.Vec3.Y, 0.4, rubra.core.Colour.GOLD, rubra.draw.SHINING)
+
+        let .Ok(card) = try rubra.metal.open() else { return 1 }
+        let .Ok(shot) = try card.shoot(picture, 320, 200) else { return 1 }
+        std.sys.Stdio.eprintln("${shot.at(160, 100).r}")
+    }
+    0
+}
+```
+
+| What | How |
+|---|---|
+| Materials that are there already | `PLAIN` is something like paint, `UNLIT` shows a colour as it is, and `SHINING` adds its light to what is behind it |
+| `States` | Whether a thing is solid, seen through or adds its light, which side is seen, whether it hides what is behind it, and whether anything hides it |
+| Squares and sprites | `square` lies as you say, and `sprite` faces the eye. Ten thousands of them are fine |
+| Loose shapes | `loose` draws triangles that are new in each frame, with a colour at each corner |
+
+These throw no shadows. A thing that is seen through is sorted by its middle, so two large ones that go through each other may look wrong.
+
+## Sparks, smoke and ribbons
+
+Particles are many small things that fly for a moment. A trail is a ribbon behind one thing that moves. Both look the same at any frame rate.
+
+```blood
+namespace fountain
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, rubra.metal.Metal } {
+        let picture = rubra.draw.Picture.new()
+        picture.look(math.Vec3.new(0.0, 1.5, 5.0), math.Vec3.new(0.0, 1.0, 0.0))
+        let sparks = rubra.draw.Particles.new(500, rubra.draw.ParticleKind {
+            speed: [2.0, 5.0]
+            colour: rubra.core.Colour.GOLD
+            stretch: 0.02
+        })
+        let fountain = rubra.draw.Stream.new(200.0)
+        let comet = rubra.draw.Trail.new(rubra.draw.TrailKind { width: 0.3, colour: rubra.core.Colour.SKY_BLUE })
+
+        // A second of the game, at 60 frames.
+        for frame in 0..60 {
+            let seconds: f32 = 1.0 / 60.0
+            sparks.stream(mut fountain, math.Vec3.ZERO, seconds)
+            sparks.step_against(seconds) { from, to =>
+                if to.y >= 0.0 { return .None }
+                .Some(rubra.draw.Obstacle { place: math.Vec3.new(to.x, 0.0, to.z), normal: math.Vec3.Y })
+            }
+            let angle = frame.to_f32() / 10.0
+            comet.step(seconds)
+            comet.push(math.Vec3.new(std.f32.cos(angle), 2.0, std.f32.sin(angle)))
+        }
+        picture.particles(sparks, rubra.draw.SHINING)
+        picture.trail(mut comet, rubra.draw.SHINING)
+
+        let .Ok(card) = try rubra.metal.open() else { return 1 }
+        let .Ok(shot) = try card.shoot(picture, 320, 200) else { return 1 }
+        std.sys.Stdio.eprintln("${shot.at(160, 100).r}")
+    }
+    0
+}
+```
+
+| What | How |
+|---|---|
+| Many at once | `particles.burst(place, count)`. To send them off a wall, set `particles.kind.way` first |
+| A steady stream | A `Stream` for each source, and `particles.stream(mut stream, place, seconds)` before the step. Begin a new one when the source is set somewhere else |
+| Move them | `step(seconds)`, or `step_against(seconds) { from, to => .. }`, which says what is in the way |
+| Draw them | `picture.particles(particles, SHINING)`. Smoke wants a material of its own with a soft picture |
+| A ribbon | `trail.step(seconds)`, `trail.push(place)` in every frame, also while the thing stands still, and `picture.trail(mut trail)` |
+
+A pool and a trail never grow. When a pool is full, new particles are left out, and a full trail loses its oldest places.
+
+## Lines and marks
+
+Lines show what a game thinks, such as where a shot goes. Marks stay where something happened, until they fade.
+
+<!-- at hand: mut picture: rubra.draw.Picture -->
+```blood
+let holes = rubra.draw.Marks.new(200)
+let tracks = rubra.draw.Marks.new()
+let (place, normal) = (math.Vec3.new(0.0, 1.0, -3.0), math.Vec3.Z)
+holes.add(rubra.draw.Mark { place, normal, size: math.Vec2.splat(0.1) })
+tracks.add(rubra.draw.Mark { place: math.Vec3.ZERO, size: math.Vec2.new(0.3, 1.0), lifetime: 60.0 })
+
+// In every frame.
+holes.update(0.016)
+tracks.update(0.016)
+holes.draw(mut picture)
+tracks.draw_on_ground(mut picture, { x, _ => 0.2 * std.f32.sin(x) })
+picture.line(math.Vec3.new(0.0, 1.0, 3.0), place, rubra.core.Colour.RED)
+picture.grid(math.Vec3.ZERO, 20, 1.0, rubra.core.Colour.GREY)
+```
+
+| What | How |
+|---|---|
+| A line, a ray, a grid | `line(from, to, colour)`, `ray(from, way, length, colour)`, `grid(at, squares, size, colour)` |
+| Edges of a box or a ball | `outline_box(mesh.extent(), colour, placing)`, `outline_ball(at, radius, colour)` |
+| Edges of a mesh | `edges_of(mesh)` once, then `lines(edges, colour, placing)` in every frame |
+| How lines look | A `Pen` at the end: 2 dots wide by default, or `.Metres(0.05)`. `dots_high` is how high the picture is in dots, 1080 by default. With a material that is not hidden, they shine through walls |
+| Marks | `Marks.new(capacity)` for each kind. A hit gives place and normal, and with `rubra.physics` its colour: `world.surfaces.of(hit.material).mark_colour` |
+| Drawing marks | `draw` as flat squares, or `draw_on_ground` with a function that says how high the ground is. It has to be the ground that is seen |
+
+## What the mouse points at
+
+`Eye.ray_through` turns the mouse into a ray, and these say what it meets. Keep a `MeshTree` for each mesh.
+
+```blood
+namespace pick
+
+pub fn main() {
+    let eye = rubra.draw.Eye { place: math.Vec3.new(0.0, 0.0, 5.0) }
+    let ball = rubra.draw.MeshTree.new(rubra.draw.ball_mesh())
+    let placing = rubra.core.Placing { scale: math.Vec3.new(4.0, 1.0, 1.0) }
+
+    let mouse = math.Vec2 { x: 400.0, y: 180.0 }
+    let .Some(hit) = ball.hit(eye.ray_through(mouse, 640, 360), placing) else { return }
+    provide { std.sys.Host } {
+        std.sys.Stdio.eprintln("triangle ${hit.triangle}, ${hit.distance} metres away")
+    }
+}
+```
+
+| What | How |
+|---|---|
+| A ray and a ball, box or triangle | `ray_to_ball`, `ray_to_box`, `ray_to_triangle` |
+| A ray and a mesh | `MeshTree.new` once, then `hit(ray, placing)`. `ray_to_mesh` does it without a tree, for a mesh that changes |
+| Triangles within a box | `within(mut found, area, most)`, as the mesh itself sees the box |
+| Two boxes, two balls, a ball and a box | `math.Aabb.intersects`, `balls_touch`, `ball_touches_box` |
+
+A figure with bones is seen in its rest shape here.
+
+## Shaders of the game
+
+`keep_shader` takes WGSL with a function `moved`, which moves corners, or `painted`, which changes a dot before light falls on it, or both. Light, shadows and fog come by themselves, and
+shadows move with the corners. A mistake is told with its line.
+
+```blood
+namespace stripes
+
+const STRIPES: str = """
+fn painted(seen: Seen, own: Surface) -> Surface {
+    var made = own;
+    let high = seen.place.y * material.values[0].x - seconds();
+    if fract(high) < 0.5 { made.colour = vec4f(1.0, 0.2, 0.1, 1.0); }
+    return made;
+}
+"""
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, rubra.metal.Metal } {
+        let picture = rubra.draw.Picture.new()
+        let .Ok(stripes) = try picture.keep_shader(STRIPES) else { return 1 }
+        let zero = math.Vec4.ZERO
+        let values = [math.Vec4.new(4.0, 0.0, 0.0, 0.0), zero, zero, zero]
+        let extras = rubra.draw.Extras { shader: .Some(stripes), values }
+        let striped = picture.keep_material(rubra.model.Material { metal: 0.0 }, [], extras)
+        picture.look(math.Vec3.new(0.0, 1.0, 5.0), math.Vec3.ZERO)
+        picture.ball(math.Vec3.ZERO, 1.0, rubra.core.Colour.WHITE, striped)
+
+        let .Ok(card) = try rubra.metal.open() else { return 1 }
+        let .Ok(shot) = try card.shoot(picture, 320, 200) else { return 1 }
+        std.sys.Stdio.eprintln("${shot.at(160, 100).r}")
+    }
+    0
+}
+```
+
+Three are ready: `keep_water` with waves, foam and a depth that is seen, `keep_leaves` for what bends in the wind, and `keep_rock` with layers. `Picture.seconds` moves them.
 
 ## What it needs
 

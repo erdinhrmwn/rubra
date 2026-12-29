@@ -1,0 +1,290 @@
+/// Orders what the eye sees: first all solid things, then the sky, and then what is seen through.
+namespace rubra.metal
+
+/// Lists on the card that all things of a frame share.
+@derive(Copy)
+priv struct Lists {
+    solids: Obj
+    see_through: Obj
+    cells: Obj
+    lamps: Obj
+    loose_corners: Obj
+    loose_triangles: Obj
+}
+
+priv fn lists_of(
+    card: Card,
+    picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
+) -> Lists needs { Metal } fails { Problem } {
+    Lists {
+        solids: numbers_on(card, frame.solids.things)?
+        see_through: numbers_on(card, frame.see_through.things)?
+        cells: whole_numbers_on(card, frame.cells)?
+        lamps: numbers_on(card, frame.lamps)?
+        loose_corners: numbers_on(card, picture.kept_loose_corners())?
+        loose_triangles: whole_numbers_on(card, picture.kept_loose_triangles())?
+    }
+}
+
+/// Lets go of them. The orders hold on to them until they are done.
+priv fn release_lists(lists: Lists) needs { Metal } {
+    for one in [lists.solids, lists.see_through, lists.cells, lists.lamps] { Metal.release(one) }
+    for one in [lists.loose_corners, lists.loose_triangles] { Metal.release(one) }
+}
+
+/// Paper that is kept between two passes, and the depths of the solid things with one for each dot.
+@derive(Copy)
+priv struct DeepPaper { samples: Obj, depths: Obj, solid: Obj, wide: u64, high: u64 }
+
+priv fn release_deep(deep: DeepPaper) needs { Metal } {
+    for one in [deep.samples, deep.depths, deep.solid] { Metal.release(one) }
+}
+
+priv fn deep_paper(mut card: Card, wide: u64, high: u64) -> DeepPaper needs { Metal } fails { Problem } {
+    if card.deep is .Some(known) {
+        if known.wide == wide && known.high == high { return known }
+        release_deep(known)
+        card.deep = .None
+    }
+    let made = DeepPaper {
+        samples: texture_of(card.device, FOR_EYES, wide, high, SAMPLES, true)?
+        depths: texture_of(card.device, DEPTH_FLOAT, wide, high, SAMPLES, true)?
+        solid: texture_of(card.device, DEPTH_FLOAT, wide, high, 1, true)?
+        wide
+        high
+    }
+    card.deep = .Some(made)
+    made
+}
+
+/// Where a pass begins and ends. A picture has one pass, or two when a shader asks for the depth of what is
+/// solid.
+@derive(Copy, Eq)
+priv enum Pass { Whole, Solid, SeeThrough }
+
+priv fn order_seen(
+    mut card: Card,
+    orders: Obj,
+    picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
+    lists: Lists,
+    paper: Paper,
+    onto: Obj,
+) needs { Metal } fails { Problem } {
+    if !frame.needs_depth {
+        let papers = (paper.samples, paper.depths, onto)
+        return order_pass(mut card, orders, picture, frame, lists, .Whole, papers)?
+    }
+    let deep = deep_paper(mut card, paper.wide, paper.high)?
+    order_pass(mut card, orders, picture, frame, lists, .Solid, (deep.samples, deep.depths, deep.solid))?
+    order_pass(mut card, orders, picture, frame, lists, .SeeThrough, (deep.samples, deep.depths, onto))?
+}
+
+/// `papers` are the samples, their depths, and what they are joined onto: the picture, or in the first of two
+/// passes the depths of what is solid.
+priv fn order_pass(
+    mut card: Card,
+    orders: Obj,
+    picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
+    lists: Lists,
+    pass: Pass,
+    papers: (Obj, Obj, Obj),
+) needs { Metal } fails { Problem } {
+    let how = begin_and_end(picture, pass, papers)
+    defer Metal.release(how)
+    let painter = Metal.painter(orders, how)
+    // A painter that was begun has to be ended, also when something went wrong.
+    let drawn = try {
+        give_all(mut card, painter, picture, frame, lists, pass)?
+        if pass != .SeeThrough {
+            order_things(mut card, painter, picture, frame.solids, lists.solids, lists)?
+            if frame.has_sky { order_sky(card, painter) }
+        }
+        if pass != .Solid {
+            order_things(mut card, painter, picture, frame.see_through, lists.see_through, lists)?
+        }
+    }
+    Metal.end(painter)
+    drawn?
+}
+
+/// What is there before a pass, and what is kept after it.
+priv fn begin_and_end(
+    picture: rubra.draw.Picture,
+    pass: Pass,
+    papers: (Obj, Obj, Obj),
+) -> Obj needs { Metal } {
+    let how = Metal.new(Metal.pass_class())
+    let behind = if picture.sky is .Plain(colour) { colour } else { rubra.core.Colour.BLACK }
+    let light = behind.to_light()
+    let (red, green, blue) = (light.x.to_f64(), light.y.to_f64(), light.z.to_f64())
+    let colours = Metal.at(Metal.colours(how), 0)
+    let depth = Metal.depth(how)
+    Metal.set_texture(colours, papers.0)
+    Metal.set_texture(depth, papers.1)
+    Metal.set_before(colours, if pass == .SeeThrough { GO_ON } else { CLEAR })
+    Metal.set_before(depth, if pass == .SeeThrough { GO_ON } else { CLEAR })
+    Metal.set_clear(colours, Clear { red, green, blue, alpha: 1.0 })
+    Metal.set_clear_depth(depth, 0.0)
+    if pass == .Solid {
+        Metal.set_after(colours, KEEP)
+        Metal.set_joined(depth, papers.2)
+        Metal.set_after(depth, KEEP_AND_JOIN_SAMPLES)
+    } else {
+        Metal.set_joined(colours, papers.2)
+        Metal.set_after(colours, JOIN_SAMPLES)
+        Metal.set_after(depth, FORGET)
+    }
+    how
+}
+
+/// Hands over what is the same for everything in a pass.
+priv fn give_all(
+    mut card: Card,
+    painter: Obj,
+    picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
+    lists: Lists,
+    pass: Pass,
+) needs { Metal } fails { Problem } {
+    let bytes = frame.globals.len() * BYTES_OF_FLOAT
+    Metal.set_front(painter, AGAINST_THE_CLOCK)
+    Metal.give_corners(painter, frame.globals, bytes, rubra.draw.GLOBALS_AT)
+    Metal.give_dots(painter, frame.globals, bytes, rubra.draw.GLOBALS_AT)
+    let sky = if frame.sky is .Some(id) {
+        load_image(mut card, picture.kept_images()[id.number()], true)?
+    } else {
+        card.white
+    }
+    Metal.give_texture(painter, sky, rubra.draw.SKY_AT)
+    Metal.give_sampler(painter, card.sky_sampler, rubra.draw.SKY_SAMPLER_AT)
+    Metal.give_texture_to_corners(painter, sky, rubra.draw.SKY_AT)
+    Metal.give_sampler_to_corners(painter, card.sky_sampler, rubra.draw.SKY_SAMPLER_AT)
+    Metal.give_texture(painter, card.shadows, rubra.draw.SHADOWS_AT)
+    Metal.give_sampler(painter, card.shadow_sampler, rubra.draw.SHADOW_SAMPLER_AT)
+    let solid = if pass == .SeeThrough && card.deep is .Some(deep) { deep.solid } else { card.no_depth }
+    Metal.give_texture(painter, solid, rubra.draw.SOLID_DEPTH_AT)
+    Metal.give_buffer_to_dots(painter, lists.cells, 0, rubra.draw.CELLS_AT)
+    Metal.give_buffer_to_dots(painter, lists.lamps, 0, rubra.draw.LAMPS_AT)
+}
+
+/// The sky comes after all solid things, so that only dots are worked out where nothing is.
+priv fn order_sky(card: Card, painter: Obj) needs { Metal } {
+    Metal.use_pipeline(painter, card.sky)
+    Metal.use_depth(painter, card.depth_of_sky)
+    Metal.hide(painter, NO_SIDE)
+    Metal.draw_plain(painter, TRIANGLES, 0, 3)
+}
+
+priv fn order_things(
+    mut card: Card,
+    painter: Obj,
+    picture: rubra.draw.Picture,
+    batch: rubra.draw.Batch,
+    things: Obj,
+    lists: Lists,
+) needs { Metal } fails { Problem } {
+    let before: Option<(u64, bool)> = .None
+    for i in 0..batch.orders.len() {
+        let one = batch.orders[i]
+        let is_loose = one.mesh.is_none()
+        if before != .Some((one.material, is_loose)) {
+            let material: view rubra.draw.KeptMaterial = picture.kept_materials()[one.material]
+            use_material(mut card, painter, picture, material, if is_loose { .Loose } else { .Things })?
+            before = .Some((one.material, is_loose))
+        }
+        if one.mesh is .Some(mesh) {
+            order_mesh(mut card, painter, picture, mesh, one, things)?
+        } else {
+            order_loose(painter, one, lists)
+        }
+    }
+}
+
+/// Orders things that have the same mesh. What they are made of has been said before.
+priv fn order_mesh(
+    mut card: Card,
+    painter: Obj,
+    picture: rubra.draw.Picture,
+    number: u64,
+    one: rubra.draw.Order,
+    things: Obj,
+) needs { Metal } fails { Problem } {
+    let mesh = load_mesh(mut card, picture.kept()[number])?
+    let from = one.first * rubra.draw.NUMBERS_OF_THING * BYTES_OF_FLOAT
+    Metal.give_buffer(painter, mesh.corners, 0, CORNERS)
+    Metal.give_buffer(painter, things, from, THINGS)
+    Metal.draw(painter, TRIANGLES, mesh.count, NUMBERS_OF_32_BITS, mesh.triangles, 0, one.count)
+}
+
+/// A thing that leaves everything where it is.
+priv const AS_IT_IS: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0
+    0.0, 1.0, 0.0, 0.0
+    0.0, 0.0, 1.0, 0.0
+    1.0, 1.0, 1.0, 1.0
+]
+
+priv fn order_loose(painter: Obj, one: rubra.draw.Order, lists: Lists) needs { Metal } {
+    let from = one.first * BYTES_OF_FLOAT
+    Metal.give_buffer(painter, lists.loose_corners, 0, CORNERS)
+    Metal.give_corners(painter, AS_IT_IS, AS_IT_IS.len() * BYTES_OF_FLOAT, THINGS)
+    Metal.draw(painter, TRIANGLES, one.count, NUMBERS_OF_32_BITS, lists.loose_triangles, from, 1)
+}
+
+/// Says what the next things are made of, and how they are put into the picture.
+priv fn use_material(
+    mut card: Card,
+    painter: Obj,
+    picture: rubra.draw.Picture,
+    material: rubra.draw.KeptMaterial,
+    purpose: Purpose,
+) needs { Metal } fails { Problem } {
+    Metal.use_pipeline(painter, pipeline_for(mut card, picture, material, purpose)?)
+    Metal.use_depth(painter, card.depths[depth_number(material.states)])
+    Metal.hide(painter, match material.states.side {
+        .Outside => BACK
+        .Inside => FRONT
+        .Both => NO_SIDE
+    })
+    let bytes = material.numbers.len() * BYTES_OF_FLOAT
+    Metal.give_dots(painter, material.numbers, bytes, rubra.draw.MATERIAL_AT)
+    for i in 0..rubra.draw.PICTURES_OF_MATERIAL {
+        let (texture, sampler) = image_of(mut card, picture, material, i)?
+        Metal.give_texture(painter, texture, rubra.draw.IMAGES_AT + i)
+        Metal.give_sampler(painter, sampler, rubra.draw.SAMPLERS_AT + i)
+    }
+    if material.shader.is_some() { give_material_to_corners(mut card, painter, picture, material)? }
+}
+
+/// The shader of a game may want the numbers and pictures of a material where it moves corners as well.
+priv fn give_material_to_corners(
+    mut card: Card,
+    painter: Obj,
+    picture: rubra.draw.Picture,
+    material: rubra.draw.KeptMaterial,
+) needs { Metal } fails { Problem } {
+    let bytes = material.numbers.len() * BYTES_OF_FLOAT
+    Metal.give_corners(painter, material.numbers, bytes, rubra.draw.MATERIAL_AT)
+    for i in 0..rubra.draw.PICTURES_OF_MATERIAL {
+        let (texture, sampler) = image_of(mut card, picture, material, i)?
+        Metal.give_texture_to_corners(painter, texture, rubra.draw.IMAGES_AT + i)
+        Metal.give_sampler_to_corners(painter, sampler, rubra.draw.SAMPLERS_AT + i)
+    }
+}
+
+/// One of the pictures of a material with its sampler, or a white dot.
+priv fn image_of(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    material: rubra.draw.KeptMaterial,
+    i: u64,
+) -> (Obj, Obj) needs { Metal } fails { Problem } {
+    let .Some(use) = material.images[i] else { return (card.white, card.samplers[0]) }
+    // Colour and glow are for the eye, and the others are numbers.
+    let is_for_eyes = i == 0 || i == 4
+    let image = load_image(mut card, picture.kept_images()[use.image.number()], is_for_eyes)?
+    (image, card.samplers[sampler_number(use)])
+}

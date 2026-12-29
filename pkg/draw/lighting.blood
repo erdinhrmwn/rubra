@@ -28,6 +28,8 @@ pub const SHADOWS_AT: u64 = 16
 pub const IMAGES_AT: u64 = 17
 /// The picture of the sky.
 pub const SKY_AT: u64 = 22
+/// How far away the solid things are, for shaders that ask for it.
+pub const SOLID_DEPTH_AT: u64 = 23
 
 priv const GLOBALS: str = """
 struct Globals {
@@ -35,7 +37,8 @@ struct Globals {
     eye: vec4f,
     // The way that the eye looks, and whether its lens is flat.
     way: vec4f,
-    // From the middle of the screen to its right and to its upper edge, one metre from the eye.
+    // From the middle of the screen to its right and to its upper edge, one metre from the eye. In the fourth
+    // numbers are the closest and, for a flat lens, the furthest that is seen.
     right: vec4f,
     up: vec4f,
     // The way to the sun, and how dark its shadows are.
@@ -62,135 +65,6 @@ struct Globals {
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;
-"""
-
-priv const SKY_FUNCTIONS: str = """
-@group(0) @binding(22) var sky_image: texture_2d<f32>;
-@group(0) @binding(11) var sky_sampler: sampler;
-
-fn chance(p: vec3f) -> f32 {
-    let q = fract(p * 0.1031);
-    let r = q + dot(q, q.yzx + 33.33);
-    return fract((r.x + r.y) * r.z);
-}
-
-// Between the colours of zenith, horizon and ground. The rougher the mirror, the softer the edge.
-fn sky_colours(way: vec3f, rough: f32) -> vec3f {
-    let up = clamp(way.y, -1.0, 1.0);
-    let around = (up * 0.5 + 0.5) * (up * 0.5 + 0.5);
-    let upwards = mix(globals.horizon.rgb, globals.zenith.rgb, sqrt(mix(max(up, 0.0), around, rough)));
-    // The edge lies below the horizon, so that no dark line is seen above level ground.
-    let soft = 0.6 * rough;
-    return mix(globals.ground.rgb, upwards, smoothstep(-soft - 0.04, soft, up));
-}
-
-fn sky_picture(way: vec3f, rough: f32) -> vec3f {
-    let across = atan2(way.x, -way.z) / 6.2831853 + 0.5;
-    let down = acos(clamp(way.y, -1.0, 1.0)) / 3.1415927;
-    let size = vec2f(textureDimensions(sky_image));
-    return textureSampleLevel(sky_image, sky_sampler, vec2f(across, down), rough * log2(size.x)).rgb;
-}
-
-// What comes from the sky in one direction, as a mirror of this roughness sees it.
-fn sky_in(way: vec3f, rough: f32) -> vec3f {
-    if globals.zenith.w > 1.5 { return sky_picture(way, rough); }
-    if globals.zenith.w > 0.5 { return sky_colours(way, rough); }
-    let soft = 0.02 + rough;
-    return mix(globals.below.rgb, globals.above.rgb, smoothstep(-soft, soft, way.y));
-}
-
-// How much fog there is on the way to a place, and what colour it has there.
-fn with_fog(colour: vec3f, place: vec3f) -> vec3f {
-    let from_eye = place - globals.eye.xyz;
-    let far = length(from_eye);
-    var clear = 1.0;
-    if globals.fog_by.x > 2.5 {
-        let thick = far * globals.fog_by.y;
-        clear = exp(-thick * thick);
-    } else if globals.fog_by.x > 1.5 {
-        clear = exp(-far * globals.fog_by.y);
-    } else if globals.fog_by.x > 0.5 {
-        clear = 1.0 - saturate((far - globals.fog_by.y) * globals.fog_by.z);
-    }
-    if globals.fog_ground.x > 0.0 {
-        // The fog on the whole way, as it gets thinner with height.
-        let thins = globals.fog_ground.z;
-        let begin = exp(-max(globals.eye.y - globals.fog_ground.y, 0.0) * thins);
-        let end = exp(-max(place.y - globals.fog_ground.y, 0.0) * thins);
-        let fall = (globals.eye.y - place.y) * thins;
-        var middle = (begin + end) * 0.5;
-        if abs(fall) > 0.01 { middle = abs((end - begin) / fall); }
-        clear *= exp(-globals.fog_ground.x * far * middle);
-    }
-    let hidden = (1.0 - clear) * globals.fog.w;
-    if hidden <= 0.0 { return colour; }
-    let veil = mix(globals.fog.rgb, sky_in(from_eye / max(far, 0.001), 0.3), globals.fog_by.w);
-    return mix(colour, veil, hidden);
-}
-"""
-
-priv const SKY_STAGES: str = """
-struct SeenSky {
-    @builtin(position) dot: vec4f,
-    @location(0) way: vec3f,
-}
-
-// One triangle over the whole screen, endlessly far away.
-@vertex
-fn see_sky(@builtin(vertex_index) i: u32) -> SeenSky {
-    let across = f32((i << 1u) & 2u) * 2.0 - 1.0;
-    let up = f32(i & 2u) * 2.0 - 1.0;
-    let aside = globals.right.xyz * across + globals.up.xyz * up;
-    return SeenSky(vec4f(across, up, 0.0, 1.0), globals.way.xyz + aside * (1.0 - globals.way.w));
-}
-
-// Curtains of light that move slowly.
-fn northern_lights(way: vec3f) -> vec3f {
-    if way.y < 0.05 { return vec3f(); }
-    let seconds = globals.lights_above.w;
-    let place = way.xz / (way.y + 0.15);
-    var light = vec3f();
-    for (var i = 0; i < 8; i++) {
-        let height = f32(i) / 8.0;
-        let p = place * (1.0 + height * 0.35);
-        let bend = sin(p.x * 1.7 + seconds * 0.11) + 0.5 * sin(p.x * 3.9 - seconds * 0.17 + p.y);
-        // One curtain behind the other.
-        let curtain = exp(-abs(sin(p.y * 1.5 - bend)) * 6.0);
-        let rays = 0.6 + 0.4 * sin(p.x * 23.0 + seconds * 0.9);
-        let colour = mix(globals.lights_below.rgb, globals.lights_above.rgb, height);
-        light += colour * curtain * rays * (1.0 - height);
-    }
-    return light * 0.35 * globals.lights_below.w * smoothstep(0.05, 0.3, way.y);
-}
-
-fn stars(way: vec3f) -> f32 {
-    if way.y < 0.0 { return 0.0; }
-    let fine = way * 160.0;
-    let cell = floor(fine);
-    let one = chance(cell);
-    if one > globals.ground.w * 0.02 { return 0.0; }
-    let aside = vec3f(chance(cell + 7.0), chance(cell + 17.0), chance(cell + 31.0)) - 0.5;
-    let middle = cell + 0.5 + aside * 0.5;
-    let twinkle = 0.75 + 0.25 * sin(globals.lights_above.w * 3.0 + one * 9000.0);
-    return smoothstep(0.35, 0.0, distance(fine, middle)) * twinkle * smoothstep(0.0, 0.15, way.y);
-}
-
-@fragment
-fn paint_sky(seen: SeenSky) -> @location(0) vec4f {
-    let way = normalize(seen.way);
-    var colour = sky_in(way, 0.0);
-    if globals.zenith.w < 1.5 {
-        let towards = max(dot(way, globals.to_sun.xyz), 0.0);
-        colour += globals.sunlight.rgb * globals.horizon.w * (pow(towards, 8.0) * 0.25 + pow(towards, 200.0));
-        // Half a degree across, as the real one.
-        colour += globals.sunlight.rgb * smoothstep(0.99995, 0.99997, towards) * 20.0;
-        if globals.ground.w > 0.0 { colour += vec3f(stars(way)); }
-        if globals.lights_below.w > 0.0 { colour += northern_lights(way); }
-    }
-    // Fog hides the sky where it is thick up to the end, which is where the ground ends.
-    let hidden = globals.fog.w * smoothstep(0.12, 0.0, way.y) * step(0.5, globals.fog_by.x);
-    return vec4f(mix(colour, globals.fog.rgb, hidden * (1.0 - globals.fog_by.w)), 1.0);
-}
 """
 
 priv const THINGS: str = """
@@ -220,6 +94,16 @@ fn see_from_sun(corner: Corner, thing: Thing) -> @builtin(position) vec4f {
 }
 """
 
+/// The same for corners that the shader of a game moves.
+priv const MOVED_FROM_SUN: str = """
+@group(0) @binding(4) var<uniform> layer: mat4x4f;
+
+@vertex
+fn see_from_sun(corner: Corner, thing: Thing) -> @builtin(position) vec4f {
+    return layer * vec4f(moved(corner_in_world(corner, thing)).place, 1.0);
+}
+"""
+
 priv const MATERIAL: str = """
 struct Material {
     colour: vec4f,
@@ -229,11 +113,14 @@ struct Material {
     mirror: vec4f,
     // Roughness, metal, how strong bumps are, and how dark shade is.
     surface: vec4f,
-    // Clear coat, its roughness, and how strongly it reflects seen from the side.
+    // Clear coat, its roughness, how strongly it reflects seen from the side, and whether its light is added
+    // to what is behind it.
     coat: vec4f,
     through: vec4f,
     // For each picture two rows that turn a place on the thing into one in the picture.
     images: array<vec4f, 10>,
+    // Numbers for the shader of a game.
+    values: array<vec4f, 4>,
 }
 
 @group(0) @binding(3) var<uniform> material: Material;
@@ -246,21 +133,26 @@ struct Seen {
     @location(3) uv: vec2f,
 }
 
-@vertex
-fn see(corner: Corner, thing: Thing) -> Seen {
-    var seen: Seen;
+// A corner in the world, which the shader of a game may move.
+struct Moved {
+    place: vec3f,
+    // Where it is within its mesh, before anything was moved, turned or resized.
+    own: vec3f,
+    normal: vec3f,
+    colour: vec4f,
+    uv: vec2f,
+}
+
+fn corner_in_world(corner: Corner, thing: Thing) -> Moved {
     let place = vec4f(corner.place, 1.0);
-    seen.place = vec3f(dot(thing.x, place), dot(thing.y, place), dot(thing.z, place));
-    seen.dot = globals.to_screen * vec4f(seen.place, 1.0);
+    let at = vec3f(dot(thing.x, place), dot(thing.y, place), dot(thing.z, place));
     // A thing that is longer one way than another turns its normals away from that. This is right for all.
     let a = vec3f(thing.x.x, thing.y.x, thing.z.x);
     let b = vec3f(thing.x.y, thing.y.y, thing.z.y);
     let c = vec3f(thing.x.z, thing.y.z, thing.z.z);
     let n = corner.normal;
-    seen.normal = n.x * cross(b, c) + n.y * cross(c, a) + n.z * cross(a, b);
-    seen.colour = thing.colour;
-    seen.uv = corner.uv;
-    return seen;
+    let normal = n.x * cross(b, c) + n.y * cross(c, a) + n.z * cross(a, b);
+    return Moved(at, corner.place, normal, thing.colour, corner.uv);
 }
 
 // What a dot of a surface is like.
@@ -271,6 +163,37 @@ struct Surface {
     rough: f32,
     metal: f32,
     shade: f32,
+}
+"""
+
+/// How far away the solid things behind a dot are, for shaders of the game.
+priv const DEPTH_BEHIND: str = """
+@group(0) @binding(23) var solid_depth: texture_depth_2d;
+
+fn depth_behind(seen: Seen) -> f32 {
+    let z = textureLoad(solid_depth, vec2i(seen.dot.xy), 0);
+    let near = globals.right.w;
+    if globals.way.w > 0.5 { return near + (1.0 - z) * (globals.up.w - near); }
+    // Where nothing is, it is endlessly far away.
+    return near / max(z, 0.0000001);
+}
+"""
+
+/// What stands in for the functions of a game that has none.
+priv const NOT_MOVED: str = """
+fn moved(corner: Moved) -> Moved { return corner; }
+"""
+
+priv const NOT_PAINTED: str = """
+fn painted(seen: Seen, own: Surface) -> Surface { return own; }
+"""
+
+/// What the eye sees of a corner.
+priv const SEE: str = """
+@vertex
+fn see(corner: Corner, thing: Thing) -> Seen {
+    let at = moved(corner_in_world(corner, thing));
+    return Seen(globals.to_screen * vec4f(at.place, 1.0), at.place, at.normal, at.colour, at.uv);
 }
 """
 
@@ -343,202 +266,30 @@ fn surface_of(seen: Seen, normal: vec3f) -> Surface {
 }
 """
 
-priv const LIGHT: str = """
-struct Lamp {
-    place: vec3f,
-    reach: f32,
-    light: vec3f,
-    // A cone as one number to multiply with and one to add.
-    scale: f32,
-    way: vec3f,
-    more: f32,
+/// The shader for things: `see` and `paint`. `piece` is the shader of a game, or nothing.
+pub fn solid_shader(has_images: bool, piece: str = "") -> str {
+    "${before_piece(has_images)}${filled(piece)}$SEE$LIGHT"
 }
 
-@group(0) @binding(1) var<storage, read> lamps: array<Lamp>;
-@group(0) @binding(2) var<storage, read> cells: array<vec4u>;
-@group(0) @binding(16) var shadow_layers: texture_depth_2d_array;
-@group(0) @binding(5) var shadow_sampler: sampler_comparison;
-
-// Everything about a dot that is the same for all lights.
-struct Looked {
-    normal: vec3f,
-    to_eye: vec3f,
-    // The cosine between both, and the roughness to its second and fourth power.
-    facing: f32,
-    alpha: f32,
-    alpha_2: f32,
-    // What is scattered, and what is thrown back seen straight on.
-    scatters: vec3f,
-    mirrors: vec3f,
-    // What rough mirrors lose when light goes from one little slope to the next is given back.
-    gives_back: vec3f,
+/// All that comes before the shader of a game.
+priv fn before_piece(has_images: bool) -> str {
+    "$GLOBALS$SKY_FUNCTIONS$THINGS$MATERIAL$DEPTH_BEHIND${if has_images { DRESSED } else { BARE }}"
 }
 
-// How much a mirror throws towards the eye: GGX by Trowbridge and Reitz for the little slopes, the shadows
-// that they throw on each other after Hammon, and more seen from the side after Schlick.
-fn mirrored(facing: f32, alpha: f32, alpha_2: f32, mirrors: vec3f, n_l: f32, n_h: f32, l_h: f32) -> vec3f {
-    let d = (n_h * alpha_2 - n_h) * n_h + 1.0;
-    let hidden = 0.5 / mix(2.0 * n_l * facing, n_l + facing, alpha);
-    let side = 1.0 - l_h;
-    let side_2 = side * side;
-    let more = side_2 * side_2 * side;
-    let whole = saturate(50.0 * mirrors.g);
-    return (mirrors + (whole - mirrors) * more) * (alpha_2 / (d * d) * hidden);
-}
-
-// What a light from one direction does, for a light of 1.
-fn lit_from(looked: Looked, to_light: vec3f) -> vec3f {
-    let straight = dot(looked.normal, to_light);
-    let through = material.through.rgb;
-    var made = vec3f();
-    if through.x + through.y + through.z > 0.0 {
-        // It wraps around the edge, and some shines through from behind.
-        let wrapped = saturate((straight + 0.5) / 1.5);
-        let behind = pow(saturate(dot(looked.to_eye, -to_light)), 4.0) * 0.5;
-        made = looked.scatters * through * (wrapped - max(straight, 0.0) + behind);
-    }
-    if straight <= 0.0 { return made; }
-    let half_way = normalize(to_light + looked.to_eye);
-    let n_h = saturate(dot(looked.normal, half_way));
-    let l_h = saturate(dot(to_light, half_way));
-    let shine = mirrored(looked.facing, looked.alpha, looked.alpha_2, looked.mirrors, straight, n_h, l_h);
-    made += (looked.scatters + shine * looked.gives_back) * straight;
-    let coat = material.coat;
-    if coat.x > 0.0 {
-        let alpha = max(coat.y * coat.y, 0.002);
-        let on_top = mirrored(looked.facing, alpha, alpha * alpha, vec3f(0.04), straight, n_h, l_h);
-        let side = pow(1.0 - l_h, 5.0);
-        made = made * (1.0 - coat.x * (0.04 + 0.96 * side)) + on_top * (coat.x * straight);
-    }
-    return made;
-}
-
-// A soft shadow: a hill of 5 by 5 dots, which 9 looks between the dots give exactly. After Ignacio Castaño.
-fn lit_by_sun(place: vec3f, normal: vec3f, depth: f32) -> f32 {
-    if globals.to_sun.w <= 0.0 || depth >= globals.shadows.y { return 1.0; }
-    let layer = select(1, 0, depth < globals.shadows.x);
-    let dot_size = select(globals.shadows.w, globals.shadows.z, layer == 0);
-    // Looked up a little above the surface, or it would throw shadows on itself.
-    let slope = 1.0 - saturate(dot(normal, globals.to_sun.xyz));
-    let above = place + normal * (dot_size * (1.0 + 2.0 * slope)) + globals.to_sun.xyz * dot_size;
-    let at = globals.layers[layer] * vec4f(above, 1.0);
-    let size = vec2f(textureDimensions(shadow_layers));
-    let dots = vec2f(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5) * size;
-    let base = floor(dots + 0.5);
-    let s = dots.x + 0.5 - base.x;
-    let t = dots.y + 0.5 - base.y;
-    let u_wide = vec3f(4.0 - 3.0 * s, 7.0, 1.0 + 3.0 * s);
-    let v_wide = vec3f(4.0 - 3.0 * t, 7.0, 1.0 + 3.0 * t);
-    let u = vec3f((3.0 - 2.0 * s) / u_wide.x - 2.0, (3.0 + s) / 7.0, s / u_wide.z + 2.0);
-    let v = vec3f((3.0 - 2.0 * t) / v_wide.x - 2.0, (3.0 + t) / 7.0, t / v_wide.z + 2.0);
-    let corner = base - 0.5;
-    var sum = 0.0;
-    for (var j = 0; j < 3; j++) {
-        for (var i = 0; i < 3; i++) {
-            let uv = (corner + vec2f(u[i], v[j])) / size;
-            let seen = textureSampleCompareLevel(shadow_layers, shadow_sampler, uv, layer, at.z);
-            sum += u_wide[i] * v_wide[j] * seen;
-        }
-    }
-    // They end softly where they reach their end.
-    let fades = smoothstep(globals.shadows.y * 0.9, globals.shadows.y, depth);
-    return 1.0 - (1.0 - sum / 144.0) * globals.to_sun.w * (1.0 - fades);
-}
-
-// The cell that a dot of the screen is in, by how far away it is.
-fn cell_of(dot: vec2f, depth: f32) -> i32 {
-    let x = min(i32(dot.x * globals.cells.x), 15);
-    let y = min(i32(dot.y * globals.cells.y), 8);
-    var layer = 0;
-    if depth > 1.0 { layer = min(1 + i32(log(depth) * globals.cells.z), 23); }
-    return (layer * 9 + y) * 16 + x;
-}
-
-fn lit_by_lamps(looked: Looked, place: vec3f, dot_on_screen: vec2f, depth: f32) -> vec3f {
-    var sum = vec3f();
-    let words = i32(globals.cells.w);
-    if words == 0 { return sum; }
-    let cell = cells[cell_of(dot_on_screen, depth)];
-    for (var word = 0; word < words; word++) {
-        var bits = cell[word];
-        while bits != 0u {
-            let lamp = lamps[u32(word) * 32u + firstTrailingBit(bits)];
-            bits &= bits - 1u;
-            let way = lamp.place - place;
-            let squared = dot(way, way);
-            let reach_2 = lamp.reach * lamp.reach;
-            if squared >= reach_2 { continue; }
-            let part = squared / reach_2;
-            let ends = 1.0 - part * part;
-            let to_light = way * inverseSqrt(squared);
-            let cone = saturate(-dot(to_light, lamp.way) * lamp.scale + lamp.more);
-            let strength = ends * ends / max(squared, 0.0001) * cone * cone;
-            sum += lit_from(looked, to_light) * lamp.light * strength;
-        }
-    }
-    return sum;
-}
-
-// How much a mirror throws back of light that comes from everywhere: what it has seen straight on by the
-// first number, and the second one besides. A fit by Brian Karis.
-fn mirror_of_all(facing: f32, rough: f32) -> vec2f {
-    let r = rough * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
-    let a = min(r.x * r.x, exp2(-9.28 * facing)) * r.x + r.y;
-    return vec2f(-1.04, 1.04) * a + r.zw;
-}
-
-@fragment
-fn paint(seen: Seen, @builtin(front_facing) is_front: bool) -> @location(0) vec4f {
-    var normal = normalize(seen.normal);
-    if !is_front { normal = -normal; }
-    let own = surface_of(seen, normal);
-    if own.colour.a < material.glow.w { discard; }
-    if material.mirror.w > 0.5 {
-        return vec4f(with_fog(own.colour.rgb + own.glow, seen.place), own.colour.a);
-    }
-
-    var looked: Looked;
-    looked.normal = own.normal;
-    let from_place = globals.eye.xyz - seen.place;
-    let depth = dot(-from_place, globals.way.xyz);
-    looked.to_eye = select(normalize(from_place), -globals.way.xyz, globals.way.w > 0.5);
-    looked.facing = max(dot(own.normal, looked.to_eye), 0.0001);
-    // A perfect mirror would show a lamp as nothing, as that has no size.
-    let rough = clamp(own.rough, 0.045, 1.0);
-    looked.alpha = rough * rough;
-    looked.alpha_2 = looked.alpha * looked.alpha;
-    looked.scatters = own.colour.rgb * (1.0 - own.metal);
-    looked.mirrors = mix(material.mirror.rgb, own.colour.rgb, own.metal);
-    let all = mirror_of_all(looked.facing, rough);
-    looked.gives_back = 1.0 + looked.mirrors * (1.0 / max(all.x + all.y, 0.01) - 1.0);
-
-    let sun = lit_by_sun(seen.place, normal, depth);
-    var light = own.glow;
-    if sun > 0.0 { light += lit_from(looked, globals.to_sun.xyz) * globals.sunlight.rgb * sun; }
-    light += lit_by_lamps(looked, seen.place, seen.dot.xy, depth);
-
-    // Light from the sky and from the ground.
-    let around = mix(globals.below.rgb, globals.above.rgb, own.normal.y * 0.5 + 0.5);
-    let reflected = reflect(-looked.to_eye, own.normal);
-    // What throws nothing back seen straight on throws nothing back at all.
-    let more = all.y * saturate(50.0 * looked.mirrors.g);
-    let shine = sky_in(reflected, rough) * (looked.mirrors * all.x + more) * looked.gives_back;
-    light += (looked.scatters * around + shine) * own.shade;
-    if material.coat.x > 0.0 {
-        let on_top = mirror_of_all(looked.facing, material.coat.y);
-        light += sky_in(reflected, material.coat.y) * (0.04 * on_top.x + on_top.y) * material.coat.x;
-    }
-    return vec4f(with_fog(light, seen.place), own.colour.a);
-}
-"""
-
-/// The shader for things: `see` and `paint`.
-pub fn solid_shader(has_images: bool) -> str {
-    "$GLOBALS$SKY_FUNCTIONS$THINGS$MATERIAL${if has_images { DRESSED } else { BARE }}$LIGHT"
+/// The shader of a game, with the functions that it leaves out.
+// ponytail: looks for the names as text, so a comment with `fn moved(` in it misleads it. Then the card gets
+// a shader without that function, and the mistake says so.
+priv fn filled(piece: str) -> str {
+    let corners = if piece.contains("fn moved(") { "" } else { NOT_MOVED }
+    let dots = if piece.contains("fn painted(") { "" } else { NOT_PAINTED }
+    "$piece$corners$dots"
 }
 
 /// The shader for the shadows of the sun, which has only corners: `see_from_sun`.
-pub fn shadow_shader() -> str { "$THINGS$FROM_SUN" }
+pub fn shadow_shader(piece: str = "") -> str {
+    if piece.is_empty() { return "$THINGS$FROM_SUN" }
+    "${before_piece(true)}${filled(piece)}$MOVED_FROM_SUN"
+}
 
 /// The shader for the sky: `see_sky` and `paint_sky`.
 pub fn sky_shader() -> str { "$GLOBALS$SKY_FUNCTIONS$SKY_STAGES" }

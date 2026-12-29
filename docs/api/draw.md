@@ -67,16 +67,18 @@ what the mouse points at.
 ```blood
 @derive(Copy)
 pub struct Order {
-    /// Their places in `Picture.kept` and in `Picture.kept_materials`.
-    pub mesh: u64
+    /// The place of the mesh in `Picture.kept`, or nothing for a loose shape.
+    pub mesh: Option<u64>
+    /// The place in `Picture.kept_materials`.
     pub material: u64
-    /// The first of them in the list of things, and how many there are.
+    /// The first of them in the list of things, and how many there are. For a loose shape these are places in
+    /// `Picture.kept_loose_triangles`.
     pub first: u64
     pub count: u64
 }
 ```
 
-Things that are drawn at once, as they have the same mesh and the same material.
+Things that are drawn at once, as they have the same mesh and the same material, or a loose shape.
 
 ## Batch
 
@@ -96,6 +98,10 @@ pub struct Frame {
     pub cells: Vec<u32>
     /// What the eye sees, and what throws a shadow in each layer.
     pub solids: Batch
+    /// What is seen through or shines, in the order in which it has to be drawn.
+    pub see_through: Batch
+    /// Whether a shader wants to know how far away the solid things are.
+    pub needs_depth: bool
     pub shadows: [Batch; 2]
     /// The matrix of each layer of shadows.
     pub layers: [Vec<f32>; 2]
@@ -257,18 +263,26 @@ pub const SKY_AT: u64 = 22
 
 The picture of the sky.
 
+## SOLID_DEPTH_AT
+
+```blood
+pub const SOLID_DEPTH_AT: u64 = 23
+```
+
+How far away the solid things are, for shaders that ask for it.
+
 ## solid_shader
 
 ```blood
-pub fn solid_shader(has_images: bool) -> str
+pub fn solid_shader(has_images: bool, piece: str = "") -> str
 ```
 
-The shader for things: `see` and `paint`.
+The shader for things: `see` and `paint`. `piece` is the shader of a game, or nothing.
 
 ## shadow_shader
 
 ```blood
-pub fn shadow_shader() -> str
+pub fn shadow_shader(piece: str = "") -> str
 ```
 
 The shader for the shadows of the sun, which has only corners: `see_from_sun`.
@@ -280,6 +294,382 @@ pub fn sky_shader() -> str
 ```
 
 The shader for the sky: `see_sky` and `paint_sky`.
+
+## Width
+
+```blood
+@derive(Copy)
+pub enum Width {
+    /// In dots of the screen, so that it looks the same from close by and from far away.
+    Dots(f32)
+    /// In metres in the world, so that it gets thinner the further away it is.
+    Metres(f32)
+}
+```
+
+How wide a line is.
+
+## Pen
+
+```blood
+@derive(Copy)
+pub struct Pen {
+    pub width: Width = .Dots(2.0)
+    /// How high the picture is, by which a width in dots is found.
+    pub dots_high: f32 = 1080.0
+    /// Its colour is mixed with that of the line. One that is not hidden by what is in front shines through
+    /// walls.
+    pub material: MaterialId = UNLIT
+}
+```
+
+How lines are drawn.
+
+## Picture.line
+
+```blood
+pub fn Picture.line(
+    mut picture: Picture,
+    from: math.Vec3,
+    to: math.Vec3,
+    colour: rubra.core.Colour,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0
+```
+
+Draws a line from `from` to `to` in this frame. One without length, or which points right at the eye, is
+not seen.
+
+```blood
+picture.line(gun, target, rubra.core.Colour.RED)
+```
+
+## Picture.ray
+
+```blood
+pub fn Picture.ray(
+    mut picture: Picture,
+    from: math.Vec3,
+    way: math.Vec3,
+    length: f32,
+    colour: rubra.core.Colour,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0
+```
+
+Draws a line of `length` metres from a place along a way of any length.
+
+## Picture.grid
+
+```blood
+pub fn Picture.grid(
+    mut picture: Picture,
+    at: math.Vec3,
+    squares: u64,
+    size: f32,
+    colour: rubra.core.Colour,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0
+```
+
+Draws a level grid around `at`, with so many squares of `size` metres each way.
+
+## Picture.lines
+
+```blood
+pub fn Picture.lines(
+    mut picture: Picture,
+    ends: [(math.Vec3, math.Vec3)],
+    colour: rubra.core.Colour,
+    placing: rubra.core.Placing = rubra.core.Placing.SAME,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0
+```
+
+Draws many lines at once, each from its first place to its second, as seen from `placing`. With `edges_of`
+these are the edges of a mesh.
+
+## Picture.outline_box
+
+```blood
+pub fn Picture.outline_box(
+    mut picture: Picture,
+    box: rubra.model.Extent,
+    colour: rubra.core.Colour,
+    placing: rubra.core.Placing = rubra.core.Placing.SAME,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0
+```
+
+Draws the twelve edges of a box along the axes, such as `mesh.extent()`, or of one that is turned and
+moved by a placing.
+
+## Picture.outline_ball
+
+```blood
+pub fn Picture.outline_ball(
+    mut picture: Picture,
+    at: math.Vec3,
+    radius: f32,
+    colour: rubra.core.Colour,
+    pen: Pen = Pen {},
+) requires pen.dots_high > 0.0
+```
+
+Draws three circles around a ball, one across each axis. For more of them, `edges_of` a `ball_mesh` with
+as many sides as the game wants.
+
+## edges_of
+
+```blood
+pub fn edges_of(mesh: rubra.model.Mesh) -> Vec<(math.Vec3, math.Vec3)>
+```
+
+Every edge of a mesh once, for `Picture.lines`. Work it out once and keep it. Corners at exactly the same
+place count as one, as a mesh has several of them wherever its normals or its pictures have a seam.
+Triangles of a broken file that name corners which are not there are left out.
+
+## NUMBERS_OF_LOOSE_CORNER
+
+```blood
+pub const NUMBERS_OF_LOOSE_CORNER: u64 = 12
+```
+
+How many numbers lie on the card for a loose corner: those of any corner, and a colour.
+
+## LooseCorner
+
+```blood
+@derive(Copy)
+pub struct LooseCorner {
+    pub place: math.Vec3
+    pub normal: math.Vec3 = math.Vec3.Y
+    pub uv: math.Vec2 = math.Vec2.ZERO
+    /// Amounts of light, and how solid it is, as `Colour.to_light` gives them.
+    pub light: math.Vec4 = math.Vec4.ONE
+}
+```
+
+A corner of a loose shape, in the world.
+
+## Picture.square
+
+```blood
+pub fn Picture.square(
+    mut picture: Picture,
+    at: math.Vec3,
+    right: math.Vec3,
+    up: math.Vec3,
+    colour: rubra.core.Colour,
+    material: MaterialId = UNLIT,
+) requires material.index.to_u64() < picture.materials.len()
+```
+
+Draws a square in this frame, or anything with two sides: around `at`, with `right` as its whole width and
+`up` as its whole height. The picture of its material lies on it upright. It costs little, so there can be
+ten thousands of them.
+
+## Picture.lit_square
+
+```blood
+pub fn Picture.lit_square(
+    mut picture: Picture,
+    at: math.Vec3,
+    right: math.Vec3,
+    up: math.Vec3,
+    light: math.Vec4,
+    material: MaterialId = UNLIT,
+) requires material.index.to_u64() < picture.materials.len()
+```
+
+The same with an amount of light in place of a colour, which may be brighter than white.
+
+## Picture.sprite
+
+```blood
+pub fn Picture.sprite(
+    mut picture: Picture,
+    at: math.Vec3,
+    size: f32,
+    colour: rubra.core.Colour,
+    material: MaterialId = UNLIT,
+    turn: f32 = 0.0,
+) requires material.index.to_u64() < picture.materials.len()
+```
+
+Draws a picture that faces the eye, with sides of `size` metres and turned by `turn` radians.
+
+## Picture.sides_to_eye
+
+```blood
+pub fn Picture.sides_to_eye(picture: Picture) -> (math.Vec3, math.Vec3)
+```
+
+To the right and up as the eye sees it, each one metre long. Work it out once for many sprites.
+
+## Picture.loose
+
+```blood
+pub fn Picture.loose(
+    mut picture: Picture,
+    corners: [LooseCorner],
+    triangles: [u32],
+    material: MaterialId = UNLIT,
+) requires material.index.to_u64() < picture.materials.len() && triangles.len() % 3 == 0
+```
+
+Draws loose triangles in this frame. Each three numbers of `triangles` are corners, against the clock as
+seen from outside. With a material that is seen through, a shape is sorted by its middle and not by its
+triangles.
+
+## Picture.kept_loose_corners
+
+```blood
+pub fn Picture.kept_loose_corners(picture: Picture) -> [f32] from { picture }
+```
+
+The corners of all loose shapes, `NUMBERS_OF_LOOSE_CORNER` for each, for the package that draws.
+
+## Picture.kept_loose_triangles
+
+```blood
+pub fn Picture.kept_loose_triangles(picture: Picture) -> [u32] from { picture }
+```
+
+The triangles of all loose shapes, for the package that draws.
+
+## Mark
+
+```blood
+@derive(Copy)
+pub struct Mark {
+    /// Its middle, on the surface.
+    pub place: math.Vec3
+    /// Which way the surface looks, of any length.
+    pub normal: math.Vec3 = math.Vec3.Y
+    /// How wide and how high it is, in metres.
+    pub size: math.Vec2 = math.Vec2.ONE
+    /// By how much it is turned against the clock, as seen from in front of it. Without that its upper side
+    /// is towards the sky, or on the ground to the north, which is against `z`.
+    pub turn: f32 = 0.0
+    /// It tints the picture of the material. What was hit can say it.
+    pub colour: rubra.core.Colour = rubra.core.Colour.BLACK
+    /// After so many seconds it is gone. It may be endless.
+    pub lifetime: f32 = 20.0
+    /// So many seconds before its end it begins to fade.
+    pub fading: f32 = 3.0
+    /// How many seconds it has been there.
+    pub age: f32 = 0.0
+}
+```
+
+A mark on something.
+
+```blood
+holes.add(rubra.draw.Mark { place: hit.place, normal: hit.normal, size: math.Vec2.splat(0.1) })
+```
+
+## Mark.strength
+
+```blood
+pub fn Mark.strength(mark: Mark) -> f32
+```
+
+How much of a mark is still seen, from 1 down to 0 at its end.
+
+## Marks
+
+```blood
+pub struct Marks {
+}
+```
+
+Up to so many marks with the same material. A game has one of these for each kind of mark, and one for the
+ground and one for walls.
+
+## Marks.new
+
+```blood
+pub fn Marks.new(capacity: u64 = 256) -> Marks requires capacity > 0
+```
+
+Room for `capacity` marks.
+
+## Marks.add
+
+```blood
+pub fn Marks.add(mut marks: Marks, mark: Mark) requires
+    mark.size.x > 0.0 && mark.size.y > 0.0 && mark.lifetime > 0.0
+
+```
+
+Leaves a mark. When there is no room, the oldest one goes.
+
+## Marks.update
+
+```blood
+pub fn Marks.update(mut marks: Marks, seconds: f32) requires seconds >= 0.0
+```
+
+Lets time pass for all marks, and takes away those whose time is over.
+
+## Marks.clear
+
+```blood
+pub fn Marks.clear(mut marks: Marks)
+```
+
+Takes all marks away.
+
+## Marks.each
+
+```blood
+pub fn Marks.each(marks: Marks) -> [Mark] from { marks }
+```
+
+All marks that are there, the oldest first.
+
+## Marks.capacity
+
+```blood
+pub fn Marks.capacity(marks: Marks) -> u64
+```
+
+How many marks there is room for.
+
+## Marks.draw
+
+```blood
+pub fn Marks.draw(mut marks: Marks, mut picture: Picture, material: MaterialId = UNLIT) requires
+    material.index.to_u64() < picture.materials.len()
+    && picture.materials[material.index.to_u64()].states.mixing != .Solid
+
+```
+
+Draws the marks in this frame, each as a flat square on its surface. Newer ones lie on older ones. The
+material has to be one that is seen through or adds its light, as others cannot fade.
+
+## Marks.draw_on_ground
+
+```blood
+pub fn Marks.draw_on_ground(
+    mut marks: Marks,
+    mut picture: Picture,
+    height: (f32, f32) -> f32,
+    material: MaterialId = UNLIT,
+) requires
+    material.index.to_u64() < picture.materials.len()
+    && picture.materials[material.index.to_u64()].states.mixing != .Solid
+
+```
+
+Draws the marks in this frame so that they follow the shape of the ground, whatever their normals and
+their heights are. `height` says how high the ground is at `x` and `z`. It has to be the ground that is
+seen, as a mark lies only a centimetre above it.
+
+```blood
+tracks.draw_on_ground(mut picture, { x, z => land.height_at(x, z) }, tyre)
+```
 
 ## PICTURES_OF_MATERIAL
 
@@ -306,6 +696,23 @@ pub const PLAIN: MaterialId = MaterialId { index: 0 }
 ```
 
 What things are made of when a game does not say: something like paint, neither shiny nor dull.
+
+## UNLIT
+
+```blood
+pub const UNLIT: MaterialId = MaterialId { index: 1 }
+```
+
+Shows a colour as it is, without any light on it, and lets what is behind shine through where it is not
+solid.
+
+## SHINING
+
+```blood
+pub const SHINING: MaterialId = MaterialId { index: 2 }
+```
+
+Adds its colour to what is behind it, as sparks and flames do.
 
 ## ImageId
 
@@ -353,8 +760,9 @@ pub struct KeptMaterial {
     /// `NUMBERS_OF_MATERIAL`, in the order of `Material` in the shader.
     pub numbers: Vec<f32>
     pub images: [Option<ImageUse>; 5]
-    pub is_two_sided: bool
-    /// Whether it throws a shadow. What gives light by itself and has none on it does not.
+    pub states: States
+    pub shader: Option<ShaderId>
+    /// Whether it throws a shadow while it is solid. What has no light on it does not.
     pub throws_shadow: bool
 }
 ```
@@ -376,6 +784,7 @@ pub fn Picture.keep_material(
     mut picture: Picture,
     material: rubra.model.Material,
     images: [ImageId] = [],
+    extras: Extras = Extras {},
 ) -> MaterialId
 ```
 
@@ -386,7 +795,8 @@ let steel = picture.keep_material(rubra.model.Material { metal: 1.0, roughness: 
 picture.mesh(sword, placing, rubra.core.Colour.WHITE, steel)
 
 ```
-`images` are the pictures that the material names by their numbers.
+`images` are the pictures that the material names by their numbers, and `extras` how it is mixed with what
+is behind it, or a shader of the game.
 
 ## Picture.keep_dots
 
@@ -441,6 +851,384 @@ pub fn ImageId.number(id: ImageId) -> u64
 ```
 
 The place of a picture among those that are kept.
+
+## ParticleKind
+
+```blood
+@derive(Copy)
+pub struct ParticleKind {
+    /// Seconds until it is gone.
+    pub life: [f32; 2] = [0.5, 1.0]
+    /// The way that they fly at first, of any length.
+    pub way: math.Vec3 = math.Vec3.Y
+    /// How far they fly off that way, in radians. 0 is a jet, and `std.f32.PI` is every way there is.
+    pub spread: f32 = 0.5
+    /// Metres per second at the beginning.
+    pub speed: [f32; 2] = [1.0, 3.0]
+    /// Metres along each side at the beginning.
+    pub size: [f32; 2] = [0.05, 0.1]
+    /// How many times that large it is at its end: 0 for a spark that shrinks away, and 4 for smoke.
+    pub grows_to: f32 = 1.0
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+    /// Its colour at the end, or nothing when it is to keep its colour and vanish slowly.
+    pub fades_to: Option<rubra.core.Colour> = .None
+    /// How much the air holds it back. With 1 a third of its speed is left after a second, and with 0 all.
+    pub drag: f32 = 0.0
+    /// What is added to its speed in each second. Smoke rises, so there it points up.
+    pub gravity: math.Vec3 = math.Vec3 { x: 0.0, y: -9.81, z: 0.0 }
+    /// How much of its speed is left when it hits something: with 0 it stays there, and with 1 it loses
+    /// nothing.
+    pub bounce: f32 = 0.4
+    /// Seconds of its way that it is drawn along, as sparks are when a camera sees them. 0 leaves it square.
+    pub stretch: f32 = 0.0
+}
+```
+
+What particles are like. Of two numbers the first is the least and the second the most, and chance picks
+one between them for each particle.
+
+`drag`, `gravity`, `bounce` and `stretch` hold for all particles that fly. The rest is settled when one
+begins, so a game may change it between two bursts: `sparks.kind.way = wall.normal`.
+
+## Particle
+
+```blood
+@derive(Copy)
+pub struct Particle {
+    pub place: math.Vec3
+    /// Metres per second along each axis.
+    pub speed: math.Vec3
+    /// Seconds since it began. Below 0 it begins within the next step, and is not seen yet.
+    pub age: f32
+    /// Seconds from its beginning to its end.
+    pub life: f32
+    pub size: f32
+    pub end_size: f32
+    /// Amounts of light at the beginning and at the end, and how solid it is.
+    pub light: math.Vec4
+    pub end_light: math.Vec4
+}
+```
+
+One that flies. Whoever wants to hang a lamp or a sound on it finds here where it is.
+
+## Obstacle
+
+```blood
+@derive(Copy)
+pub struct Obstacle {
+    /// Where the particle meets it.
+    pub place: math.Vec3
+    /// Straight away from it, of any length.
+    pub normal: math.Vec3
+}
+```
+
+What is in the way of a particle.
+
+## Particles
+
+```blood
+pub struct Particles {
+    pub kind: ParticleKind
+}
+```
+
+Particles of one kind, with room for so many and never more.
+
+```blood
+let sparks = rubra.draw.Particles.new(500, rubra.draw.ParticleKind { stretch: 0.02 })
+sparks.burst(place, 40)
+// In every frame:
+sparks.step(clock.seconds)
+picture.particles(sparks, rubra.draw.SHINING)
+```
+
+## Stream
+
+```blood
+@derive(Copy)
+pub struct Stream {
+    /// How many begin in a second. It may change at any time, and 0 turns it off.
+    pub per_second: f32
+}
+```
+
+Something that gives off particles all the time, such as a chimney. Each has one of its own, and they may
+share their particles.
+
+## Stream.new
+
+```blood
+pub fn Stream.new(per_second: f32) -> Stream requires per_second >= 0.0 && per_second < std.f32.INFINITY
+```
+
+A stream that lets so many particles begin in a second.
+
+## Particles.new
+
+```blood
+pub fn Particles.new(most: u64, kind: ParticleKind = ParticleKind {}, seed: u64 = 1) -> Particles
+```
+
+Room for `most` particles. The same seed gives the same particles again.
+
+## Particles.burst
+
+```blood
+pub fn Particles.burst(mut particles: Particles, at: math.Vec3, count: u64)
+```
+
+Lets `count` particles begin at a place, all at once. Those that find no room are left out.
+
+## Particles.stream
+
+```blood
+pub fn Particles.stream(
+    mut particles: Particles,
+    mut stream: Stream,
+    at: math.Vec3,
+    seconds: f32,
+) requires stream.per_second >= 0.0 && stream.per_second < std.f32.INFINITY
+```
+
+Lets a stream flow for the seconds of a step, while it moves from where it was to `at`. Call it before
+`step`, with the same seconds. The particles come evenly in time and along the way, at any frame rate.
+
+```blood
+smoke.stream(mut chimney, place, clock.seconds)
+
+```
+When its source is set somewhere else, begin with a new `Stream`, or there are particles all the way.
+
+## Particles.step
+
+```blood
+pub fn Particles.step(
+    mut particles: Particles,
+    seconds: f32,
+) requires particles.kind.drag >= 0.0 && particles.kind.bounce >= 0.0 && particles.kind.bounce <= 1.0
+```
+
+Moves all particles on by the seconds of a step, and takes out those that are at their end. They fly
+through everything. Where they are depends on the time that passed, and not on how many steps it took.
+
+## Particles.step_against
+
+```blood
+pub fn Particles.step_against(
+    mut particles: Particles,
+    seconds: f32,
+    obstacle: (math.Vec3, math.Vec3) -> Option<Obstacle>,
+) requires particles.kind.drag >= 0.0 && particles.kind.bounce >= 0.0 && particles.kind.bounce <= 1.0
+```
+
+The same in a world that they bounce off. `obstacle` is asked with where a particle is and where it wants
+to be, and answers with what is in the way, or nothing.
+
+```blood
+sparks.step_against(clock.seconds) { from, to => floor_between(from, to) }
+```
+
+## Particles.all
+
+```blood
+pub fn Particles.all(particles: Particles) -> [Particle] from { particles }
+```
+
+All that fly, in no order that means anything.
+
+## Particles.clear
+
+```blood
+pub fn Particles.clear(mut particles: Particles)
+```
+
+Takes them all out at once.
+
+## Picture.particles
+
+```blood
+pub fn Picture.particles(
+    mut picture: Picture,
+    particles: Particles,
+    material: MaterialId = UNLIT,
+) requires material.index.to_u64() < picture.materials.len()
+```
+
+Draws particles in this frame, each as a square that faces the eye. `SHINING` suits sparks and flames, and
+smoke wants a material with a soft picture.
+
+## Hit
+
+```blood
+@derive(Copy)
+pub struct Hit {
+    /// How many metres it is from where the ray began, no matter how long its direction was.
+    pub distance: f32
+    pub at: math.Vec3
+    /// Which way the surface looks there, on the side that the ray came from. Its length is 1.
+    pub normal: math.Vec3
+    /// Whether the ray came from inside, or for a triangle from behind. It then hit the wall in front of it.
+    pub is_inside: bool
+    /// Which triangle of a mesh it was, counted from 0. A game finds its corners at three times that in
+    /// `Mesh.triangles`. Always 0 for other shapes.
+    pub triangle: u64 = 0
+}
+```
+
+Where a ray met something first.
+
+## ray_to_ball
+
+```blood
+pub fn ray_to_ball(
+    ray: (math.Vec3, math.Vec3),
+    middle: math.Vec3,
+    radius: f32,
+) -> Option<Hit> requires radius >= 0.0
+```
+
+Where a ray meets a ball, or nothing when it goes past.
+
+## ray_to_box
+
+```blood
+pub fn ray_to_box(
+    ray: (math.Vec3, math.Vec3),
+    area: math.Aabb,
+    placing: rubra.core.Placing = rubra.core.Placing.SAME,
+) -> Option<Hit>
+```
+
+Where a ray meets a box, or nothing when it goes past. The box lies along the axes, and `placing` moves,
+turns and stretches it from there. One that is stretched to nothing along an axis is never hit.
+
+## ray_to_triangle
+
+```blood
+pub fn ray_to_triangle(
+    ray: (math.Vec3, math.Vec3),
+    a: math.Vec3,
+    b: math.Vec3,
+    c: math.Vec3,
+) -> Option<Hit>
+```
+
+Where a ray meets a triangle, or nothing when it goes past. Both sides are hit, but not a triangle that is
+seen exactly from its edge, or one without area.
+
+## ray_to_mesh
+
+```blood
+pub fn ray_to_mesh(
+    ray: (math.Vec3, math.Vec3),
+    mesh: rubra.model.Mesh,
+    placing: rubra.core.Placing = rubra.core.Placing.SAME,
+) -> Option<Hit>
+```
+
+Where a ray meets a mesh first, or nothing when it goes past. It tries every triangle, which is right for
+a mesh that changes or is asked once. For all others a `MeshTree` gives the same much sooner.
+
+## balls_touch
+
+```blood
+pub fn balls_touch(
+    middle: math.Vec3,
+    radius: f32,
+    other: math.Vec3,
+    other_radius: f32,
+) -> bool requires radius >= 0.0 && other_radius >= 0.0
+```
+
+Whether two balls overlap or touch.
+
+## ball_touches_box
+
+```blood
+pub fn ball_touches_box(
+    middle: math.Vec3,
+    radius: f32,
+    area: math.Aabb,
+) -> bool requires radius >= 0.0
+```
+
+Whether a ball and a box along the axes overlap or touch. An empty box touches nothing.
+
+## MeshTree
+
+```blood
+pub struct MeshTree {
+}
+```
+
+Finds what a ray hits in a mesh, and what is within a box, without trying every triangle. A game makes it
+once for each mesh and keeps it. It has the corners in it, so the mesh need not be kept, and it does not
+follow when the mesh changes.
+
+## MeshTree.new
+
+```blood
+pub fn MeshTree.new(mesh: rubra.model.Mesh) -> MeshTree
+```
+
+Sorts the triangles of a mesh into a tree. Those of a broken file whose corners do not exist are left out.
+
+## MeshTree.bounds
+
+```blood
+pub fn MeshTree.bounds(tree: MeshTree) -> math.Aabb
+```
+
+The box around the mesh, as the mesh itself sees it. Empty when there is nothing in it.
+
+## MeshTree.triangle_count
+
+```blood
+pub fn MeshTree.triangle_count(tree: MeshTree) -> u64
+```
+
+How many triangles can be hit, without those that were left out as broken.
+
+## MeshTree.node_count
+
+```blood
+pub fn MeshTree.node_count(tree: MeshTree) -> u64
+```
+
+How many boxes the tree is made of, to see how much it holds.
+
+## MeshTree.hit
+
+```blood
+pub fn MeshTree.hit(
+    tree: MeshTree,
+    ray: (math.Vec3, math.Vec3),
+    placing: rubra.core.Placing = rubra.core.Placing.SAME,
+) -> Option<Hit>
+```
+
+Where a ray meets the mesh first, or nothing when it goes past. `placing` is where the mesh stands in the
+world. It may be turned, and stretched differently along each axis. It asks for no memory.
+
+```blood
+let hit = tree.hit(eye.ray_through(mouse, 1280, 720), placing)
+```
+
+## MeshTree.within
+
+```blood
+pub fn MeshTree.within(
+    tree: MeshTree,
+    mut found: Vec<u64>,
+    area: math.Aabb,
+    most: u64 = std.u64.MAX,
+)
+```
+
+The numbers of all triangles that are within a box or touch it, into `found`, which is emptied before. The
+box is as the mesh itself sees it. It stops after `most`, and 1 is enough to know whether there are any.
 
 ## NUMBERS_OF_CORNER
 
@@ -670,6 +1458,100 @@ pub fn Picture.kept(picture: Picture) -> [KeptMesh] from { picture }
 
 All meshes, for the package that draws.
 
+## Water
+
+```blood
+@derive(Copy)
+pub struct Water {
+    /// Its colour where the ground is close below it, and where it is not seen any more.
+    pub shallow: rubra.core.Colour = rubra.core.Colour { r: 70, g: 170, b: 170 }
+    pub deep: rubra.core.Colour = rubra.core.Colour { r: 8, g: 52, b: 88 }
+    /// Through so many metres of water most of what is behind it is hidden.
+    pub clear: f32 = 1.5
+    /// How high the largest wave is above still water, and how far it is to the next one, in metres.
+    pub height: f32 = 0.25
+    pub length: f32 = 9.0
+    /// The way that the waves go, in x and z.
+    pub way: math.Vec2 = math.Vec2 { x: 1.0, y: 0.3 }
+    /// So many metres of foam lie where the water meets something.
+    pub foam: f32 = 0.35
+}
+```
+
+Water with waves. Draw it with a level mesh that has enough parts for the waves, such as
+`plane_mesh(100.0, 100.0, 200)`.
+
+## Picture.keep_water
+
+```blood
+pub fn Picture.keep_water(
+    mut picture: Picture,
+    water: Water = Water {},
+) -> MaterialId requires water.clear > 0.0 && water.length > 0.0 && water.height >= 0.0 && water.foam >= 0.0
+```
+
+Keeps water as a material.
+
+## Wind
+
+```blood
+@derive(Copy)
+pub struct Wind {
+    /// The way that it blows, in x and z.
+    pub way: math.Vec2 = math.Vec2 { x: 1.0, y: 0.4 }
+    /// How far something bends that is one metre high, in metres.
+    pub strength: f32 = 0.08
+    /// How often it comes and goes in a second.
+    pub gusts: f32 = 0.35
+    /// How far single leaves tremble, in metres.
+    pub flutter: f32 = 0.015
+}
+```
+
+Wind that moves leaves, grass and trees.
+
+## Picture.keep_leaves
+
+```blood
+pub fn Picture.keep_leaves(
+    mut picture: Picture,
+    material: rubra.model.Material,
+    images: [ImageId] = [],
+    wind: Wind = Wind {},
+) -> MaterialId
+```
+
+Keeps a material for something that stands on the ground at the height 0 of its mesh and bends in the
+wind, the more the higher it is. Its shadow moves with it.
+
+## Rock
+
+```blood
+@derive(Copy)
+pub struct Rock {
+    pub light: rubra.core.Colour = rubra.core.Colour { r: 205, g: 160, b: 115 }
+    pub middle: rubra.core.Colour = rubra.core.Colour { r: 168, g: 104, b: 68 }
+    pub dark: rubra.core.Colour = rubra.core.Colour { r: 110, g: 66, b: 50 }
+    /// How thick a layer is on average, in metres, and how far it goes up and down.
+    pub thickness: f32 = 0.6
+    pub bends: f32 = 0.5
+}
+```
+
+Rock or clay in layers of three colours.
+
+## Picture.keep_rock
+
+```blood
+pub fn Picture.keep_rock(
+    mut picture: Picture,
+    rock: Rock = Rock {},
+) -> MaterialId requires rock.thickness > 0.0
+```
+
+Keeps rock as a material. Its layers go through everything that is made of it, as they lie in the world
+and not on a mesh, so parts of a cliff fit together.
+
 ## LAYERS_OF_SHADOWS
 
 ```blood
@@ -857,3 +1739,272 @@ pub enum FogBy {
 ```
 
 How fog grows with distance.
+
+## Mixing
+
+```blood
+@derive(Copy, Eq, Hash)
+pub enum Mixing {
+    Solid
+    /// As much of it is seen as its colour is solid, such as glass or smoke. These are drawn after all solid
+    /// things, and those furthest away first.
+    SeeThrough
+    /// Its light is added to what is there, such as sparks, flames and rays.
+    Added
+}
+```
+
+How the colour of a thing is mixed with what is behind it.
+
+## Side
+
+```blood
+@derive(Copy, Eq, Hash)
+pub enum Side {
+    Outside
+    Inside
+    Both
+}
+```
+
+Which side of a thing is seen.
+
+## States
+
+```blood
+@derive(Copy, Eq, Hash)
+pub struct States {
+    pub mixing: Mixing = .Solid
+    pub side: Side = .Outside
+    /// Whether it hides what is behind it and is drawn later. What is seen through does not.
+    pub hides: bool = true
+    /// Whether things in front hide it. A mark over the head of a figure may shine through walls.
+    pub is_hidden: bool = true
+}
+```
+
+How a material is put into a picture. `states_of` says what fits a material, so a game only names what is
+to be different.
+
+## states_of
+
+```blood
+pub fn states_of(material: rubra.model.Material) -> States
+```
+
+What fits a material when a game says nothing else.
+
+## ShaderId
+
+```blood
+@derive(Copy, Eq, Hash)
+pub struct ShaderId { index: u32 }
+```
+
+A shader of the game's own, which was given to a picture with `keep_shader`.
+
+## KeptShader
+
+```blood
+pub struct KeptShader {
+    pub source: str
+    /// Whether it asks how far away the things behind it are.
+    pub needs_depth: bool
+    /// Two with the same number are the same.
+    pub mark: u64
+}
+```
+
+A shader of the game's own, as text that is put into those of Rubra.
+
+## VALUES_OF_SHADER
+
+```blood
+pub const VALUES_OF_SHADER: u64 = 4
+```
+
+How many times four numbers a material has for a shader of the game.
+
+## Extras
+
+```blood
+@derive(Copy)
+pub struct Extras {
+    /// How it is put into the picture, or what fits it.
+    pub states: Option<States> = .None
+    pub shader: Option<ShaderId> = .None
+    /// `material.values` in the shader of the game. `set_values` changes them.
+    pub values: [math.Vec4; 4] = [math.Vec4.ZERO, math.Vec4.ZERO, math.Vec4.ZERO, math.Vec4.ZERO]
+}
+```
+
+What a material can have besides what it is made of.
+
+## Picture.keep_shader
+
+```blood
+pub fn Picture.keep_shader(mut picture: Picture, source: str) -> ShaderId fails { rubra.shader.Mistake }
+```
+
+Keeps a shader in WGSL for materials. It has one of these functions, or both:
+
+```blood
+// Moves a corner in the world, for the eye and for shadows alike.
+fn moved(corner: Moved) -> Moved { .. }
+// Changes what a dot of the surface is like, before light falls on it.
+fn painted(seen: Seen, own: Surface) -> Surface { .. }
+
+```
+The pictures of the material are there as `colour_image` with `colour_sampler`, and likewise `surface`,
+`bumps`, `shade` and `glow`. `material.values` has the numbers of the game, and `seconds()` the time.
+`cloudy(place)` is something between 0 and 1 that changes slowly from place to place, `sky_in(way, rough)`
+what the sky looks like that way, and `depth_behind(seen)` how many metres from the eye the solid things
+behind a dot are, for something that is seen through. A mistake is told with its line in `source`.
+
+## Picture.set_values
+
+```blood
+pub fn Picture.set_values(
+    mut picture: Picture,
+    material: MaterialId,
+    values: [math.Vec4; 4],
+) requires material.index.to_u64() < picture.materials.len()
+```
+
+Changes the numbers that a material has for the shader of the game.
+
+## Picture.kept_shaders
+
+```blood
+pub fn Picture.kept_shaders(picture: Picture) -> [KeptShader] from { picture }
+```
+
+All shaders of the game, for the package that draws.
+
+## ShaderId.number
+
+```blood
+pub fn ShaderId.number(id: ShaderId) -> u64
+```
+
+The place of a shader among those that are kept.
+
+## TrailKind
+
+```blood
+@derive(Copy)
+pub struct TrailKind {
+    /// Seconds until a place on it is gone.
+    pub life: f32 = 0.5
+    /// Metres from edge to edge where the thing is.
+    pub width: f32 = 0.2
+    /// How many times that wide it is at its end. 0 ends in a point.
+    pub grows_to: f32 = 0.0
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+    /// Its colour at the end, or nothing when it is to keep its colour and vanish slowly.
+    pub fades_to: Option<rubra.core.Colour> = .None
+    /// Metres between two places that are kept. Fewer places cost less, and more make a rounder bend.
+    pub apart: f32 = 0.05
+}
+```
+
+What a trail is like. A game may change it while the trail grows: a place keeps the width and the colour
+that were set when it was pushed.
+
+## TrailSample
+
+```blood
+@derive(Copy)
+pub struct TrailSample {
+    pub place: math.Vec3
+    /// Seconds since the thing was there.
+    pub age: f32
+    /// Metres from edge to edge, before the trail grows or shrinks towards its end.
+    pub width: f32
+    /// Amounts of light, and how solid it is, before it fades.
+    pub light: math.Vec4
+}
+```
+
+A place that a trail goes through.
+
+## Trail
+
+```blood
+pub struct Trail {
+    pub kind: TrailKind
+}
+```
+
+The ribbon behind one thing, with room for so many places and never more.
+
+```blood
+let comet = rubra.draw.Trail.new(rubra.draw.TrailKind { width: 0.4 })
+// In every frame:
+comet.step(clock.seconds)
+comet.push(place)
+picture.trail(mut comet, rubra.draw.SHINING)
+```
+
+## Trail.new
+
+```blood
+pub fn Trail.new(kind: TrailKind = TrailKind {}, most: u64 = 128) -> Trail requires most >= 2
+```
+
+A trail with room for `most` places. When there are more, the oldest are gone early.
+
+## Trail.push
+
+```blood
+pub fn Trail.push(mut trail: Trail, place: math.Vec3)
+```
+
+Says where the thing is now. Call it in every frame, also when the thing stands still. The trail always
+reaches the thing, but a new place is only kept when it is far enough from the one before.
+
+## Trail.step
+
+```blood
+pub fn Trail.step(mut trail: Trail, seconds: f32)
+```
+
+Lets the seconds of a step pass. The end of the trail follows evenly, at any frame rate.
+
+## Trail.count
+
+```blood
+pub fn Trail.count(trail: Trail) -> u64
+```
+
+How many places it goes through.
+
+## Trail.sample
+
+```blood
+pub fn Trail.sample(trail: Trail, i: u64) -> TrailSample requires i < trail.count
+```
+
+One of the places, the oldest first.
+
+## Trail.clear
+
+```blood
+pub fn Trail.clear(mut trail: Trail)
+```
+
+Forgets where the thing was. Call it when the thing is set somewhere else, or the trail goes there too.
+
+## Picture.trail
+
+```blood
+pub fn Picture.trail(
+    mut picture: Picture,
+    mut trail: Trail,
+    material: MaterialId = UNLIT,
+) requires material.index.to_u64() < picture.materials.len()
+```
+
+Draws a trail in this frame, as a ribbon that turns its flat side to the eye. `uv.x` goes from 0 at the
+thing to 1 at the end of its life, and `uv.y` from one edge to the other. The material has to be seen from
+both sides, as `UNLIT` and `SHINING` are.

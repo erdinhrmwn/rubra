@@ -2,13 +2,15 @@
 /// shaders. Whatever nobody sees is left out here.
 namespace rubra.draw
 
-/// Things that are drawn at once, as they have the same mesh and the same material.
+/// Things that are drawn at once, as they have the same mesh and the same material, or a loose shape.
 @derive(Copy)
 pub struct Order {
-    /// Their places in `Picture.kept` and in `Picture.kept_materials`.
-    pub mesh: u64
+    /// The place of the mesh in `Picture.kept`, or nothing for a loose shape.
+    pub mesh: Option<u64>
+    /// The place in `Picture.kept_materials`.
     pub material: u64
-    /// The first of them in the list of things, and how many there are.
+    /// The first of them in the list of things, and how many there are. For a loose shape these are places in
+    /// `Picture.kept_loose_triangles`.
     pub first: u64
     pub count: u64
 }
@@ -24,6 +26,10 @@ pub struct Frame {
     pub cells: Vec<u32>
     /// What the eye sees, and what throws a shadow in each layer.
     pub solids: Batch
+    /// What is seen through or shines, in the order in which it has to be drawn.
+    pub see_through: Batch
+    /// Whether a shader wants to know how far away the solid things are.
+    pub needs_depth: bool
     pub shadows: [Batch; 2]
     /// The matrix of each layer of shadows.
     pub layers: [Vec<f32>; 2]
@@ -34,7 +40,14 @@ pub struct Frame {
     /// The picture of the sky, if it is one.
     pub sky: Option<ImageId>
     priv chosen: Vec<Lamp>
+    /// What is seen through: how far away and which of `waiting`, as one number to sort by.
+    priv by_distance: Vec<u64>
+    priv waiting: Vec<Waiting>
 }
+
+/// A thing that is seen through, before it is sorted.
+@derive(Copy)
+priv struct Waiting { mesh: Option<u64>, crowd: u64, material: u64, first: u64, count: u64 }
 
 priv fn empty_batch() -> Batch { Batch { things: [], orders: [] } }
 
@@ -45,12 +58,16 @@ pub fn Frame.new() -> Frame {
         lamps: []
         cells: []
         solids: empty_batch()
+        see_through: empty_batch()
+        needs_depth: false
         shadows: [empty_batch(), empty_batch()]
         layers: [[], []]
         shadow_dots: 0
         has_sky: false
         sky: .None
         chosen: []
+        by_distance: []
+        waiting: []
     }
 }
 
@@ -106,8 +123,8 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
     }
     push_four(mut frame.globals, picture.eye.place.extend(1.0))
     push_four(mut frame.globals, sight.way.extend(if sight.is_flat { 1.0 } else { 0.0 }))
-    push_four(mut frame.globals, sight.right.scale(sight.wide).extend(0.0))
-    push_four(mut frame.globals, sight.up.scale(sight.high).extend(0.0))
+    push_four(mut frame.globals, sight.right.scale(sight.wide).extend(picture.eye.near))
+    push_four(mut frame.globals, sight.up.scale(sight.high).extend(FAR))
     push_four(mut frame.globals, sun.neg().extend(if has_shadows { shadows.strength } else { 0.0 }))
     let light = picture.sunlight.colour.to_light().truncate().scale(picture.sunlight.strength)
     push_four(mut frame.globals, light.extend(0.0))
@@ -126,6 +143,13 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
 
     let planes = planes_of(view)
     lay_out_things(mut frame.solids, picture, false, { middle, radius => is_within(planes, middle, radius) })
+    for piece in picture.pieces {
+        let material = piece.material.to_u64()
+        if !is_simple(picture.materials[material].states) { continue }
+        if !is_within(planes, piece.middle, piece.radius) { continue }
+        frame.solids.orders.push(Order { mesh: .None, material, first: piece.first, count: piece.count })
+    }
+    lay_out_see_through(mut frame, picture, planes, sight)
     for i in 0..LAYERS_OF_SHADOWS {
         frame.shadows[i].things.clear()
         frame.shadows[i].orders.clear()
@@ -162,7 +186,8 @@ priv fn lay_out_things(
         for crowd in 0..kept.crowds.len() {
             let things = kept.crowds[crowd].things.view_of()
             let material = kept.crowds[crowd].material.to_u64()
-            if things.is_empty() || only_shadows && !picture.materials[material].throws_shadow { continue }
+            if things.is_empty() || !is_simple(picture.materials[material].states) { continue }
+            if only_shadows && !picture.materials[material].throws_shadow { continue }
             let first = batch.things.len() / NUMBERS_OF_THING
             for i in 0..things.len() / NUMBERS_OF_THING {
                 let thing = things[i * NUMBERS_OF_THING..(i + 1) * NUMBERS_OF_THING]
@@ -170,9 +195,81 @@ priv fn lay_out_things(
                 if is_wanted(middle, radius) { push_all(mut batch.things, thing) }
             }
             let count = batch.things.len() / NUMBERS_OF_THING - first
-            if count > 0 { batch.orders.push(Order { mesh, material, first, count }) }
+            if count > 0 { batch.orders.push(Order { mesh: .Some(mesh), material, first, count }) }
         }
     }
+}
+
+/// Sorts what is seen through, the furthest first, and puts things together that follow each other and are
+/// alike.
+priv fn lay_out_see_through(mut frame: Frame, picture: Picture, planes: [math.Vec4; 6], sight: Sight) {
+    frame.see_through.things.clear()
+    frame.see_through.orders.clear()
+    frame.waiting.clear()
+    frame.by_distance.clear()
+    frame.needs_depth = false
+    for mesh in 0..picture.meshes.len() {
+        let kept: view KeptMesh = picture.meshes[mesh]
+        for crowd in 0..kept.crowds.len() {
+            let things = kept.crowds[crowd].things.view_of()
+            let material = kept.crowds[crowd].material.to_u64()
+            if things.is_empty() || is_simple(picture.materials[material].states) { continue }
+            for i in 0..things.len() / NUMBERS_OF_THING {
+                let thing = things[i * NUMBERS_OF_THING..(i + 1) * NUMBERS_OF_THING]
+                let (middle, radius) = ball_of(thing, kept.middle, kept.radius)
+                if !is_within(planes, middle, radius) { continue }
+                let one = Waiting { mesh: .Some(mesh), crowd, material, first: i, count: 1 }
+                let is_on_top = !picture.materials[material].states.is_hidden
+                wait_for_turn(mut frame, one, middle.sub(sight.place).dot(sight.way), is_on_top)
+            }
+        }
+    }
+    for piece in picture.pieces {
+        let material = piece.material.to_u64()
+        if is_simple(picture.materials[material].states) { continue }
+        if !is_within(planes, piece.middle, piece.radius) { continue }
+        let one = Waiting { mesh: .None, crowd: 0, material, first: piece.first, count: piece.count }
+        let is_on_top = !picture.materials[material].states.is_hidden
+        wait_for_turn(mut frame, one, piece.middle.sub(sight.place).dot(sight.way), is_on_top)
+    }
+    // The numbers are all different, and this way of sorting asks for no memory.
+    frame.by_distance.sort_unstable()
+    for key in frame.by_distance {
+        let one = frame.waiting[key & 0xffff_ffff]
+        if picture.materials[one.material].shader is .Some(id) {
+            frame.needs_depth = frame.needs_depth || picture.shaders[id.number()].needs_depth
+        }
+        let .Some(mesh) = one.mesh else {
+            let order = Order { mesh: .None, material: one.material, first: one.first, count: one.count }
+            frame.see_through.orders.push(order)
+            continue
+        }
+        let first = frame.see_through.things.len() / NUMBERS_OF_THING
+        let things = picture.meshes[mesh].crowds[one.crowd].things.view_of()
+        let from = one.first * NUMBERS_OF_THING
+        push_all(mut frame.see_through.things, things[from..from + NUMBERS_OF_THING])
+        let last = frame.see_through.orders.len()
+        if last > 0 {
+            let before = frame.see_through.orders[last - 1]
+            if before.mesh == .Some(mesh) && before.material == one.material {
+                frame.see_through.orders[last - 1].count += 1
+                continue
+            }
+        }
+        let order = Order { mesh: .Some(mesh), material: one.material, first, count: 1 }
+        frame.see_through.orders.push(order)
+    }
+}
+
+/// The upper half of the number is how close it is, so that sorting puts the furthest first, and what is not
+/// hidden by anything last of all. The lower half says which it is, and keeps those in order that are equally
+/// far away.
+priv fn wait_for_turn(mut frame: Frame, one: Waiting, distance: f32, is_on_top: bool) {
+    // Larger numbers from 0 on have larger bits, and never the highest one.
+    let closeness = 0x7fff_ffffu32 - std.f32.max(distance, 0.0).to_bits()
+    let on_top: u32 = if is_on_top { 0x8000_0000 } else { 0 }
+    frame.by_distance.push(((closeness | on_top).to_u64() << 32) | frame.waiting.len())
+    frame.waiting.push(one)
 }
 
 /// The ball around a thing in the world.
