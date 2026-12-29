@@ -9,8 +9,8 @@ All of these tools are free. Take one when you need it, and not all of them at o
 | Houses, furniture, crates, carts | [Sculta](https://github.com/wrong-nebula/sculta): shapes written as text | GLB |
 | Wood, dirt and wear on a model | [TextureCraft](https://github.com/storytold/texturecraft) | GLB with its pictures |
 | A material of your own | [MaterialCraft](https://github.com/storytold/materialcraft) | PNG, through TextureCraft |
-| People | [Ara 3D Gen](https://ara3dgen.com): body, clothes, bones, faces and 260 movements, in a browser or from the terminal | GLB |
-| Simple, round people | [Grab3D](https://grab3d.com/tools/character-mixer/), put together from parts in a browser | GLB |
+| People | [Ara 3D Gen](https://ara3dgen.com): body, clothes, bones, faces and 260 movements, in a browser or from the terminal. [Grab3D](https://grab3d.com/tools/character-mixer/) for simple, round ones | GLB |
+| Animals and monsters | [A page of their own](creatures.md) | GLB |
 | People that neither can make | [Blender](https://www.blender.org) with [MPFB](https://github.com/makehumancommunity/mpfb2) | GLB |
 | Machines, cloth and ropes that move | [BoneDry](https://github.com/wrong-nebula/bonedry) | GLB |
 | Signs, logos, icons, posters | [VectorCraft](https://github.com/storytold/vectorcraft) or [Graphite](https://github.com/GraphiteEditor/Graphite), and [PhotoCraft](https://github.com/storytold/photocraft) for photos | PNG, WebP |
