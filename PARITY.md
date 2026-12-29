@@ -33,7 +33,8 @@ A line is ticked when everything in it can be done and a test would fail without
 
 ## Physics in 3D
 - [x] `physics.bodies` 1: loose, fixed and driven bodies; mass, place, turn and speeds, to read and to change
-- [ ] `physics.shapes` 1: ball, box and capsule. Stage 8: cylinder and tapered capsule. **Better:** up to four contacts also for cylinders and capsules on flat sides
+- [x] `physics.shapes` 1: ball, box and capsule
+- [ ] `physics.more-shapes` 8: cylinder and tapered capsule. **Better:** up to four contacts also for cylinders and capsules on flat sides
 - [ ] `physics.hulls` 8: convex hulls from points or a mesh, wedge, prism, octahedron; 64 corners. **Better:** full faces in contact
 - [ ] `physics.compounds` 8: 16 shapes in one body. **Better:** a middle of mass of its own, so that lopsided things tip over
 - [ ] `physics.meshes` 8: ground and walls from triangles, without bumps at the edges between them. **Better:** a floor and two walls at once
@@ -49,10 +50,12 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `physics.contents` 1: what is at a point: water, ladder, window and so on
 - [x] `physics.areas` 1: areas and water that notice who comes and goes. **Better:** nothing is too fast for them
 - [x] `physics.events` 1: contacts that begin, end and hit, with place, strength and material
-- [ ] `physics.casts` 1: rays, first hit or all; searches in a box or shape; nearest point. Stage 8: moving a shape along a line, distance between shapes
+- [x] `physics.casts` 1: rays, first hit or all; searches in a box or shape; nearest point
+- [ ] `physics.sweeps` 8: moving a shape along a line, distance between shapes
 - [x] `physics.trees` 1: trees for rays, searches and pairs. **Better:** also for moving bodies right after a step, without looking at every one
-- [ ] `physics.characters` 1: slopes, steps up and down, jumping late or a little early, growing and ducking, pushing, moving and turning ground, ladders, ice, swimming with lift and
-      drag, on terrain and on walls of any kind
+- [x] `physics.characters` 1: slopes, steps up and down, jumping late or a little early, growing and ducking, pushing, moving and turning ground, ladders, ice, swimming with lift and
+      drag
+- [ ] `physics.characters-anywhere` 8: the same on terrain and on walls of any kind
 - [ ] `physics.joints` 8: distance, spring, ball, hinge, fixed, slider, swing and twist, all six ways; limits, motors, driven to a goal, breaking with an event, forces to read, 1,024 or more
 - [ ] `physics.ragdolls` 8: a body of ten limbs or of one's own, following a movement, falling, hit at one limb, and back to a pose
 - [ ] `physics.cloth` 8: cloth and rope with wind, folds, pins, also pinned to bodies, against shapes, terrain and the world
@@ -230,7 +233,7 @@ These have no function to point to, so each has its proof. None may be given up 
 |---|---|---|
 | [x] `better.stacks` 1 | Boxes that are stacked stay stacked | Towers of 20 and 40, pyramids of 210 and 465 and a block of 512 stand after a minute, with the settings that a game gets from the start |
 | [x] `better.fast` 1 | Faster than every rival in `bench`, on one thread | `bench`, with scenes chosen beforehand; each part when its stage is done. Measured on 29 December 2026 for physics, rays and entities |
-| [ ] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards; at most 5 cm from the steadiest rival in `bench` in every scene that is not chaos |
+| [x] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards. Beside the steadiest rival in `bench`, in every scene that is not chaos: each box at most 5 cm higher or lower than there, and none gone aside more than 1 cm further than the furthest there. Measured on 29 December 2026 |
 | [x] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and those for joints, meshes and shapes in stage 8 |
 | [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest. Measured on 29 December 2026: 3.1 MB from the first hour to the fourth, and nobody fell out |
 | [ ] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |

@@ -117,5 +117,5 @@ low blocks. The step of the world comes on top. It was not compared with a rival
 
 | Stage | |
 |---:|---|
-| 1 | `physics.characters`: only walking on terrain, which comes in stage 8 |
 | 3 | `game.gait` |
+| 8 | `physics.characters-anywhere` |

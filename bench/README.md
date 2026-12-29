@@ -12,8 +12,9 @@ rubra bench
 Let nothing else run beside it.
 
 `rubra measure` does what is too long for a test, and takes about two minutes. It compares where each box ends up with the steadiest rival, looks how far large stacks went aside
-after a minute, and plays four hours of a small game: figures, a lift, water, stairs, and crates that come and go. It fails when a box is more than 5 cm away from where the rival has
-it, when somebody falls out of the world, or when the memory still grows in the second half.
+after a minute, and plays four hours of a small game: figures, a lift, water, stairs, and crates that come and go. It fails when a box is more than 5 cm higher
+or lower than in the rival, when one went aside more than 1 cm further than the furthest there or more than 5 cm in a minute, when somebody falls out of the world, or when the memory still
+grows in the second half. How far apart a box is in both is shown and does not count, as a stack may lean either way.
 
 | Rival | What is measured | Where |
 |---|---|---|

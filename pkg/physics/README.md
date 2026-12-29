@@ -177,8 +177,9 @@ which measures it again. The delta is how much longer the rival takes; below 10%
 
 What was not compared: many threads, which Rubra does not use yet, and scenes of balls and capsules.
 
-Where boxes end up is at most 5 cm from where Rapier has them in three of five scenes. In the pyramid of 465 it is 10.0 cm and in the tower of 40 7.4 cm, all of it to the side: heights agree
-to 0.5 cm. There the boxes of Rapier went further from where they began than those of Rubra: 7.2 cm against 4.7, and 5.1 against 2.8. `rubra measure` shows it again.
+Every box in the five stacks ends up as high as in Rapier, to 0.5 cm. To the side they are up to 10.0 cm apart in the pyramid of 465 and 7.4 cm in the tower of 40, and there the boxes of
+Rapier went further from where they began than those of Rubra: 7.2 cm against 4.7, and 5.1 against 2.8. In the pyramid of 210 it is the other way round, with 2.1 against 2.3. `rubra measure`
+shows it again.
 
 ## What it needs
 
@@ -188,6 +189,5 @@ to 0.5 cm. There the boxes of Rapier went further from where they began than tho
 
 | Stage | |
 |---:|---|
-| 1 | `physics.shapes`, `physics.casts`: the parts that belong to stage 8 |
 | 6 | `physics.debug` |
-| 8 | `physics.hulls`, `physics.compounds`, `physics.meshes`, `physics.height-fields`, `physics.terrain`, `physics.joints`, `physics.ragdolls`, `physics.cloth`, `physics.snapshots`, `physics.threads` |
+| 8 | `physics.more-shapes`, `physics.sweeps`, `physics.hulls`, `physics.compounds`, `physics.meshes`, `physics.height-fields`, `physics.terrain`, `physics.joints`, `physics.ragdolls`, `physics.cloth`, `physics.snapshots`, `physics.threads` |

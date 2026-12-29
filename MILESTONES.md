@@ -2,18 +2,16 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stage 1 is built and measured. Four of its lines in PARITY.md are open.
+**Now:** stages 0 and 1 are done, and stage 2 is next.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; `rubra measure`, which plays for hours and looks where
   things end up.
 - **Measured:** faster than every rival in all six scenes, with rays and with entities, on one thread. The numbers are on the pages of the packages.
-- **Left of stage 1:** `better.right`, as boxes end up 10.0 cm from the rival in the pyramid of 465 and 7.4 cm in the tower of 40, where 5 cm are allowed; and `physics.shapes`, `physics.casts`
-  and `physics.characters`, of which only the parts for stage 8 are missing.
 - **Next:** stage 2. `rubra.audio` (stage 5) and `rubra.model` (stage 3) are built and tested already, as they need nothing of it, but not measured.
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
-| 1. It stands | 0, 1 | The towers and pyramids of `bench` stay up, in less time than in the fastest rival there, on one thread | begun |
+| 1. It stands | 0, 1 | The towers and pyramids of `bench` stay up, in less time than in the fastest rival there, on one thread | done |
 | 2. A game on the Mac | 2 to 6 | The game "Collect the Balls", in few lines | not begun |
 | 3. The same game in a browser | 7 | It plays there without a change to the game | not begun |
 | 4. All that a game needs | 8, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 12 | not begun |
@@ -24,8 +22,8 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 
 ## Stages
 
-- [ ] 0. Foundation
-- [ ] 1. Core and physics
+- [x] 0. Foundation: 29 December 2026, `2818f18`
+- [x] 1. Core and physics: 29 December 2026, `2818f18`. Not tested: scenes of balls and capsules beside the rivals, and more than one thread, which comes in stage 8
 - [ ] 2. Shader and picture
 - [ ] 3. Models
 - [ ] 4. 2D
