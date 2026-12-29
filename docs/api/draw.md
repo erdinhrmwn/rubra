@@ -1664,6 +1664,66 @@ pub fn dome_mesh(radius: f32 = 1.0, sides: u64 = SIDES) -> rubra.model.Mesh requ
 
 The upper half of a ball, seen from inside, for a sky.
 
+## Shot
+
+```blood
+pub struct Shot { pub wide: u64, pub high: u64, pub dots: Vec<u8> }
+```
+
+The dots of a picture, row after row from the top, with red, green, blue and how solid each is.
+`rubra.metal` draws them on the graphics card, and `rubra.headless` on the CPU.
+
+## Shot.at
+
+```blood
+pub fn Shot.at(shot: Shot, x: u64, y: u64) -> rubra.core.Colour requires x < shot.wide && y < shot.high
+```
+
+The colour of a dot, from 0 to 255 for each part.
+
+## Shot.to_png
+
+```blood
+pub fn Shot.to_png(shot: Shot) -> Vec<u8> fails { Broken }
+```
+
+The picture as a PNG file.
+
+## Shot.sum
+
+```blood
+pub fn Shot.sum(shot: Shot) -> u64
+```
+
+One number for the whole picture, which is another one when a single dot is. A test writes it down and
+sees whether anything looks different later.
+
+## Difference
+
+```blood
+@derive(Copy)
+pub struct Difference {
+    /// Dots of which some part differs by more than was allowed.
+    pub dots: u64
+    /// By how much the part differs that differs most, from 0 to 255.
+    pub most: u64
+}
+```
+
+How far two pictures of the same size are apart.
+
+## Shot.compare
+
+```blood
+pub fn Shot.compare(
+    shot: Shot,
+    other: Shot,
+    allowed: u64 = 0,
+) -> Difference requires shot.wide == other.wide && shot.high == other.high
+```
+
+Compares two pictures dot by dot. A dot counts when one of its parts differs by more than `allowed`.
+
 ## Sky
 
 ```blood

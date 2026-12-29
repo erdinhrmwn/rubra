@@ -2,14 +2,14 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stages 0 and 1 are done, and stage 2 is begun.
+**Now:** stages 0 to 2 are done.
 
-- **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; `rubra measure`, which plays for hours and looks where
-  things end up.
-- **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The numbers are on the pages of the packages.
-- **Next:** stage 2, whose first five parts of six are built. `rubra.shader` turns WGSL into what Metal wants, `rubra.draw` puts shapes, an eye, lamps, materials, shadows, a sky and fog into a picture, with glass, particles, trails, marks, lines, water and shaders of the game, and `rubra.metal` draws
-  that. `rubra.input` has what the player does, `rubra.macos` the window and the loudspeaker, and `rubra new` and `rubra play` begin and play a game. A hall to measure pictures with is in `bench/`. Rubra draws it in 2.02 ms and the rival in 4.33 ms at its fastest, with the same picture. Shaking a gamepad was never tried on a
-  real one. `rubra.audio` (stage 5) and `rubra.model` (stage 3) are built and tested already, as they need nothing of it, but not measured.
+- **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; pictures with `rubra.shader`, `rubra.draw` and `rubra.metal`,
+  and the same ones on the CPU with `rubra.headless`; `rubra.input`, `rubra.camera`, and a window, sound and files on a Mac with `rubra.macos`. `rubra new` and `rubra play` begin and play a game.
+- **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The hall in `bench/`
+  takes 2.04 ms for a picture, and 4.30 ms in the rival at its fastest. The numbers are on the pages of the packages.
+- **Next:** stage 3. `rubra.model` is built and tested already, but not measured, and nothing of it is drawn yet: figures with bones, levels of detail, and textures from KTX2 files.
+  `rubra.audio` (stage 5) is built and tested as well, and not measured.
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
@@ -26,7 +26,8 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 
 - [x] 0. Foundation: 29 December 2026, `2818f18`
 - [x] 1. Core and physics: 29 December 2026, `f633372`. Not tested: more than one thread, which comes in stage 8
-- [ ] 2. Shader and picture
+- [x] 2. Shader and picture: 29 December 2026, the commit after `470e8c5`. Not tested: shaking a real gamepad, a display with more colours than usual by an instrument, fingers on a real
+  screen, and any card but that of an M5. The 100 figures of the hall are stiff until stage 3
 - [ ] 3. Models
 - [ ] 4. 2D
 - [ ] 5. Sound

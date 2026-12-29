@@ -1,0 +1,311 @@
+/// Puts the steps together that a function of a shader becomes on the CPU.
+///
+/// Every number of a value gets a place of its own, and a value is only the list of its places. So a member
+/// of a struct, `xyz` of a vector or a value that is made of others costs nothing at all. What a function
+/// calls is written out where it is called.
+namespace rubra.shader
+
+/// A shader that needs more steps than this, or takes more work to put together, is not run.
+priv const MOST_STEPS: u64 = 200_000
+priv const MOST_WORK: u64 = 2_000_000
+
+/// How often a place gets a number.
+@derive(Copy, Eq)
+priv enum Changes {
+    /// Before the first dot, as it is the same for all of them.
+    Never
+    /// Once for each four dots, or once in each round of a loop.
+    Once
+    /// As often as the shader says, as it belongs to a `var`.
+    Often
+}
+
+/// Something with a name in a function, and the places of its numbers.
+priv struct Known { name: str, parts: Vec<u32> }
+
+/// A place that says which dots are still on their way through a part of the shader. It is `is_full` where
+/// that is known to be all of them.
+@derive(Copy)
+priv struct Mask { place: u32, is_full: bool }
+
+/// A place that gets a number of a list before the first dot.
+@derive(Copy)
+priv struct Loaded { place: u32, list: u64, at: u64 }
+
+priv struct Builder {
+    /// What is the same for all dots is worked out by the first ones.
+    before: Vec<Step>
+    steps: Vec<Step>
+    changes: Vec<Changes>
+    /// The places of literals, by their bits.
+    literals: Map<u32, u32>
+    loaded: Vec<Loaded>
+    /// The places of each `var<uniform>` and of each `const`.
+    resources: Vec<Vec<u32>>
+    constants: Vec<Vec<u32>>
+    known: Vec<Known>
+    /// The first of `known` that belongs to the function that is written out.
+    first_known: u64
+    masks: Vec<Mask>
+    /// Where in `masks` the function begins, the loop around, and the round of that loop.
+    function_mask: u64
+    loop_mask: u64
+    round_mask: u64
+    /// Where the function puts what it gives back.
+    result: Vec<u32>
+    line: u64
+    work: u64
+}
+
+/// Everything that a shader is given, ready for one of its functions.
+priv fn builder_for(shader: Shader) -> Builder fails { Mistake } {
+    let b = Builder {
+        before: []
+        steps: []
+        changes: []
+        literals: Map.new()
+        loaded: []
+        resources: []
+        constants: []
+        known: []
+        first_known: 0
+        masks: []
+        function_mask: 0
+        loop_mask: 0
+        round_mask: 0
+        result: []
+        line: 0
+        work: 0
+    }
+    let everybody = literal(mut b, YES)
+    b.masks.push(Mask { place: everybody, is_full: true })
+    for one in shader.resources {
+        if !(one.memory is .Uniform) {
+            b.resources.push([])
+            continue
+        }
+        let parts = new_parts(mut b, count_in(shader, one.type), .Never)
+        let offsets = offsets_in(shader, one.type)
+        for i in 0..parts.len() {
+            b.loaded.push(Loaded { place: parts[i], list: one.number, at: offsets[i] })
+        }
+        b.resources.push(move parts)
+    }
+    for one in shader.constants {
+        let parts = value_of(mut b, shader, one.value)?
+        b.constants.push(move parts)
+    }
+    b
+}
+
+/// Places for so many numbers, one behind the other.
+priv fn new_parts(mut b: Builder, count: u64, changes: Changes) -> Vec<u32> {
+    let first = b.changes.len()
+    for _ in 0..count { b.changes.push(changes) }
+    [ (first + i).to_u32() for i in 0..count ]
+}
+
+/// The place of a number that stands in the shader.
+priv fn literal(mut b: Builder, bits: u32) -> u32 {
+    if b.literals.lookup(bits) is .Some(known) { return known }
+    let place = new_parts(mut b, 1, .Never)[0]
+    b.literals.insert(bits, place)
+    place
+}
+
+priv fn float_literal(mut b: Builder, x: f32) -> u32 { literal(mut b, x.to_bits()) }
+
+/// How many numbers there are in a value.
+priv fn count_in(shader: Shader, t: Type) -> u64 {
+    match t {
+        .One(_) => 1
+        .Vector { count, .. } => count
+        .Matrix { columns, rows } => columns * rows
+        .List { element, count } => count * count_in(shader, shader.elements[element.to_u64()])
+        .Struct(at) => {
+            let sum: u64 = 0
+            for field in shader.structs[at.to_u64()].fields { sum += count_in(shader, field.type) }
+            sum
+        }
+        _ => 0
+    }
+}
+
+/// Where each number of a value lies in a list, counted in numbers from where the value begins.
+priv fn offsets_in(shader: Shader, t: Type) -> Vec<u64> {
+    let all: Vec<u64> = []
+    add_offsets(mut all, shader, t, 0)
+    all
+}
+
+priv fn add_offsets(mut all: Vec<u64>, shader: Shader, t: Type, from: u64) {
+    match t {
+        .One(_) => all.push(from)
+        .Vector { count, .. } => { for i in 0..count { all.push(from + i) } }
+        .Matrix { columns, rows } => {
+            for column in 0..columns {
+                for row in 0..rows { all.push(from + column * step_of(shader, t) + row) }
+            }
+        }
+        .List { element, count } => {
+            let inner = shader.elements[element.to_u64()]
+            for i in 0..count { add_offsets(mut all, shader, inner, from + i * step_of(shader, t)) }
+        }
+        .Struct(at) => {
+            let end: u64 = 0
+            for field in shader.structs[at.to_u64()].fields {
+                let room = room_of(shader, field.type)
+                let begin = rounded(end, room.step)
+                add_offsets(mut all, shader, field.type, from + begin / BYTES_OF_NUMBER)
+                end = begin + room.size
+            }
+        }
+        _ => ()
+    }
+}
+
+priv const BYTES_OF_NUMBER: u64 = 4
+
+/// How many numbers it is in a list from one part of a value to the next, such as from column to column.
+priv fn step_of(shader: Shader, t: Type) -> u64 {
+    match t {
+        .Matrix { rows, .. } => if rows == 2 { 2 } else { 4 }
+        .List { element, .. } => {
+            let inner = room_of(shader, shader.elements[element.to_u64()])
+            rounded(inner.size, inner.step) / BYTES_OF_NUMBER
+        }
+        _ => 1
+    }
+}
+
+/// A part of a value for something that is done to all parts. A single number goes with each of them.
+priv fn part_at(parts: [u32], i: u64) -> u32 { if parts.len() == 1 { parts[0] } else { parts[i] } }
+
+/// How far it is from one place to the next, in bytes. Backwards it is a very large number, as steps add up
+/// without looking at how large that gets.
+@overflow(wrap)
+priv fn way_between(from: u32, to: u32) -> u32 { (to - from) * BYTES_OF_PLACE }
+
+/// How many parts from `i` on lie equally far from each other.
+priv fn run_from(parts: [u32], i: u64, count: u64) -> u64 {
+    if parts.len() <= 1 { return count - i }
+    let long: u64 = 1
+    while i + long < count {
+        if long > 1 {
+            let before = way_between(parts[i + long - 2], parts[i + long - 1])
+            if way_between(parts[i + long - 1], parts[i + long]) != before { break }
+        }
+        long += 1
+    }
+    long
+}
+
+/// How far apart parts lie from `i` on.
+priv fn way_from(parts: [u32], i: u64) -> u32 {
+    if parts.len() <= 1 || i + 1 >= parts.len() { return 0 }
+    way_between(parts[i], parts[i + 1])
+}
+
+/// Writes steps that work out `to` from the same parts of `x`, `y` and `z`, as few as there can be. Those
+/// that are not needed are empty.
+priv fn write(mut b: Builder, what: Do, to: [u32], x: [u32], y: [u32] = [], z: [u32] = []) {
+    let is_early = never_changes(b, x) && never_changes(b, y) && never_changes(b, z) && never_changes(b, to)
+    let i: u64 = 0
+    while i < to.len() {
+        let count = std.num.min(run_from(x, i, to.len()), run_from(y, i, to.len()))
+        count = std.num.min(count, std.num.min(run_from(z, i, to.len()), run_of_ones(to, i)))
+        let step = Step {
+            what
+            count: count.to_u32()
+            to: to[i] * BYTES_OF_PLACE
+            a: if x.is_empty() { 0 } else { part_at(x, i) * BYTES_OF_PLACE }
+            b: if y.is_empty() { 0 } else { part_at(y, i) * BYTES_OF_PLACE }
+            c: if z.is_empty() { 0 } else { part_at(z, i) * BYTES_OF_PLACE }
+            a_step: way_from(x, i)
+            b_step: way_from(y, i)
+            c_step: way_from(z, i)
+        }
+        if is_early { b.before.push(step) } else { b.steps.push(step) }
+        i += count
+    }
+}
+
+/// How many places from `i` on lie one behind the other.
+priv fn run_of_ones(to: [u32], i: u64) -> u64 {
+    let long: u64 = 1
+    while i + long < to.len() && to[i + long] == to[i] + long.to_u32() { long += 1 }
+    long
+}
+
+priv fn never_changes(b: Builder, parts: [u32]) -> bool {
+    for one in parts {
+        if b.changes[one.to_u64()] != .Never { return false }
+    }
+    true
+}
+
+/// Works something out for `count` parts and gives back where they are.
+priv fn made_of(
+    mut b: Builder,
+    what: Do,
+    count: u64,
+    x: [u32],
+    y: [u32] = [],
+    z: [u32] = [],
+) -> Vec<u32> {
+    let is_early = never_changes(b, x) && never_changes(b, y) && never_changes(b, z)
+    let to = new_parts(mut b, count, if is_early { .Never } else { .Once })
+    write(mut b, what, to, x, y, z)
+    to
+}
+
+/// The same parts with equal ways from each to the next, as steps that look at all of them need.
+priv fn in_steps(mut b: Builder, move parts: Vec<u32>) -> Vec<u32> {
+    if run_from(parts, 0, parts.len()) == parts.len() { return parts }
+    made_of(mut b, .Move, parts.len(), parts)
+}
+
+/// The same parts one behind the other.
+priv fn in_a_row(mut b: Builder, move parts: Vec<u32>) -> Vec<u32> {
+    if run_of_ones(parts, 0) == parts.len() { return parts }
+    made_of(mut b, .Move, parts.len(), parts)
+}
+
+/// Writes a step that makes one value of all parts of others.
+priv fn from_all(mut b: Builder, what: Do, count: u64, move x: Vec<u32>, move y: Vec<u32>) -> Vec<u32> {
+    let (one, other) = (in_steps(mut b, move x), in_steps(mut b, move y))
+    let is_early = never_changes(b, one) && never_changes(b, other)
+    let to = new_parts(mut b, count, if is_early { .Never } else { .Once })
+    let step = Step {
+        what
+        count: one.len().to_u32()
+        to: to[0] * BYTES_OF_PLACE
+        a: one[0] * BYTES_OF_PLACE
+        b: other[0] * BYTES_OF_PLACE
+        a_step: way_from(one, 0)
+        b_step: way_from(other, 0)
+    }
+    if is_early { b.before.push(step) } else { b.steps.push(step) }
+    to
+}
+
+/// Puts new numbers into the places of a `var`, for the dots that are on their way through here.
+priv fn put_into(mut b: Builder, to: [u32], move from: Vec<u32>) {
+    let new = move from
+    // `v = v.yxz` would read what it has already written.
+    let mixes = false
+    for i in 0..to.len() {
+        for k in 0..to.len() { mixes = mixes || i != k && part_at(new, i) == to[k] }
+    }
+    if mixes { new = made_of(mut b, .Move, to.len(), new) }
+    let mask = b.masks[b.masks.len() - 1]
+    if mask.is_full { return write(mut b, .Move, to, new) }
+    write(mut b, .MoveWhere, to, new, [], [mask.place])
+}
+
+priv fn need_room(mut b: Builder) fails { Mistake } {
+    b.work += 1
+    if b.steps.len() + b.before.len() > MOST_STEPS || b.work > MOST_WORK {
+        fail wrong(b.line, "this shader is too long for the CPU, more than $MOST_STEPS steps")
+    }
+}

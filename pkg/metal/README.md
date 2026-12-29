@@ -1,7 +1,5 @@
 # rubra.metal
 
-> **Being built.** The page grows with the package.
-
 Draws with Metal for `rubra.macos` and `rubra.ios`, and makes pictures without a window.
 
 **When to leave it out:** A game with a window never names it. The package for the system brings it.
@@ -10,14 +8,47 @@ Draws with Metal for `rubra.macos` and `rubra.ios`, and makes pictures without a
 
 It is on [the page of `rubra.draw`](../draw/README.md), as every picture is made there.
 
+## What it can do
+
+### Make a picture for a file or a test
+
+<!-- at hand: mut card: rubra.metal.Card, picture: rubra.draw.Picture; needs: rubra.metal.Metal -->
+```blood
+let .Ok(shot) = try card.shoot(picture, 640, 360) else { return }
+let middle = shot.at(320, 180)
+let .Ok(file) = try shot.to_png() else { return }
+```
+
+### Draw many pictures without a window
+
+A `Canvas` keeps its room, and the card works on up to two pictures at once.
+
+<!-- at hand: mut card: rubra.metal.Card, picture: rubra.draw.Picture; needs: rubra.metal.Metal -->
+```blood
+let .Ok(canvas) = try card.canvas(1280, 720) else { return }
+for _ in 0..100 {
+    let .Ok(_) = try card.paint(mut canvas, picture) else { return }
+}
+let .Ok(last) = try card.read(canvas) else { return }
+canvas.close()
+```
+
+`card.seconds()` is how long the card itself worked on the last one.
+
+### Put a picture into a window
+
+`screen` makes a layer for a window, and `show` draws on it. The package for a system does that, and gives the colours a name, so that they look the same on every screen.
+
+## Limits
+
+A picture and a texture have at most 16,384 dots along each side. Edges are smooth by 4 samples for each dot. Meshes that were not drawn for 60 pictures are taken off the card, and textures
+after 3,600. It was tried on a Mac with an M5 alone.
+
+## How fast it is
+
+The hall of [`bench`](../../bench/README.md), with 400 boxes, 100 figures, 30 lamps, two layers of shadows and 5,000 sparks in 2560 by 1440 dots, takes 2.04 ms for each frame. Bevy 0.20.1
+takes 4.30 ms at its fastest. Measured on 29 December 2026 on a MacBook with an M5.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.shader`](../shader/README.md) and [`rubra.draw`](../draw/README.md). Of Blood's own packages: `math`, and `image` for PNG files.
-
-## What is missing
-
-Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of its stage.
-
-| Stage | |
-|---:|---|
-| 2 | `sys.metal` |

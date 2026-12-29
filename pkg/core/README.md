@@ -110,6 +110,28 @@ for _ in 0..steps.advance(clock.seconds) {
 let part = steps.between()
 ```
 
+### Draw between two steps
+
+A display shows its frames whenever it likes, and what is drawn where the last step left it trembles. A `Smooth` keeps where things were a step ago as well, and gives the place between.
+
+<!-- at hand: mut places: rubra.core.Smooth<rubra.core.Placing>, mut steps: rubra.core.Steps, clock: rubra.core.Clock, crate: rubra.core.Entity, placing: rubra.core.Placing, gate: rubra.core.Placing -->
+```blood
+for _ in 0..steps.advance(clock.seconds) {
+    // Move the world on by steps.step here. Then:
+    places.next_step()
+    let _ = places.put(crate, placing)
+}
+places.each(steps.between(), { entity, drawn =>
+    let middle = drawn.position
+})
+let one = places.at(crate, steps.between())
+// Somewhere else at once, as after a gate.
+let _ = places.set(crate, gate)
+```
+
+What is new is there at once, and what is told nothing rests. Turns go the short way round. Take out with `remove` who is gone. Everything is drawn up to one step late. Besides a `Placing` it takes
+whatever can be mixed, such as a `Vec2` for a flat game. An angle as a bare number would go the long way round, so keep a turn.
+
 ### Throw dice
 
 ```blood
@@ -215,5 +237,4 @@ No other package of Rubra. Of Blood's own packages: `math`.
 
 | Stage | |
 |---:|---|
-| 2 | `core.window` |
 | 6 | `core.desktop` |

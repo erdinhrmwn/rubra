@@ -382,23 +382,6 @@ What is at a point, as the layers of everything there together: 0 for air, `WATE
 let swims = world.contents(eyes) & rubra.physics.WATER != 0
 ```
 
-## World.sweep
-
-```blood
-pub fn World.sweep(
-    world: World,
-    shape: Shape,
-    from: math.Vec3,
-    rotation: math.Quat,
-    direction: math.Vec3,
-    far: f32,
-    search: Search = Search {},
-) -> Option<Hit>
-```
-
-The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
-distance is how far it gets. One that overlaps something from the start gets nowhere.
-
 ## Meeting
 
 ```blood
@@ -1261,6 +1244,23 @@ pub fn Surfaces.set(
 ```
 
 Changes a kind for everything that is made of it from now on.
+
+## World.sweep
+
+```blood
+pub fn World.sweep(
+    world: World,
+    shape: Shape,
+    from: math.Vec3,
+    rotation: math.Quat,
+    direction: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Hit>
+```
+
+The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
+distance is how far it gets. One that overlaps something from the start gets nowhere.
 
 ## World
 

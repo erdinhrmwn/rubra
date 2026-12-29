@@ -1,0 +1,225 @@
+namespace rubra.camera
+
+priv struct Place { world: rubra.physics.World, all: rubra.core.Entities }
+
+priv fn nowhere() -> Place {
+    Place { world: rubra.physics.World.new(), all: rubra.core.Entities.new() }
+}
+
+priv fn put_in(mut p: Place, body: rubra.physics.Body) -> rubra.core.Entity {
+    let e = p.all.spawn()
+    p.world.add(e, body)
+    e
+}
+
+priv fn wall(mut p: Place, half: math.Vec3, at: math.Vec3) -> rubra.core.Entity {
+    put_in(mut p, rubra.physics.Body.fixed(.Box(half), at))
+}
+
+/// Six by six metres and three high, with a pillar of 40 centimetres beside the middle.
+priv fn room() -> Place {
+    let p = nowhere()
+    for side in [-1.0f32, 1.0] {
+        let _ = wall(mut p, vec(0.1, 2.0, 3.2), vec(side * 3.1, 1.5, 0.0))
+        let _ = wall(mut p, vec(3.2, 2.0, 0.1), vec(0.0, 1.5, side * 3.1))
+        let _ = wall(mut p, vec(3.2, 0.1, 3.2), vec(0.0, 1.5 + side * 1.6, 0.0))
+    }
+    let _ = wall(mut p, vec(0.2, 1.5, 0.2), vec(1.2, 1.5, 0.4))
+    p
+}
+
+/// Whether nothing solid is between two places.
+priv fn sees(p: Place, from: math.Vec3, to: math.Vec3) -> bool {
+    p.world.raycast(from, to.sub(from), to.distance(from), WALLS).is_none()
+}
+
+/// Whether the camera sees whom it follows, and no corner of its near plane is in or behind a wall.
+priv fn is_clear(p: Place, camera: Camera, goal: math.Vec3) -> bool {
+    let eye = camera.eye()
+    if !sees(p, goal, eye.place) { return false }
+    for (x, y) in [(0.0f32, 0.0f32), (2400.0, 0.0), (0.0, 1000.0), (2400.0, 1000.0)] {
+        let (from, along) = eye.ray_through(math.Vec2.new(x, y), 2400, 1000)
+        let corner = from.add(along.scale(eye.near / along.dot(camera.forward())))
+        if !sees(p, from, corner) { return false }
+    }
+    true
+}
+
+test "game.camera-walls: in a room with a pillar it never is in or behind a wall, all the way round" {
+    let p = room()
+    let goal = vec(0.3, 1.6, -0.2)
+    for fov in [1.05f32, 2.0] {
+        for tilt in [-1.2f32, -0.5, 0.0, 0.7] {
+            let camera = Camera.new()
+            camera.lens = .Wide { fov }
+            camera.tilt = tilt
+            camera.shoulder = 0.4
+            camera.distance = 2.5
+            let (nearest, furthest) = (std.f32.INFINITY, 0.0f32)
+            for _ in 0..720 {
+                camera.turn_by(std.f32.TAU / 360.0, 0.0)
+                camera.follow(goal, FRAME)
+                camera.avoid_walls(p.world)
+                assert is_clear(p, camera, goal)
+                nearest = std.f32.min(nearest, camera.place().distance(goal))
+                furthest = std.f32.max(furthest, camera.place().distance(goal))
+            }
+            // Something was in the way, and somewhere nothing was, but for the floor when it looks up.
+            assert nearest < 2.0
+            if tilt == 0.0 { assert nearest < 1.0 && furthest > 2.4 }
+        }
+    }
+}
+
+test "game.camera-walls: it keeps up with somebody who runs around a corner, however far it lags" {
+    let p = nowhere()
+    // A long wall along x that ends at 0. Somebody runs along one side of it, and back on the other.
+    let _ = wall(mut p, vec(10.0, 2.0, 0.1), vec(-10.0, 1.0, 0.0))
+    for turn in [0.0f32, 1.5, 3.0, -1.5] {
+        let camera = Camera.new()
+        camera.turn = turn
+        camera.lag = 0.4
+        let was_nearer = false
+        for i in 0..180 {
+            let way = i.to_f32() * FRAME * 6.0 - 6.0
+            let around = std.f32.clamp(way / 1.0, 0.0, 1.0) * std.f32.PI
+            let goal = if way < 0.0 {
+                vec(way, 1.6, -0.5)
+            } else {
+                vec(std.f32.sin(around) * 0.5 - std.f32.max(way - 1.0, 0.0), 1.6, -0.5 * std.f32.cos(around))
+            }
+            camera.follow(goal, FRAME)
+            let wished = camera.place()
+            camera.avoid_walls(p.world)
+            assert is_clear(p, camera, goal)
+            if camera.place().distance(wished) > 0.1 { was_nearer = true }
+        }
+        assert was_nearer
+    }
+}
+
+test "game.camera-walls: it comes nearer at once and goes back softly, the same at any frame rate" {
+    for rate in [30u64, 60, 144] {
+        let p = nowhere()
+        let camera = Camera.new()
+        camera.turn = 0.0
+        camera.tilt = 0.0
+        let seconds = 1.0 / rate.to_f32()
+        camera.follow(math.Vec3.ZERO, seconds)
+        camera.avoid_walls(p.world)
+        assert abs(camera.place().z + 4.0) < 0.0001
+        // The near side of the wall is 2 metres behind the head.
+        let block = wall(mut p, vec(1.0, 1.0, 0.5), vec(0.0, 0.0, -2.5))
+        camera.follow(math.Vec3.ZERO, seconds)
+        camera.avoid_walls(p.world)
+        assert abs(camera.place().z + 2.0 - KEEPS_AWAY) < 0.001
+        assert p.world.remove(block)
+        for _ in 0..rate / 2 {
+            camera.follow(math.Vec3.ZERO, seconds)
+            camera.avoid_walls(p.world)
+        }
+        let missing = (2.0 + KEEPS_AWAY) * std.f32.exp(-0.5 / GOES_BACK)
+        assert abs(camera.place().z + 4.0 - missing) < 0.001
+        for _ in 0..rate * 3 {
+            camera.follow(math.Vec3.ZERO, seconds)
+            camera.avoid_walls(p.world)
+        }
+        assert abs(camera.place().z + 4.0) < 0.0001
+    }
+}
+
+priv fn length_behind(p: Place, who: Option<rubra.core.Entity> = .None) -> f32 {
+    let camera = Camera.new()
+    camera.turn = 0.0
+    camera.tilt = 0.0
+    camera.follow(math.Vec3.ZERO, FRAME)
+    camera.avoid_walls(p.world, who)
+    camera.place().length()
+}
+
+test "game.camera-walls: people, crates and bars are not in the way, glass is, and a car not in its own" {
+    let behind = vec(0.0, 0.0, -2.0)
+    let solid = rubra.physics.Body.fixed(.Box(math.Vec3.splat(0.5)), behind)
+    for (filter, stops) in [
+        (rubra.physics.Filter.WORLD, true), (rubra.physics.Filter.GLASS, true)
+        (rubra.physics.Filter.PLAYER, false), (rubra.physics.Filter.PROP, false)
+        (rubra.physics.Filter.GRATE, false), (rubra.physics.Filter.AREA, false)
+    ] {
+        let p = nowhere()
+        let _ = put_in(mut p, rubra.physics.Body { filter, ..solid })
+        assert abs(length_behind(p) - if stops { 1.5 - KEEPS_AWAY } else { 4.0 }) < 0.001
+    }
+    let p = nowhere()
+    // Its back begins half a metre behind the driver.
+    let car = put_in(mut p, rubra.physics.Body.fixed(.Box(vec(1.0, 0.8, 1.0)), vec(0.0, 0.0, -1.5)))
+    assert abs(length_behind(p) - 0.5 + KEEPS_AWAY) < 0.001
+    assert abs(length_behind(p, .Some(car)) - 4.0) < 0.001
+    let _ = put_in(mut p, rubra.physics.Body { position: vec(0.0, 0.0, -3.5), ..solid })
+    assert abs(length_behind(p, .Some(car)) - 3.0 + KEEPS_AWAY) < 0.001
+}
+
+test "game.camera-walls: a wall that it nears at a flat angle stops it as well" {
+    let p = nowhere()
+    let _ = wall(mut p, vec(20.0, 0.5, 20.0), vec(0.0, -0.5, 0.0))
+    let goal = vec(0.0, 0.4, 0.0)
+    for tilt in [0.05f32, 0.1, 0.2, 0.5] {
+        let camera = Camera.new()
+        camera.tilt = tilt
+        camera.distance = 9.0
+        camera.follow(goal, FRAME)
+        camera.avoid_walls(p.world)
+        // It sinks from 40 centimetres to the least distance from the ground.
+        let sinks = std.f32.min(9.0 * std.f32.sin(tilt), 0.4 - KEEPS_AWAY)
+        assert abs(goal.y - camera.place().y - sinks) < 0.001 && is_clear(p, camera, goal)
+    }
+}
+
+test "game.camera-walls: without rubra.physics a function says what is free" {
+    let camera = Camera.new()
+    camera.tilt = 1.0
+    camera.follow(vec(0.0, 1.0, 0.0), FRAME)
+    assert camera.place().y < 0.0
+    // Never below the ground.
+    camera.avoid({ from, along, far => if along.y < 0.0 { (0.2 - from.y) / along.y } else { far } })
+    assert abs(camera.place().y - 0.2) < 0.0001
+    // More than it asked for is all of it, and nonsense is nothing.
+    camera.cut()
+    camera.follow(vec(0.0, 9.0, 0.0), FRAME)
+    let wished = camera.place()
+    camera.avoid({ _, _, _ => 1000.0 })
+    assert camera.place().distance(wished) < 0.0001
+    for wrong in [std.f32.NAN, -5.0, 0.0] {
+        camera.follow(vec(0.0, 9.0, 0.0), FRAME)
+        camera.avoid({ _, _, _ => wrong })
+        assert camera.place() == vec(0.0, 9.0, 0.0) && camera.is_first_person()
+    }
+}
+
+test "game.camera-walls: one that flies stops at a wall, and leaves it at once" {
+    let p = room()
+    let camera = Camera.new()
+    camera.stand(vec(0.0, 1.5, 0.0), vec(-5.0, 1.5, 0.0))
+    for _ in 0..120 {
+        camera.fly(vec(0.0, 0.0, 9.0), FRAME)
+        camera.avoid_walls(p.world)
+        assert camera.place().x > -3.0 + KEEPS_AWAY - 0.001
+    }
+    assert camera.place().x < -2.8 && camera.velocity().length() < 0.1
+    camera.fly(vec(0.0, 0.0, -9.0), FRAME)
+    camera.avoid_walls(p.world)
+    assert abs(camera.place().x + 3.0 - KEEPS_AWAY - 9.0 * FRAME) < 0.001
+}
+
+@budget(max_heap_allocs: 0)
+priv fn a_frame_in(mut camera: Camera, p: Place) {
+    camera.turn_by(0.1, 0.0)
+    camera.follow(vec(0.3, 1.6, -0.2), FRAME)
+    camera.avoid_walls(p.world)
+}
+
+test "game.camera-walls: a frame among walls asks for no memory" {
+    let p = room()
+    let camera = Camera.new()
+    for _ in 0..5 { a_frame_in(mut camera, p) }
+    assert camera.place().distance(vec(0.3, 1.6, -0.2)) < 3.9
+}

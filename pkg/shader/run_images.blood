@@ -1,0 +1,297 @@
+/// Pictures and depths that a shader on the CPU looks into, and how it does.
+namespace rubra.shader
+
+priv const PARTS_OF_DOT: u64 = 4
+
+/// What there is beside a picture when a shader looks past its edge.
+@derive(Copy, Eq)
+pub enum Beyond {
+    /// The same picture once more.
+    Again
+    /// The picture as a mirror shows it.
+    Mirrored
+    /// The colour of its edge.
+    Edge
+}
+
+/// How a shader looks into a picture.
+@derive(Copy, Eq)
+pub struct Sampler {
+    /// To the right and to the left, and below and above.
+    pub right: Beyond = .Again
+    pub below: Beyond = .Again
+    /// Whether dots are mixed where the picture is seen larger than it is, and where it is seen smaller.
+    pub is_smooth_when_larger: bool = true
+    pub is_smooth_when_smaller: bool = true
+    /// How often it looks at most where a picture is seen from the side, so that it stays sharp.
+    pub looks: u64 = 1
+}
+
+/// One of the sizes of a picture: how large it is, and where its first dot lies.
+@derive(Copy)
+priv struct Size { wide: u64, high: u64, first: u64 }
+
+/// A picture with all its smaller sizes, or depths, as a shader looks into them. It may have several layers
+/// that lie behind each other. A cube has six of them.
+pub struct Image {
+    /// How far away something is, for each dot from the upper left, layer after layer. A picture of colours
+    /// has none.
+    pub depths: Vec<f32>
+    priv dots: Vec<u8>
+    priv sizes: Vec<Size>
+    priv layers: u64
+    /// What each of the 256 steps of a part means to a shader.
+    priv meaning: Vec<f32>
+}
+
+/// A picture of `wide` by `high` dots with red, green, blue and how solid it is for each, layer after layer.
+/// When it `is_for_eyes`, its numbers are decoded into amounts of light, as those of colours have to be.
+pub fn Image.from_dots(
+    dots: [u8],
+    wide: u64,
+    high: u64,
+    is_for_eyes: bool,
+    layers: u64 = 1,
+) -> Image requires wide > 0 && high > 0 && layers > 0 && dots.len() == wide * high * layers * PARTS_OF_DOT {
+    let meaning = meaning_of_parts(is_for_eyes)
+    let image = Image { depths: [], dots: dots.to_vec(), sizes: [], layers, meaning }
+    let size = Size { wide, high, first: 0 }
+    image.sizes.push(size)
+    while size.wide > 1 || size.high > 1 {
+        let next = Size {
+            wide: std.num.max(size.wide / 2, 1)
+            high: std.num.max(size.high / 2, 1)
+            first: size.first + size.wide * size.high * layers
+        }
+        for layer in 0..layers { add_smaller(mut image, size, next, layer, is_for_eyes) }
+        image.sizes.push(next)
+        size = next
+    }
+    image
+}
+
+/// Room for depths, which are all the same at first.
+pub fn Image.with_depths(
+    wide: u64,
+    high: u64,
+    layers: u64 = 1,
+    depth: f32 = 0.0,
+) -> Image requires wide > 0 && high > 0 && layers > 0 {
+    Image {
+        depths: Vec.filled(wide * high * layers, depth)
+        dots: []
+        sizes: [Size { wide, high, first: 0 }]
+        layers
+        meaning: []
+    }
+}
+
+priv fn meaning_of_parts(is_for_eyes: bool) -> Vec<f32> {
+    [ meaning_of_part(i.to_f32() / 255.0, is_for_eyes) for i in 0..256 ]
+}
+
+/// The amount of light that a part of a colour stands for. This is the curve of every display.
+priv fn meaning_of_part(part: f32, is_for_eyes: bool) -> f32 {
+    if !is_for_eyes { return part }
+    if part <= 0.04045 { part / 12.92 } else { std.f32.pow((part + 0.055) / 1.055, 2.4) }
+}
+
+/// The other way round, as the number that is kept.
+priv fn part_for(meaning: f32, is_for_eyes: bool) -> u8 {
+    let part = meaning
+    if is_for_eyes {
+        let is_dark = meaning <= 0.0031308
+        part = if is_dark { meaning * 12.92 } else { 1.055 * std.f32.pow(meaning, 1.0 / 2.4) - 0.055 }
+    }
+    std.f32.round(std.f32.clamp(part, 0.0, 1.0) * 255.0).to_u8()
+}
+
+/// Puts the next smaller size of a layer behind all others. Each of its dots is what is seen in its middle:
+/// four dots of the larger one in equal parts, or in others where a side cannot be halved.
+priv fn add_smaller(mut image: Image, from: Size, to: Size, layer: u64, is_for_eyes: bool) {
+    let edge = Sampler { right: .Edge, below: .Edge }
+    for y in 0..to.high {
+        for x in 0..to.wide {
+            let (u, v) = ((x.to_f32() + 0.5) / to.wide.to_f32(), (y.to_f32() + 0.5) / to.high.to_f32())
+            let light = colour_at(image, edge, from, layer, u, v, true)
+            for i in 0..4 { image.dots.push(part_for(light[i], is_for_eyes && i < 3)) }
+        }
+    }
+}
+
+/// The colour of a dot as a shader gets it, or a depth as the first of the numbers.
+@inline
+priv fn dot_in(image: Image, size: Size, layer: u64, x: u64, y: u64) -> [f32; 4] {
+    let at = size.first + (layer * size.high + y) * size.wide + x
+    if image.dots.is_empty() { return [image.depths[at], 0.0, 0.0, 0.0] }
+    let i = at * PARTS_OF_DOT
+    let light = image.meaning.view_of()
+    [
+        light[image.dots[i].to_u64()]
+        light[image.dots[i + 1].to_u64()]
+        light[image.dots[i + 2].to_u64()]
+        image.dots[i + 3].to_f32() / 255.0
+    ]
+}
+
+/// The dot that is seen at the number `i` of a row with `count` of them, which may lie past its end.
+@inline
+priv fn within(i: i64, count: u64, beyond: Beyond) -> u64 {
+    let all = count.to_i64()
+    if i >= 0 && i < all { return i.to_u64() }
+    match beyond {
+        .Edge => std.num.min(std.num.max(i, 0), all - 1).to_u64()
+        .Again => (((i % all) + all) % all).to_u64()
+        .Mirrored => {
+            let twice = 2 * all
+            let at = ((i % twice) + twice) % twice
+            (if at < all { at } else { twice - 1 - at }).to_u64()
+        }
+    }
+}
+
+/// A place in a picture that nobody can mean is this, so that it still is a number.
+priv const FURTHEST: f32 = 1.0e9
+
+/// Four dots around a place, and how much of each is seen there.
+@derive(Copy)
+priv struct Around { left: i64, top: i64, across: f32, down: f32 }
+
+@inline
+priv fn around(u: f32, v: f32, size: Size) -> Around {
+    let x = held_within(u * size.wide.to_f32() - 0.5)
+    let y = held_within(v * size.high.to_f32() - 0.5)
+    let (left, top) = (std.f32.floor(x), std.f32.floor(y))
+    Around { left: left.to_i64(), top: top.to_i64(), across: finely(x - left), down: finely(y - top) }
+}
+
+@inline(always)
+priv fn held_within(x: f32) -> f32 { std.f32.min(std.f32.max(x, -FURTHEST), FURTHEST) }
+
+/// Cards mix two dots in 256 steps.
+@inline(always)
+priv fn finely(part: f32) -> f32 { std.f32.floor(part * 256.0 + 0.5) / 256.0 }
+
+/// One size of a picture at one place.
+priv fn colour_at(
+    image: Image,
+    how: Sampler,
+    size: Size,
+    layer: u64,
+    u: f32,
+    v: f32,
+    is_smooth: bool,
+) -> [f32; 4] {
+    if !is_smooth {
+        let x = within(std.f32.floor(held_within(u * size.wide.to_f32())).to_i64(), size.wide, how.right)
+        let y = within(std.f32.floor(held_within(v * size.high.to_f32())).to_i64(), size.high, how.below)
+        return dot_in(image, size, layer, x, y)
+    }
+    let near = around(u, v, size)
+    let left = within(near.left, size.wide, how.right)
+    let right = within(near.left + 1, size.wide, how.right)
+    let top = within(near.top, size.high, how.below)
+    let bottom = within(near.top + 1, size.high, how.below)
+    let (a, b) = (dot_in(image, size, layer, left, top), dot_in(image, size, layer, right, top))
+    let (c, d) = (dot_in(image, size, layer, left, bottom), dot_in(image, size, layer, right, bottom))
+    mixed(mixed(a, b, near.across), mixed(c, d, near.across), near.down)
+}
+
+@inline(always)
+priv fn mixed(a: [f32; 4], b: [f32; 4], part: f32) -> [f32; 4] {
+    let (from, to) = (std.simd.f32x4.from_array(a), std.simd.f32x4.from_array(b))
+    std.simd.f32x4.to_array(std.simd.f32x4.fma(to - from, all_of(part), from))
+}
+
+/// A picture at one place, from the size that `level` says: 0 is the picture itself, and each further one is
+/// half as large.
+priv fn colour_of(image: Image, how: Sampler, layer: u64, u: f32, v: f32, level: f32) -> [f32; 4] {
+    if !(level > 0.0) { return colour_at(image, how, image.sizes[0], layer, u, v, how.is_smooth_when_larger) }
+    let last = image.sizes.len() - 1
+    let held = std.f32.min(level, last.to_f32())
+    let whole = std.f32.floor(held).to_u64()
+    let one = colour_at(image, how, image.sizes[whole], layer, u, v, how.is_smooth_when_smaller)
+    let part = finely(held - whole.to_f32())
+    if part == 0.0 || whole == last { return one }
+    let other = colour_at(image, how, image.sizes[whole + 1], layer, u, v, how.is_smooth_when_smaller)
+    mixed(one, other, part)
+}
+
+/// How a picture is looked at that lies on something: so many looks along a line, and in which size.
+@derive(Copy)
+priv struct Looks { count: u64, level: f32, u: f32, v: f32 }
+
+/// Works out the looks from how the place in the picture changes to the next dot and to the one below.
+priv fn looks_for(size: Size, how: Sampler, across: (f32, f32), down: (f32, f32)) -> Looks {
+    let (wide, high) = (size.wide.to_f32(), size.high.to_f32())
+    let (a, b, c, d) = (across.0 * wide, down.0 * wide, across.1 * high, down.1 * high)
+    // What a round dot covers in the picture is an ellipse. These are the squares of its two radii.
+    let (p, q, r) = (a * a + b * b, a * c + b * d, c * c + d * d)
+    let middle = (p + r) / 2.0
+    let aside = std.f32.hypot((p - r) / 2.0, q)
+    let long = std.f32.sqrt(middle + aside)
+    let short = std.f32.sqrt(std.f32.max(middle - aside, 0.0))
+    if how.looks <= 1 || !(long > 1.0) {
+        return Looks { count: 1, level: std.f32.log2(long), u: 0.0, v: 0.0 }
+    }
+    // Where it is seen larger than it is, one look is as narrow as it gets.
+    let ratio = std.f32.min(long / std.f32.max(short, 1.0), how.looks.to_f32())
+    let turn = std.f32.atan2(2.0 * q, p - r) / 2.0
+    let way = (std.f32.cos(turn) * long / wide, std.f32.sin(turn) * long / high)
+    // Up to twice as long as wide, the two looks move apart little by little, so that nobody sees where they
+    // begin.
+    let apart = std.f32.min(ratio - 1.0, 1.0)
+    Looks {
+        count: count_of_looks(ratio)
+        level: std.f32.log2(long / ratio)
+        u: way.0 * apart
+        v: way.1 * apart
+    }
+}
+
+/// So many looks for something so many times as long as wide. Cards have no 5 and no 7.
+priv fn count_of_looks(ratio: f32) -> u64 {
+    let count = std.f32.ceil(ratio).to_u64()
+    if count <= 4 { count } else { (count + 1) / 2 * 2 }
+}
+
+/// What four dots see that lie side by side, each at its own place.
+priv fn colours_of_four(
+    image: Image,
+    how: Sampler,
+    u: [f32; 4],
+    v: [f32; 4],
+    layer: [u64; 4],
+) -> [[f32; 4]; 4] {
+    let (across, down) = ((u[1] - u[0], v[1] - v[0]), (u[2] - u[0], v[2] - v[0]))
+    let looks = looks_for(image.sizes[0], how, across, down)
+    let made = [[0.0f32; 4]; 4]
+    let share = 1.0 / looks.count.to_f32()
+    for k in 0..4 {
+        let sum = all_of(0.0)
+        for i in 0..looks.count {
+            let along = (i.to_f32() + 0.5) * share - 0.5
+            let (at_u, at_v) = (u[k] + looks.u * along, v[k] + looks.v * along)
+            let one = colour_of(image, how, layer[k], at_u, at_v, looks.level)
+            sum = std.simd.f32x4.fma(std.simd.f32x4.from_array(one), all_of(share), sum)
+        }
+        made[k] = std.simd.f32x4.to_array(sum)
+    }
+    made
+}
+
+/// How much of a place is not behind the depths that are kept: four of them are asked, and the answers mixed.
+priv fn part_in_front(image: Image, how: Sampler, layer: u64, u: f32, v: f32, depth: f32) -> f32 {
+    let size = image.sizes[0]
+    let near = around(u, v, size)
+    let sum: f32 = 0.0
+    for corner in 0..4i64 {
+        let (right, down) = (corner % 2, corner / 2)
+        let x = within(near.left + right, size.wide, how.right)
+        let y = within(near.top + down, size.high, how.below)
+        let across = if right == 1 { near.across } else { 1.0 - near.across }
+        let below = if down == 1 { near.down } else { 1.0 - near.down }
+        if depth <= dot_in(image, size, layer, x, y)[0] { sum += across * below }
+    }
+    sum
+}

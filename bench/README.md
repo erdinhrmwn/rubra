@@ -46,9 +46,9 @@ parts until stage 3 brings bones.
 
 | Engine | ms for a frame |
 |---|---:|
-| Rubra | 2.02 |
-| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, all threads | 4.33 (+114%) |
-| Bevy 0.20.1 as it comes, on one thread | 4.48 (+122%) |
+| Rubra | 2.04 |
+| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, all threads | 4.30 (+111%) |
+| Bevy 0.20.1 as it comes, on one thread | 4.56 (+124%) |
 
 Each is the middle of three runs on 29 December 2026 on a MacBook with an M5. Rubra draws on one thread. The two pictures are nearly the same: one dot in 800 differs by more than a tenth of
 the whole range, most of them at the edges of shadows. Rubra also sorts all sparks by distance, which one mesh does not.

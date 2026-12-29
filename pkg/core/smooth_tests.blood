@@ -1,0 +1,140 @@
+namespace rubra.core
+
+priv fn at_x(x: f32) -> Placing { Placing.at(math.Vec3.new(x, 0.0, 0.0)) }
+
+priv fn x_of(smooth: Smooth<Placing>, entity: Entity, part: f32) -> f32 {
+    let .Some(placing) = smooth.at(entity, part) else { return std.f32.NAN }
+    placing.position.x
+}
+
+/// The shortest and the longest way in a frame of something that goes 3 metres a second, over 4 seconds.
+/// Without `is_smooth` it is drawn where the last step left it.
+priv fn ways_per_frame(frames_a_second: f32, is_smooth: bool) -> (f32, f32) {
+    let (entities, places, steps) = (Entities.new(), Smooth.new<Placing>(), Steps.new(60))
+    let cart = entities.spawn()
+    let x: f32 = 0.0
+    assert places.put(cart, at_x(x))
+    let (least, most, before) = (std.f32.INFINITY, 0.0f32, 0.0f32)
+    let frames = (4.0 * frames_a_second).to_u64()
+    for frame in 0..frames {
+        for _ in 0..steps.advance(1.0 / frames_a_second) {
+            x += 3.0 * steps.step
+            places.next_step()
+            assert places.put(cart, at_x(x))
+        }
+        let drawn = x_of(places, cart, if is_smooth { steps.between() } else { 1.0 })
+        // It stands until the first step is over.
+        if frame.to_f32() / frames_a_second > 0.1 {
+            least = std.num.min(least, drawn - before)
+            most = std.num.max(most, drawn - before)
+        }
+        before = drawn
+    }
+    (least, most)
+}
+
+test "game.smooth: what goes evenly is drawn going evenly at any frame rate" {
+    for rate in [30.0f32, 60.0, 75.0, 144.0, 240.0] {
+        let (least, most) = ways_per_frame(rate, true)
+        // A tenth of a millimetre is less than a dot of the screen even right before the eye.
+        assert std.f32.abs(least - 3.0 / rate) < 0.0001 && std.f32.abs(most - 3.0 / rate) < 0.0001
+    }
+    // Where the steps leave it, it stands still in some frames and goes a whole step in others.
+    let (least, most) = ways_per_frame(144.0, false)
+    assert least == 0.0 && most > 0.049
+}
+
+test "game.smooth: turns go the short way round, and sizes grow along" {
+    let entities = Entities.new()
+    let places: Smooth<Placing> = Smooth.new()
+    let door = entities.spawn()
+    // From 170 to 190 degrees, which another way of writing the same turn makes into -170.
+    let tenth = std.f32.PI / 18.0
+    let from = Placing { rotation: math.Quat.from_rotation_y(17.0 * tenth), ..Placing.SAME }
+    let to = Placing {
+        rotation: math.Quat.from_rotation_y(-17.0 * tenth)
+        scale: math.Vec3.splat(3.0)
+        ..Placing.SAME
+    }
+    assert places.put(door, from)
+    places.next_step()
+    assert places.put(door, to)
+    for part in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+        let .Some(drawn) = places.at(door, part) else { assert false }
+        let angle = (17.0 + 2.0 * part) * tenth
+        let points_to = math.Vec3.new(std.f32.sin(angle), 0.0, std.f32.cos(angle))
+        assert drawn.rotation.mul_vec3(math.Vec3.Z).distance(points_to) < 0.0001
+        assert std.f32.abs(drawn.scale.y - (1.0 + 2.0 * part)) < 0.0001
+    }
+}
+
+test "game.smooth: what is set somewhere else does not slide there, and goes on from there" {
+    let entities = Entities.new()
+    let places: Smooth<Placing> = Smooth.new()
+    let hero = entities.spawn()
+    assert places.put(hero, at_x(0.0))
+    places.next_step()
+    assert places.put(hero, at_x(1.0)) && places.set(hero, at_x(100.0))
+    for part in [0.0f32, 0.5, 1.0] { assert x_of(places, hero, part) == 100.0 }
+    places.next_step()
+    assert places.put(hero, at_x(101.0))
+    assert x_of(places, hero, 0.0) == 100.0 && x_of(places, hero, 0.5) == 100.5
+    // Told twice within a step, it still comes from where it was at the step before.
+    assert places.put(hero, at_x(102.0)) && x_of(places, hero, 0.5) == 101.0
+}
+
+test "game.smooth: what is told nothing rests, also when it moved in the last step" {
+    let entities = Entities.new()
+    let places: Smooth<Placing> = Smooth.new()
+    let crate = entities.spawn()
+    assert places.put(crate, at_x(0.0))
+    places.next_step()
+    assert places.put(crate, at_x(1.0)) && x_of(places, crate, 0.25) == 0.25
+    places.next_step()
+    for part in [0.0f32, 0.3, 1.0] { assert x_of(places, crate, part) == 1.0 }
+    // A part that is no part cannot throw it far away.
+    places.next_step()
+    assert places.put(crate, at_x(2.0)) && x_of(places, crate, 7.0) == 2.0 && x_of(places, crate, -7.0) == 1.0
+}
+
+test "game.smooth: who is new is there at once, also in the place of somebody who is gone" {
+    let entities = Entities.new()
+    let places: Smooth<Placing> = Smooth.new()
+    let (first, other) = (entities.spawn(), entities.spawn())
+    assert places.put(first, at_x(1.0)) && places.put(other, at_x(5.0))
+    // It is gone without having been taken out here, and the next one gets its number.
+    assert entities.despawn(first)
+    let second = entities.spawn()
+    assert second.index == first.index
+    places.next_step()
+    assert places.put(second, at_x(50.0)) && places.put(other, at_x(6.0))
+    assert x_of(places, second, 0.0) == 50.0 && places.at(first, 0.0) == .None
+    assert !places.put(first, at_x(9.0)) && x_of(places, second, 1.0) == 50.0
+    // Who is taken out leaves the others alone.
+    assert places.remove(second) && !places.remove(second) && places.at(second, 0.5) == .None
+    assert x_of(places, other, 0.5) == 5.5
+    let shown: u64 = 0
+    places.each(0.5, { entity, placing =>
+        assert entity == other && placing.position.x == 5.5
+        shown += 1
+    })
+    assert shown == 1
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_and_draw(mut places: Smooth<Placing>, all: Vec<Entity>, x: f32) -> f32 {
+    places.next_step()
+    for i in 0..all.len() { let _ = places.put(all[i], at_x(x)) }
+    let sum: f32 = 0.0
+    places.each(0.5, { _, placing => sum += placing.position.x })
+    sum + x_of(places, all[0], 0.5)
+}
+
+test "game.smooth: drawing between two steps asks for no memory" {
+    let entities = Entities.new()
+    let places: Smooth<Placing> = Smooth.new()
+    let all = [ entities.spawn() for _ in 0..100 ]
+    for i in 0..all.len() { assert places.put(all[i], at_x(0.0)) }
+    assert step_and_draw(mut places, all, 2.0) == 101.0
+    assert step_and_draw(mut places, all, 4.0) == 303.0
+}

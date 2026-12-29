@@ -70,7 +70,7 @@ Waits until the card has drawn everything on a canvas.
 ## Card.read
 
 ```blood
-pub fn Card.read(mut card: Card, canvas: Canvas) -> Shot needs { Metal } fails { Problem }
+pub fn Card.read(mut card: Card, canvas: Canvas) -> rubra.draw.Shot needs { Metal } fails { Problem }
 ```
 
 What is on a canvas now.
@@ -91,7 +91,7 @@ pub fn Card.shoot(
     picture: rubra.draw.Picture,
     wide: u64,
     high: u64,
-) -> Shot needs { Metal } fails { Problem }
+) -> rubra.draw.Shot needs { Metal } fails { Problem }
 ```
 
 Draws a single picture without a window, and waits until it is there.
@@ -170,27 +170,3 @@ pub fn Screen.close(move screen: Screen) needs { Metal }
 ```
 
 Lets go of a screen.
-
-## Shot
-
-```blood
-pub struct Shot { pub wide: u64, pub high: u64, pub dots: Vec<u8> }
-```
-
-The dots of a picture, row after row from the top, with red, green, blue and how solid each is.
-
-## Shot.at
-
-```blood
-pub fn Shot.at(shot: Shot, x: u64, y: u64) -> rubra.core.Colour requires x < shot.wide && y < shot.high
-```
-
-The colour of a dot, from 0 to 255 for each part.
-
-## Shot.to_png
-
-```blood
-pub fn Shot.to_png(shot: Shot) -> Vec<u8> fails { Problem }
-```
-
-The picture as a PNG file.

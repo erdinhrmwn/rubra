@@ -23,7 +23,7 @@ Measured on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26, one thr
 "Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
 about large scenes on all cores.
 
-Bevy has no physics of its own, so it is measured by its entities and by its pictures, of which one takes 4.33 ms in the hall of `bench` at its fastest, and 2.02 ms in Rubra. Times change by some percent from run to run, so a delta below 10% is close to a draw. [bench](bench/README.md)
+Bevy has no physics of its own, so it is measured by its entities and by its pictures, of which one takes 4.30 ms in the hall of `bench` at its fastest, and 2.04 ms in Rubra. Times change by some percent from run to run, so a delta below 10% is close to a draw. [bench](bench/README.md)
 measures this again.
 
 ## Rules
@@ -58,13 +58,13 @@ complete, and "first" the stage that begins it.
 | [`rubra.shader`](pkg/shader/README.md) | one language for shaders, for every graphics system and the CPU | nothing | 2 |
 | [`rubra.draw`](pkg/draw/README.md) | the picture in 3D: lights, shadows, materials, sky, fog, particles, trails, decals, terrain | core, shader, model | 2 |
 | [`rubra.draw2d`](pkg/draw2d/README.md) | shapes, paths, sprites, tiles, text and fonts, masks, effects over the picture | core, shader | 4 |
-| [`rubra.camera`](pkg/camera/README.md) | cameras that follow, look around, aim and keep out of walls | core, input, physics | 2 |
+| [`rubra.camera`](pkg/camera/README.md) | cameras that follow, look around, aim and keep out of walls | core, input, draw, physics | 2 |
 | [`rubra.model`](pkg/model/README.md) | glTF and OBJ, bones, movements, faces, levels of detail, compressed meshes and pictures | core | 3 |
 | [`rubra.audio`](pkg/audio/README.md) | mixer, music, 3D sound, buses, effects, five file formats | nothing | 5 |
 | [`rubra.ui`](pkg/ui/README.md) | ready menus, and widgets for tools and editors | core, input, draw2d | 6 |
 | [`rubra.nav`](pkg/nav/README.md) | ways over land and grids, crowds, flocks | core | 9 |
-| [`rubra.scene`](pkg/scene/README.md) | the stage of a game, and levels from files | core, physics, character, camera, draw, model | 2 |
-| [`rubra.headless`](pkg/headless/README.md) | a window that is not there, for tests | core, input, draw, draw2d, audio | 2 |
+| [`rubra.scene`](pkg/scene/README.md) | the stage of a game, and levels from files | core, physics, character, camera, draw, model | 6 |
+| [`rubra.headless`](pkg/headless/README.md) | a window that is not there, for tests | core, input, shader, draw, draw2d, audio, model | 2 |
 | [`rubra.metal`](pkg/metal/README.md) | the picture through Metal, shared by macOS and iOS | core, shader, draw, draw2d | 2 |
 | [`rubra.vulkan`](pkg/vulkan/README.md) | the picture through Vulkan, shared by Linux, Windows and Android | core, shader, draw, draw2d | 10 |
 | [`rubra.macos`](pkg/macos/README.md) | window, loudspeaker, gamepads and files on macOS | metal, input, audio | 2 |

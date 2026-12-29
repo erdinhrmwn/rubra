@@ -959,6 +959,84 @@ pub fn WholeRect.to_rect(r: WholeRect) -> Rect
 
 The same in broken numbers.
 
+## Smooth
+
+```blood
+pub struct Smooth<T> { priv all: Store<Moved<T>> }
+```
+
+Where things are, a step ago and now. Use a `Placing` for things in 3D, or anything else that can be
+mixed. It belongs beside the stores of a game.
+
+```blood
+for _ in 0..steps.advance(clock.seconds) {
+    world.step(steps.step)
+    places.next_step()
+    let _ = places.put(crate, placing)
+}
+let drawn = places.at(crate, steps.between())
+```
+
+## Smooth.new
+
+```blood
+pub fn Smooth.new<T>() -> Smooth<T>
+```
+
+Nothing is anywhere yet.
+
+## Smooth.next_step
+
+```blood
+pub fn Smooth.next_step<T: std.Copy>(mut smooth: Smooth<T>)
+```
+
+A step is over: where things are becomes where they were. Call it once for each step, and tell with `put`
+where they are now. What is not told anything rests.
+
+## Smooth.put
+
+```blood
+pub fn Smooth.put<T: std.Copy>(mut smooth: Smooth<T>, entity: Entity, now: T) -> bool
+```
+
+Where `entity` is after this step. It is drawn on its way there, and one that is new is there at once.
+Returns whether that was possible, like `Store.insert`.
+
+## Smooth.set
+
+```blood
+pub fn Smooth.set<T: std.Copy>(mut smooth: Smooth<T>, entity: Entity, now: T) -> bool
+```
+
+Sets `entity` somewhere else, as when somebody goes through a gate or begins again. It does not slide
+there. After that `put` goes on from the new place.
+
+## Smooth.remove
+
+```blood
+pub fn Smooth.remove<T>(mut smooth: Smooth<T>, entity: Entity) -> bool
+```
+
+Forgets `entity`, and returns whether it was known.
+
+## Smooth.at
+
+```blood
+pub fn Smooth.at<T: Mix + std.Copy>(smooth: Smooth<T>, entity: Entity, part: f32) -> Option<T>
+```
+
+Where to draw `entity`, when `part` of the time from the last step to the next one has passed. That is
+`Steps.between`. So things are drawn up to a step late, by `(1.0 - part) * steps.step` seconds.
+
+## Smooth.each
+
+```blood
+pub fn Smooth.each<T: Mix + std.Copy>(smooth: Smooth<T>, part: f32, visit: (Entity, T) -> ())
+```
+
+Shows everyone with the place where to draw them, in no order that lasts.
+
 ## bezier
 
 ```blood

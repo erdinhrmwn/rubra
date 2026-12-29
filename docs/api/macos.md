@@ -3,6 +3,69 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/macos/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## FileQuestion
+
+```blood
+pub struct FileQuestion {
+    /// A sentence above the files, such as "Which level do you want to play?".
+    pub text: str = ""
+    /// Which files can be chosen, by the end of their names, such as "png". Without any it is every file.
+    pub endings: Vec<str> = []
+    /// Where the dialog begins, or where the player was before.
+    pub folder: str = ""
+    /// The name that stands there when a file is saved.
+    pub name: str = ""
+    /// Whether several can be chosen at once.
+    pub is_many: bool = false
+    /// Whether a folder is wanted, and no file.
+    pub is_folder: bool = false
+}
+```
+
+What the player is asked for.
+
+## Window.ask_for_files
+
+```blood
+pub fn Window.ask_for_files(mut w: Window, question: FileQuestion = FileQuestion {}) -> bool needs { Host }
+```
+
+Asks the player to choose files that are there. Returns false when a dialog is open already.
+
+```blood
+if window.input.shortcut(.O) { let _ = window.ask_for_files() }
+if window.chosen() is .Some(paths) { .. }
+```
+
+## Window.ask_where_to_save
+
+```blood
+pub fn Window.ask_where_to_save(
+    mut w: Window,
+    question: FileQuestion = FileQuestion {},
+) -> bool needs { Host }
+```
+
+Asks the player where to save a file. macOS asks by itself before one is replaced. Returns false when a
+dialog is open already.
+
+## Window.is_asking
+
+```blood
+pub fn Window.is_asking(w: Window) -> bool
+```
+
+Whether a dialog is open.
+
+## Window.chosen
+
+```blood
+pub fn Window.chosen(mut w: Window) -> Option<Vec<str>> needs { Host }
+```
+
+The paths that the player chose, once, when the dialog has just been closed. There are none in it when the
+player wanted nothing. Look in every frame.
+
 ## Problem
 
 ```blood
@@ -98,7 +161,7 @@ game goes on exactly as fast as that.
 ## Window.shoot
 
 ```blood
-pub fn Window.shoot(mut w: Window) -> rubra.metal.Shot needs { Host } fails { Problem }
+pub fn Window.shoot(mut w: Window) -> rubra.draw.Shot needs { Host } fails { Problem }
 ```
 
 The picture of this frame with every dot, such as for a file.

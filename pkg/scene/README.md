@@ -1,6 +1,6 @@
 # rubra.scene
 
-> **Not built yet.** Its first stage is 2. The page follows [the outline for packages](../../docs/package-page.md), and grows with the package.
+> **Not built yet.** Its first stage is 6. The page follows [the outline for packages](../../docs/package-page.md), and grows with the package.
 
 Puts it all on one stage: bodies, looks, figures and time, by hand or from a level file that is read again when it is saved.
 
@@ -14,5 +14,4 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 2 | `game.smooth` |
 | 6 | `game.stage`, `game.hanging`, `game.levels`, `game.reload` |

@@ -1,0 +1,371 @@
+/// Draws a whole picture on the CPU: shadows, solid things, the sky, and what is seen through.
+namespace rubra.headless
+
+/// A picture has at most so many dots along a side.
+priv const MOST_DOTS: u64 = 4096
+/// Places in `Given.images` that every picture needs: a white dot for where there is no picture, the layers
+/// of shadows, how far away the solid things are, and the depth of nothing at all.
+priv const WHITE_AT: u64 = 0
+priv const SHADOWS_KEPT_AT: u64 = 1
+priv const SOLID_KEPT_AT: u64 = 2
+priv const ENDLESS_AT: u64 = 3
+/// How often a card looks into a picture that is seen from the side.
+priv const LOOKS_FROM_THE_SIDE: u64 = 8
+
+/// Why something is not possible, in words for a person.
+pub struct Problem { pub why: str }
+
+/// Which shader, by its mark or 0 for that of Rubra alone, and what it is for.
+@derive(Copy, Eq, Hash)
+priv struct StagesKey { shader: u64, has_images: bool, is_for_shadows: bool }
+
+@derive(Copy, Eq, Hash)
+priv struct ImageKey { mark: u64, is_for_eyes: bool }
+
+// ponytail: it never forgets a picture or a shader. A test ends before that matters. When something draws
+// for hours with this, it needs what `rubra.metal.Card` does with `forget_old`.
+/// Draws the same pictures as a graphics card, but on the CPU. Make one and keep it, as it holds the shaders
+/// and pictures that it has seen.
+pub struct Painter {
+    /// That of the sky, and then as they were needed.
+    priv stages: Vec<Stages>
+    priv known: Map<StagesKey, u64>
+    priv given: rubra.shader.Given
+    priv images: Map<ImageKey, u64>
+    priv frame: rubra.draw.Frame
+    priv sheet: Sheet
+    /// Room that is used again: the corners of a thing, a shape that is cut, and how numbers change along it.
+    priv seen: Vec<f32>
+    priv shape: Vec<f32>
+    priv spare: Vec<f32>
+    priv slopes: Vec<f32>
+}
+
+/// Something that draws on the CPU.
+pub fn Painter.new() -> Painter fails { Problem } {
+    let given = rubra.shader.Given.new()
+    given.images.push(rubra.shader.Image.from_dots([255, 255, 255, 255], 1, 1, false))
+    for _ in 0..3 { given.images.push(rubra.shader.Image.with_depths(1, 1)) }
+    let stages: Vec<Stages> = []
+    stages.push(stages_of(rubra.draw.sky_shader(), "see_sky", "paint_sky")?)
+    Painter {
+        stages
+        known: Map.new()
+        given
+        images: Map.new()
+        frame: rubra.draw.Frame.new()
+        sheet: new_sheet()
+        seen: []
+        shape: []
+        spare: []
+        slopes: []
+    }
+}
+
+/// Draws a picture with so many dots.
+///
+///     let shot = painter.shoot(picture, 128, 128)?
+///     assert shot.at(64, 64) == rubra.core.Colour.RED
+pub fn Painter.shoot(
+    mut painter: Painter,
+    picture: rubra.draw.Picture,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot fails { Problem } {
+    if wide == 0 || high == 0 || wide > MOST_DOTS || high > MOST_DOTS {
+        fail Problem { why: "a picture has 1 to $MOST_DOTS dots along each side, and not $wide by $high" }
+    }
+    // The frame is taken out while it is worked with, and put back with its room.
+    let frame = std.mem.replace(mut painter.frame, rubra.draw.Frame.new())
+    picture.lay_out(mut frame, wide, high)
+    let drawn = try draw_frame(mut painter, picture, frame, wide, high)
+    painter.frame = move frame
+    drawn?
+    joined(painter.sheet)
+}
+
+priv fn draw_frame(
+    mut painter: Painter,
+    picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
+    wide: u64,
+    high: u64,
+) fails { Problem } {
+    let behind = if picture.sky is .Plain(colour) { colour } else { rubra.core.Colour.BLACK }
+    clear(mut painter.sheet, wide, high, behind)
+    give_all(mut painter, picture, frame)
+    draw_shadows(mut painter, picture, frame)?
+    painter.given.image_at[rubra.draw.SOLID_DEPTH_AT] = ENDLESS_AT
+    draw_batch(mut painter, picture, frame.solids)?
+    if frame.has_sky { draw_sky(mut painter) }
+    if frame.needs_depth { keep_solid_depths(mut painter) }
+    draw_batch(mut painter, picture, frame.see_through)?
+}
+
+/// Hands over what is the same for everything in a picture.
+priv fn give_all(mut painter: Painter, picture: rubra.draw.Picture, frame: rubra.draw.Frame) {
+    painter.given.give(rubra.draw.GLOBALS_AT, frame.globals)
+    painter.given.give(rubra.draw.LAMPS_AT, frame.lamps)
+    painter.given.give_whole(rubra.draw.CELLS_AT, frame.cells)
+    let sky = if frame.sky is .Some(id) { kept_image(mut painter, picture, id, true) } else { WHITE_AT }
+    painter.given.image_at[rubra.draw.SKY_AT] = sky
+    painter.given.samplers[rubra.draw.SKY_SAMPLER_AT] = rubra.shader.Sampler {
+        below: .Edge
+        looks: LOOKS_FROM_THE_SIDE
+    }
+    painter.given.image_at[rubra.draw.SHADOWS_AT] = SHADOWS_KEPT_AT
+    let edge = rubra.shader.Sampler { right: .Edge, below: .Edge }
+    painter.given.samplers[rubra.draw.SHADOW_SAMPLER_AT] = edge
+}
+
+/// The place of a picture in `Given.images`, which is made when it is first asked for.
+priv fn kept_image(
+    mut painter: Painter,
+    picture: rubra.draw.Picture,
+    id: rubra.draw.ImageId,
+    is_for_eyes: bool,
+) -> u64 {
+    let kept: view rubra.draw.KeptImage = picture.kept_images()[id.number()]
+    let key = ImageKey { mark: kept.mark, is_for_eyes }
+    if painter.images.lookup(key) is .Some(known) { return known }
+    let at = painter.given.images.len()
+    painter.given.images.push(rubra.shader.Image.from_dots(kept.dots, kept.wide, kept.high, is_for_eyes))
+    painter.images.insert(key, at)
+    at
+}
+
+/// Which shaders draw a material. They are made when they are first needed.
+priv fn stages_for(
+    mut painter: Painter,
+    picture: rubra.draw.Picture,
+    material: rubra.draw.KeptMaterial,
+    is_for_shadows: bool,
+) -> u64 fails { Problem } {
+    let has_images = material.images.any({ one => one.is_some() })
+    let (shader, piece) = (0u64, "")
+    if material.shader is .Some(id) {
+        let kept: view rubra.draw.KeptShader = picture.kept_shaders()[id.number()]
+        shader = kept.mark
+        piece = kept.source.clone()
+        // The shader of a game may look into any picture.
+        has_images = true
+    }
+    let key = StagesKey { shader, has_images: has_images && !is_for_shadows, is_for_shadows }
+    if painter.known.lookup(key) is .Some(known) { return known }
+    let made = if is_for_shadows {
+        stages_of(rubra.draw.shadow_shader(piece), "see_from_sun", "")?
+    } else {
+        stages_of(rubra.draw.solid_shader(has_images, piece), "see", "paint")?
+    }
+    painter.stages.push(move made)
+    painter.known.insert(key, painter.stages.len() - 1)
+    painter.stages.len() - 1
+}
+
+/// Hands over what a material needs, and lets the shaders take everything in.
+priv fn give_material(
+    mut painter: Painter,
+    picture: rubra.draw.Picture,
+    material: rubra.draw.KeptMaterial,
+    at: u64,
+) {
+    painter.given.give(rubra.draw.MATERIAL_AT, material.numbers)
+    for i in 0..rubra.draw.PICTURES_OF_MATERIAL {
+        let image = WHITE_AT
+        let sampler = rubra.shader.Sampler {}
+        if material.images[i] is .Some(use) {
+            // Colour and glow are for the eye, and the others are numbers.
+            image = kept_image(mut painter, picture, use.image, i == 0 || i == 4)
+            sampler = sampler_of(use)
+        }
+        painter.given.image_at[rubra.draw.IMAGES_AT + i] = image
+        painter.given.samplers[rubra.draw.SAMPLERS_AT + i] = sampler
+    }
+    begin(mut painter.stages[at], painter.given)
+}
+
+priv fn begin(mut stages: Stages, given: rubra.shader.Given) {
+    stages.corners.begin(given)
+    for i in 0..stages.dots.len() { stages.dots[i].begin(given) }
+}
+
+priv fn sampler_of(use: rubra.draw.ImageUse) -> rubra.shader.Sampler {
+    rubra.shader.Sampler {
+        right: beyond_of(use.right)
+        below: beyond_of(use.below)
+        is_smooth_when_larger: !use.is_blocky
+        looks: if use.is_blocky { 1 } else { LOOKS_FROM_THE_SIDE }
+    }
+}
+
+priv fn beyond_of(beside: rubra.model.Beside) -> rubra.shader.Beyond {
+    match beside {
+        .Again => .Again
+        .Mirrored => .Mirrored
+        .Edge => .Edge
+    }
+}
+
+/// A thing that leaves everything where it is, for loose shapes.
+priv const AS_IT_IS: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0
+    0.0, 1.0, 0.0, 0.0
+    0.0, 0.0, 1.0, 0.0
+    1.0, 1.0, 1.0, 1.0
+]
+
+/// Draws how far everything is away from the sun, for each layer.
+priv fn draw_shadows(
+    mut painter: Painter,
+    picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
+) fails { Problem } {
+    if frame.shadow_dots == 0 { return () }
+    let layers = rubra.draw.LAYERS_OF_SHADOWS
+    let long = frame.shadow_dots * frame.shadow_dots
+    if painter.given.images[SHADOWS_KEPT_AT].depths.len() != long * layers {
+        let made = rubra.shader.Image.with_depths(frame.shadow_dots, frame.shadow_dots, layers)
+        painter.given.images[SHADOWS_KEPT_AT] = move made
+    }
+    // They are taken out while they are drawn on, as the shaders look at all that they are given.
+    let depths = std.mem.take(mut painter.given.images[SHADOWS_KEPT_AT].depths)
+    for i in 0..depths.len() { depths[i] = 1.0 }
+    for layer in 0..layers {
+        painter.given.give(rubra.draw.LAYER_AT, frame.layers[layer])
+        let onto = depths.slice_mut(layer * long, (layer + 1) * long)
+        draw_layer(mut painter, picture, frame.shadows[layer], mut onto, frame.shadow_dots)?
+    }
+    painter.given.images[SHADOWS_KEPT_AT].depths = move depths
+}
+
+priv fn draw_layer(
+    mut painter: Painter,
+    picture: rubra.draw.Picture,
+    batch: rubra.draw.Batch,
+    mut onto: [f32],
+    dots: u64,
+) fails { Problem } {
+    for i in 0..batch.orders.len() {
+        let order = batch.orders[i]
+        let .Some(number) = order.mesh else { continue }
+        let material: view rubra.draw.KeptMaterial = picture.kept_materials()[order.material]
+        let at = stages_for(mut painter, picture, material, true)?
+        give_material(mut painter, picture, material, at)
+        let mesh: view rubra.draw.KeptMesh = picture.kept()[number]
+        for k in order.first..order.first + order.count {
+            let thing = batch.things[k * rubra.draw.NUMBERS_OF_THING..(k + 1) * rubra.draw.NUMBERS_OF_THING]
+            let layout = Layout { numbers: rubra.draw.NUMBERS_OF_CORNER, colour_at: .None }
+            see_corners(mut painter.stages[at], painter.given, mesh.corners, layout, thing, mut painter.seen)
+            for t in 0..mesh.triangles.len() / 3 {
+                take_shape(mut painter, mesh.triangles[t * 3..t * 3 + 3], 0, NUMBERS_OF_PLACE, 2)
+                for corner in 2..painter.shape.len() / NUMBERS_OF_PLACE {
+                    draw_depths(mut onto, dots, painter.shape, NUMBERS_OF_PLACE, [0, corner - 1, corner])
+                }
+            }
+        }
+    }
+}
+
+/// Puts three corners that were seen into `shape`, and cuts off what lies outside of the picture. The first
+/// one that was seen has the number `base`.
+priv fn take_shape(mut painter: Painter, triangle: [u32], base: u32, numbers: u64, first_plane: u64) {
+    painter.shape.clear()
+    for corner in triangle {
+        let first = (corner - base).to_u64() * numbers
+        for k in first..first + numbers { painter.shape.push(painter.seen[k]) }
+    }
+    cut(mut painter.shape, mut painter.spare, numbers, first_plane)
+}
+
+/// Draws things and loose shapes in the order in which they lie there.
+priv fn draw_batch(
+    mut painter: Painter,
+    picture: rubra.draw.Picture,
+    batch: rubra.draw.Batch,
+) fails { Problem } {
+    let before: Option<u64> = .None
+    let at: u64 = 0
+    for i in 0..batch.orders.len() {
+        let order = batch.orders[i]
+        let material: view rubra.draw.KeptMaterial = picture.kept_materials()[order.material]
+        if before != .Some(order.material) {
+            at = stages_for(mut painter, picture, material, false)?
+            give_material(mut painter, picture, material, at)
+            before = .Some(order.material)
+        }
+        let how = How { states: material.states, is_sky: false }
+        let .Some(number) = order.mesh else {
+            draw_loose(mut painter, at, picture, order, how)
+            continue
+        }
+        let mesh: view rubra.draw.KeptMesh = picture.kept()[number]
+        let layout = Layout { numbers: rubra.draw.NUMBERS_OF_CORNER, colour_at: .None }
+        for k in order.first..order.first + order.count {
+            let thing = batch.things[k * rubra.draw.NUMBERS_OF_THING..(k + 1) * rubra.draw.NUMBERS_OF_THING]
+            see_corners(mut painter.stages[at], painter.given, mesh.corners, layout, thing, mut painter.seen)
+            draw_seen(mut painter, at, mesh.triangles, 0, how)
+        }
+    }
+}
+
+/// Draws a loose shape. Its corners lie one behind the other in the list of all of them.
+priv fn draw_loose(
+    mut painter: Painter,
+    at: u64,
+    picture: rubra.draw.Picture,
+    order: rubra.draw.Order,
+    how: How,
+) {
+    let triangles = picture.kept_loose_triangles()[order.first..order.first + order.count]
+    let (first, last) = (triangles[0], triangles[0])
+    for corner in triangles {
+        first = std.num.min(first, corner)
+        last = std.num.max(last, corner)
+    }
+    let numbers = rubra.draw.NUMBERS_OF_LOOSE_CORNER
+    let layout = Layout { numbers, colour_at: .Some(rubra.draw.NUMBERS_OF_CORNER) }
+    let corners = picture.kept_loose_corners()[first.to_u64() * numbers..(last.to_u64() + 1) * numbers]
+    see_corners(mut painter.stages[at], painter.given, corners, layout, AS_IT_IS, mut painter.seen)
+    draw_seen(mut painter, at, triangles, first, how)
+}
+
+/// Draws triangles whose corners were seen.
+priv fn draw_seen(mut painter: Painter, at: u64, triangles: [u32], base: u32, how: How) {
+    let numbers = NUMBERS_OF_PLACE + painter.stages[at].links.len()
+    for t in 0..triangles.len() / 3 {
+        take_shape(mut painter, triangles[t * 3..t * 3 + 3], base, numbers, 0)
+        for corner in 2..painter.shape.len() / numbers {
+            draw_triangle(
+                mut painter.sheet,
+                mut painter.stages[at],
+                painter.given,
+                painter.shape,
+                [0, corner - 1, corner],
+                how,
+                mut painter.slopes,
+            )
+        }
+    }
+}
+
+/// The sky comes after all solid things, so that only dots are worked out where nothing is.
+priv fn draw_sky(mut painter: Painter) {
+    begin(mut painter.stages[0], painter.given)
+    if place_of(painter.stages[0].corners.takes, .CornerNumber) is .Some(place) {
+        painter.stages[0].corners.put_whole(place, [0, 1, 2, 2])
+    }
+    painter.seen.clear()
+    run_corners(mut painter.stages[0], painter.given, 3, mut painter.seen)
+    let states = rubra.draw.States { side: .Both, hides: false }
+    draw_seen(mut painter, 0, [0, 1, 2], 0, How { states, is_sky: true })
+}
+
+/// Keeps how far away the solid things are, for shaders that ask what is behind something. As on a card,
+/// the first sample of a dot speaks for it.
+priv fn keep_solid_depths(mut painter: Painter) {
+    let (wide, high) = (painter.sheet.wide, painter.sheet.high)
+    let solid = rubra.shader.Image.with_depths(wide, high)
+    for dot in 0..wide * high { solid.depths[dot] = painter.sheet.depths[dot * SAMPLES] }
+    painter.given.images[SOLID_KEPT_AT] = move solid
+    painter.given.image_at[rubra.draw.SOLID_DEPTH_AT] = SOLID_KEPT_AT
+}

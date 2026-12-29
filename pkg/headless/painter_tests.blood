@@ -1,0 +1,100 @@
+/// Pictures from the CPU beside what can be worked out by hand. These need no graphics card.
+namespace rubra.headless
+
+priv fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+/// Looks straight down on the ground from 10 metres, with light that is easy to work out.
+priv fn from_above() -> rubra.draw.Picture {
+    let picture = rubra.draw.Picture.new()
+    picture.look(vec(0.0, 10.0, 0.0), math.Vec3.ZERO)
+    picture.eye.lens = .Flat { high: 10.0 }
+    picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, 0.5)
+    picture.sky = .Plain(rubra.core.Colour.BLACK)
+    picture.light_above = rubra.core.Colour.BLACK
+    picture.light_below = rubra.core.Colour.BLACK
+    picture.shadows.dots = 256
+    picture
+}
+
+priv fn is_near(a: rubra.core.Colour, b: rubra.core.Colour) -> bool {
+    let parts = [(a.r, b.r), (a.g, b.g), (a.b, b.b)]
+    parts.all({ two => std.num.max(two.0, two.1) - std.num.min(two.0, two.1) <= 1 })
+}
+
+test "draw.software: light, edges and shadows are where they can be worked out" {
+    let painter = Painter.new()?
+    let picture = from_above()
+    let dull = picture.keep_material(rubra.model.Material { metal: 0.0, reflection: 0.0 })
+    let gold = rubra.core.Colour.GOLD
+    picture.plane(math.Vec3.ZERO, 6.05, gold, dull)
+    let light = gold.to_light()
+    let half = rubra.core.Colour.from_light(math.Vec4.new(light.x / 2.0, light.y / 2.0, light.z / 2.0, 1.0))
+    let shot = painter.shoot(picture, 100, 100)?
+    assert is_near(shot.at(50, 50), half) && shot.at(18, 50) == rubra.core.Colour.BLACK
+    // The edge lies at 19.75, and one of the four samples of the dot 19 is behind it, at 19.875.
+    let edge = rubra.core.Colour.from_light(math.Vec4.new(light.x / 8.0, light.y / 8.0, light.z / 8.0, 1.0))
+    assert is_near(shot.at(19, 50), edge) && is_near(shot.at(20, 50), half)
+
+    // The sun stands at 45 degrees, and a cube two metres up throws its shadow two metres to the side.
+    picture.cube(vec(-2.0, 2.0, 0.0), 1.0, gold, dull)
+    picture.sun(vec(1.0, -1.0, 0.0), rubra.core.Colour.WHITE, 0.5)
+    let slanted = painter.shoot(picture, 100, 100)?
+    assert slanted.at(50, 50) == rubra.core.Colour.BLACK && slanted.at(50, 65).r > 100
+}
+
+test "draw.software: what is closer hides what is behind it, and colours are mixed over each other" {
+    let painter = Painter.new()?
+    for is_first in [true, false] {
+        let picture = from_above()
+        let unlit = picture.keep_material(rubra.model.Material { is_unlit: true })
+        if is_first { picture.cube(vec(0.0, 3.0, 0.0), 1.0, rubra.core.Colour.RED, unlit) }
+        picture.ball(math.Vec3.ZERO, 2.0, rubra.core.Colour.BLUE, unlit)
+        if !is_first { picture.cube(vec(0.0, 3.0, 0.0), 1.0, rubra.core.Colour.RED, unlit) }
+        let shot = painter.shoot(picture, 100, 100)?
+        assert shot.at(50, 50) == rubra.core.Colour.RED && shot.at(60, 50) == rubra.core.Colour.BLUE
+
+        let half = rubra.core.Colour.WHITE.with_alpha(128)
+        picture.square(vec(0.0, 5.0, 0.0), vec(9.0, 0.0, 0.0), vec(0.0, 0.0, -9.0), half)
+        let red = rubra.core.Colour.RED.to_light()
+        let part = 128.0f32 / 255.0
+        let mixed = red.scale(1.0 - part).add(math.Vec4.ONE.scale(part))
+        let above = painter.shoot(picture, 100, 100)?
+        assert is_near(above.at(50, 50), rubra.core.Colour.from_light(mixed)) && above.at(50, 50).a == 255
+    }
+}
+
+test "draw.software: glass is even, also where two triangles meet" {
+    let painter = Painter.new()?
+    let picture = from_above()
+    // A quarter of a dot aside, the line between both triangles goes right through a sample of each dot.
+    let half = rubra.core.Colour.WHITE.with_alpha(128)
+    picture.square(vec(0.025, 1.0, 0.0), vec(6.0, 0.0, 0.0), vec(0.0, 0.0, -6.0), half)
+    let shot = painter.shoot(picture, 100, 100)?
+    for i in 25..75 {
+        assert shot.at(i, i) == shot.at(50, 30) && shot.at(i, 99 - i) == shot.at(50, 30)
+    }
+    assert shot.at(50, 30).r > 150
+}
+
+test "sys.offscreen: pictures have a size, become PNG files, and can be compared by a sum" {
+    let painter = Painter.new()?
+    let picture = from_above()
+    picture.plane(math.Vec3.ZERO, 6.0, rubra.core.Colour.GOLD)
+    let shot = painter.shoot(picture, 33, 20)?
+    assert shot.dots.len() == 33 * 20 * 4
+    let back = image.decode(shot.to_png()?, image.Caps {})?
+    assert back.w == 33 && back.h == 20 && back.pixels == shot.dots
+
+    // The same picture has the same sum on another painter, and one dot makes another one of it.
+    let other = Painter.new()?
+    let again = other.shoot(picture, 33, 20)?
+    assert again.sum() == shot.sum() && again.compare(shot).dots == 0 && again.compare(shot).most == 0
+    again.dots[400] = again.dots[400] ^ 4
+    let found = again.compare(shot)
+    assert again.sum() != shot.sum() && found.dots == 1 && found.most == 4 && again.compare(shot, 4).dots == 0
+    let turned = rubra.draw.Shot { wide: 20, high: 33, dots: shot.dots.clone() }
+    assert turned.sum() != shot.sum()
+
+    assert (try painter.shoot(picture, 0, 20)) is .Err(_)
+    assert (try painter.shoot(picture, 20, MOST_DOTS + 1)) is .Err(_)
+}

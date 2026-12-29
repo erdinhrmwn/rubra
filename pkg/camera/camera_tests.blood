@@ -1,0 +1,300 @@
+namespace rubra.camera
+
+priv const FRAME: f32 = 1.0 / 60.0
+
+priv fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+priv fn abs(x: f32) -> f32 { std.f32.abs(x) }
+
+/// What the player does in a frame in which the mouse goes that far.
+priv fn mouse(x: f32, y: f32) -> rubra.input.Input {
+    let input = rubra.input.Input.new()
+    input.move_mouse(math.Vec2.new(x, y))
+    input
+}
+
+priv fn wheel(points: f32) -> rubra.input.Input {
+    let input = rubra.input.Input.new()
+    input.scroll(math.Vec2.new(0.0, points))
+    input
+}
+
+/// A gamepad whose right stick is held all the way.
+priv fn stick(x: f32, y: f32) -> rubra.input.Input {
+    let input = rubra.input.Input.new()
+    // Longer than what a text holds without asking for memory, as real names are.
+    input.set_pad(0, .Some("A gamepad with quite a long name"))
+    input.hold_pad(0, [], math.Vec2.ZERO, math.Vec2.new(x, y))
+    input
+}
+
+/// Follows somebody who stands until nothing changes any more.
+priv fn rest(mut camera: Camera, goal: math.Vec3) {
+    for _ in 0..300 { camera.follow(goal, FRAME) }
+}
+
+/// Where somebody is after `t` seconds who runs, turns a corner every half second, and climbs a while.
+priv fn runner(t: f32) -> math.Vec3 {
+    let round = std.f32.min(t, 0.5) * 6.0
+    let aside = std.f32.clamp(t - 0.5, 0.0, 0.5) * 6.0
+    let back = std.f32.max(t - 1.0, 0.0) * 6.0
+    vec(round - back, 1.6 + aside * 0.5, aside)
+}
+
+/// Where the camera is after each half second, at so many frames a second, with the stick held.
+priv fn path_at(frames_a_second: u64) -> Vec<math.Vec3> {
+    let camera = Camera.new()
+    camera.lag = 0.2
+    camera.lag_up = 0.4
+    let input = stick(0.4, 0.1)
+    let places: Vec<math.Vec3> = []
+    camera.follow(runner(0.0), 0.0)
+    camera.distance = 7.0
+    for i in 1..frames_a_second * 3 / 2 + 1 {
+        let seconds = 1.0 / frames_a_second.to_f32()
+        camera.look(input, seconds)
+        camera.follow(runner(i.to_f32() * seconds), seconds)
+        if i % (frames_a_second / 2) == 0 { places.push(camera.place()) }
+    }
+    places
+}
+
+test "game.camera: it goes the same path at 30, 60, 144 and 240 frames a second" {
+    let slow = path_at(30)
+    assert slow.len() == 3
+    for rate in [60u64, 144, 240] {
+        let other = path_at(rate)
+        for i in 0..3 { assert slow[i].distance(other[i]) < 0.001 }
+    }
+}
+
+test "game.camera: whoever runs evenly is followed by the formula, along the ground and up apart" {
+    let camera = Camera.new()
+    camera.lag = 0.2
+    camera.lag_up = 0.5
+    camera.follow(math.Vec3.ZERO, FRAME)
+    let to_camera = camera.place()
+    let speed = vec(5.0, 2.0, 0.0)
+    for i in 1..61 {
+        let t = i.to_f32() * FRAME
+        camera.follow(speed.scale(t), FRAME)
+        // The answer to y' = v - y / lag, from 0 on.
+        let x = 5.0 * 0.2 * (1.0 - std.f32.exp(-t / 0.2))
+        let y = 2.0 * 0.5 * (1.0 - std.f32.exp(-t / 0.5))
+        let behind = speed.scale(t).add(to_camera).sub(camera.place())
+        assert behind.distance(vec(x, y, 0.0)) < 0.0005
+    }
+}
+
+test "game.camera: whom it follows stands still in the picture at 144 frames, with steps of 60" {
+    let entities = rubra.core.Entities.new()
+    let hero = entities.spawn()
+    let places: rubra.core.Smooth<math.Vec3> = rubra.core.Smooth.new()
+    let steps = rubra.core.Steps.new(60)
+    let camera = Camera.new()
+    camera.turn = 0.7
+    let (x, seconds) = (0.0f32, 1.0f32 / 144.0)
+    assert places.put(hero, math.Vec3.ZERO)
+    let last_place = math.Vec3.ZERO
+    let last_dot = math.Vec2.ZERO
+    for frame in 0..432 {
+        for _ in 0..steps.advance(seconds) {
+            x += 5.0 * steps.step
+            places.next_step()
+            assert places.put(hero, vec(x, 1.6, 0.0))
+        }
+        let .Some(drawn) = places.at(hero, steps.between()) else { assert false }
+        camera.follow(drawn, seconds)
+        let .Some(dot) = camera.eye().dot_of(drawn, 1920, 1080) else { assert false }
+        // After 2 seconds of the 3 it has caught up as far as it will.
+        if frame > 288 {
+            assert abs(camera.place().distance(last_place) - 5.0 * seconds) < 0.0001
+            assert dot.distance(last_dot) < 0.05
+            assert camera.velocity().distance(vec(5.0, 0.0, 0.0)) < 0.02
+        }
+        last_place = camera.place()
+        last_dot = dot
+    }
+}
+
+test "game.camera: mouse and stick turn it to the same side, and it can be the other way up" {
+    for input in [mouse(40.0, -40.0), stick(1.0, 1.0)] {
+        let camera = Camera.new()
+        camera.tilt = 0.0
+        let (right, before) = (camera.right(), camera.forward())
+        camera.look(input, FRAME)
+        assert camera.forward().dot(right) > 0.01 && camera.forward().y > 0.01
+        let inverted = Camera.new()
+        inverted.tilt = 0.0
+        inverted.is_inverted = true
+        inverted.look(input, FRAME)
+        assert inverted.turn == camera.turn && inverted.tilt == -camera.tilt && before.y == 0.0
+    }
+    let camera = Camera.new()
+    camera.look(mouse(40.0, 0.0), FRAME)
+    assert abs(std.f32.PI - camera.turn - 40.0 * camera.mouse_speed) < 0.00001
+    // The way of the mouse is what it is, however long the frame took. A stick is held for that long.
+    camera.turn = 0.0
+    camera.look(mouse(40.0, 0.0), 0.05)
+    assert abs(-camera.turn - 40.0 * camera.mouse_speed) < 0.00001
+    camera.turn = 0.0
+    for _ in 0..60 { camera.look(stick(0.0, 0.0), FRAME) }
+    assert camera.turn == 0.0
+    for _ in 0..60 { camera.look(stick(1.0, 0.0), FRAME) }
+    assert abs(-camera.turn - camera.stick_speed) < 0.001
+}
+
+test "game.camera: tilt, distance and wheel stay within their limits" {
+    let camera = Camera.new()
+    camera.lowest_tilt = -1.0
+    camera.highest_tilt = 0.5
+    for _ in 0..200 { camera.look(mouse(0.0, 30.0), FRAME) }
+    assert camera.tilt == -1.0
+    for _ in 0..200 { camera.look(mouse(0.0, -30.0), FRAME) }
+    assert camera.tilt == 0.5
+
+    rest(mut camera, math.Vec3.ZERO)
+    let before = camera.place().length()
+    camera.look(wheel(16.0), FRAME)
+    // One notch is a sixth, and it goes there softly.
+    assert abs(camera.distance - 4.0 * std.f32.exp(0.16)) < 0.0001
+    camera.follow(math.Vec3.ZERO, FRAME)
+    let after = camera.place().length()
+    assert after > before + 0.05 && after < before + 0.3
+    for _ in 0..50 { camera.look(wheel(16.0), FRAME) }
+    rest(mut camera, math.Vec3.ZERO)
+    assert camera.distance == 10.0 && abs(camera.place().length() - 10.0) < 0.001
+    for _ in 0..50 { camera.look(wheel(-16.0), FRAME) }
+    rest(mut camera, math.Vec3.ZERO)
+    assert camera.distance == 1.0 && abs(camera.place().length() - 1.0) < 0.001
+}
+
+test "game.camera: it goes around in circles without a jump, and its numbers stay small" {
+    let camera = Camera.new()
+    camera.follow(math.Vec3.ZERO, FRAME)
+    // Three rounds, each in 100 frames.
+    let step = std.f32.TAU / 100.0
+    let last = camera.place()
+    let (first, way) = (last, 2.0 * 4.0 * std.f32.cos(camera.tilt) * std.f32.sin(step / 2.0))
+    for _ in 0..300 {
+        camera.look(mouse(step / camera.mouse_speed, 0.0), FRAME)
+        camera.follow(math.Vec3.ZERO, FRAME)
+        assert abs(camera.place().distance(last) - way) < 0.0001 && abs(camera.turn) <= std.f32.PI
+        last = camera.place()
+    }
+    assert last.distance(first) < 0.001
+}
+
+test "game.camera: it goes around something by itself, to the right" {
+    let camera = Camera.new()
+    camera.drift = 0.5
+    let before = camera.right()
+    for _ in 0..60 { camera.follow(vec(3.0, 1.0, 0.0), FRAME) }
+    assert abs(std.f32.PI - camera.turn - 0.5) < 0.0001 && camera.forward().dot(before) > 0.4
+    assert abs(camera.place().distance(vec(3.0, 1.0, 0.0)) - 4.0) < 0.001
+}
+
+test "game.camera: after a pause of a minute it goes on softly from where it was" {
+    let camera = Camera.new()
+    camera.follow(math.Vec3.ZERO, FRAME)
+    camera.drift = 1.0
+    camera.distance = 9.0
+    let (place, turn) = (camera.place(), camera.turn)
+    camera.look(stick(1.0, 0.0), 60.0)
+    camera.follow(vec(1.0, 0.0, 0.0), 60.0)
+    // As much as in the longest frame that counts: a tenth of a second.
+    assert abs(turn - camera.turn - 0.35) < 0.0001
+    let distance = camera.place().sub(vec(1.0, 0.0, 0.0)).length()
+    assert distance > 5.0 && distance < 8.8 && camera.place().distance(place) < 5.0
+    // Time that stands still or is no time changes nothing.
+    let now = camera.place()
+    for seconds in [0.0f32, -1.0, std.f32.NAN] {
+        camera.look(stick(1.0, 1.0), seconds)
+        camera.follow(vec(1.0, 0.0, 0.0), seconds)
+        assert camera.place().distance(now) < 0.00001
+    }
+    // And what is no place is not followed.
+    camera.follow(math.Vec3.splat(std.f32.NAN), FRAME)
+    assert camera.place() == now
+}
+
+test "game.camera: aiming comes closer, over the shoulder, larger and with a slower turn" {
+    let camera = Camera.new()
+    camera.aim = Aim { distance: 1.5, shoulder: 0.6, zoom: 2.0 }
+    rest(mut camera, math.Vec3.ZERO)
+    let usual = camera.eye()
+    let right = camera.right()
+    camera.is_aiming = true
+    camera.follow(math.Vec3.ZERO, FRAME)
+    // Softly: in the first frame it goes a sixth to a fifth of the way.
+    let first = camera.place().distance(usual.place)
+    rest(mut camera, math.Vec3.ZERO)
+    let aimed = camera.eye()
+    let all = aimed.place.distance(usual.place)
+    assert first > all * 0.15 && first < all * 0.25
+    assert abs(aimed.place.dot(right) - 0.6) < 0.001 && abs(-aimed.place.dot(camera.forward()) - 1.5) < 0.001
+    // The same small thing far ahead is twice as large on the screen.
+    let far = camera.place().add(camera.forward().scale(1000.0))
+    let unaimed = rubra.draw.Eye { lens: usual.lens, ..aimed }
+    let .Some(a) = unaimed.dot_of(far.add(right), 1920, 1080) else { assert false }
+    let .Some(b) = aimed.dot_of(far.add(right), 1920, 1080) else { assert false }
+    assert abs((b.x - 960.0) / (a.x - 960.0) - 2.0) < 0.01
+    camera.turn = 0.0
+    camera.look(mouse(40.0, 0.0), FRAME)
+    assert abs(-camera.turn - 20.0 * camera.mouse_speed) < 0.00001
+    camera.is_aiming = false
+    rest(mut camera, math.Vec3.ZERO)
+    assert camera.eye().lens == usual.lens && abs(camera.place().length() - 4.0) < 0.001
+}
+
+test "game.camera: through somebody's eyes it never lags, and the way there is soft" {
+    let camera = Camera.new()
+    camera.closest = 0.0
+    camera.shoulder = 0.5
+    camera.lag = 0.3
+    rest(mut camera, math.Vec3.ZERO)
+    assert !camera.is_first_person()
+    for _ in 0..30 { camera.look(wheel(-16.0), FRAME) }
+    assert camera.distance == 0.0
+    let last = camera.place()
+    let x: f32 = 0.0
+    for i in 0..120 {
+        x += 5.0 * FRAME
+        camera.follow(vec(x, 0.0, 0.0), FRAME)
+        // At most the first frame of 4 metres that settle in 0.08 seconds, and the way of the runner.
+        assert camera.place().distance(last) < 4.0 * (1.0 - std.f32.exp(-FRAME / SETTLES)) + 0.2
+        last = camera.place()
+        if i > 60 { assert last == vec(x, 0.0, 0.0) && camera.is_first_person() }
+    }
+    // A single point of the wheel comes out of the head.
+    camera.look(wheel(1.0), FRAME)
+    assert camera.distance == HEAD
+    rest(mut camera, math.Vec3.ZERO)
+    assert !camera.is_first_person()
+}
+
+test "game.camera: after a cut it is there at once, and without one it is not" {
+    let camera = Camera.new()
+    camera.follow(math.Vec3.ZERO, FRAME)
+    let to_camera = camera.place()
+    let gate = vec(100.0, 0.0, 0.0)
+    let slow = camera
+    slow.follow(gate, FRAME)
+    assert slow.place().distance(gate.add(to_camera)) > 50.0
+    camera.cut()
+    camera.follow(gate, FRAME)
+    assert camera.place().distance(gate.add(to_camera)) < 0.0001 && camera.velocity() == math.Vec3.ZERO
+}
+
+@budget(max_heap_allocs: 0)
+priv fn a_frame(mut camera: Camera, input: rubra.input.Input) -> rubra.draw.Eye {
+    camera.look(input, FRAME)
+    camera.follow(math.Vec3.X, FRAME)
+    camera.eye()
+}
+
+test "game.camera: a frame asks for no memory" {
+    let camera = Camera.new()
+    let input = stick(1.0, 0.5)
+    assert a_frame(mut camera, input).place != a_frame(mut camera, input).place
+}

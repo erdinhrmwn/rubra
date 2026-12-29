@@ -1,0 +1,176 @@
+/// Looks into pictures and depths on the CPU, beside what comes out by hand.
+namespace rubra.shader
+
+priv const TEXTURES: str = """
+@group(0) @binding(16) var image: texture_2d<f32>;
+@group(0) @binding(17) var layers: texture_2d_array<f32>;
+@group(0) @binding(18) var cube: texture_cube<f32>;
+@group(0) @binding(19) var depths: texture_depth_2d;
+@group(0) @binding(20) var deep: texture_depth_2d_array;
+@group(0) @binding(0) var again: sampler;
+@group(0) @binding(1) var mirrored: sampler;
+@group(0) @binding(2) var edge: sampler;
+@group(0) @binding(3) var blocky: sampler;
+@group(0) @binding(4) var compares: sampler_comparison;
+"""
+
+/// A dot that has one number for all colours, and is solid.
+priv fn grey(parts: [u8]) -> Vec<u8> {
+    let dots: Vec<u8> = []
+    for part in parts {
+        for one in [part, part, part, 255] { dots.push(one) }
+    }
+    dots
+}
+
+priv fn everything() -> Given {
+    let given = Given.new()
+    // Four by two dots: 0, 40, 80 and 120, and below them 100 more each.
+    given.images.push(Image.from_dots(grey([0, 40, 80, 120, 100, 140, 180, 220]), 4, 2, false))
+    given.images.push(Image.from_dots(grey([10, 20, 30, 40, 50, 60, 70, 80]), 2, 2, false, 2))
+    // Each side of the cube has a ten of its own, and 1 to 4 for its dots from the upper left.
+    let sides: Vec<u8> = []
+    for side in 1..7u8 {
+        for dot in 1..5u8 { sides.push(side * 10 + dot) }
+    }
+    given.images.push(Image.from_dots(grey(sides), 2, 2, false, 6))
+    given.images.push(Image.with_depths(2, 1, 1, 0.25))
+    given.images[3].depths[1] = 0.75
+    given.images.push(Image.with_depths(1, 1, 2, 0.5))
+    given.images[4].depths[1] = 0.875
+    for i in 0..5 { given.image_at[16 + i] = i }
+    given.samplers[1] = Sampler { right: .Mirrored, below: .Mirrored }
+    given.samplers[2] = Sampler { right: .Edge, below: .Edge }
+    given.samplers[3] = Sampler { is_smooth_when_larger: false, is_smooth_when_smaller: false }
+    given.samplers[4] = Sampler { right: .Edge, below: .Edge }
+    given
+}
+
+/// The first number of what the first dot sees, in steps of 255.
+priv fn looked(value: str, given: Given) -> f32 fails { Mistake } {
+    let source = shader_with("return vec4f($value) * 255.0;", TEXTURES)
+    let program = read(source)?.to_program("paint")?
+    program.begin(given)
+    seen_with(mut program, given)[0][0]
+}
+
+test "draw.software: pictures are looked into between their dots, past their edges, and in smaller sizes" {
+    let given = everything()
+    let cases: Vec<(str, f32)> = [
+        // Right on the second dot, and in the middle between it and the third one.
+        ("textureSampleLevel(image, edge, vec2f(0.375, 0.25), 0.0).x", 40.0)
+        ("textureSampleLevel(image, edge, vec2f(0.5, 0.25), 0.0).x", 60.0)
+        ("textureSampleLevel(image, edge, vec2f(0.5, 0.5), 0.0).x", 110.0)
+        ("textureSampleLevel(image, blocky, vec2f(0.45, 0.3), 0.0).x", 40.0)
+        ("textureSampleLevel(image, edge, vec2f(0.5, 0.5), 0.0).w", 255.0)
+        // Past the right edge: the first dot again, the last one, or the last ones backwards.
+        ("textureSampleLevel(image, again, vec2f(1.125, 0.25), 0.0).x", 0.0)
+        ("textureSampleLevel(image, again, vec2f(1.0, 0.25), 0.0).x", 60.0)
+        ("textureSampleLevel(image, edge, vec2f(1.375, 0.25), 0.0).x", 120.0)
+        ("textureSampleLevel(image, mirrored, vec2f(1.375, 0.25), 0.0).x", 80.0)
+        ("textureSampleLevel(image, mirrored, vec2f(-0.375, 1.25), 0.0).x", 140.0)
+        ("textureSampleLevel(image, again, vec2f(-0.125, -0.25), 0.0).x", 220.0)
+        // Half as large it has 70 and 150, then one dot with 110, and in between a bit of both.
+        ("textureSampleLevel(image, edge, vec2f(0.25, 0.5), 1.0).x", 70.0)
+        ("textureSampleLevel(image, edge, vec2f(0.75, 0.5), 1.0).x", 150.0)
+        ("textureSampleLevel(image, edge, vec2f(0.75, 0.5), 2.0).x", 110.0)
+        ("textureSampleLevel(image, edge, vec2f(0.75, 0.5), 9.0).x", 110.0)
+        ("textureSampleLevel(image, edge, vec2f(0.75, 0.5), 1.25).x", 140.0)
+        ("textureLoad(image, vec2i(2, 1), 0).x", 180.0)
+        ("textureLoad(image, vec2i(1, 0), 1).x", 150.0)
+        ("textureLoad(image, vec2i(4, 1), 0).x", 0.0)
+        ("textureLoad(image, vec2i(-1, 1), 0).w", 0.0)
+        ("f32(textureDimensions(image).x * 10u + textureDimensions(image).y) / 255.0", 42.0)
+        ("textureSampleLevel(layers, blocky, vec2f(0.75, 0.25), 1, 0.0).x", 60.0)
+        ("textureLoad(layers, vec2i(0, 1), 1, 0).x", 70.0)
+        ("textureSample(layers, blocky, vec2f(0.75, 0.75), 0).x", 40.0)
+        // The sides of a cube: right, left, above, below, in front and behind. From within, the picture of
+        // the side in front has the right on its right, and those beside it go on from there.
+        ("textureSampleLevel(cube, blocky, vec3f(2.0, 1.0, 1.0), 0.0).x", 11.0)
+        ("textureSampleLevel(cube, blocky, vec3f(2.0, -1.0, -1.0), 0.0).x", 14.0)
+        ("textureSampleLevel(cube, blocky, vec3f(-2.0, 1.0, 1.0), 0.0).x", 22.0)
+        ("textureSampleLevel(cube, blocky, vec3f(1.0, 2.0, -1.0), 0.0).x", 32.0)
+        ("textureSampleLevel(cube, blocky, vec3f(1.0, -2.0, -1.0), 0.0).x", 44.0)
+        ("textureSample(cube, blocky, vec3f(-0.5, 0.5, 1.0)).x", 51.0)
+        ("textureSample(cube, blocky, vec3f(-0.5, -0.5, -1.0)).x", 64.0)
+    ]
+    for (value, expected) in cases { assert std.f32.abs(looked(value, given)? - expected) < 0.001 }
+}
+
+test "draw.software: depths are looked at, and compared before they are mixed" {
+    let given = everything()
+    let cases: Vec<(str, f32)> = [
+        ("textureSample(depths, edge, vec2f(0.5, 0.5))", 0.5)
+        ("textureSampleLevel(depths, edge, vec2f(0.75, 0.5), 0)", 0.75)
+        ("textureLoad(depths, vec2i(1, 0), 0)", 0.75)
+        ("textureLoad(deep, vec2i(0, 0), 1, 0)", 0.875)
+        // A quarter of the way from the first dot to the second one, which alone is not in front of 0.5.
+        ("textureSampleCompareLevel(depths, compares, vec2f(0.375, 0.5), 0.5)", 0.25)
+        ("textureSampleCompare(depths, compares, vec2f(0.375, 0.5), 0.2)", 1.0)
+        ("textureSampleCompareLevel(depths, compares, vec2f(0.375, 0.5), 0.8)", 0.0)
+        ("textureSampleCompareLevel(depths, compares, vec2f(0.75, 0.5), 0.75)", 1.0)
+        ("textureSampleCompare(deep, compares, vec2f(0.5, 0.5), 1, 0.7)", 1.0)
+        ("textureSampleCompareLevel(deep, compares, vec2f(0.5, 0.5), 0, 0.7)", 0.0)
+    ]
+    for (value, expected) in cases { assert std.f32.abs(looked(value, given)? / 255.0 - expected) < 0.0001 }
+}
+
+/// What a dot sees at `at`, when the place in the picture goes on by `across` to the dot on its right and by
+/// `down` to the one below.
+priv fn seen_from(given: Given, at: [f32; 2], across: [f32; 2], down: [f32; 2]) -> f32 fails { Mistake } {
+    let source = shader_with("return textureSample(image, edge, a.xy) * 255.0;", TEXTURES)
+    let program = read(source)?.to_program("paint")?
+    program.begin(given)
+    for i in 0..2 {
+        let four = [at[i], at[i] + across[i], at[i] + down[i], at[i] + across[i] + down[i]]
+        program.put(program.takes[0].first + i, std.simd.f32x4.from_array(four))
+    }
+    let _ = program.run(given, std.simd.boolx4.splat(true))
+    std.simd.f32x4.lane(program.get(program.gives[0].first), 0)
+}
+
+test "draw.software: the smaller a picture is seen, the smaller is the size that is looked into" {
+    let given = everything()
+    given.samplers[2] = Sampler { is_smooth_when_larger: false, is_smooth_when_smaller: false }
+    // One dot of the picture from dot to dot, two, and four, whichever way.
+    for (step, expected) in [(0.25f32, 40.0f32), (0.5, 70.0), (1.0, 110.0)] {
+        let ways: Vec<[f32; 4]> = [[step, 0.0, 0.0, 0.0], [0.0, 0.0, step, 0.0], [0.0, 0.0, 0.0, step * 2.0]]
+        for way in ways {
+            let seen = seen_from(given, [0.3, 0.25], [way[0], way[1]], [way[2], way[3]])?
+            assert std.f32.abs(seen - expected) < 0.01
+        }
+    }
+}
+
+test "draw.software: a picture that is seen from the side is looked at more often, and stays sharp" {
+    // Its row 8 is white. From one dot to the one below it goes on by four rows, and to the side by one dot.
+    let parts: Vec<u8> = []
+    for i in 0..256 { parts.push(if i / 16 == 8 { 240 } else { 0 }) }
+    let given = everything()
+    given.images[0] = Image.from_dots(grey(parts), 16, 16, false)
+    let (across, down) = ([1.0f32 / 16.0, 0.0f32], [0.0f32, 4.0f32 / 16.0])
+    // One look goes into the size in which four rows are one, and is as blurred to both sides.
+    // Four looks lie 1.5 and 0.5 rows above and below, each between two rows. Two of them see half of it.
+    for (looks, row, expected) in [
+        (1u64, 8.5f32, 37.5f32)
+        (1, 11.5, 37.5)
+        (4, 8.5, 60.0)
+        (4, 10.5, 30.0)
+        (4, 11.5, 0.0)
+    ] {
+        given.samplers[2] = Sampler { right: .Edge, below: .Edge, looks }
+        assert std.f32.abs(seen_from(given, [0.5, row / 16.0], across, down)? - expected) < 0.5
+    }
+}
+
+test "draw.software: colours are decoded into light, and smaller sizes are made of that" {
+    let given = everything()
+    // Black and white are half of the light together, which displays write as 188.
+    given.images[0] = Image.from_dots(grey([0, 255]), 2, 1, true)
+    assert std.f32.abs(looked("textureLoad(image, vec2i(0, 0), 1).x", given)? / 255.0 - 0.5029) < 0.0001
+    given.images[0] = Image.from_dots(grey([0, 255]), 2, 1, false)
+    assert std.f32.abs(looked("textureLoad(image, vec2i(0, 0), 1).x", given)? - 128.0) < 0.001
+    // Three dots cannot be halved. The middle of the one that is left is that of the second one.
+    given.images[0] = Image.from_dots(grey([0, 60, 200]), 3, 1, false)
+    assert std.f32.abs(looked("textureLoad(image, vec2i(0, 0), 1).x", given)? - 60.0) < 0.001
+}

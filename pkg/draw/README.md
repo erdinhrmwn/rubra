@@ -1,7 +1,5 @@
 # rubra.draw
 
-> **Being built.** The page grows with the package.
-
 Draws a world in 3D: lights, shadows, materials, sky, weather, particles and marks, and leaves out what nobody sees. A game fills a `Picture` in each frame, and the package for its system
 puts that on the screen.
 
@@ -149,7 +147,7 @@ pub fn main() -> u8 {
 | Many at once | `particles.burst(place, count)`. To send them off a wall, set `particles.kind.way` first |
 | A steady stream | A `Stream` for each source, and `particles.stream(mut stream, place, seconds)` before the step. Begin a new one when the source is set somewhere else |
 | Move them | `step(seconds)`, or `step_against(seconds) { from, to => .. }`, which says what is in the way |
-| Draw them | `picture.particles(particles, SHINING)`. Smoke wants a material of its own with a soft picture |
+| Draw them | `picture.particles(particles, SHINING)`. The processor moves them, and the card draws all of them at once. Smoke wants a material of its own with a soft picture |
 | A ribbon | `trail.step(seconds)`, `trail.push(place)` in every frame, also while the thing stands still, and `picture.trail(mut trail)` |
 
 A pool and a trail never grow. When a pool is full, new particles are left out, and a full trail loses its oldest places.
@@ -251,6 +249,26 @@ pub fn main() -> u8 {
 
 Three are ready: `keep_water` with waves, foam and a depth that is seen, `keep_leaves` for what bends in the wind, and `keep_rock` with layers. `Picture.seconds` moves them.
 
+## Limits
+
+- 128 lamps shine in one picture, and none of them throws a shadow. Mirrors show the sky alone.
+- A shadow of the sun reaches 60 metres from the eye unless `Picture.shadows` says otherwise. What is seen through throws none.
+- A material has up to five pictures: colour, metal and roughness, bumps, shade and glow. They come from PNG, JPEG or dots. KTX2 files and pictures for reflection and coat come with stage 3.
+- See-through things are sorted by their middles, so two large ones that go through each other may look wrong.
+- Each mesh, material, picture and shader that is kept stays until the `Picture` goes. Only meshes can be dropped. Keep materials once, and not in every frame.
+
+## How fast it is
+
+The hall of [`bench`](../../bench/README.md) in 2560 by 1440 dots with 4 samples: 400 boxes, 100 figures of 12 parts, 30 lamps, the sun with two layers of shadows, and 5,000 sparks.
+
+| Engine | ms for a frame |
+|---|---:|
+| Rubra, one thread | 2.04 |
+| Bevy 0.20.1 at its fastest | 4.30 (+111%) |
+
+Measured on 29 December 2026 on a MacBook with an M5. The two pictures are nearly the same. Laying out a picture that shows as much as the one before asks for no memory. Water, trails and
+picking were not measured.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.shader`](../shader/README.md), and [`rubra.model`](../model/README.md) for meshes and materials. Of Blood's own packages: `image` and `math`.
@@ -261,6 +279,5 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 2 | `draw.meshes`, `draw.mesh-making`, `draw.instances`, `draw.lights`, `draw.materials`, `draw.maps`, `draw.shadows`, `draw.sky`, `draw.surroundings`, `draw.fog`, `draw.states`, `draw.cameras`, `draw.billboards`, `draw.lines`, `draw.culling`, `draw.particles`, `draw.trails`, `draw.decals`, `draw.picking`, `draw.software` |
 | 3 | `draw.figures` |
 | 8 | `draw.terrain`, `draw.scatter` |

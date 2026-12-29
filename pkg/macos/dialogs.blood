@@ -1,0 +1,219 @@
+/// Asks the player for files with the dialogs of macOS. The game goes on meanwhile, and looks in each frame
+/// whether there is an answer.
+namespace rubra.macos
+
+/// What the player is asked for.
+pub struct FileQuestion {
+    /// A sentence above the files, such as "Which level do you want to play?".
+    pub text: str = ""
+    /// Which files can be chosen, by the end of their names, such as "png". Without any it is every file.
+    pub endings: Vec<str> = []
+    /// Where the dialog begins, or where the player was before.
+    pub folder: str = ""
+    /// The name that stands there when a file is saved.
+    pub name: str = ""
+    /// Whether several can be chosen at once.
+    pub is_many: bool = false
+    /// Whether a folder is wanted, and no file.
+    pub is_folder: bool = false
+}
+
+/// What AppKit has for files.
+pub extern service FilePanels {
+    @objc_class("NSOpenPanel") fn open_class() -> rubra.metal.Obj
+    @objc_class("NSSavePanel") fn save_class() -> rubra.metal.Obj
+    @objc("openPanel") fn to_open(c: rubra.metal.Obj) -> rubra.metal.Obj
+    @objc("savePanel") fn to_save(c: rubra.metal.Obj) -> rubra.metal.Obj
+    @objc("setMessage:") fn set_text(panel: rubra.metal.Obj, text: rubra.metal.Obj)
+    @objc("setNameFieldStringValue:") fn set_name(panel: rubra.metal.Obj, name: rubra.metal.Obj)
+    @objc("nameFieldStringValue") fn name(panel: rubra.metal.Obj) -> rubra.metal.Obj
+    @objc("setDirectoryURL:") fn set_folder(panel: rubra.metal.Obj, folder: rubra.metal.Obj)
+    @objc("setAllowsMultipleSelection:") fn set_many(panel: rubra.metal.Obj, yes: bool)
+    @objc("setCanChooseFiles:") fn set_files(panel: rubra.metal.Obj, yes: bool)
+    @objc("setCanChooseDirectories:") fn set_folders(panel: rubra.metal.Obj, yes: bool)
+    @objc("setAllowedContentTypes:") fn set_types(panel: rubra.metal.Obj, types: rubra.metal.Obj)
+    @objc("allowedContentTypes") fn types(panel: rubra.metal.Obj) -> rubra.metal.Obj
+    @objc("allowsMultipleSelection") fn is_many(panel: rubra.metal.Obj) -> bool
+    @objc("canChooseDirectories") fn has_folders(panel: rubra.metal.Obj) -> bool
+    @objc("beginWithCompletionHandler:") fn begin(panel: rubra.metal.Obj, when_done: rubra.metal.Obj)
+    @objc("cancel:") fn cancel(panel: rubra.metal.Obj, sender: Option<rubra.metal.Obj>)
+    @objc("URLs") fn places(panel: rubra.metal.Obj) -> rubra.metal.Obj
+    @objc("URL") fn place(panel: rubra.metal.Obj) -> Option<rubra.metal.Obj>
+    @objc_class("NSURL") fn url_class() -> rubra.metal.Obj
+    @objc("fileURLWithPath:") fn url_of(c: rubra.metal.Obj, path: rubra.metal.Obj) -> rubra.metal.Obj
+    @objc("path") fn path(url: rubra.metal.Obj) -> Option<rubra.metal.Obj>
+    @objc_class("UTType") fn type_class() -> rubra.metal.Obj
+    @objc("typeWithFilenameExtension:")
+    fn type_of(c: rubra.metal.Obj, ending: rubra.metal.Obj) -> Option<rubra.metal.Obj>
+    @objc("arrayByAddingObject:") fn with(list: rubra.metal.Obj, o: rubra.metal.Obj) -> rubra.metal.Obj
+    fn retain(o: rubra.metal.Obj) -> rubra.metal.Obj = "objc_retain"
+
+    fn room(count: u64, bytes: u64) -> Option<rubra.metal.Obj> = "calloc"
+    /// The same with the place as a number, as it stands in a record.
+    fn room_at(count: u64, bytes: u64) -> u64 = "calloc"
+    fn read(mut to: Answer, from: rubra.metal.Obj, bytes: u64) -> rubra.metal.Obj = "memcpy"
+    fn write(to: rubra.metal.Obj, from: Answer, bytes: u64) -> rubra.metal.Obj = "memcpy"
+    fn write_size(to: u64, from: AnswerSize, bytes: u64) -> u64 = "memcpy"
+    fn address(place: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @c_symbol("rubra_files_chosen")
+    fn when_chosen() -> std.ffi.CFn<fn(rubra.metal.Obj, i64) -> ()>
+}
+
+/// What Apple calls when the player is done, laid out as its compilers lay out a function that carries things
+/// along. The answer lies behind that.
+@repr(C)
+@derive(Copy)
+priv struct Answer {
+    class: u64 = 0
+    /// That it lies still, so that nobody copies it.
+    flags: u32 = 0
+    unused: u32 = 0
+    call: u64 = 0
+    size: u64 = 0
+    is_there: u64 = 0
+    /// 1 when something was chosen.
+    button: i64 = 0
+}
+
+/// How large that is.
+@repr(C)
+@derive(Copy)
+priv struct AnswerSize { unused: u64 = 0, bytes: u64 }
+
+priv const ANSWER_BYTES: u64 = 48
+priv const SIZE_BYTES: u64 = 16
+priv const LIES_STILL: u32 = 1 << 28
+
+/// A dialog that is open.
+@derive(Copy)
+priv struct Dialog { panel: rubra.metal.Obj, answer: rubra.metal.Obj, saves: bool }
+
+/// Asks the player to choose files that are there. Returns false when a dialog is open already.
+///
+///     if window.input.shortcut(.O) { let _ = window.ask_for_files() }
+///     if window.chosen() is .Some(paths) { .. }
+pub fn Window.ask_for_files(mut w: Window, question: FileQuestion = FileQuestion {}) -> bool needs { Host } {
+    if w.dialog.is_some() { return false }
+    let pool = Cocoa.begin_pool()
+    defer Cocoa.end_pool(pool)
+    w.dialog = begin_dialog(panel_to_open(question), false)
+    w.dialog.is_some()
+}
+
+/// Asks the player where to save a file. macOS asks by itself before one is replaced. Returns false when a
+/// dialog is open already.
+pub fn Window.ask_where_to_save(
+    mut w: Window,
+    question: FileQuestion = FileQuestion {},
+) -> bool needs { Host } {
+    if w.dialog.is_some() { return false }
+    let pool = Cocoa.begin_pool()
+    defer Cocoa.end_pool(pool)
+    w.dialog = begin_dialog(panel_to_save(question), true)
+    w.dialog.is_some()
+}
+
+/// Whether a dialog is open.
+pub fn Window.is_asking(w: Window) -> bool { w.dialog.is_some() }
+
+/// The paths that the player chose, once, when the dialog has just been closed. There are none in it when the
+/// player wanted nothing. Look in every frame.
+pub fn Window.chosen(mut w: Window) -> Option<Vec<str>> needs { Host } {
+    let .Some(dialog) = w.dialog else { return .None }
+    let pool = Cocoa.begin_pool()
+    defer Cocoa.end_pool(pool)
+    let answer = answer_in(dialog)
+    if answer.is_there == 0 { return .None }
+    let paths = if answer.button == 1 { paths_in(dialog) } else { [] }
+    w.dialog = .None
+    Cocoa.release(dialog.panel)
+    .Some(paths)
+}
+
+/// Closes a dialog that is still open when the window goes.
+priv fn drop_dialog(dialog: Dialog) needs { Cocoa, FilePanels } {
+    FilePanels.cancel(dialog.panel, .None)
+    Cocoa.release(dialog.panel)
+}
+
+priv fn panel_to_open(question: FileQuestion) -> rubra.metal.Obj needs { Cocoa, FilePanels } {
+    let panel = FilePanels.to_open(FilePanels.open_class())
+    FilePanels.set_many(panel, question.is_many)
+    FilePanels.set_files(panel, !question.is_folder)
+    FilePanels.set_folders(panel, question.is_folder)
+    dress_panel(panel, question)
+    panel
+}
+
+priv fn panel_to_save(question: FileQuestion) -> rubra.metal.Obj needs { Cocoa, FilePanels } {
+    let panel = FilePanels.to_save(FilePanels.save_class())
+    dress_panel(panel, question)
+    if !question.name.is_empty() { FilePanels.set_name(panel, string(question.name)) }
+    panel
+}
+
+/// What both have in common.
+priv fn dress_panel(panel: rubra.metal.Obj, question: FileQuestion) needs { Cocoa, FilePanels } {
+    if !question.text.is_empty() { FilePanels.set_text(panel, string(question.text)) }
+    if !question.folder.is_empty() {
+        FilePanels.set_folder(panel, FilePanels.url_of(FilePanels.url_class(), string(question.folder)))
+    }
+    let types = Cocoa.empty_array(Cocoa.array_class())
+    for ending in question.endings {
+        // One that macOS does not know becomes a kind of its own.
+        let known = FilePanels.type_of(FilePanels.type_class(), string(ending))
+        if known is .Some(type) { types = FilePanels.with(types, type) }
+    }
+    if Cocoa.count(types) > 0 { FilePanels.set_types(panel, types) }
+}
+
+/// The room for the answer is never given back, which is 64 bytes for each dialog: macOS may still look at it
+/// when it lets go of the dialog, and nobody knows when that is.
+priv fn begin_dialog(panel: rubra.metal.Obj, saves: bool) -> Option<Dialog> needs { Cocoa, FilePanels } {
+    let .Some(answer) = FilePanels.room(1, ANSWER_BYTES) else { return .None }
+    let size = FilePanels.room_at(1, SIZE_BYTES)
+    if size == 0 { return .None }
+    let _ = FilePanels.write_size(size, AnswerSize { bytes: ANSWER_BYTES }, SIZE_BYTES)
+    let _ = FilePanels.write(answer, Answer {
+        class: FilePanels.address(EVERYWHERE, c"_NSConcreteGlobalBlock")
+        flags: LIES_STILL
+        call: FilePanels.when_chosen().raw()
+        size
+    }, ANSWER_BYTES)
+    FilePanels.begin(panel, answer)
+    .Some(Dialog { panel: FilePanels.retain(panel), answer, saves })
+}
+
+priv fn answer_in(dialog: Dialog) -> Answer needs { FilePanels } { read_answer(dialog.answer) }
+
+priv fn read_answer(place: rubra.metal.Obj) -> Answer needs { FilePanels } {
+    let answer = Answer {}
+    let _ = FilePanels.read(mut answer, place, ANSWER_BYTES)
+    answer
+}
+
+priv fn paths_in(dialog: Dialog) -> Vec<str> needs { Cocoa, FilePanels } {
+    let paths: Vec<str> = []
+    if dialog.saves {
+        if FilePanels.place(dialog.panel) is .Some(url) { push_path(mut paths, url) }
+        return paths
+    }
+    let urls = FilePanels.places(dialog.panel)
+    for i in 0..Cocoa.count(urls) { push_path(mut paths, Cocoa.item(urls, i)) }
+    paths
+}
+
+priv fn push_path(mut paths: Vec<str>, url: rubra.metal.Obj) needs { Cocoa, FilePanels } {
+    if FilePanels.path(url) is .Some(path) { paths.push(text_of(path)) }
+}
+
+/// macOS calls this when the player is done with a dialog.
+@c_fn("rubra_files_chosen")
+priv fn on_files_chosen(place: rubra.metal.Obj, button: i64) {
+    provide { FilePanels } {
+        let answer = read_answer(place)
+        answer.is_there = 1
+        answer.button = button
+        let _ = FilePanels.write(place, answer, ANSWER_BYTES)
+    }
+}

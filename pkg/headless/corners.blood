@@ -1,0 +1,162 @@
+/// Corners as the shader sees them, and what of a triangle lies within the picture.
+namespace rubra.headless
+
+/// The numbers of a corner before those that go on to the dots: its place on the screen.
+priv const NUMBERS_OF_PLACE: u64 = 4
+/// What reaches further to the side than this many pictures is cut off, so that no number gets too large.
+priv const WIDEST: f32 = 8.0
+
+/// One number on its way from the corners to the dots, by its places in both programs.
+@derive(Copy)
+priv struct Link { from: u64, to: u64, is_flat: bool }
+
+/// The shaders for one way of drawing. Shadows have no dots.
+priv struct Stages { corners: rubra.shader.Program, dots: Vec<rubra.shader.Program>, links: Vec<Link> }
+
+priv fn stages_of(source: str, corners: str, dots: str) -> Stages fails { Problem } {
+    let shader = rubra.shader.read(source) catch { wrong => fail said(wrong) }
+    let first = shader.to_program(corners) catch { wrong => fail said(wrong) }
+    if dots.is_empty() { return Stages { corners: move first, dots: [], links: [] } }
+    let second = shader.to_program(dots) catch { wrong => fail said(wrong) }
+    let links: Vec<Link> = []
+    for into in second.takes {
+        for out in first.gives {
+            if !(into.what is .Place(_)) || into.what != out.what { continue }
+            for i in 0..into.parts {
+                links.push(Link { from: out.first + i, to: into.first + i, is_flat: into.is_flat })
+            }
+        }
+    }
+    let stages = Stages { corners: move first, dots: [], links }
+    stages.dots.push(move second)
+    stages
+}
+
+priv fn said(wrong: rubra.shader.Mistake) -> Problem {
+    Problem { why: "line ${wrong.line} of a shader: ${wrong.why}" }
+}
+
+/// The place of what a program takes or gives, if it does.
+priv fn place_of(all: Vec<rubra.shader.Carried>, what: rubra.shader.Carries) -> Option<u64> {
+    for one in all {
+        if one.what == what { return .Some(one.first) }
+    }
+    .None
+}
+
+/// How corners lie in a list: so many numbers for each, and where in those its own colour is, if it has one.
+@derive(Copy)
+priv struct Layout { numbers: u64, colour_at: Option<u64> }
+
+/// Shaders take the place, the normal and the place in a picture of a corner as `@location` 0 to 2, then the
+/// three rows of a thing, and then a colour, which may be that of the thing or of the corner.
+priv const COLOUR_AT: u64 = 6
+/// Where in the numbers of a corner the first three begin.
+priv const FROM_CORNER: [u64; 3] = [0, 3, 6]
+
+/// Lets the shader see all corners of a thing, and puts what comes of them into `seen`: the place on the
+/// screen, and then what `links` say.
+priv fn see_corners(
+    mut stages: Stages,
+    given: rubra.shader.Given,
+    corners: [f32],
+    layout: Layout,
+    thing: [f32],
+    mut seen: Vec<f32>,
+) {
+    seen.clear()
+    let count = corners.len() / layout.numbers
+    for one in stages.corners.takes {
+        let .Place(number) = one.what else { continue }
+        // Everything that belongs to the thing is the same for all of its corners.
+        if number < 3 || number == COLOUR_AT && layout.colour_at.is_some() { continue }
+        for part in 0..one.parts {
+            let x = thing[(number - 3) * 4 + part]
+            stages.corners.put(one.first + part, std.simd.f32x4.splat(x))
+        }
+    }
+    let i: u64 = 0
+    while i < count {
+        // The last ones are seen again where there are no four left.
+        let last = count - 1
+        let four = [i, std.num.min(i + 1, last), std.num.min(i + 2, last), std.num.min(i + 3, last)]
+        for k in 0..stages.corners.takes.len() {
+            let one = stages.corners.takes[k]
+            let .Place(number) = one.what else { continue }
+            if number >= 3 && number != COLOUR_AT { continue }
+            let first: u64 = if number < 3 { FROM_CORNER[number] } else { layout.colour_at ?? continue }
+            for part in 0..one.parts {
+                let at = first + part
+                let numbers = std.simd.f32x4.from_array(
+                    [
+                        corners[four[0] * layout.numbers + at]
+                        corners[four[1] * layout.numbers + at]
+                        corners[four[2] * layout.numbers + at]
+                        corners[four[3] * layout.numbers + at]
+                    ],
+                )
+                stages.corners.put(one.first + part, numbers)
+            }
+        }
+        run_corners(mut stages, given, std.num.min(count - i, 4), mut seen)
+        i += 4
+    }
+}
+
+/// Runs the shader for up to four corners that were put in.
+priv fn run_corners(mut stages: Stages, given: rubra.shader.Given, count: u64, mut seen: Vec<f32>) {
+    let _ = stages.corners.run(given, std.simd.boolx4.splat(true))
+    let place = place_of(stages.corners.gives, .Position) ?? 0
+    let numbers = NUMBERS_OF_PLACE + stages.links.len()
+    let first = seen.len()
+    for _ in 0..count * numbers { seen.push(0.0) }
+    for i in 0..numbers {
+        let from = if i < NUMBERS_OF_PLACE { place + i } else { stages.links[i - NUMBERS_OF_PLACE].from }
+        let four = std.simd.f32x4.to_array(stages.corners.get(from))
+        for k in 0..count { seen[first + k * numbers + i] = four[k] }
+    }
+}
+
+/// How far a corner is within one of the planes around what can be seen. Below 0 it is outside.
+priv fn within_plane(corner: [f32], plane: u64) -> f32 {
+    let (x, y, z, w) = (corner[0], corner[1], corner[2], corner[3])
+    match plane {
+        0 => w - z
+        1 => z
+        2 => WIDEST * w - x
+        3 => WIDEST * w + x
+        4 => WIDEST * w - y
+        _ => WIDEST * w + y
+    }
+}
+
+priv const PLANES: u64 = 6
+
+/// Cuts off what lies outside of the planes. `shape` has the corners of a triangle before, and afterwards
+/// those of what is left, or nothing. Depths do not count for shadows, which are pressed flat.
+priv fn cut(mut shape: Vec<f32>, mut spare: Vec<f32>, numbers: u64, first_plane: u64) {
+    for plane in first_plane..PLANES {
+        let count = shape.len() / numbers
+        let is_inside = true
+        for i in 0..count {
+            is_inside = is_inside && within_plane(shape[i * numbers..(i + 1) * numbers], plane) >= 0.0
+        }
+        if is_inside { continue }
+        spare.clear()
+        for i in 0..count {
+            let next = (i + 1) % count
+            let one = within_plane(shape[i * numbers..(i + 1) * numbers], plane)
+            let other = within_plane(shape[next * numbers..(next + 1) * numbers], plane)
+            if one >= 0.0 {
+                for k in 0..numbers { spare.push(shape[i * numbers + k]) }
+            }
+            if (one >= 0.0) == (other >= 0.0) { continue }
+            let part = one / (one - other)
+            for k in 0..numbers {
+                spare.push(std.f32.lerp(shape[i * numbers + k], shape[next * numbers + k], part))
+            }
+        }
+        std.mem.swap(mut shape, mut spare)
+        if shape.is_empty() { return }
+    }
+}

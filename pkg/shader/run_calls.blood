@@ -1,0 +1,259 @@
+/// What the functions that every shader has become on the CPU.
+namespace rubra.shader
+
+priv fn call_of(
+    mut b: Builder,
+    shader: Shader,
+    node: Node,
+    name: str,
+    given: Vec<At>,
+) -> Vec<u32> fails { Mistake } {
+    for i in 0..shader.functions.len() {
+        if shader.functions[i].name != name { continue }
+        let values: Vec<Vec<u32>> = []
+        for one in given { values.push(value_of(mut b, shader, one)?) }
+        return function_of(mut b, shader, i, move values)?
+    }
+    if name.starts_with("texture") { return texture_call(mut b, shader, node, name, given)? }
+    let kind = number_in(node_at(shader, given[0]).type) ?? .Float
+    // Literals beside each other become what the call makes of them.
+    let keeps_kind = kind is .Truth || node.type is .Matrix { .. }
+    let number = if keeps_kind { settled(kind) } else { settled_number(node.type) }
+    let values: Vec<Vec<u32>> = []
+    for one in given { values.push(value_as(mut b, shader, one, number)?) }
+    let count = count_in(shader, settled_type(node.type))
+    if step_of_one(name) is .Some(what) { return made_of(mut b, what, count, values[0]) }
+    match name {
+        "abs" | "min" | "max" | "clamp" => between_limits(mut b, name, number, count, values)
+        "transpose" => {
+            let .Matrix { columns, rows } = node.type else { return [] }
+            [ values[0][i % rows * columns + i / rows] for i in 0..columns * rows ]
+        }
+        "determinant" => {
+            let .Matrix { columns, .. } = node_at(shader, given[0]).type else { return [] }
+            [determinant(mut b, values[0], columns, [ i for i in 0..columns ], 0)]
+        }
+        "any" | "all" => {
+            let all = [values[0][0]].to_vec()
+            let what: Do = if name == "any" { .Or } else { .And }
+            for one in values[0][1..] { all = made_of(mut b, what, 1, all, [one]) }
+            all
+        }
+        "length" | "distance" | "dot" | "normalize" | "reflect" | "refract" | "faceForward" | "cross" => {
+            call_of_vectors(mut b, name, count, values)
+        }
+        _ => other_call(mut b, name, count, values)
+    }
+}
+
+/// Those that are a single step, which works out each part from the same part of what is given.
+priv fn step_of_one(name: str) -> Option<Do> {
+    match name {
+        "sin" => .Some(.Sin)
+        "cos" => .Some(.Cos)
+        "tan" => .Some(.Tan)
+        "asin" => .Some(.Asin)
+        "acos" => .Some(.Acos)
+        "atan" => .Some(.Atan)
+        "sinh" => .Some(.Sinh)
+        "cosh" => .Some(.Cosh)
+        "tanh" => .Some(.Tanh)
+        "exp" => .Some(.Exp)
+        "exp2" => .Some(.Exp2)
+        "log" => .Some(.Log)
+        "log2" => .Some(.Log2)
+        "sqrt" => .Some(.Sqrt)
+        "inverseSqrt" => .Some(.InverseSqrt)
+        "floor" => .Some(.Floor)
+        "ceil" => .Some(.Ceil)
+        "round" => .Some(.Round)
+        "trunc" => .Some(.Trunc)
+        "fract" => .Some(.Fract)
+        "saturate" => .Some(.Saturate)
+        "sign" => .Some(.Sign)
+        "dpdx" => .Some(.AcrossDots)
+        "dpdy" => .Some(.DownDots)
+        "firstTrailingBit" => .Some(.FirstTrailingBit)
+        "countOneBits" => .Some(.CountOneBits)
+        _ => .None
+    }
+}
+
+priv fn between_limits(
+    mut b: Builder,
+    name: str,
+    number: Number,
+    count: u64,
+    values: Vec<Vec<u32>>,
+) -> Vec<u32> {
+    let (least, most): (Do, Do) = match number {
+        .Float => (.Max, .Min)
+        .Int => (.IntMax, .IntMin)
+        _ => (.UintMax, .UintMin)
+    }
+    match name {
+        "max" => made_of(mut b, least, count, values[0], values[1])
+        "min" => made_of(mut b, most, count, values[0], values[1])
+        "clamp" => {
+            let above = made_of(mut b, least, count, values[0], values[1])
+            made_of(mut b, most, count, above, values[2])
+        }
+        _ => match number {
+            .Float => made_of(mut b, .And, count, values[0], [literal(mut b, 0x7fff_ffff)])
+            .Int => {
+                let other = made_of(mut b, .IntSub, count, [literal(mut b, 0)], values[0])
+                made_of(mut b, .IntMax, count, values[0], other)
+            }
+            _ => values[0].clone()
+        }
+    }
+}
+
+priv fn call_of_vectors(mut b: Builder, name: str, count: u64, values: Vec<Vec<u32>>) -> Vec<u32> {
+    let one = values[0].clone()
+    let long = one.len()
+    match name {
+        "dot" => from_all(mut b, .Dot, 1, one, values[1].clone())
+        "cross" => from_all(mut b, .Cross, 3, one, values[1].clone())
+        "length" => length_of(mut b, one)
+        "distance" => {
+            let way = made_of(mut b, .Sub, long, one, values[1])
+            length_of(mut b, way)
+        }
+        "normalize" => {
+            let squared = from_all(mut b, .Dot, 1, one.clone(), one.clone())
+            let by = made_of(mut b, .InverseSqrt, 1, squared)
+            made_of(mut b, .Mul, count, one, by)
+        }
+        "reflect" => {
+            // i - 2 (n · i) n
+            let along = from_all(mut b, .Dot, 1, values[1].clone(), one.clone())
+            let twice = made_of(mut b, .Mul, 1, along, [float_literal(mut b, -2.0)])
+            made_of(mut b, .TimesPlus, count, values[1], twice, one)
+        }
+        "faceForward" => {
+            let along = from_all(mut b, .Dot, 1, values[2].clone(), values[1].clone())
+            let is_towards = made_of(mut b, .Less, 1, along, [literal(mut b, 0)])
+            let back = turned(mut b, one)
+            made_of(mut b, .Select, count, back, one, is_towards)
+        }
+        _ => refracted(mut b, count, values)
+    }
+}
+
+priv fn length_of(mut b: Builder, move way: Vec<u32>) -> Vec<u32> {
+    if way.len() == 1 { return made_of(mut b, .And, 1, way, [literal(mut b, 0x7fff_ffff)]) }
+    let squared = from_all(mut b, .Dot, 1, way.clone(), way)
+    made_of(mut b, .Sqrt, 1, squared)
+}
+
+/// Light that goes from one stuff into another: `i` meets a surface that looks along `n`, and bends by `by`.
+/// It is nothing where all of it is thrown back.
+priv fn refracted(mut b: Builder, count: u64, values: Vec<Vec<u32>>) -> Vec<u32> {
+    let (i, n, by) = (values[0].clone(), values[1].clone(), values[2].clone())
+    let one = [float_literal(mut b, 1.0)]
+    let along = from_all(mut b, .Dot, 1, n.clone(), i.clone())
+    let squared = made_of(mut b, .Mul, 1, along, along)
+    let rest = made_of(mut b, .Sub, 1, one, squared)
+    let by_2 = made_of(mut b, .Mul, 1, by, by)
+    let lost = made_of(mut b, .Mul, 1, by_2, rest)
+    let left = made_of(mut b, .Sub, 1, one, lost)
+    let is_there = made_of(mut b, .LessEqual, 1, [literal(mut b, 0)], left)
+    let root = made_of(mut b, .Sqrt, 1, left)
+    let through = made_of(mut b, .TimesPlus, 1, by, along, root)
+    let back = turned(mut b, through)
+    let bent = made_of(mut b, .Mul, count, i, by)
+    let made = made_of(mut b, .TimesPlus, count, n, back, bent)
+    made_of(mut b, .Select, count, [literal(mut b, 0)], made, is_there)
+}
+
+priv fn other_call(mut b: Builder, name: str, count: u64, values: Vec<Vec<u32>>) -> Vec<u32> {
+    match name {
+        "pow" => made_of(mut b, .Pow, count, values[0], values[1])
+        "atan2" => made_of(mut b, .Atan2, count, values[0], values[1])
+        "step" => {
+            let is_behind = made_of(mut b, .LessEqual, count, values[0], values[1])
+            made_of(mut b, .And, count, is_behind, [float_literal(mut b, 1.0)])
+        }
+        "smoothstep" => made_of(mut b, .Smoothstep, count, values[0], values[1], values[2])
+        "fma" => made_of(mut b, .TimesPlus, count, values[0], values[1], values[2])
+        "mix" => made_of(mut b, .Mix, count, values[0], values[1], values[2])
+        "select" => made_of(mut b, .Select, count, values[0], values[1], values[2])
+        "radians" => made_of(mut b, .Mul, count, values[0], [float_literal(mut b, std.f32.PI / 180.0)])
+        "degrees" => made_of(mut b, .Mul, count, values[0], [float_literal(mut b, 180.0 / std.f32.PI)])
+        "fwidth" => {
+            let across = made_of(mut b, .AcrossDots, count, values[0])
+            let down = made_of(mut b, .DownDots, count, values[0])
+            let no_sign = [literal(mut b, 0x7fff_ffff)]
+            let one = made_of(mut b, .And, count, across, no_sign)
+            let other = made_of(mut b, .And, count, down, no_sign)
+            made_of(mut b, .Add, count, one, other)
+        }
+        _ => []
+    }
+}
+
+/// Row by row from `row` on, with the columns that are left.
+priv fn determinant(mut b: Builder, matrix: Vec<u32>, size: u64, move columns: Vec<u64>, row: u64) -> u32 {
+    if columns.len() == 1 { return matrix[columns[0] * size + row] }
+    let sum = literal(mut b, 0)
+    for i in 0..columns.len() {
+        let others = [ columns[k] for k in 0..columns.len() if k != i ]
+        let inner = determinant(mut b, matrix, size, move others, row + 1)
+        let part = made_of(mut b, .Mul, 1, [matrix[columns[i] * size + row]], [inner])
+        let what: Do = if i % 2 == 0 { .Add } else { .Sub }
+        sum = made_of(mut b, what, 1, [sum], part)[0]
+    }
+    sum
+}
+
+/// A look into a texture. What the shader gives is `texture, sampler, place, layer, last`, without what a
+/// function does not take.
+priv fn texture_call(
+    mut b: Builder,
+    shader: Shader,
+    node: Node,
+    name: str,
+    given: Vec<At>,
+) -> Vec<u32> fails { Mistake } {
+    let .Resource(texture) = node_at(shader, given[0]).what else {
+        fail wrong(b.line, "`$name` needs a texture")
+    }
+    let number = shader.resources[texture].number.to_u32()
+    let to = new_parts(mut b, count_in(shader, node.type), .Once)
+    let step = Step { what: .SizeOf, to: to[0] * BYTES_OF_PLACE, b: NO_LAYER, a_step: number }
+    if name == "textureDimensions" {
+        b.steps.push(step)
+        return to
+    }
+    let kind = node_at(shader, given[0]).type
+    let has_layers = kind is .Texture(t) && (t is .Layers || t is .DepthLayers)
+    let is_load = name == "textureLoad"
+    let at: u64 = if is_load { 1 } else { 2 }
+    if !is_load {
+        let .Resource(sampler) = node_at(shader, given[1]).what else {
+            fail wrong(b.line, "`$name` needs a sampler")
+        }
+        step.b_step = shader.resources[sampler].number.to_u32()
+    }
+    let place = value_of(mut b, shader, given[at])?
+    place = in_a_row(mut b, move place)
+    step.a = place[0] * BYTES_OF_PLACE
+    step.count = place.len().to_u32()
+    if has_layers { step.b = value_of(mut b, shader, given[at + 1])?[0] * BYTES_OF_PLACE }
+    if name != "textureSample" {
+        let last = value_of(mut b, shader, given[given.len() - 1])?
+        // The size of a depth is asked for as a whole number.
+        let type = node_at(shader, given[given.len() - 1]).type
+        if name == "textureSampleLevel" { last = in_number(mut b, move last, settled_number(type), .Float) }
+        step.c = last[0] * BYTES_OF_PLACE
+    }
+    step.what = match name {
+        "textureSample" => .Sample
+        "textureSampleLevel" => .SampleLevel
+        "textureLoad" => .Load
+        _ => .Compare
+    }
+    b.steps.push(step)
+    to
+}

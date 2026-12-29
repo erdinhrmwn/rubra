@@ -1,0 +1,106 @@
+/// Moving a shape through the world until it hits something, as for a camera, a ball that is thrown, or
+/// somebody who feels for the ground.
+namespace rubra.physics
+
+/// The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
+/// distance is how far it gets. One that overlaps something from the start gets nowhere.
+pub fn World.sweep(
+    world: World,
+    shape: Shape,
+    from: math.Vec3,
+    rotation: math.Quat,
+    direction: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Hit> {
+    let .Some(along) = direction.try_normalize() else { return .None }
+    let pose = pose_of(from, rotation)
+    let best: Option<Hit> = .None
+    each_in_box(world.tree, swept(bounds_of(shape, pose), along.scale(far), 0.0), { slot =>
+        let at = slot.to_u64()
+        if !is_seen(search, world.owners[at], world.bodies[at]) { return }
+        let most = if best is .Some(known) { known.distance } else { far }
+        if sweep_to(world, at, shape, pose, along, most) is .Some(hit) { best = .Some(hit) }
+    })
+    best
+}
+
+/// Finds the place where the two touch from how fast they came closer so far.
+///
+/// Two shapes without dents that go past each other in a straight line come closer ever more slowly, and
+/// never faster. So going on as fast as between the last two looks never goes too far, and it arrives at any
+/// angle. Going on by the distance alone takes ever smaller moves towards a wall that is met at a flat angle.
+priv fn sweep_to(
+    world: World,
+    slot: u64,
+    shape: Shape,
+    pose: Pose,
+    along: math.Vec3,
+    far: f32,
+) -> Option<Hit> {
+    let body: view Body = world.bodies[slot]
+    let still = world.states[slot].pose
+    let come: f32 = 0.0
+    let before: Option<(f32, f32)> = .None
+    for _ in 0..MOST_MOVES {
+        let here = Pose { position: pose.position.add(along.scale(come)), ..pose }
+        let gap = gap_between(body.shape, still, shape, here)
+        if gap <= CLOSE {
+            let found = touch(body.shape, still, shape, here, CLOSE)
+            if found.count > 0 { return hit_after(world, slot, found, along, come) }
+        }
+        let next = if before is .Some(last) {
+            let nearer = (last.1 - gap) / (come - last.0)
+            // From here on it only goes away.
+            if nearer <= 0.0 { return .None }
+            come + std.num.max((gap - CLOSE / 2.0) / nearer, CLOSE)
+        } else {
+            come + std.num.max(gap, CLOSE)
+        }
+        before = .Some((come, gap))
+        come = next
+        if come >= far { return .None }
+    }
+    .None
+}
+
+priv fn hit_after(world: World, slot: u64, found: Touch, along: math.Vec3, come: f32) -> Option<Hit> {
+    // Whatever it touches from the start and leaves behind is not in its way.
+    if found.normal.dot(along) >= 0.0 { return .None }
+    let body: view Body = world.bodies[slot]
+    .Some(Hit {
+        entity: world.owners[slot]
+        distance: come
+        at: found.middle
+        normal: found.normal
+        material: body.material
+        layers: body.filter.layers
+        tag: body.tag
+        is_inside: come == 0.0 && nearest_gap(found) < -CLOSE
+    })
+}
+
+/// How far two shapes are apart, or below 0 when they overlap. Two boxes are at least as far apart as this
+/// says, and exactly when it says 0.
+priv fn gap_between(a: Shape, a_pose: Pose, b: Shape, b_pose: Pose) -> f32 {
+    if a is .Box(a_half) && b is .Box(b_half) { return gap_between_boxes(a_half, a_pose, b_half, b_pose) }
+    // No reach at all is ever enough, so there is always only the gap.
+    touch(a, a_pose, b, b_pose, std.f32.NEG_INFINITY).apart
+}
+
+/// The largest gap in any of the fifteen directions of `touch_boxes`, which settles for one that is nearly as
+/// large.
+priv fn gap_between_boxes(a_half: math.Vec3, a: Pose, b_half: math.Vec3, b: Pose) -> f32 {
+    let v = view_of(a, b)
+    let (ha, hb) = ([a_half.x, a_half.y, a_half.z], [b_half.x, b_half.y, b_half.z])
+    let widest = std.f32.NEG_INFINITY
+    for i in 0..3 {
+        let sizes = ha[i] + hb[0] * v.flat[i][0] + hb[1] * v.flat[i][1] + hb[2] * v.flat[i][2]
+        widest = std.f32.max(widest, std.f32.abs(v.place[i]) - sizes)
+        let other = hb[i] + ha[0] * v.flat[0][i] + ha[1] * v.flat[1][i] + ha[2] * v.flat[2][i]
+        let way = v.place[0] * v.turn[0][i] + v.place[1] * v.turn[1][i] + v.place[2] * v.turn[2][i]
+        widest = std.f32.max(widest, std.f32.abs(way) - other)
+    }
+    let (_, across) = best_edges(v, ha, hb, widest, std.f32.INFINITY)
+    std.f32.max(widest, across)
+}

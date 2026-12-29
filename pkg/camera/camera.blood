@@ -1,0 +1,280 @@
+/// Where the player sees from: behind somebody, through their eyes, over their shoulder, or flying freely.
+/// In each frame a game says what the player does with `look`, whom to follow with `follow`, and keeps out of
+/// walls with `avoid_walls`. Then `eye` is what a picture is drawn with.
+namespace rubra.camera
+
+/// More seconds than this are not made up for in one frame. After a long pause everything goes on softly from
+/// where it was, in place of jumping to where it would be by now.
+priv const LONGEST: f32 = 0.1
+/// Seconds after which aiming and the wheel have come about two thirds of the way.
+priv const SETTLES: f32 = 0.08
+/// What is as close to its goal as this is there. Nobody sees a millimetre.
+priv const THERE: f32 = 0.001
+/// Closer than this the wheel goes into the head at once, and out of it it comes to here. Between the two the
+/// camera would look through the back of the head.
+priv const HEAD: f32 = 0.7
+/// Within this distance of what it follows the camera is rather in the head than behind it.
+priv const IN_HEAD: f32 = 0.4
+
+/// What changes while somebody aims.
+@derive(Copy, Eq)
+pub struct Aim {
+    /// Metres behind what it follows, if it is not closer anyway. 0 looks through their eyes.
+    pub distance: f32 = 1.3
+    /// Metres to the right, so that nobody aims at the back of a head. Below 0 it is to the left.
+    pub shoulder: f32 = 0.45
+    /// How many times larger things look. Turning gets slower by as much, so that the same way of the mouse
+    /// still moves the picture by as many dots.
+    pub zoom: f32 = 1.5
+}
+
+/// A camera. All that can be set may be set at any time.
+@derive(Copy)
+pub struct Camera {
+    /// Which way it looks, in radians around the way up from `+z`, as for somebody who walks. It stays
+    /// within half a turn to either side.
+    pub turn: f32
+    /// Radians above the horizon, below 0 when it looks down.
+    pub tilt: f32
+    /// Radians by which it leans to the right, as when somebody looks around a corner or gets hit.
+    pub roll: f32
+    /// How far down and up it can look. Straight down and straight up are possible.
+    pub lowest_tilt: f32
+    pub highest_tilt: f32
+    /// Metres behind what it follows. At 0 it looks through their eyes. The wheel changes it.
+    pub distance: f32
+    /// Metres between which the wheel can choose. With a `closest` of 0 it goes into the head as well. With a
+    /// lens without perspective they are for `high`, as there the distance makes nothing smaller.
+    pub closest: f32
+    pub furthest: f32
+    /// Metres to the right of what it follows, or to the left below 0.
+    pub shoulder: f32
+    pub lens: rubra.draw.Lens
+    /// Seconds after which it has made up for about two thirds of the way to what it follows: along the
+    /// ground, and up and down. At 0 it is there at once. Through somebody's eyes it always is.
+    pub lag: f32
+    pub lag_up: f32
+    /// Radians for each point that the mouse goes.
+    pub mouse_speed: f32
+    /// Radians a second with the stick held all the way.
+    pub stick_speed: f32
+    /// How much further away a point of the wheel takes it: 0.01 is a hundredth.
+    pub wheel_speed: f32
+    /// Whether pulling the mouse or the stick back looks up, as in a plane.
+    pub is_inverted: bool
+    /// Radians a second by which it goes around by itself, to the right, as behind the title of a game.
+    pub drift: f32
+    /// Whether somebody aims now, and what that changes. It changes softly.
+    pub is_aiming: bool
+    pub aim: Aim
+    /// Which way is up, for a planet or for walking on walls.
+    pub up: math.Vec3
+    priv place: math.Vec3
+    /// What it follows, and how far the camera is behind that, but for the distance on purpose.
+    priv goal: math.Vec3
+    priv behind: math.Vec3
+    priv velocity: math.Vec3
+    /// What the wheel changes, on its way to where it should be, and how far aiming has come, from 0 to 1.
+    priv zoomed: f32
+    priv aimed: f32
+    /// From where the way to the camera has to be free, and by how much it is shorter now than it would be.
+    priv start: math.Vec3
+    priv short: f32
+    /// Seconds of this frame that count.
+    priv passed: f32
+    /// Whether nothing is known yet that could change softly, and whether it follows nobody.
+    priv is_new: bool
+    priv is_free: bool
+}
+
+/// A camera 4 metres behind what it follows, which looks a little down and towards `-z`.
+pub fn Camera.new() -> Camera {
+    Camera {
+        turn: std.f32.PI
+        tilt: -0.25
+        roll: 0.0
+        lowest_tilt: -std.f32.HALF_PI
+        highest_tilt: std.f32.HALF_PI
+        distance: 4.0
+        closest: 1.0
+        furthest: 10.0
+        shoulder: 0.0
+        lens: rubra.draw.Eye {}.lens
+        lag: 0.08
+        lag_up: 0.12
+        mouse_speed: 0.0033
+        stick_speed: 2.5
+        wheel_speed: 0.01
+        is_inverted: false
+        drift: 0.0
+        is_aiming: false
+        aim: Aim {}
+        up: math.Vec3.Y
+        place: rubra.draw.Eye {}.place
+        goal: math.Vec3.ZERO
+        behind: math.Vec3.ZERO
+        velocity: math.Vec3.ZERO
+        zoomed: 4.0
+        aimed: 0.0
+        start: math.Vec3.ZERO
+        short: 0.0
+        passed: 0.0
+        is_new: true
+        is_free: false
+    }
+}
+
+/// Turns and tilts it as the mouse and the right stick of a gamepad say, and goes closer or further away
+/// with the wheel. Call it before `follow` or `fly`, and leave it out while the player does something else
+/// with the mouse, such as choosing from a menu.
+pub fn Camera.look(
+    mut camera: Camera,
+    input: rubra.input.Input,
+    seconds: f32,
+    pad: u64 = 0,
+) requires pad < rubra.input.PADS {
+    let stick = if input.pad(pad) is .Some(one) { one.right } else { math.Vec2.ZERO }
+    let by_stick = stick.scale(camera.stick_speed * counted(seconds))
+    // The mouse counts from the top, and the stick from below.
+    let by_mouse = math.Vec2 { x: input.mouse_way.x, y: -input.mouse_way.y }.scale(camera.mouse_speed)
+    let way = by_mouse.add(by_stick).scale(1.0 / zoom_now(camera))
+    camera.turn_by(way.x, if camera.is_inverted { -way.y } else { way.y })
+    turn_wheel(mut camera, input.wheel.y)
+}
+
+/// Turns to the right and tilts up by so many radians, within the limits. This is for fingers and for
+/// everything else that `look` does not know.
+pub fn Camera.turn_by(mut camera: Camera, right: f32, up: f32) {
+    if !right.is_finite() || !up.is_finite() { return }
+    camera.turn = around(camera.turn - right)
+    camera.tilt = std.f32.clamp(camera.tilt + up, camera.lowest_tilt, camera.highest_tilt)
+}
+
+/// Follows `goal`, which is the head of somebody or the middle of something. Give the place where it is
+/// drawn, from a `rubra.core.Smooth`, and not where the last step left it. The path is the same at any frame
+/// rate. The first time, and after `cut`, the camera is there at once. A `goal` that is no place is left out.
+pub fn Camera.follow(mut camera: Camera, goal: math.Vec3, seconds: f32) {
+    if !goal.is_finite() { return }
+    camera.passed = counted(seconds)
+    camera.turn_by(camera.drift * camera.passed, 0.0)
+    if camera.is_new { arrive(mut camera, goal) }
+    settle(mut camera)
+    if camera.is_free { camera.behind = goal.sub(camera.place.sub(offset(camera))) }
+
+    let went = if camera.is_free { math.Vec3.ZERO } else { goal.sub(camera.goal) }
+    camera.behind = trail(camera, went)
+    camera.velocity = if seconds > 0.0 { went.scale(1.0 / seconds) } else { math.Vec3.ZERO }
+    camera.goal = goal
+    camera.start = goal
+    camera.place = goal.sub(camera.behind).add(offset(camera))
+    camera.is_free = false
+}
+
+/// Flies freely by `way`, in metres a second: `x` to its right, `y` up and `z` to where it looks. A `follow`
+/// after that takes it softly to whom it follows.
+///
+///     let arrows = input.arrows()
+///     camera.fly(math.Vec3.new(arrows.x, 0.0, arrows.y).scale(8.0), clock.seconds)
+pub fn Camera.fly(mut camera: Camera, way: math.Vec3, seconds: f32) {
+    if !way.is_finite() { return }
+    camera.passed = counted(seconds)
+    camera.turn_by(camera.drift * camera.passed, 0.0)
+    settle(mut camera)
+    let ways = ways_of(camera)
+    let aside = ways.right.scale(way.x).add(upwards(camera).scale(way.y))
+    camera.velocity = aside.add(ways.forward.scale(way.z))
+    camera.start = camera.place
+    camera.place = camera.place.add(camera.velocity.scale(camera.passed))
+    // It stops at a wall, and has no way behind it that it could make up for.
+    camera.short = 0.0
+    camera.is_free = true
+    camera.is_new = false
+}
+
+/// Stands at `place` and looks at `towards` from now on, for a camera on a wall, or before it flies.
+pub fn Camera.stand(mut camera: Camera, place: math.Vec3, towards: math.Vec3) {
+    camera.is_new = true
+    settle(mut camera)
+    camera.place = place
+    camera.start = place
+    camera.velocity = math.Vec3.ZERO
+    camera.short = 0.0
+    camera.is_free = true
+    camera.is_new = false
+    let .Some(way) = towards.sub(place).try_normalize() else { return }
+    let seen = standing(camera).conjugate().mul_vec3(way)
+    // Straight up or down every turn is as good, so it keeps its own.
+    if std.f32.hypot(seen.x, seen.z) > THERE { camera.turn = std.f32.atan2(seen.x, seen.z) }
+    camera.tilt = std.f32.asin(std.f32.clamp(seen.y, -1.0, 1.0))
+}
+
+/// Shows the next frame as a new picture and not as a way there: the next `follow` arrives at once. For
+/// whoever goes through a gate, and for another scene.
+pub fn Camera.cut(mut camera: Camera) { camera.is_new = true }
+
+/// How much of a frame counts.
+priv fn counted(seconds: f32) -> f32 { if seconds > 0.0 { std.f32.min(seconds, LONGEST) } else { 0.0 } }
+
+/// The same angle, no further than half a turn from 0. Large ones would lose their small digits.
+priv fn around(angle: f32) -> f32 {
+    if std.f32.abs(angle) <= std.f32.PI { return angle }
+    std.f32.rem_euclid(angle + std.f32.PI, std.f32.TAU) - std.f32.PI
+}
+
+priv fn turn_wheel(mut camera: Camera, points: f32) {
+    if points == 0.0 || !points.is_finite() { return }
+    let larger = std.f32.exp(points * camera.wheel_speed)
+    if camera.lens is .Flat { high } {
+        camera.lens = .Flat { high: std.f32.clamp(high * larger, camera.closest, camera.furthest) }
+        return
+    }
+    if camera.distance <= 0.0 {
+        if points > 0.0 { camera.distance = std.f32.max(camera.closest, HEAD) }
+        return
+    }
+    let wished = std.f32.clamp(camera.distance * larger, camera.closest, camera.furthest)
+    camera.distance = if wished < HEAD && camera.closest <= 0.0 { 0.0 } else { wished }
+}
+
+/// Forgets every way that it was still going.
+priv fn arrive(mut camera: Camera, goal: math.Vec3) {
+    camera.goal = goal
+    camera.behind = math.Vec3.ZERO
+    camera.short = 0.0
+    camera.is_free = false
+}
+
+/// Goes on with what changes softly by itself.
+priv fn settle(mut camera: Camera) {
+    let wheel = if camera.lens is .Flat { high } { high } else { camera.distance }
+    let aimed: f32 = if camera.is_aiming { 1.0 } else { 0.0 }
+    let passed = if camera.is_new { std.f32.INFINITY } else { camera.passed }
+    camera.zoomed = nearer(camera.zoomed, wheel, SETTLES, passed)
+    camera.aimed = nearer(camera.aimed, aimed, SETTLES, passed)
+    camera.is_new = false
+}
+
+/// Goes from one number towards another. Many short frames bring it as far as a long one.
+priv fn nearer(from: f32, to: f32, settles: f32, passed: f32) -> f32 {
+    let left = (from - to) * std.f32.exp(-passed / settles)
+    if std.f32.abs(left) < THERE { to } else { to + left }
+}
+
+/// How far the camera is behind its goal after a frame in which that went by `went`.
+priv fn trail(camera: Camera, went: math.Vec3) -> math.Vec3 {
+    let up = upwards(camera)
+    let free = out_of_head(camera)
+    let (behind_up, went_up) = (up.scale(camera.behind.dot(up)), up.scale(went.dot(up)))
+    let (behind_along, went_along) = (camera.behind.sub(behind_up), went.sub(went_up))
+    let along = lagging(behind_along, went_along, camera.lag * free, camera.passed)
+    along.add(lagging(behind_up, went_up, camera.lag_up * free, camera.passed))
+}
+
+/// The exact answer to y' = v - y / lag after a frame, for a goal that goes evenly from its last place to
+/// this one. Taking the goal as if it had been here all the time would give another path at every frame rate.
+priv fn lagging(behind: math.Vec3, went: math.Vec3, lag: f32, passed: f32) -> math.Vec3 {
+    if lag < THERE { return math.Vec3.ZERO }
+    if passed == 0.0 { return behind.add(went) }
+    let part = passed / lag
+    behind.scale(std.f32.exp(-part)).add(went.scale(-std.f32.expm1(-part) / part))
+}

@@ -1,0 +1,274 @@
+/// Which dots a triangle covers, and what the shader makes of them.
+namespace rubra.headless
+
+/// A dot has so many steps along each side for the corners of triangles, as on a card.
+priv const STEPS_OF_DOT: i64 = 256
+priv const HALF_DOT: i64 = 128
+
+/// A corner on the picture: its place in steps, its depth, and one divided by its distance.
+@derive(Copy)
+priv struct Spot { x: i64, y: i64, z: f32, near: f32 }
+
+/// An edge of a triangle as a sum: above 0 on its inner side, and growing by `x` and `y` for each step.
+@derive(Copy)
+priv struct Edge { x: i64, y: i64, begin: i64 }
+
+/// A triangle that is ready to be drawn: its edges, and the dots that it may touch.
+priv struct Covered {
+    edges: [Edge; 3]
+    spots: [Spot; 3]
+    /// Which corner of the shape each spot is.
+    order: [u64; 3]
+    is_front: bool
+    left: u64
+    right: u64
+    top: u64
+    bottom: u64
+    /// One divided by twice its area.
+    share: f32
+}
+
+priv fn spot_of(corner: [f32], wide: u64, high: u64) -> Spot {
+    let near = 1.0 / corner[3]
+    let (x, y) = (corner[0] * near, corner[1] * near)
+    let steps = STEPS_OF_DOT.to_f32()
+    Spot {
+        x: std.f32.round((x * 0.5 + 0.5) * wide.to_f32() * steps).to_i64()
+        y: std.f32.round((0.5 - y * 0.5) * high.to_f32() * steps).to_i64()
+        z: corner[2] * near
+        near
+    }
+}
+
+/// The edge from one spot to the next. A dot right on it belongs to only one of two triangles that share it:
+/// the one that has it on its left or upper side.
+priv fn edge_of(from: Spot, to: Spot) -> Edge {
+    let (x, y) = (to.x - from.x, to.y - from.y)
+    let is_own = y < 0 || y == 0 && x > 0
+    let begin = y * from.x - x * from.y
+    Edge { x: -y, y: x, begin: if is_own { begin } else { begin - 1 } }
+}
+
+@inline(always)
+priv fn edge_at(edge: Edge, x: i64, y: i64) -> i64 { edge.begin + edge.x * x + edge.y * y }
+
+/// Three corners of a shape as a triangle on the picture, or nothing when it covers no dot.
+priv fn covered(shape: [f32], numbers: u64, corners: [u64; 3], wide: u64, high: u64) -> Option<Covered> {
+    let order = corners
+    let spots = [Spot { x: 0, y: 0, z: 0.0, near: 0.0 }; 3]
+    for i in 0..3 { spots[i] = spot_of(shape[order[i] * numbers..(order[i] + 1) * numbers], wide, high) }
+    let (a, b, c) = (spots[0], spots[1], spots[2])
+    let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)
+    if area == 0 { return .None }
+    // On the picture `y` goes down, so what runs against the clock in the world has an area below 0.
+    let is_front = area < 0
+    if is_front {
+        spots.swap(1, 2)
+        order.swap(1, 2)
+    }
+    let (left, top) = (min_of(a.x, b.x, c.x), min_of(a.y, b.y, c.y))
+    let (right, bottom) = (-min_of(-a.x, -b.x, -c.x), -min_of(-a.y, -b.y, -c.y))
+    let (all_x, all_y) = (wide.to_i64() * STEPS_OF_DOT, high.to_i64() * STEPS_OF_DOT)
+    if right <= 0 || bottom <= 0 || left >= all_x || top >= all_y { return .None }
+    .Some(Covered {
+        // Each edge lies across from the spot with its number.
+        edges: [edge_of(spots[1], spots[2]), edge_of(spots[2], spots[0]), edge_of(spots[0], spots[1])]
+        spots
+        order
+        is_front
+        left: (std.num.max(left, 0) / STEPS_OF_DOT).to_u64()
+        right: std.num.min(right / STEPS_OF_DOT, wide.to_i64() - 1).to_u64()
+        top: (std.num.max(top, 0) / STEPS_OF_DOT).to_u64()
+        bottom: std.num.min(bottom / STEPS_OF_DOT, high.to_i64() - 1).to_u64()
+        share: 1.0 / area.abs().to_f32()
+    })
+}
+
+priv fn min_of(a: i64, b: i64, c: i64) -> i64 { std.num.min(a, std.num.min(b, c)) }
+
+/// How a triangle is put onto the sheet.
+@derive(Copy)
+priv struct How {
+    states: rubra.draw.States
+    /// The sky is only drawn where nothing is.
+    is_sky: bool
+}
+
+/// Four dots side by side, and the samples of each that a triangle covers and nothing hides.
+priv struct Four { samples: [u32; 4], depths: [f32; 16] }
+
+/// How far away a triangle is at a place, in steps.
+@inline(always)
+priv fn depth_at(one: Covered, x: i64, y: i64) -> f32 {
+    let b = edge_at(one.edges[1], x, y).to_f32() * one.share
+    let c = edge_at(one.edges[2], x, y).to_f32() * one.share
+    let (first, second, third) = (one.spots[0].z, one.spots[1].z, one.spots[2].z)
+    first + b * (second - first) + c * (third - first)
+}
+
+/// Whether an edge has all of four dots on its outer side.
+@inline(always)
+priv fn is_beside(edge: Edge, x: i64, y: i64) -> bool {
+    let far = 2 * STEPS_OF_DOT
+    edge_at(edge, x, y) + std.num.max(edge.x * far, 0) + std.num.max(edge.y * far, 0) < 0
+}
+
+/// Looks which samples of four dots are seen. `x` and `y` are those of the upper left one, and both even.
+priv fn samples_seen(sheet: Sheet, one: Covered, how: How, x: u64, y: u64) -> Four {
+    let four = Four { samples: [0; 4], depths: [0.0; 16] }
+    for dot in 0..4u64 {
+        let (dot_x, dot_y) = (x + dot % 2, y + dot / 2)
+        if dot_x >= sheet.wide || dot_y >= sheet.high { continue }
+        let (left, top) = (dot_x.to_i64() * STEPS_OF_DOT, dot_y.to_i64() * STEPS_OF_DOT)
+        let first = (dot_y * sheet.wide + dot_x) * SAMPLES
+        for sample in 0..SAMPLES {
+            let (at_x, at_y) = (left + SAMPLE_PLACES[sample].0, top + SAMPLE_PLACES[sample].1)
+            let is_covered = edge_at(one.edges[0], at_x, at_y) >= 0
+                && edge_at(one.edges[1], at_x, at_y) >= 0
+                && edge_at(one.edges[2], at_x, at_y) >= 0
+            if !is_covered { continue }
+            let depth = depth_at(one, at_x, at_y)
+            let before = sheet.depths[first + sample]
+            let is_seen = if how.is_sky { before == 0.0 } else { !how.states.is_hidden || depth > before }
+            if !is_seen { continue }
+            four.samples[dot] = four.samples[dot] | (1u32 << sample.to_u32())
+            four.depths[dot * SAMPLES + sample] = depth
+        }
+    }
+    four
+}
+
+/// Draws three corners of a shape that lies within the picture. `slopes` is room for how each number goes
+/// from corner to corner.
+priv fn draw_triangle(
+    mut sheet: Sheet,
+    mut stages: Stages,
+    given: rubra.shader.Given,
+    shape: [f32],
+    corners: [u64; 3],
+    how: How,
+    mut slopes: Vec<f32>,
+) {
+    let numbers = NUMBERS_OF_PLACE + stages.links.len()
+    let .Some(one) = covered(shape, numbers, corners, sheet.wide, sheet.high) else { return }
+    let side = how.states.side
+    if side == .Outside && !one.is_front || side == .Inside && one.is_front { return }
+    slopes.clear()
+    for i in 0..stages.links.len() {
+        let value = [0.0f32; 3]
+        for k in 0..3 {
+            let of = if stages.links[i].is_flat { corners[0] } else { one.order[k] }
+            value[k] = shape[of * numbers + NUMBERS_OF_PLACE + i] * one.spots[k].near
+        }
+        slopes.push(value[0])
+        slopes.push(value[1] - value[0])
+        slopes.push(value[2] - value[0])
+    }
+    if place_of(stages.dots[0].takes, .IsFront) is .Some(place) {
+        stages.dots[0].put_whether(place, one.is_front)
+    }
+    let y = one.top / 2 * 2
+    while y <= one.bottom {
+        let x = one.left / 2 * 2
+        while x <= one.right {
+            let (at_x, at_y) = (x.to_i64() * STEPS_OF_DOT, y.to_i64() * STEPS_OF_DOT)
+            let is_missed = one.edges.any({ edge => is_beside(edge, at_x, at_y) })
+            if !is_missed {
+                let four = samples_seen(sheet, one, how, x, y)
+                let is_seen = four.samples[0] | four.samples[1] | four.samples[2] | four.samples[3] != 0
+                if is_seen {
+                    draw_four(mut sheet, mut stages, given, one, four, how, x, y, slopes)
+                }
+            }
+            x += 2
+        }
+        y += 2
+    }
+}
+
+/// Lets the shader work out four dots, and puts them onto the sheet.
+priv fn draw_four(
+    mut sheet: Sheet,
+    mut stages: Stages,
+    given: rubra.shader.Given,
+    one: Covered,
+    four: Four,
+    how: How,
+    x: u64,
+    y: u64,
+    slopes: Vec<f32>,
+) {
+    // What a dot is like in its middle, also where the triangle only covers its edge.
+    let (b, c) = ([0.0f32; 4], [0.0f32; 4])
+    let (left, top) = (x.to_i64() * STEPS_OF_DOT + HALF_DOT, y.to_i64() * STEPS_OF_DOT + HALF_DOT)
+    for dot in 0..4 {
+        let (at_x, at_y) = (left + (dot % 2).to_i64() * STEPS_OF_DOT, top + (dot / 2).to_i64() * STEPS_OF_DOT)
+        b[dot] = edge_at(one.edges[1], at_x, at_y).to_f32() * one.share
+        c[dot] = edge_at(one.edges[2], at_x, at_y).to_f32() * one.share
+    }
+    let (to_b, to_c) = (std.simd.f32x4.from_array(b), std.simd.f32x4.from_array(c))
+    let (first, second, third) = (one.spots[0], one.spots[1], one.spots[2])
+    let near = along(first.near, second.near - first.near, third.near - first.near, to_b, to_c)
+    let far = std.simd.f32x4.splat(1.0) / near
+    for i in 0..stages.links.len() {
+        let value = along(slopes[i * 3], slopes[i * 3 + 1], slopes[i * 3 + 2], to_b, to_c)
+        stages.dots[0].put(stages.links[i].to, value * far)
+    }
+    if place_of(stages.dots[0].takes, .Position) is .Some(place) {
+        let (at_x, at_y) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+        stages.dots[0].put(place, std.simd.f32x4.from_array([at_x, at_x + 1.0, at_x, at_x + 1.0]))
+        stages.dots[0].put(place + 1, std.simd.f32x4.from_array([at_y, at_y, at_y + 1.0, at_y + 1.0]))
+        stages.dots[0].put(place + 2, along(first.z, second.z - first.z, third.z - first.z, to_b, to_c))
+        stages.dots[0].put(place + 3, near)
+    }
+    let wanted = std.simd.u32x4.from_array(four.samples) != std.simd.u32x4.splat(0)
+    let left = std.simd.boolx4.to_array(stages.dots[0].run(given, wanted))
+    let out = stages.dots[0].gives[0].first
+    let light = [[0.0f32; 4]; 4]
+    for i in 0..4 { light[i] = std.simd.f32x4.to_array(stages.dots[0].get(out + i)) }
+    for dot in 0..4u64 {
+        if !left[dot] { continue }
+        let at = (y + dot / 2) * sheet.wide + x + dot % 2
+        let colour = [light[0][dot], light[1][dot], light[2][dot], light[3][dot]]
+        put(mut sheet, at, four.samples[dot], colour, how.states.mixing)
+        if how.is_sky || !how.states.hides { continue }
+        for sample in 0..SAMPLES {
+            if four.samples[dot] & (1u32 << sample.to_u32()) == 0 { continue }
+            sheet.depths[at * SAMPLES + sample] = four.depths[dot * SAMPLES + sample]
+        }
+    }
+}
+
+/// A number that goes evenly from corner to corner, at four places.
+@inline(always)
+priv fn along(from: f32, to_b: f32, to_c: f32, b: simd<f32, 4>, c: simd<f32, 4>) -> simd<f32, 4> {
+    let begin = std.simd.f32x4.fma(std.simd.f32x4.splat(to_b), b, std.simd.f32x4.splat(from))
+    std.simd.f32x4.fma(std.simd.f32x4.splat(to_c), c, begin)
+}
+
+/// Draws how far three corners of a shape are away from the sun, for one layer of shadows. Nothing but the
+/// depth counts, so whole rows are gone through at once.
+priv fn draw_depths(mut depths: [f32], dots: u64, shape: [f32], numbers: u64, corners: [u64; 3]) {
+    let .Some(one) = covered(shape, numbers, corners, dots, dots) else { return }
+    for y in one.top..=one.bottom {
+        let at_y = y.to_i64() * STEPS_OF_DOT + HALF_DOT
+        let (from, to) = (one.left.to_i64(), one.right.to_i64())
+        for edge in one.edges {
+            // The sum at the middle of the dot 0, and how much more it is at each further one.
+            let (begin, more) = (edge_at(edge, HALF_DOT, at_y), edge.x * STEPS_OF_DOT)
+            if more > 0 && begin < 0 { from = std.num.max(from, (-begin + more - 1) / more) }
+            if more < 0 && begin >= 0 { to = std.num.min(to, begin / -more) }
+            if begin < 0 && more <= 0 { to = -1 }
+        }
+        if to < from { continue }
+        let first = depth_at(one, from * STEPS_OF_DOT + HALF_DOT, at_y)
+        let last = depth_at(one, to * STEPS_OF_DOT + HALF_DOT, at_y)
+        let step = if to > from { (last - first) / (to - from).to_f32() } else { 0.0 }
+        let row = y * dots
+        for x in 0..(to - from + 1).to_u64() {
+            let depth = std.f32.min(std.f32.max(first + step * x.to_f32(), 0.0), 1.0)
+            let at = row + from.to_u64() + x
+            if depth < depths[at] { depths[at] = depth }
+        }
+    }
+}

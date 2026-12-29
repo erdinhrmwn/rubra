@@ -1,0 +1,359 @@
+/// The steps that a shader becomes for the CPU, and how they are gone through.
+namespace rubra.shader
+
+/// What a step does. Where nothing else is said, it works out `count` parts of `to` from those of `a`, `b`
+/// and `c`, each for four dots at once.
+@derive(Copy, Eq)
+priv enum Do {
+    Move
+    /// Only for the dots that `c` says.
+    MoveWhere
+    Add
+    Sub
+    Mul
+    Div
+    Rem
+    /// a · b + c
+    TimesPlus
+    Less
+    LessEqual
+    Equal
+    NotEqual
+    IntLess
+    IntLessEqual
+    UintLess
+    UintLessEqual
+    SameBits
+    OtherBits
+    And
+    Or
+    Xor
+    AndNot
+    IntAdd
+    IntSub
+    IntMul
+    IntDiv
+    UintDiv
+    IntRem
+    UintRem
+    ShiftLeft
+    ShiftRight
+    IntShiftRight
+    /// `b` where `c` is true, and else `a`.
+    Select
+    Min
+    Max
+    IntMin
+    IntMax
+    UintMin
+    UintMax
+    Saturate
+    Mix
+    Smoothstep
+    /// All parts of `a` times those of `b`, added up into one.
+    Dot
+    /// Three parts each.
+    Cross
+    Sqrt
+    InverseSqrt
+    Floor
+    Ceil
+    Round
+    Trunc
+    Fract
+    Sign
+    Sin
+    Cos
+    Tan
+    Asin
+    Acos
+    Atan
+    Sinh
+    Cosh
+    Tanh
+    Exp
+    Exp2
+    Log
+    Log2
+    Pow
+    Atan2
+    IntToFloat
+    UintToFloat
+    FloatToInt
+    FloatToUint
+    CountOneBits
+    FirstTrailingBit
+    /// From the left dot to the right one, and from the upper to the lower one.
+    AcrossDots
+    DownDots
+    /// `count` parts from `a`, further on by as many places as `b` says for each dot.
+    Pick
+    /// `count` parts of `a` to `to`, further on by as many places as `b` says, for the dots that `c` says.
+    Put
+    /// `count` numbers of the list `a`, from the number `b` and `c` on.
+    Fetch
+    /// These look into the texture `a_step` with the sampler `b_step`. `a` is the place, `b` the layer or
+    /// nothing, and `c` which of its smaller sizes, or the depth to compare with.
+    Sample
+    SampleLevel
+    Compare
+    Load
+    SizeOf
+    /// Leaves the dots out that `a` says.
+    Discard
+    /// Goes on at the step `to`, always or when `a` holds for no dot.
+    Jump
+    JumpIfNone
+}
+
+/// Where the numbers of a step lie is told in bytes, and so is how far it is from one part to the next.
+@derive(Copy)
+priv struct Step {
+    what: Do
+    count: u32 = 1
+    to: u32 = 0
+    a: u32 = 0
+    b: u32 = 0
+    c: u32 = 0
+    a_step: u32 = BYTES_OF_PLACE
+    b_step: u32 = BYTES_OF_PLACE
+    c_step: u32 = BYTES_OF_PLACE
+}
+
+/// A step that has no layer to look into says this.
+priv const NO_LAYER: u32 = 0xffff_ffff
+/// A shader whose loops go round more often than this for four dots has no end.
+priv const MOST_ROUNDS: u64 = 10_000_000
+
+/// Goes through steps. `wanted` are the dots that anybody will see, and those that were not left out of them
+/// come back.
+@overflow(wrap)
+priv fn go_through(
+    steps: Vec<Step>,
+    mut places: Vec<u8>,
+    given: Given,
+    wanted: simd<u32, 4>,
+) -> simd<u32, 4> {
+    let at: u64 = 0
+    let left = wanted
+    let rounds: u64 = 0
+    while at < steps.len() {
+        let step = steps[at]
+        at += 1
+        match step.what {
+            .Move => of_two_bits(mut places, step, { a, _ => a })
+            .MoveWhere => {
+                let where = is_set(bits_at(places, step.c))
+                for i in 0..step.count {
+                    let to = step.to + i * BYTES_OF_PLACE
+                    let new = bits_at(places, step.a + i * step.a_step)
+                    let made = std.simd.u32x4.select(where, new, bits_at(places, to))
+                    put_bits(mut places, to, made)
+                }
+            }
+            .Add => of_two(mut places, step, { a, b => a + b })
+            .Sub => of_two(mut places, step, { a, b => a - b })
+            .Mul => of_two(mut places, step, { a, b => a * b })
+            .Div => of_two(mut places, step, { a, b => a / b })
+            .TimesPlus => of_three(mut places, step, { a, b, c => std.simd.f32x4.fma(a, b, c) })
+            .Less => between(mut places, step, { a, b => a < b })
+            .LessEqual => between(mut places, step, { a, b => a <= b })
+            .And => of_two_bits(mut places, step, { a, b => a & b })
+            .Or => of_two_bits(mut places, step, { a, b => a | b })
+            .Xor => of_two_bits(mut places, step, { a, b => a ^ b })
+            .AndNot => of_two_bits(mut places, step, { a, b => a & (b ^ std.simd.u32x4.splat(YES)) })
+            .IntAdd => of_two_bits(mut places, step, { a, b => a + b })
+            .Select => {
+                for i in 0..step.count {
+                    let which = is_set(bits_at(places, step.c + i * step.c_step))
+                    let yes = bits_at(places, step.b + i * step.b_step)
+                    let no = bits_at(places, step.a + i * step.a_step)
+                    let made = std.simd.u32x4.select(which, yes, no)
+                    put_bits(mut places, step.to + i * BYTES_OF_PLACE, made)
+                }
+            }
+            .Min => of_two(mut places, step, { a, b => smaller(a, b) })
+            .Max => of_two(mut places, step, { a, b => larger(a, b) })
+            .Saturate => of_one(mut places, step, { a => held(a) })
+            .Mix => of_three(mut places, step, { a, b, c => std.simd.f32x4.fma(b - a, c, a) })
+            .Smoothstep => of_three(mut places, step, { a, b, c =>
+                let part = held((c - a) / (b - a))
+                part * part * (all_of(3.0) - part - part)
+            })
+            .Dot => {
+                let sum = floats_at(places, step.a) * floats_at(places, step.b)
+                for i in 1..step.count {
+                    let a = floats_at(places, step.a + i * step.a_step)
+                    sum = std.simd.f32x4.fma(a, floats_at(places, step.b + i * step.b_step), sum)
+                }
+                put_floats(mut places, step.to, sum)
+            }
+            .Cross => {
+                let (a, b) = (three_at(places, step.a, step.a_step), three_at(places, step.b, step.b_step))
+                put_floats(mut places, step.to, a.1 * b.2 - a.2 * b.1)
+                put_floats(mut places, step.to + BYTES_OF_PLACE, a.2 * b.0 - a.0 * b.2)
+                put_floats(mut places, step.to + 2 * BYTES_OF_PLACE, a.0 * b.1 - a.1 * b.0)
+            }
+            .Sqrt => of_one(mut places, step, { a => std.simd.f32x4.sqrt(a) })
+            .InverseSqrt => of_one(mut places, step, { a => all_of(1.0) / std.simd.f32x4.sqrt(a) })
+            .Pick => {
+                let by = std.simd.u32x4.to_array(bits_at(places, step.b))
+                for i in 0..step.count {
+                    let from = step.a + i * step.a_step
+                    let made = [0u32; 4]
+                    for k in 0..4 { made[k] = one_at(places, from + by[k] * BYTES_OF_PLACE, k) }
+                    put_bits(mut places, step.to + i * BYTES_OF_PLACE, std.simd.u32x4.from_array(made))
+                }
+            }
+            .Put => {
+                let by = std.simd.u32x4.to_array(bits_at(places, step.b))
+                let where = std.simd.u32x4.to_array(bits_at(places, step.c))
+                for i in 0..step.count {
+                    let new = std.simd.u32x4.to_array(bits_at(places, step.a + i * step.a_step))
+                    for k in 0..4 {
+                        if where[k] == 0 { continue }
+                        let to = step.to + (i + by[k]) * BYTES_OF_PLACE
+                        let all = std.simd.u32x4.to_array(bits_at(places, to))
+                        all[k] = new[k]
+                        put_bits(mut places, to, std.simd.u32x4.from_array(all))
+                    }
+                }
+            }
+            .Fetch => fetch(mut places, step, given)
+            .Sample | .SampleLevel | .Compare | .Load | .SizeOf => look(mut places, step, given)
+            .Discard => {
+                left = left & (bits_at(places, step.a) ^ std.simd.u32x4.splat(YES))
+                if std.simd.u32x4.reduce_max(left) == 0 { return left }
+            }
+            .Jump => {
+                rounds += 1
+                assert rounds < MOST_ROUNDS
+                at = step.to.to_u64()
+            }
+            .JumpIfNone => {
+                if std.simd.u32x4.reduce_max(bits_at(places, step.a)) == 0 { at = step.to.to_u64() }
+            }
+            _ => do_rarely(mut places, step)
+        }
+    }
+    left
+}
+
+/// What is not needed for most dots stands apart, so that the loop above stays small.
+@overflow(wrap)
+@inline(never)
+priv fn do_rarely(mut places: Vec<u8>, step: Step) {
+    match step.what {
+        .Rem => of_pairs(mut places, step, { a, b => a - b * std.f32.trunc(a / b) })
+        .Equal => between(mut places, step, { a, b => a == b })
+        .NotEqual => between(mut places, step, { a, b => a != b })
+        .IntLess => of_two_ints(mut places, step, { a, b => as_bits(a < b) })
+        .IntLessEqual => of_two_ints(mut places, step, { a, b => as_bits(a <= b) })
+        .UintLess => of_two_bits(mut places, step, { a, b => as_bits(a < b) })
+        .UintLessEqual => of_two_bits(mut places, step, { a, b => as_bits(a <= b) })
+        .SameBits => of_two_bits(mut places, step, { a, b => as_bits(a == b) })
+        .OtherBits => of_two_bits(mut places, step, { a, b => as_bits(a != b) })
+        .IntSub => of_two_bits(mut places, step, { a, b => a - b })
+        .IntMul => of_two_bits(mut places, step, { a, b => a * b })
+        .IntMin => of_bit_pairs(mut places, step, { a, b => if int(a) < int(b) { a } else { b } })
+        .IntMax => of_bit_pairs(mut places, step, { a, b => if int(a) > int(b) { a } else { b } })
+        .UintMin => of_two_bits(mut places, step, { a, b => std.simd.u32x4.min(a, b) })
+        .UintMax => of_two_bits(mut places, step, { a, b => std.simd.u32x4.max(a, b) })
+        // What cannot be divided stays as it is, as WGSL says.
+        .UintDiv => of_bit_pairs(mut places, step, { a, b => if b == 0 { a } else { a / b } })
+        .UintRem => of_bit_pairs(mut places, step, { a, b => if b == 0 { 0 } else { a % b } })
+        .IntDiv => of_bit_pairs(mut places, step, { a, b =>
+            if is_hopeless(a, b) { a } else { bits_of(int(a) / int(b)) }
+        })
+        .IntRem => of_bit_pairs(mut places, step, { a, b =>
+            if is_hopeless(a, b) { 0 } else { bits_of(int(a) % int(b)) }
+        })
+        .ShiftLeft => of_bit_pairs(mut places, step, { a, b => a << (b & 31) })
+        .ShiftRight => of_bit_pairs(mut places, step, { a, b => a >> (b & 31) })
+        .IntShiftRight => of_bit_pairs(mut places, step, { a, b => bits_of(int(a) >> int(b & 31)) })
+        .Floor => of_single(mut places, step, { a => std.f32.floor(a) })
+        .Ceil => of_single(mut places, step, { a => std.f32.ceil(a) })
+        .Round => of_single(mut places, step, { a => std.f32.round_ties_even(a) })
+        .Trunc => of_single(mut places, step, { a => std.f32.trunc(a) })
+        .Fract => of_single(mut places, step, { a => a - std.f32.floor(a) })
+        .Sign => of_single(mut places, step, { a => sign_of(a) })
+        .Sin => of_single(mut places, step, { a => std.f32.sin(a) })
+        .Cos => of_single(mut places, step, { a => std.f32.cos(a) })
+        .Tan => of_single(mut places, step, { a => std.f32.tan(a) })
+        .Asin => of_single(mut places, step, { a => std.f32.asin(a) })
+        .Acos => of_single(mut places, step, { a => std.f32.acos(a) })
+        .Atan => of_single(mut places, step, { a => std.f32.atan(a) })
+        .Sinh => of_single(mut places, step, { a => std.f32.sinh(a) })
+        .Cosh => of_single(mut places, step, { a => std.f32.cosh(a) })
+        .Tanh => of_single(mut places, step, { a => std.f32.tanh(a) })
+        .Exp => of_single(mut places, step, { a => std.f32.exp(a) })
+        .Exp2 => of_single(mut places, step, { a => std.f32.exp2(a) })
+        .Log => of_single(mut places, step, { a => std.f32.ln(a) })
+        .Log2 => of_single(mut places, step, { a => std.f32.log2(a) })
+        .Pow => of_pairs(mut places, step, { a, b => std.f32.pow(a, b) })
+        .Atan2 => of_pairs(mut places, step, { a, b => std.f32.atan2(a, b) })
+        .IntToFloat => of_bit_pairs(mut places, step, { a, _ => int(a).to_f32().to_bits() })
+        .UintToFloat => of_bit_pairs(mut places, step, { a, _ => a.to_f32().to_bits() })
+        .FloatToInt => of_bit_pairs(mut places, step, { a, _ => bits_of(std.f32.from_bits(a).to_i32()) })
+        .FloatToUint => of_bit_pairs(mut places, step, { a, _ => std.f32.from_bits(a).to_u32() })
+        .CountOneBits => of_bit_pairs(mut places, step, { a, _ => a.popcount() })
+        .FirstTrailingBit => of_bit_pairs(mut places, step, { a, _ =>
+            if a == 0 { YES } else { a.trailing_zeros() }
+        })
+        .AcrossDots => over_dots(mut places, step, { four => [four[1] - four[0], four[3] - four[2]] }, true)
+        .DownDots => over_dots(mut places, step, { four => [four[2] - four[0], four[3] - four[1]] }, false)
+        _ => ()
+    }
+}
+
+priv fn sign_of(a: f32) -> f32 {
+    if a > 0.0 { return 1.0 }
+    if a < 0.0 { return -1.0 }
+    0.0
+}
+
+@inline(always)
+priv fn int(bits: u32) -> i32 { bits.cast_signed() }
+
+@inline(always)
+priv fn bits_of(number: i32) -> u32 { number.cast_unsigned() }
+
+/// Whether two whole numbers cannot be divided: by 0, or the lowest by -1.
+priv fn is_hopeless(a: u32, b: u32) -> bool { b == 0 || a == 0x8000_0000 && b == YES }
+
+/// One of the four numbers in a place.
+@inline(always)
+@overflow(wrap)
+priv fn one_at(places: Vec<u8>, at: u32, k: u64) -> u32 { std.simd.u32x4.lane(bits_at(places, at), k) }
+
+@inline(always)
+@overflow(wrap)
+priv fn three_at(places: Vec<u8>, at: u32, step: u32) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    (floats_at(places, at), floats_at(places, at + step), floats_at(places, at + step + step))
+}
+
+/// How much something changes from dot to dot. Four dots are a square of two by two, and each pair of them
+/// has one number.
+@overflow(wrap)
+priv fn over_dots(mut places: Vec<u8>, step: Step, what: ([f32; 4]) -> [f32; 2], is_across: bool) {
+    for i in 0..step.count {
+        let two = what(std.simd.f32x4.to_array(floats_at(places, step.a + i * step.a_step)))
+        let made = if is_across { [two[0], two[0], two[1], two[1]] } else { [two[0], two[1], two[0], two[1]] }
+        put_floats(mut places, step.to + i * BYTES_OF_PLACE, std.simd.f32x4.from_array(made))
+    }
+}
+
+/// Numbers of a list. Behind its end there are only zeros.
+@overflow(wrap)
+priv fn fetch(mut places: Vec<u8>, step: Step, given: Given) {
+    let list: view Vec<u32> = given.lists[step.a.to_u64()]
+    let from = std.simd.u32x4.to_array(bits_at(places, step.b))
+    for i in 0..step.count {
+        let made = [0u32; 4]
+        for k in 0..4 {
+            let at = (from[k] + step.c + i).to_u64()
+            if at < list.len() { made[k] = list[at] }
+        }
+        put_bits(mut places, step.to + i * BYTES_OF_PLACE, std.simd.u32x4.from_array(made))
+    }
+}

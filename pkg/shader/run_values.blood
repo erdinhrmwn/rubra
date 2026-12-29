@@ -1,0 +1,346 @@
+/// What a value of a shader becomes on the CPU: steps that work it out, and the places where it then is.
+namespace rubra.shader
+
+/// Works out a value, and gives back the places of its numbers.
+priv fn value_of(mut b: Builder, shader: Shader, at: At) -> Vec<u32> fails { Mistake } {
+    let node: view Node = node_at(shader, at)
+    b.line = node.line
+    need_room(mut b)?
+    match node.what {
+        .Literal { value, whole } => {
+            let bits = match settled(number_in(node.type) ?? .Float) {
+                .Int | .Uint => (whole & 0xffff_ffff).to_u32()
+                _ => value.to_f32().to_bits()
+            }
+            [literal(mut b, bits)]
+        }
+        .Truth(yes) => [literal(mut b, if yes { YES } else { 0 })]
+        .Name(name) => known_as(b, name)
+        .Resource(i) => {
+            if shader.resources[i].memory is .Storage { return from_list(mut b, shader, at)? }
+            b.resources[i].clone()
+        }
+        .Constant(i) => {
+            let own = settled_number(shader.constants[i].type ?? .Nothing)
+            in_number(mut b, b.constants[i].clone(), own, settled_number(node.type))
+        }
+        .Before { sign, of } => {
+            let value = value_of(mut b, shader, of)?
+            let is_float = settled_number(node.type) is .Float
+            if sign == "-" && is_float { return turned(mut b, value) }
+            if sign == "-" { return made_of(mut b, .IntSub, value.len(), [literal(mut b, 0)], value) }
+            made_of(mut b, .Xor, value.len(), value, [literal(mut b, YES)])
+        }
+        .Between { sign, left, right } => between_of(mut b, shader, node, sign, left, right)?
+        .Call { name, given } => call_of(mut b, shader, node, name, given)?
+        .Make { given } => make(mut b, shader, node.type, given)?
+        .Bits(of) => value_of(mut b, shader, of)?
+        .Member { of, name } => {
+            if is_in_list(shader, at) { return from_list(mut b, shader, at)? }
+            let whole = value_of(mut b, shader, of)?
+            member_of(shader, node_at(shader, of).type, whole, name)
+        }
+        .Item { of, index } => {
+            if is_in_list(shader, at) { return from_list(mut b, shader, at)? }
+            let whole = value_of(mut b, shader, of)?
+            item_of(mut b, shader, node_at(shader, of).type, move whole, index)?
+        }
+    }
+}
+
+priv fn known_as(b: Builder, name: str) -> Vec<u32> {
+    for i in 0..b.known.len() - b.first_known {
+        let one: view Known = b.known[b.known.len() - 1 - i]
+        if one.name == name { return one.parts.clone() }
+    }
+    []
+}
+
+/// The number that a type is made of once nothing is open any more. Others count as `f32`.
+priv fn settled_number(t: Type) -> Number { settled(number_in(t) ?? .Float) }
+
+/// `-x`. Only the bit for the sign is another one.
+priv fn turned(mut b: Builder, value: [u32]) -> Vec<u32> {
+    made_of(mut b, .Xor, value.len(), value, [literal(mut b, 0x8000_0000)])
+}
+
+/// The same value in another kind of number, as `f32(i)` makes it.
+priv fn in_number(mut b: Builder, move value: Vec<u32>, from: Number, to: Number) -> Vec<u32> {
+    let count = value.len()
+    match (from, to) {
+        (.Int, .Float) => made_of(mut b, .IntToFloat, count, value)
+        (.Uint, .Float) => made_of(mut b, .UintToFloat, count, value)
+        (.Float, .Int) => made_of(mut b, .FloatToInt, count, value)
+        (.Float, .Uint) => made_of(mut b, .FloatToUint, count, value)
+        (.Truth, .Float) => made_of(mut b, .And, count, value, [float_literal(mut b, 1.0)])
+        (.Truth, .Int) | (.Truth, .Uint) => made_of(mut b, .And, count, value, [literal(mut b, 1)])
+        (.Float, .Truth) => made_of(mut b, .NotEqual, count, value, [literal(mut b, 0)])
+        (.Int, .Truth) | (.Uint, .Truth) => made_of(mut b, .OtherBits, count, value, [literal(mut b, 0)])
+        _ => value
+    }
+}
+
+/// A value that is wanted as another kind of number where a literal still has none.
+priv fn value_as(mut b: Builder, shader: Shader, at: At, wanted: Number) -> Vec<u32> fails { Mistake } {
+    let value = value_of(mut b, shader, at)?
+    let type = node_at(shader, at).type
+    if !is_open_type(type) { return value }
+    in_number(mut b, move value, settled_number(type), wanted)
+}
+
+/// A part of a struct, or some of a vector such as `xz`.
+priv fn member_of(shader: Shader, type: Type, whole: Vec<u32>, name: str) -> Vec<u32> {
+    if type is .Struct(at) {
+        let first: u64 = 0
+        for field in shader.structs[at.to_u64()].fields {
+            let count = count_in(shader, field.type)
+            if field.name == name { return whole[first..first + count].to_vec() }
+            first += count
+        }
+    }
+    [ whole[part_number(name[i..i + 1])] for i in 0..name.len() ]
+}
+
+/// The type of one of the parts of a value that is counted through.
+priv fn inner_type(shader: Shader, type: Type) -> Type {
+    match type {
+        .Vector { of, .. } => .One(of)
+        .Matrix { rows, .. } => vector_or_none(rows)
+        .List { element, .. } => shader.elements[element.to_u64()]
+        _ => .Nothing
+    }
+}
+
+/// How many parts there are, or 0 when only the list knows.
+priv fn count_of_items(type: Type) -> u64 {
+    match type {
+        .Vector { count, .. } | .List { count, .. } => count
+        .Matrix { columns, .. } => columns
+        _ => 0
+    }
+}
+
+/// The number that an index always is, if it stands there.
+priv fn plain_index(shader: Shader, index: At) -> Option<u64> {
+    let .Literal { whole, .. } = node_at(shader, index).what else { return .None }
+    if whole >= 0 { .Some(whole.to_u64()) } else { .None }
+}
+
+priv fn item_of(
+    mut b: Builder,
+    shader: Shader,
+    type: Type,
+    move whole: Vec<u32>,
+    index: At,
+) -> Vec<u32> fails { Mistake } {
+    let long = count_in(shader, inner_type(shader, type))
+    if plain_index(shader, index) is .Some(i) { return whole[i * long..(i + 1) * long].to_vec() }
+    let by = steps_to(mut b, shader, index, count_of_items(type), long)?
+    let from = in_a_row(mut b, move whole)
+    let to = new_parts(mut b, long, .Once)
+    b.steps.push(Step {
+        what: .Pick
+        count: long.to_u32()
+        to: to[0] * BYTES_OF_PLACE
+        a: from[0] * BYTES_OF_PLACE
+        b: by * BYTES_OF_PLACE
+    })
+    to
+}
+
+/// The place that says how far it is to the item `index`, where each is `long`. What is behind the last one
+/// counts as that.
+priv fn steps_to(
+    mut b: Builder,
+    shader: Shader,
+    index: At,
+    count: u64,
+    long: u64,
+) -> u32 fails { Mistake } {
+    let by = value_of(mut b, shader, index)?
+    if count > 0 { by = made_of(mut b, .UintMin, 1, by, [literal(mut b, (count - 1).to_u32())]) }
+    if long != 1 { by = made_of(mut b, .IntMul, 1, by, [literal(mut b, long.to_u32())]) }
+    by[0]
+}
+
+/// Whether a value is a part of a `var<storage>`, of which only that part is read.
+priv fn is_in_list(shader: Shader, at: At) -> bool {
+    match node_at(shader, at).what {
+        .Resource(i) => shader.resources[i].memory is .Storage
+        // Parts of a vector are taken from the whole one.
+        .Member { of, .. } => node_at(shader, of).type is .Struct(_) && is_in_list(shader, of)
+        .Item { of, .. } => is_in_list(shader, of)
+        _ => false
+    }
+}
+
+/// Where something lies in a list: `first` numbers from its beginning, and as many more as the place `by`
+/// says.
+@derive(Copy)
+priv struct Reach { list: u64, first: u64, by: Option<u32> }
+
+priv fn reach_of(mut b: Builder, shader: Shader, at: At) -> Reach fails { Mistake } {
+    match node_at(shader, at).what {
+        .Resource(i) => Reach { list: shader.resources[i].number, first: 0, by: .None }
+        .Member { of, name } => {
+            let reach = reach_of(mut b, shader, of)?
+            let .Struct(which) = node_at(shader, of).type else { return reach }
+            let end: u64 = 0
+            for field in shader.structs[which.to_u64()].fields {
+                let room = room_of(shader, field.type)
+                let begin = rounded(end, room.step)
+                if field.name == name {
+                    return Reach { first: reach.first + begin / BYTES_OF_NUMBER, ..reach }
+                }
+                end = begin + room.size
+            }
+            reach
+        }
+        .Item { of, index } => {
+            let reach = reach_of(mut b, shader, of)?
+            let type = node_at(shader, of).type
+            let long = step_of(shader, type)
+            if plain_index(shader, index) is .Some(i) {
+                return Reach { first: reach.first + i * long, ..reach }
+            }
+            let by = steps_to(mut b, shader, index, count_of_items(type), long)?
+            if reach.by is .Some(before) { by = made_of(mut b, .IntAdd, 1, [before], [by])[0] }
+            Reach { by: .Some(by), ..reach }
+        }
+        _ => fail wrong(b.line, "this is no part of a list")
+    }
+}
+
+priv fn from_list(mut b: Builder, shader: Shader, at: At) -> Vec<u32> fails { Mistake } {
+    let reach = reach_of(mut b, shader, at)?
+    let offsets = offsets_in(shader, node_at(shader, at).type)
+    let to = new_parts(mut b, offsets.len(), .Once)
+    let by = reach.by ?? literal(mut b, 0)
+    let i: u64 = 0
+    while i < to.len() {
+        let long: u64 = 1
+        while i + long < to.len() && offsets[i + long] == offsets[i] + long { long += 1 }
+        b.steps.push(Step {
+            what: .Fetch
+            count: long.to_u32()
+            to: to[i] * BYTES_OF_PLACE
+            a: reach.list.to_u32()
+            b: by * BYTES_OF_PLACE
+            c: (reach.first + offsets[i]).to_u32()
+        })
+        i += long
+    }
+    to
+}
+
+/// `vec3f(...)`, `Light(...)` and the like.
+priv fn make(mut b: Builder, shader: Shader, type: Type, given: Vec<At>) -> Vec<u32> fails { Mistake } {
+    let count = count_in(shader, type)
+    if given.is_empty() {
+        let zero = literal(mut b, 0)
+        return [ zero for _ in 0..count ]
+    }
+    let wanted = number_in(type)
+    let parts: Vec<u32> = []
+    for one in given {
+        let value = value_of(mut b, shader, one)?
+        if wanted is .Some(to) {
+            value = in_number(mut b, move value, settled_number(node_at(shader, one).type), settled(to))
+        }
+        parts.append_move(move value)
+    }
+    if type is .Vector { .. } && parts.len() == 1 { return [ parts[0] for _ in 0..count ] }
+    parts
+}
+
+/// The step for a sign between two numbers of a kind.
+priv fn step_for(sign: str, number: Number) -> Do {
+    let is_int = number is .Int
+    if number is .Float {
+        return match sign {
+            "+" => .Add
+            "-" => .Sub
+            "*" => .Mul
+            "/" => .Div
+            "%" => .Rem
+            "==" => .Equal
+            "!=" => .NotEqual
+            "<" | ">" => .Less
+            _ => .LessEqual
+        }
+    }
+    match sign {
+        "+" => .IntAdd
+        "-" => .IntSub
+        "*" => .IntMul
+        "/" => if is_int { .IntDiv } else { .UintDiv }
+        "%" => if is_int { .IntRem } else { .UintRem }
+        "&" | "&&" => .And
+        "|" | "||" => .Or
+        "^" => .Xor
+        "<<" => .ShiftLeft
+        ">>" => if is_int { .IntShiftRight } else { .ShiftRight }
+        "==" => .SameBits
+        "!=" => .OtherBits
+        "<" | ">" => if is_int { .IntLess } else { .UintLess }
+        _ => if is_int { .IntLessEqual } else { .UintLessEqual }
+    }
+}
+
+priv fn between_of(
+    mut b: Builder,
+    shader: Shader,
+    node: Node,
+    sign: str,
+    left: At,
+    right: At,
+) -> Vec<u32> fails { Mistake } {
+    let (one, other) = (node_at(shader, left).type, node_at(shader, right).type)
+    // What is compared has the kind of its left side, and everything else that of what comes out.
+    let is_compared = number_in(node.type) is .Some(.Truth)
+    let number = settled_number(if is_compared { one } else { node.type })
+    let x = value_as(mut b, shader, left, number)?
+    let is_shift = sign == "<<" || sign == ">>"
+    let y = value_as(mut b, shader, right, if is_shift { .Uint } else { number })?
+    worked_out(mut b, sign, number, one, other, move x, move y)
+}
+
+/// Works out `x sign y`, also for matrices.
+priv fn worked_out(
+    mut b: Builder,
+    sign: str,
+    number: Number,
+    one: Type,
+    other: Type,
+    move x: Vec<u32>,
+    move y: Vec<u32>,
+) -> Vec<u32> {
+    if sign == "*" && one is .Matrix { columns, rows } && !(other is .One(_)) {
+        // Column after column of what stands on the right.
+        let made: Vec<u32> = []
+        for i in 0..y.len() / columns {
+            let column = y[i * columns..(i + 1) * columns].to_vec()
+            made.append_move(matrix_times(mut b, x, column, rows))
+        }
+        return made
+    }
+    if sign == "*" && other is .Matrix { rows, .. } && one is .Vector { .. } {
+        let made: Vec<u32> = []
+        for i in 0..y.len() / rows {
+            made.append_move(from_all(mut b, .Dot, 1, x.clone(), y[i * rows..(i + 1) * rows].to_vec()))
+        }
+        return made
+    }
+    let count = std.num.max(x.len(), y.len())
+    let what = step_for(sign, number)
+    if sign == ">" || sign == ">=" { return made_of(mut b, what, count, y, x) }
+    made_of(mut b, what, count, x, y)
+}
+
+priv fn matrix_times(mut b: Builder, matrix: Vec<u32>, vector: Vec<u32>, rows: u64) -> Vec<u32> {
+    let sum = made_of(mut b, .Mul, rows, matrix[0..rows], [vector[0]])
+    for i in 1..vector.len() {
+        sum = made_of(mut b, .TimesPlus, rows, matrix[i * rows..(i + 1) * rows], [vector[i]], sum)
+    }
+    sum
+}

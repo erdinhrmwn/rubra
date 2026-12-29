@@ -1,0 +1,147 @@
+/// Runs a function of a shader on the CPU, for four dots or corners at once.
+namespace rubra.shader
+
+/// What a number is that goes into a function of a shader or comes out of it.
+@derive(Copy, Eq)
+pub enum Carries {
+    /// `@location` with its number.
+    Place(u64)
+    /// The place on the screen: of a corner before it is divided by its fourth number, and of a dot in dots
+    /// from the upper left, with its depth.
+    Position
+    /// The number of the corner, and that of the thing.
+    CornerNumber
+    ThingNumber
+    /// Whether the front of a triangle is seen.
+    IsFront
+    Depth
+}
+
+/// A value on its way into or out of a program: `parts` numbers from `first` on.
+@derive(Copy)
+pub struct Carried {
+    pub what: Carries
+    pub first: u64
+    pub parts: u64
+    /// Whether it is the same all over a triangle, as its first corner has it.
+    pub is_flat: bool
+}
+
+/// A function of a shader that is ready to run, with the memory that it needs. Keep it, as it takes a while
+/// to make.
+pub struct Program {
+    /// What it takes, and what it gives.
+    pub takes: Vec<Carried>
+    pub gives: Vec<Carried>
+    priv before: Vec<Step>
+    priv steps: Vec<Step>
+    priv loaded: Vec<Loaded>
+    /// All numbers, four at a time.
+    priv places: Vec<u8>
+}
+
+/// Makes one of the functions of a shader ready to run, which has `@vertex` or `@fragment` before it.
+///
+///     let paint = rubra.shader.read(SOURCE)?.to_program("paint")?
+///     paint.begin(given)
+///     let _ = paint.run(given)
+///
+/// It does what the card would do, but for what every card does in its own way: the last digits of numbers,
+/// and what comes of a division by 0. It fails for a shader that is far too long.
+pub fn Shader.to_program(shader: Shader, name: str) -> Program fails { Mistake } {
+    let at = shader.functions.find_index({ f => f.name == name && !(f.stage is .Neither) })
+    let .Some(index) = at else { fail wrong(1, "the shader has no function `$name` for a picture") }
+    let f: view Function = shader.functions[index]
+    let b = builder_for(shader)?
+    let takes: Vec<Carried> = []
+    let given: Vec<Vec<u32>> = []
+    for one in f.takes {
+        let parts = new_parts(mut b, count_in(shader, one.type), .Once)
+        let first = if parts.is_empty() { 0 } else { parts[0].to_u64() }
+        let _ = add_carried(mut takes, shader, one.type, one.role, first)
+        given.push(move parts)
+    }
+    let made = function_of(mut b, shader, index, move given)?
+    let out = new_parts(mut b, made.len(), .Often)
+    write(mut b, .Move, out, made)
+    let gives: Vec<Carried> = []
+    let _ = add_carried(mut gives, shader, f.gives, f.gives_role, out[0].to_u64())
+
+    let program = Program {
+        takes
+        gives
+        before: std.mem.take(mut b.before)
+        steps: std.mem.take(mut b.steps)
+        loaded: std.mem.take(mut b.loaded)
+        places: Vec.filled(b.changes.len() * BYTES_OF_PLACE.to_u64(), 0)
+    }
+    b.literals.for_each({ bits, place =>
+        put_bits(mut program.places, place * BYTES_OF_PLACE, std.simd.u32x4.splat(bits))
+    })
+    program
+}
+
+/// Adds a value, or each field of a struct, and says where the next one begins.
+priv fn add_carried(mut all: Vec<Carried>, shader: Shader, type: Type, role: Role, first: u64) -> u64 {
+    let next = first
+    if type is .Struct(at) {
+        for field in shader.structs[at.to_u64()].fields {
+            next = add_carried(mut all, shader, field.type, field.role, next)
+        }
+        return next
+    }
+    let (what, is_flat): (Carries, bool) = match role {
+        .Place { number, is_flat } => (.Place(number), is_flat)
+        .CornerNumber => (.CornerNumber, false)
+        .ThingNumber => (.ThingNumber, false)
+        .IsFront => (.IsFront, false)
+        .Depth => (.Depth, false)
+        _ => (.Position, false)
+    }
+    let parts = count_in(shader, type)
+    all.push(Carried { what, first, parts, is_flat })
+    first + parts
+}
+
+/// Takes in the lists of numbers. Call it before the first dot, and again whenever numbers were given anew.
+/// What is the same for all dots is worked out here.
+pub fn Program.begin(mut program: Program, given: Given) {
+    for i in 0..program.loaded.len() {
+        let one = program.loaded[i]
+        let list: view Vec<u32> = given.lists[one.list]
+        let bits = if one.at < list.len() { list[one.at] } else { 0 }
+        put_bits(mut program.places, one.place * BYTES_OF_PLACE, std.simd.u32x4.splat(bits))
+    }
+    let _ = go_through(program.before, mut program.places, given, std.simd.u32x4.splat(YES))
+}
+
+/// Puts four numbers into a place of `takes`, one for each dot: the upper left one, the one to its right,
+/// and the two below.
+@inline
+pub fn Program.put(mut program: Program, place: u64, four: simd<f32, 4>) {
+    put_floats(mut program.places, place.to_u32() * BYTES_OF_PLACE, four)
+}
+
+/// The same for whole numbers.
+pub fn Program.put_whole(mut program: Program, place: u64, four: [u32; 4]) {
+    put_bits(mut program.places, place.to_u32() * BYTES_OF_PLACE, std.simd.u32x4.from_array(four))
+}
+
+/// The same for something that is so or not.
+pub fn Program.put_whether(mut program: Program, place: u64, is_so: bool) {
+    let bits = if is_so { YES } else { 0 }
+    put_bits(mut program.places, place.to_u32() * BYTES_OF_PLACE, std.simd.u32x4.splat(bits))
+}
+
+/// Four numbers from a place of `gives`.
+@inline
+pub fn Program.get(program: Program, place: u64) -> simd<f32, 4> {
+    floats_at(program.places, place.to_u32() * BYTES_OF_PLACE)
+}
+
+/// Runs the function for what was put in. `wanted` says which of the four anybody will see: the others are
+/// only there to tell how fast something changes. Those come back that were wanted and not left out with
+/// `discard`. It asks for no memory.
+pub fn Program.run(mut program: Program, given: Given, wanted: simd<bool, 4>) -> simd<bool, 4> {
+    is_set(go_through(program.steps, mut program.places, given, as_bits(wanted)))
+}

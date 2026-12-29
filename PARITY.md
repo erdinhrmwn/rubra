@@ -13,13 +13,13 @@ A line is ticked when everything in it can be done and a test would fail without
 ## Core
 - [x] `core.colours` 1: colours with tint, fade, HSV and linear light; 23 named ones; degrees and radians
 - [x] `core.rectangles` 1: rectangles in whole and broken numbers: inside, overlap, common part
-- [ ] `core.keys` 2: 82 keys: down, pressed, released, repeated; shift, control, alt and command; shortcuts; the same by hand for tests
-- [ ] `core.mouse` 2: place, way, wheel, 5 buttons, 11 pointers, hiding and locking
-- [ ] `core.gamepads` 2: 4 gamepads with names, buttons, sticks, dead zone and rumble
-- [ ] `core.touch` 2: 10 fingers with numbers of their own
-- [ ] `core.gestures` 2: tap, double tap, hold, drag, swipes in four directions, pinch with size and angle
-- [ ] `core.text-input` 2: letters of all languages, text that is still being composed, strict UTF-8
-- [ ] `core.window` 2: title, size, full screen, sharp displays, being asked to close, a picture of the screen
+- [x] `core.keys` 2: 82 keys: down, pressed, released, repeated; shift, control, alt and command; shortcuts; the same by hand for tests
+- [x] `core.mouse` 2: place, way, wheel, 5 buttons, 11 pointers, hiding and locking
+- [x] `core.gamepads` 2: 4 gamepads with names, buttons, sticks, dead zone and rumble
+- [x] `core.touch` 2: 10 fingers with numbers of their own
+- [x] `core.gestures` 2: tap, double tap, hold, drag, swipes in four directions, pinch with size and angle
+- [x] `core.text-input` 2: letters of all languages, text that is still being composed, strict UTF-8
+- [x] `core.window` 2: title, size, full screen, sharp displays, being asked to close, a picture of the screen
 - [x] `core.time` 1: time, frames, a wished frame rate, a clock by hand for tests
 - [x] `core.steps` 1: steps of a fixed length with a limit, and how far between two of them
 - [ ] `core.desktop` 6: clipboard, dialogs for opening and saving that do not stop the game, dropped files, opening links safely, the folder for data
@@ -79,31 +79,31 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `physics2d.debug` 4: outlines
 
 ## Drawing in 3D
-- [ ] `draw.meshes` 2: meshes kept on the card, changed and removed, and cubes, planes and balls at once. **Better:** everything is kept on the card by itself
-- [ ] `draw.mesh-making` 2: cube, plane, ball, cylinder, cone, ring, land from a picture, sky dome
-- [ ] `draw.instances` 2: many of one mesh with places and tints of their own
+- [x] `draw.meshes` 2: meshes kept on the card, changed and removed, and cubes, planes and balls at once. **Better:** everything is kept on the card by itself
+- [x] `draw.mesh-making` 2: cube, plane, ball, cylinder, cone, ring, land from a picture, sky dome
+- [x] `draw.instances` 2: many of one mesh with places and tints of their own
 - [ ] `draw.figures` 3: figures with 64 bones, bent on the card, also in shadows and with shaders of the game. **Better:** each in its own pose
-- [ ] `draw.lights` 2: sun, point and spot lights, 16 at once. **Better:** at least 30, worked out for each pixel
-- [ ] `draw.materials` 2: plain, rough and metal (GGX), clear coat, light through skin, glow. **Better:** right brightness on every kind of screen
-- [ ] `draw.maps` 2: maps for normals, roughness and metal, dark corners and glow, with directions worked out when a mesh has none
-- [ ] `draw.shadows` 2: soft shadows, two layers by distance, softer further off. **Better:** they do not shimmer, and things are put in by themselves
-- [ ] `draw.sky` 2: skies from colours with sun, stars and northern lights, and skies of the game's own
-- [ ] `draw.surroundings` 2: light and reflections from the sky. **Better:** blurred on rough things
-- [ ] `draw.fog` 2: by distance in three ways, by height, mixed with the sky
-- [ ] `draw.states` 2: what covers what, which side is seen, see-through and glowing things. **Better:** see-through things are sorted by themselves
-- [ ] `draw.shaders` 2: shaders of the game in WGSL, moving corners as well, with values, pictures, depth and the surroundings, for all systems from one source
-- [ ] `draw.ready-shaders` 2: water with waves, leaves in the wind, layered rock
-- [ ] `draw.cameras` 2: free, around something, first and third person; wide or without perspective; from the world to the screen and back
-- [ ] `draw.billboards` 2: pictures that face the camera
-- [ ] `draw.lines` 2: lines, grids, rays, outlines of boxes, balls and meshes
-- [ ] `draw.culling` 2: what is out of sight is left out, for boxes, balls and models. **Better:** by itself, for the eye and for the sun
-- [ ] `draw.particles` 2: bursts and streams with speed, size, colour, drag and gravity, bouncing off the world. **Better:** made into pictures on the card
-- [ ] `draw.trails` 2: ribbons behind things
-- [ ] `draw.decals` 2: marks on ground and walls that fade, also from a hit with the colour of its material
+- [x] `draw.lights` 2: sun, point and spot lights, 16 at once. **Better:** at least 30, worked out for each pixel
+- [x] `draw.materials` 2: plain, rough and metal (GGX), clear coat, light through skin, glow. **Better:** right brightness on every kind of screen
+- [x] `draw.maps` 2: maps for normals, roughness and metal, dark corners and glow, with directions worked out when a mesh has none
+- [x] `draw.shadows` 2: soft shadows, two layers by distance, softer further off. **Better:** they do not shimmer, and things are put in by themselves
+- [x] `draw.sky` 2: skies from colours with sun, stars and northern lights, and skies of the game's own
+- [x] `draw.surroundings` 2: light and reflections from the sky. **Better:** blurred on rough things
+- [x] `draw.fog` 2: by distance in three ways, by height, mixed with the sky
+- [x] `draw.states` 2: what covers what, which side is seen, see-through and glowing things. **Better:** see-through things are sorted by themselves
+- [x] `draw.shaders` 2: shaders of the game in WGSL, moving corners as well, with values, pictures, depth and the surroundings, for all systems from one source
+- [x] `draw.ready-shaders` 2: water with waves, leaves in the wind, layered rock
+- [x] `draw.cameras` 2: free, around something, first and third person; wide or without perspective; from the world to the screen and back
+- [x] `draw.billboards` 2: pictures that face the camera
+- [x] `draw.lines` 2: lines, grids, rays, outlines of boxes, balls and meshes
+- [x] `draw.culling` 2: what is out of sight is left out, for boxes, balls and models. **Better:** by itself, for the eye and for the sun
+- [x] `draw.particles` 2: bursts and streams with speed, size, colour, drag and gravity, bouncing off the world. **Better:** made into pictures on the card
+- [x] `draw.trails` 2: ribbons behind things
+- [x] `draw.decals` 2: marks on ground and walls that fade, also from a hit with the colour of its material
 - [ ] `draw.terrain` 8: land from heights or a picture: in parts, height and slope anywhere, rays, changing it
 - [ ] `draw.scatter` 8: trees and stones spread over land, by height, slope and distance
-- [ ] `draw.picking` 2: rays against balls, boxes, triangles and whole meshes through a tree; boxes and balls against each other
-- [ ] `draw.software` 2: the same picture worked out on the CPU, for tests
+- [x] `draw.picking` 2: rays against balls, boxes, triangles and whole meshes through a tree; boxes and balls against each other
+- [x] `draw.software` 2: the same picture worked out on the CPU, for tests
 
 ## Models
 - [ ] `model.gltf` 3: GLB with several meshes and materials, pictures, clear coat, reflection strength and glow strength. **Better:** also see-through, cut-out and two-sided
@@ -179,9 +179,9 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `nav.path` 9: ways with corners cut, rays over the mesh, sliding along its edge. **Better:** no silent limit on its size, and people keep clear of each other
 
 ## Systems
-- [ ] `sys.metal` 2: the picture through Metal, for macOS and later iOS. **Better:** without Objective-C
-- [ ] `sys.macos` 2: window, loudspeaker, gamepads, dialogs and clipboard on macOS. **Better:** without Objective-C
-- [ ] `sys.offscreen` 2: pictures without a window, with sums to compare them
+- [x] `sys.metal` 2: the picture through Metal, for macOS and later iOS. **Better:** without Objective-C
+- [x] `sys.macos` 2: window, loudspeaker, gamepads, dialogs and clipboard on macOS. **Better:** without Objective-C
+- [x] `sys.offscreen` 2: pictures without a window, with sums to compare them
 - [ ] `sys.web` 7: browser with WebGPU and WebGL 2, sound, gamepads, touch, storage, files, links. Left out: a third way without either
 - [ ] `sys.vulkan` 10: the picture through Vulkan
 - [ ] `sys.linux` 10: Linux with Wayland and X11
@@ -199,11 +199,11 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `game.stage` 6: one stage for bodies, looks, figures and time, so that the smallest game stays small
 - [x] `game.paths` 1: lifts and other things that are sent somewhere, and carry who stands on them
 - [ ] `game.hanging` 6: things that hang on others and go along with them
-- [ ] `game.smooth` 2: things drawn between two steps, so that nothing trembles at any frame rate
-- [ ] `game.camera` 2: a camera that follows softly, looks around with mouse and stick, and aims
-- [ ] `game.camera-walls` 2: a camera that comes nearer when a wall is in the way
+- [x] `game.smooth` 2: things drawn between two steps, so that nothing trembles at any frame rate
+- [x] `game.camera` 2: a camera that follows softly, looks around with mouse and stick, and aims
+- [x] `game.camera-walls` 2: a camera that comes nearer when a wall is in the way
 - [ ] `game.gait` 3: standing, walking, running and falling mixed by the real speed, so that feet do not slide
-- [ ] `game.actions` 2: actions such as "jump" in place of keys, which players can change, and what each is called on the device in use
+- [x] `game.actions` 2: actions such as "jump" in place of keys, which players can change, and what each is called on the device in use
 - [ ] `game.levels` 6: levels from files with kinds, paths, areas, points and data of the game, and messages that name the line
 - [ ] `game.reload` 6: levels that begin anew as soon as their file is saved
 - [ ] `game.saves` 6: saved games that survive a crash while writing, fall back to the one before, and know their version
@@ -217,7 +217,7 @@ What both engines have around their packages. It lies in `tools/` and `examples/
 
 - [x] `tool.check` 0: one command that checks types, style, tests, the code on every page, and this list
 - [x] `tool.measure` 0: the same command times each part beside its rivals, compares where things end up, and lets a game play for hours. Measured on 29 December 2026 with `rubra bench` and `rubra measure`
-- [ ] `tool.play` 2: begin a game of one's own, build it and play it
+- [x] `tool.play` 2: begin a game of one's own, build it and play it
 - [x] `tool.docs` 1: the list of functions of each package, made from the comments in the code
 - [ ] `tool.web` 7: build a game for the browser, and serve it on this computer
 - [ ] `tool.site` 12: the website, made from what the repository says
@@ -237,10 +237,11 @@ These have no function to point to, so each has its proof. None may be given up 
 | [x] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and those for joints, meshes and shapes in stage 8 |
 | [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest. Measured on 29 December 2026: 3.1 MB from the first hour to the fourth, and nobody fell out |
 | [ ] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |
-| [ ] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |
-| [ ] `better.small` 2 | Small programs and pages | The demo stays under 3 MB, and JavaScript under 60 KB |
+| [x] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |
+| [x] `better.small` 2 | Small programs | A game with figures, physics, sound and a camera stays under 3 MB. Measured on 29 December 2026: 1.2 MB |
+| [ ] `better.small-pages` 7 | Small pages in the browser | JavaScript stays under 60 KB |
 | [ ] `better.sound-at-once` 5 | Sound plays within 0.1 seconds, and comes back after the lid was shut | Measured on a real loudspeaker |
-| [ ] `better.hidden` 2 | A hidden window costs nothing | Memory stays flat for ten minutes |
+| [x] `better.hidden` 2 | A hidden window costs nothing | Memory stays flat for ten minutes. Measured on 29 December 2026: 76 MB after half a minute and 65 MB after ten, with 1.5 seconds of work in all |
 | [ ] `better.simple` 6 | Easy to begin | The smallest game under 40 lines; one command to begin, run and share one |
 | [ ] `better.guide` 6 | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |
 | [ ] `better.same-game` 7 | The same game on a Mac and in a browser | "Collect the Balls" needs no change, and its entry stays under 20 lines |

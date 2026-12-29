@@ -1,0 +1,278 @@
+/// What a function of a shader does, as steps for four dots at once.
+///
+/// The four go through every part that one of them goes through. A mask says which of them are on their way
+/// there, and only those change what a `var` holds. Whoever leaves with `return`, `break` or `continue` is
+/// taken out of all masks up to the one that ends there.
+namespace rubra.shader
+
+/// Writes a function out where it is called, and gives back the places of what it returns.
+priv fn function_of(
+    mut b: Builder,
+    shader: Shader,
+    index: u64,
+    move given: Vec<Vec<u32>>,
+) -> Vec<u32> fails { Mistake } {
+    let f: view Function = shader.functions[index]
+    let first_place = b.changes.len()
+    let known = b.known.len()
+    let (first_known, function_mask) = (b.first_known, b.function_mask)
+    for i in 0..given.len() { b.known.push(Known { name: f.takes[i].name.clone(), parts: given[i].clone() }) }
+    b.first_known = known
+
+    let last = f.body.len()
+    let is_plain = last > 0 && f.body[last - 1] is .Return { .. }
+    for i in 0..last { is_plain = is_plain && (i + 1 == last || !may_leave(f.body[i])) }
+    let made: Vec<u32> = []
+    if is_plain {
+        for one in f.body[0..last - 1] { do_statement(mut b, shader, one)? }
+        if f.body[last - 1] is .Return { value, .. } && value is .Some(v) {
+            made = value_of(mut b, shader, v)?
+        }
+    } else {
+        let result = new_parts(mut b, count_in(shader, f.gives), .Often)
+        let before = std.mem.replace(mut b.result, result.clone())
+        b.function_mask = b.masks.len()
+        push_mask(mut b, b.masks[b.masks.len() - 1].is_full)
+        do_all(mut b, shader, f.body)?
+        let _ = b.masks.pop() ?? Mask { place: 0, is_full: true }
+        b.result = move before
+        made = move result
+    }
+
+    b.known.truncate(known)
+    b.first_known = first_known
+    b.function_mask = function_mask
+    // Nobody can change its variables any more, so what it returned may stay where it is.
+    for i in first_place..b.changes.len() {
+        if b.changes[i] == .Often { b.changes[i] = .Once }
+    }
+    made
+}
+
+/// Another mask that begins with those that are on their way now.
+priv fn push_mask(mut b: Builder, is_full: bool) {
+    let place = new_parts(mut b, 1, .Often)
+    let now = b.masks[b.masks.len() - 1].place
+    write(mut b, .Move, place, [now])
+    b.masks.push(Mask { place: place[0], is_full })
+}
+
+/// Whether somebody may leave something that is around a statement.
+priv fn may_leave(one: Statement) -> bool {
+    match one {
+        .Return { .. } | .Break(_) | .Continue(_) => true
+        .If { then, other, .. } => then.any({ s => may_leave(s) }) || other.any({ s => may_leave(s) })
+        .Block(inner) => inner.any({ s => may_leave(s) })
+        .Loop { body, .. } => body.any({ s => may_return(s) })
+        _ => false
+    }
+}
+
+priv fn may_return(one: Statement) -> bool {
+    match one {
+        .Return { .. } => true
+        .If { then, other, .. } => then.any({ s => may_return(s) }) || other.any({ s => may_return(s) })
+        .Block(inner) | .Loop { body: inner, .. } => inner.any({ s => may_return(s) })
+        _ => false
+    }
+}
+
+priv fn may_continue(one: Statement) -> bool {
+    match one {
+        .Continue(_) => true
+        .If { then, other, .. } => then.any({ s => may_continue(s) }) || other.any({ s => may_continue(s) })
+        .Block(inner) => inner.any({ s => may_continue(s) })
+        _ => false
+    }
+}
+
+priv fn do_all(mut b: Builder, shader: Shader, all: Vec<Statement>) fails { Mistake } {
+    let known = b.known.len()
+    let jumps: Vec<u64> = []
+    for i in 0..all.len() {
+        do_statement(mut b, shader, all[i])?
+        // Nothing behind these is ever reached.
+        if all[i] is .Return { .. } || all[i] is .Break(_) || all[i] is .Continue(_) { break }
+        if i + 1 < all.len() && may_leave(all[i]) { jumps.push(jump_if_none(mut b)) }
+    }
+    for jump in jumps { land(mut b, jump) }
+    b.known.truncate(known)
+}
+
+/// Writes a step that goes on somewhere else when nobody is on the way any more. `land` says where.
+priv fn jump_if_none(mut b: Builder) -> u64 {
+    b.steps.push(Step { what: .JumpIfNone, a: b.masks[b.masks.len() - 1].place * BYTES_OF_PLACE })
+    b.steps.len() - 1
+}
+
+priv fn land(mut b: Builder, jump: u64) { b.steps[jump].to = b.steps.len().to_u32() }
+
+priv fn do_statement(mut b: Builder, shader: Shader, one: Statement) fails { Mistake } {
+    need_room(mut b)?
+    match one {
+        .Local { name, changes, type, value, .. } => {
+            let parts = value_or_zeros(mut b, shader, type, value)?
+            let is_kept = !changes && !parts.any({ part => b.changes[part.to_u64()] == .Often })
+            if !is_kept {
+                let own = new_parts(mut b, parts.len(), if changes { .Often } else { .Once })
+                write(mut b, .Move, own, parts)
+                parts = move own
+            }
+            b.known.push(Known { name: name.clone(), parts: move parts })
+        }
+        .Set { target, sign, value, .. } => set(mut b, shader, target, sign, value)?
+        .Do { call, .. } => { let _ = value_of(mut b, shader, call)? }
+        .If { condition, then, other, .. } => do_if(mut b, shader, condition, then, other)?
+        .Loop { before, condition, after, body, .. } => {
+            let known = b.known.len()
+            for first in before { do_statement(mut b, shader, first)? }
+            do_loop(mut b, shader, condition, after, body)?
+            b.known.truncate(known)
+        }
+        .Block(inner) => do_all(mut b, shader, inner)?
+        .Return { value, .. } => {
+            if value is .Some(v) {
+                let made = value_of(mut b, shader, v)?
+                let result = b.result.clone()
+                put_into(mut b, result, move made)
+            }
+            leave_from(mut b, b.function_mask)
+        }
+        .Break(_) => leave_from(mut b, b.loop_mask)
+        .Continue(_) => leave_from(mut b, b.round_mask)
+        .Discard(_) => {
+            b.steps.push(Step { what: .Discard, a: b.masks[b.masks.len() - 1].place * BYTES_OF_PLACE })
+        }
+    }
+}
+
+priv fn value_or_zeros(
+    mut b: Builder,
+    shader: Shader,
+    type: Option<Type>,
+    value: Option<At>,
+) -> Vec<u32> fails { Mistake } {
+    if value is .Some(v) { return value_of(mut b, shader, v)? }
+    let zero = literal(mut b, 0)
+    [ zero for _ in 0..count_in(shader, type ?? .Nothing) ]
+}
+
+/// Takes those that are on their way here out of all masks from `first` on.
+priv fn leave_from(mut b: Builder, first: u64) {
+    let now = b.masks[b.masks.len() - 1].place
+    for i in first..b.masks.len() {
+        let place = b.masks[i].place
+        write(mut b, .AndNot, [place], [place], [now])
+        b.masks[i].is_full = false
+    }
+}
+
+priv fn do_if(
+    mut b: Builder,
+    shader: Shader,
+    condition: At,
+    then: Vec<Statement>,
+    other: Vec<Statement>,
+) fails { Mistake } {
+    let is_so = value_of(mut b, shader, condition)?
+    // Asked for both ways before anybody can leave, or the second one would take those along.
+    let around = b.masks[b.masks.len() - 1].place
+    let place = new_parts(mut b, 2, .Often)
+    write(mut b, .And, place[0..1], [around], is_so)
+    if !other.is_empty() { write(mut b, .AndNot, place[1..2], [around], is_so) }
+    for i in 0..2 {
+        let part: view Vec<Statement> = if i == 0 { then } else { other }
+        if part.is_empty() { continue }
+        b.masks.push(Mask { place: place[i], is_full: false })
+        let jump = jump_if_none(mut b)
+        do_all(mut b, shader, part)?
+        land(mut b, jump)
+        b.masks.truncate(b.masks.len() - 1)
+    }
+}
+
+priv fn do_loop(
+    mut b: Builder,
+    shader: Shader,
+    condition: Option<At>,
+    after: Vec<Statement>,
+    body: Vec<Statement>,
+) fails { Mistake } {
+    let (loop_mask, round_mask) = (b.loop_mask, b.round_mask)
+    // Who returned in one round is missing in the next one.
+    if body.any({ s => may_return(s) }) {
+        for i in b.function_mask..b.masks.len() { b.masks[i].is_full = false }
+    }
+    b.loop_mask = b.masks.len()
+    push_mask(mut b, false)
+    let begin = b.steps.len()
+    let place = b.masks[b.loop_mask].place
+    if condition is .Some(c) {
+        let is_so = value_of(mut b, shader, c)?
+        write(mut b, .And, [place], [place], is_so)
+    }
+    let jump = jump_if_none(mut b)
+    let first_after = b.masks.len()
+    b.round_mask = b.loop_mask
+    if body.any({ s => may_continue(s) }) {
+        b.round_mask = first_after
+        push_mask(mut b, false)
+    }
+    do_all(mut b, shader, body)?
+    b.masks.truncate(first_after)
+    for one in after { do_statement(mut b, shader, one)? }
+    b.steps.push(Step { what: .Jump, to: begin.to_u32() })
+    land(mut b, jump)
+    b.masks.truncate(b.loop_mask)
+    b.loop_mask = loop_mask
+    b.round_mask = round_mask
+}
+
+/// Where a new value goes: the places of its numbers, and how many places further on it is, when only the
+/// dots themselves know.
+priv struct Goal { parts: Vec<u32>, by: Option<u32> }
+
+priv fn goal_of(mut b: Builder, shader: Shader, target: At) -> Goal fails { Mistake } {
+    match node_at(shader, target).what {
+        .Name(name) => Goal { parts: known_as(b, name), by: .None }
+        .Member { of, name } => {
+            let goal = goal_of(mut b, shader, of)?
+            Goal { parts: member_of(shader, node_at(shader, of).type, goal.parts, name), by: goal.by }
+        }
+        .Item { of, index } => {
+            let goal = goal_of(mut b, shader, of)?
+            let type = node_at(shader, of).type
+            let long = count_in(shader, inner_type(shader, type))
+            if plain_index(shader, index) is .Some(i) {
+                return Goal { parts: goal.parts[i * long..(i + 1) * long].to_vec(), by: goal.by }
+            }
+            let by = steps_to(mut b, shader, index, count_of_items(type), long)?
+            if goal.by is .Some(before) { by = made_of(mut b, .IntAdd, 1, [before], [by])[0] }
+            Goal { parts: goal.parts[0..long].to_vec(), by: .Some(by) }
+        }
+        _ => fail wrong(b.line, "this is no place for a value")
+    }
+}
+
+priv fn set(mut b: Builder, shader: Shader, target: At, sign: str, value: At) fails { Mistake } {
+    let type = node_at(shader, target).type
+    let number = settled_number(type)
+    let is_shift = sign == "<<" || sign == ">>"
+    let new = value_as(mut b, shader, value, if is_shift { .Uint } else { number })?
+    if !sign.is_empty() {
+        let old = value_of(mut b, shader, target)?
+        new = worked_out(mut b, sign, number, type, node_at(shader, value).type, move old, move new)
+    }
+    let goal = goal_of(mut b, shader, target)?
+    let .Some(by) = goal.by else { return put_into(mut b, goal.parts, move new) }
+    let from = in_steps(mut b, move new)
+    b.steps.push(Step {
+        what: .Put
+        count: goal.parts.len().to_u32()
+        to: goal.parts[0] * BYTES_OF_PLACE
+        a: from[0] * BYTES_OF_PLACE
+        b: by * BYTES_OF_PLACE
+        c: b.masks[b.masks.len() - 1].place * BYTES_OF_PLACE
+        a_step: way_from(from, 0)
+    })
+}
