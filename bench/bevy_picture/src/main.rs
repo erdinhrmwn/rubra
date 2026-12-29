@@ -1,12 +1,14 @@
 //! Draws the hall of `bench/hall.blood` in Bevy, without a window:
-//! `bevy_picture-rival HALL WARM FRAMES PICTURE THREADS WAIT SPARKS ORDERS`.
+//! `bevy_picture-rival HALL WARM FRAMES PICTURE THREADS WAIT SPARKS ORDERS FIGURES`.
 //!
 //! HALL is what `text_of_hall` writes. THREADS is `one` or `all`. WAIT is `wait` when the card is waited for in each
 //! frame, and `on` when frames follow each other as fast as they can. SPARKS is `mesh` to rebuild one mesh of all
 //! sparks in each frame, or `things` for an entity each. ORDERS is `usual` when the card finds out what is seen, as
 //! Bevy comes, and `direct` when the processor does, which is faster here. A pass for depths first, and leaving out what
-//! is hidden behind something, were tried as well and took longer. Prints the milliseconds of a frame, and writes how the last
-//! one looks to PICTURE.
+//! is hidden behind something, were tried as well and took longer. FIGURES is `parts` for twelve stiff parts each, and
+//! `skins` for one mesh each that its bones bend on the card. `stiff-skins` is the same mesh with only one bone for each
+//! corner, which has to look like `parts` and shows that the skins are right. Prints the milliseconds of a frame, and
+//! writes how the last one looks to PICTURE.
 //!
 //! Light is set so that Bevy's units mean the same as those of the hall: a white wall that faces the sun is as bright
 //! as its strength says, and a lamp of strength 1 lights one that is a metre away with 1.
@@ -18,6 +20,7 @@ use bevy::light::{
     CascadeShadowConfigBuilder, DirectionalLightShadowMap, GlobalAmbientLight, NotShadowCaster,
     NotShadowReceiver,
 };
+use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{PollType, TextureFormat, TextureUsages};
@@ -27,6 +30,8 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::window::ExitCondition;
 use std::f32::consts::PI;
 use std::time::{Duration, Instant};
+
+mod skins;
 
 /// Metres that the shadows of the sun reach, and how many of those the finer layer has.
 const SHADOWS_REACH: f32 = 60.0;
@@ -48,6 +53,16 @@ struct Hall {
     limbs: Vec<Vec<f32>>,
     lamps: Vec<Vec<f32>>,
     sparks: Vec<Vec<f32>>,
+    corners: Vec<Vec<f32>>,
+    triangles: Vec<Vec<f32>>,
+}
+
+/// How figures are drawn.
+#[derive(Clone, Copy, PartialEq)]
+enum Figures {
+    Parts,
+    Skins,
+    StiffSkins,
 }
 
 #[derive(Resource)]
@@ -57,11 +72,13 @@ struct Run {
     picture: String,
     sparks_are_mesh: bool,
     is_direct: bool,
+    figures: Figures,
     frame: usize,
     begun: Option<Instant>,
     target: Handle<Image>,
 }
 
+/// A part of a figure, or the bone that moves as that part does.
 #[derive(Component)]
 struct Limb(usize);
 #[derive(Component)]
@@ -95,6 +112,8 @@ fn read_hall(path: &str) -> Hall {
             "limb" => hall.limbs.push(numbers),
             "lamp" => hall.lamps.push(numbers),
             "spark" => hall.sparks.push(numbers),
+            "corner" => hall.corners.push(numbers),
+            "triangle" => hall.triangles.push(numbers),
             _ => panic!("{word} is not known"),
         }
     }
@@ -129,11 +148,13 @@ fn spark_at(spark: &[f32], seconds: f32) -> (Vec3, f32) {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn set_up(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut rests: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut run: ResMut<Run>,
     hall: Res<Hall>,
 ) {
@@ -196,14 +217,26 @@ fn set_up(
                 .with_scale(at(c, 3)),
         ));
     }
-    let ball = meshes.add(Sphere::new(0.5).mesh().uv(32, 16));
-    for (i, l) in hall.limbs.iter().enumerate() {
-        commands.spawn((
-            Mesh3d(ball.clone()),
-            MeshMaterial3d(paints[l[12] as usize].clone()),
-            limb_at(&hall, l, 0.0),
-            Limb(i),
-        ));
+    if run.figures == Figures::Parts {
+        let ball = meshes.add(Sphere::new(0.5).mesh().uv(32, 16));
+        for (i, l) in hall.limbs.iter().enumerate() {
+            commands.spawn((
+                Mesh3d(ball.clone()),
+                MeshMaterial3d(paints[l[12] as usize].clone()),
+                limb_at(&hall, l, 0.0),
+                Limb(i),
+            ));
+        }
+    } else {
+        skins::add_figures(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+            &mut rests,
+            &hall,
+            run.figures == Figures::StiffSkins,
+        );
     }
     for (i, l) in hall.lamps.iter().enumerate() {
         commands.spawn((
@@ -359,6 +392,12 @@ fn main() {
         picture: words[4].clone(),
         sparks_are_mesh: words[7] == "mesh",
         is_direct: words[8] == "direct",
+        figures: match words[9].as_str() {
+            "parts" => Figures::Parts,
+            "skins" => Figures::Skins,
+            "stiff-skins" => Figures::StiffSkins,
+            other => panic!("{other} is not a way to draw figures"),
+        },
         frame: 0,
         begun: None,
         target: default(),

@@ -1,0 +1,215 @@
+/// Whole models from files: with their materials and pictures, in any pose, and simpler far away.
+namespace rubra.draw
+
+/// A model that was given to a picture with `keep_model`.
+@derive(Copy, Eq)
+pub struct ModelId { index: u32 }
+
+/// What is needed to draw a model. Its corners and pictures are kept with those of everything else.
+priv struct KeptModel {
+    parts: Vec<KeptPart>
+    skins: Vec<Vec<rubra.model.Bone>>
+    /// Where every node is, and how strongly each shape shows, when the model stands still.
+    rest: Vec<math.Mat4>
+    shapes: Vec<f32>
+    /// How large the mistakes of each version are, in metres, and a ball around the whole model.
+    levels: rubra.model.Levels
+    middle: math.Vec3
+    radius: f32
+    /// Room for the bones of one part.
+    bones: Vec<math.Mat4>
+}
+
+@derive(Copy)
+priv struct KeptPart {
+    mesh: MeshId
+    material: MaterialId
+    node: u64
+    skin: Option<u64>
+    first_shape: u64
+    shape_count: u64
+}
+
+/// Keeps a model with all its materials and pictures, so that any number of figures can be drawn with it.
+///
+///     let hero = picture.keep_model(model, [0.4, 0.1])?
+///     // In every frame:
+///     player.pose(model.figure, mut pose)
+///     picture.figure(hero, pose, placing)
+///
+/// `simpler` are parts of its triangles for versions that are shown from further away, see
+/// `rubra.model.make_levels`. Making them takes a while, so do it while a game loads. `files` are pictures
+/// that lie beside the file of the model, by the names that it has for them, see `rubra.model.Picture`.
+pub fn Picture.keep_model(
+    mut picture: Picture,
+    model: rubra.model.Model,
+    simpler: [f32] = [],
+    files: [(str, Vec<u8>)] = [],
+) -> ModelId fails { Broken } {
+    let images: Vec<ImageId> = []
+    for one in model.pictures {
+        if !(one.kind is .Elsewhere) {
+            images.push(picture.keep_file(one.bytes)?)
+            continue
+        }
+        let .Some(at) = files.find_index({ file => file.0 == one.name }) else {
+            fail Broken { why: "the model wants the picture `${one.name}`, which is not in its file" }
+        }
+        images.push(picture.keep_file(files[at].1)?)
+    }
+    let materials = [ picture.keep_material(one, images) for one in model.materials ]
+    let levels = rubra.model.make_levels(model.meshes, simpler)
+    let meshes: Vec<MeshId> = []
+    for i in 0..model.meshes.len() {
+        let versions = [ levels.all[k].triangles[i].clone() for k in 1..levels.all.len() ]
+        meshes.push(picture.keep_versions(model.meshes[i], versions))
+    }
+
+    let parts: Vec<KeptPart> = []
+    let most_bones: u64 = 0
+    for part in model.parts {
+        let node: view rubra.model.Node = model.figure.nodes[part.node]
+        let material = model.meshes[part.mesh].material
+        parts.push(KeptPart {
+            mesh: meshes[part.mesh]
+            material: if material < materials.len() { materials[material] } else { PLAIN }
+            node: part.node
+            skin: part.skin
+            first_shape: node.first_shape
+            shape_count: node.shape_count
+        })
+        if part.skin is .Some(skin) {
+            most_bones = std.num.max(most_bones, model.figure.skins[skin].bones.len())
+        }
+    }
+    let rest = model.figure.rest()
+    let extent = model.extent_in(rest)
+    picture.models.push(KeptModel {
+        parts
+        skins: [ skin.bones.clone() for skin in model.figure.skins ]
+        rest: rest.in_model.clone()
+        shapes: rest.shapes.clone()
+        levels
+        middle: extent.middle()
+        radius: extent.radius()
+        bones: Vec.filled(most_bones, math.Mat4.IDENTITY)
+    })
+    ModelId { index: (picture.models.len() - 1).to_u32() }
+}
+
+/// Draws a model in this frame as it stands at rest. `colour` tints all of it.
+pub fn Picture.model(
+    mut picture: Picture,
+    id: ModelId,
+    placing: rubra.core.Placing,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    level: u64 = 0,
+) requires id.index.to_u64() < picture.models.len() {
+    // The model is taken out while its parts are drawn, and put back.
+    let kept = std.mem.replace(mut picture.models[id.index.to_u64()], no_model())
+    draw_parts(mut picture, mut kept, .None, placing.to_mat4(), colour, level)
+    picture.models[id.index.to_u64()] = move kept
+}
+
+/// Draws a model in this frame in a pose. Each figure may have a pose of its own, and all of them are still
+/// drawn at once. The pose has to be one of this model, see `rubra.model.Player.pose`.
+///
+/// `level` is the version that `level_for` chose, or 0 for the full one.
+pub fn Picture.figure(
+    mut picture: Picture,
+    id: ModelId,
+    pose: rubra.model.Pose,
+    placing: rubra.core.Placing,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    level: u64 = 0,
+) requires
+    id.index.to_u64() < picture.models.len()
+    && pose.in_model.len() == picture.models[id.index.to_u64()].rest.len()
+    && pose.shapes.len() == picture.models[id.index.to_u64()].shapes.len()
+{
+    let kept = std.mem.replace(mut picture.models[id.index.to_u64()], no_model())
+    draw_parts(mut picture, mut kept, .Some(pose), placing.to_mat4(), colour, level)
+    picture.models[id.index.to_u64()] = move kept
+}
+
+/// Which version of a model is good enough where it stands, for the eye as it is now: the simplest whose
+/// mistakes are smaller than a dot. Give the one that was shown last as `before`, so that nothing flickers
+/// between two of them.
+///
+///     guard.level = picture.level_for(hero, guard.placing, guard.level)
+///
+/// `dots_high` is how high the picture is in dots.
+pub fn Picture.level_for(
+    picture: Picture,
+    id: ModelId,
+    placing: rubra.core.Placing,
+    before: u64 = 0,
+    dots_high: f32 = 1080.0,
+) -> u64 requires id.index.to_u64() < picture.models.len() {
+    let kept: view KeptModel = picture.models[id.index.to_u64()]
+    let size = placing.scale.abs()
+    let largest = std.f32.max(size.x, std.f32.max(size.y, size.z))
+    let middle = placing.to_mat4().transform_point3(kept.middle)
+    // Mistakes grow with the model, so it looks as if it were that much closer.
+    let look = match picture.eye.lens {
+        .Wide { fov } => {
+            let away = picture.eye.place.distance(middle) - kept.radius * largest
+            rubra.model.Look { distance: std.f32.max(away, 0.0) / largest, fov, height: dots_high }
+        }
+        // Without perspective a metre is as many dots everywhere: as many as at the distance at which it
+        // fills this.
+        .Flat { high } => {
+            let fov: f32 = 1.0
+            let distance = high / (2.0 * std.f32.tan(fov / 2.0)) / largest
+            rubra.model.Look { distance, fov, height: dots_high }
+        }
+    }
+    kept.levels.choose(look, .Some(before))
+}
+
+/// How many versions of a model there are. There may be fewer than were asked for, see
+/// `rubra.model.make_levels`.
+pub fn Picture.levels_of(
+    picture: Picture,
+    id: ModelId,
+) -> u64 requires id.index.to_u64() < picture.models.len() {
+    picture.models[id.index.to_u64()].levels.all.len()
+}
+
+priv fn no_model() -> KeptModel {
+    KeptModel {
+        parts: []
+        skins: []
+        rest: []
+        shapes: []
+        levels: rubra.model.Levels { all: [] }
+        middle: math.Vec3.ZERO
+        radius: 0.0
+        bones: []
+    }
+}
+
+priv fn draw_parts(
+    mut picture: Picture,
+    mut kept: KeptModel,
+    pose: Option<view rubra.model.Pose>,
+    placing: math.Mat4,
+    colour: rubra.core.Colour,
+    level: u64,
+) {
+    let places = if pose is .Some(one) { one.in_model.view_of() } else { kept.rest.view_of() }
+    let all_shapes = if pose is .Some(one) { one.shapes.view_of() } else { kept.shapes.view_of() }
+    for i in 0..kept.parts.len() {
+        let part = kept.parts[i]
+        let shapes = all_shapes[part.first_shape..part.first_shape + part.shape_count]
+        let .Some(skin) = part.skin else {
+            let at = placing.mul(places[part.node])
+            let _ = picture.bent(part.mesh, at, [], shapes, colour, part.material, level)
+            continue
+        }
+        let bones: view Vec<rubra.model.Bone> = kept.skins[skin]
+        for k in 0..bones.len() { kept.bones[k] = places[bones[k].node].mul(bones[k].to_bone) }
+        let matrices = kept.bones[0..bones.len()]
+        let _ = picture.bent(part.mesh, placing, matrices, shapes, colour, part.material, level)
+    }
+}

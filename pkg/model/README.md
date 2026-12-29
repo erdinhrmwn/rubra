@@ -190,8 +190,9 @@ if picture.form == .Bc7 && !has_bc7 {
 }
 ```
 
-KTX2 files hold plain dots, BC3, BC7 or ASTC with blocks of 4 by 4 dots, and all smaller versions. `unpack` makes plain dots of them for a card that does not take the form. `to_ktx2` writes
-such a file, also packed once more with Zstandard. It writes blocks that are there already: this package does not make BC3, BC7 or ASTC out of a picture.
+`rubra.draw` does this by itself: give the file to `keep_file`. KTX2 files hold plain dots, BC3, BC7 or ASTC with blocks of 4 by 4 dots, and all smaller versions. `unpack` makes plain dots
+of them for a card that does not take the form. `to_ktx2` writes such a file, also packed once more with Zstandard. It writes blocks that are there already: this package does not make BC3,
+BC7 or ASTC out of a picture.
 
 ## Limits
 
@@ -212,7 +213,9 @@ Files are never trusted. What a file may ask for is in `Limits`, and each number
 - glTF 2.0 with triangles, strips and fans. Points, lines, cameras and lights are left out and named in `left_out`. A file that cannot be shown without an extension that is not known here is
   refused, such as one with Draco.
 - Pictures packed with Basis Universal, which `KHR_texture_basisu` is for, cannot be unpacked. Where a file has a PNG or JPEG as well, that one is taken.
-- A corner hangs on 4 bones at most. Of 8 the strongest 4 are kept. For a card, a mesh may need 64 bones unless a game says otherwise.
+- A corner hangs on 4 bones at most. Of 8 the strongest 4 are kept. `pack_bones` takes 64 bones for each mesh
+  unless a game says otherwise. `rubra.draw` does not need it, and has no such limit.
+- Pictures in PNG and JPEG are handed on as they are in the file. `rubra.draw` reads them.
 - Reaching expects that what a figure hangs on has the same size along all axes. A chain has 128 joints at most.
 - Tangents that are missing are worked out from the triangles alone, and not with MikkTSpace. Bumps that were made for that can look slightly different at seams.
 - A face of an OBJ file that is bent inwards may have 64 corners. Curves are left out.
@@ -221,17 +224,19 @@ Files are never trusted. What a file may ask for is in `Limits`, and each number
 
 ## How fast it is
 
-It is measured at the end of the stage. Standing a figure, bending a mesh again and reaching ask for no memory.
+The middle of three runs of `rubra bench models` on 29 December 2026, on one thread of a MacBook with an M5, with Blood 0.0.26. No rival does the same work there by itself. Whole pictures with
+100 figures are compared on [the page of `rubra.draw`](../draw/README.md).
+
+| Work | Time |
+|---|---:|
+| Two movements mixed for a figure with 60 bones, up to the matrices for the card | 4.95 microseconds |
+| 25,280 triangles made 6,320 | 36.4 ms |
+| 1024 by 1024 dots unpacked from BC3 | 2.2 ms |
+| The same from BC7 | 5.3 ms |
+| The same from ASTC | 17.7 ms |
+
+Standing a figure, bending a mesh again and reaching ask for no memory. Reading files was not measured.
 
 ## What it needs
 
 [`rubra.core`](../core/README.md) of Rubra, for `Placing`. Of Blood's own packages: `math`.
-
-## What is missing
-
-Everything here is built and tested. Each name is a line of [PARITY.md](../../PARITY.md), which is ticked when the stage has been measured. Pictures in PNG and JPEG are handed on as
-they are in the file, and what is written as KTX2 has to be packed already.
-
-| Stage | |
-|---:|---|
-| 3 | `model.gltf`, `model.obj`, `model.bones`, `model.movements`, `model.morphs`, `model.reaching`, `model.detail`, `model.packed-meshes`, `model.packed-textures` |

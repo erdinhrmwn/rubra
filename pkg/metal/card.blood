@@ -15,7 +15,22 @@ priv const THINGS: u64 = 17
 
 /// A mesh on the card, and the number of the picture that it was last drawn in.
 @derive(Copy)
-priv struct Loaded { corners: Obj, triangles: Obj, count: u64, used: u64 }
+priv struct Loaded {
+    corners: Obj
+    triangles: Obj
+    /// What bends it, for a mesh that is rich.
+    rich: Option<(Obj, Obj)>
+    used: u64
+}
+
+priv fn release_mesh(mesh: Loaded) needs { Metal } {
+    Metal.release(mesh.corners)
+    Metal.release(mesh.triangles)
+    if mesh.rich is .Some((corners, changes)) {
+        Metal.release(corners)
+        Metal.release(changes)
+    }
+}
 
 /// The graphics card, ready to draw. Open it once and keep it.
 pub struct Card {
@@ -84,15 +99,16 @@ pub fn open() -> Card needs { Metal } fails { Problem } {
 priv fn usual_pipelines(device: Obj) -> Map<PipelineKey, Obj> needs { Metal } fails { Problem } {
     let all: Map<PipelineKey, Obj> = Map.new()
     let mixings: [rubra.draw.Mixing; 3] = [.Solid, .SeeThrough, .Added]
-    for has_images in [false, true] {
-        let source = rubra.draw.solid_shader(has_images)
+    for pictures in [rubra.draw.PicturesUsed.Nothing, rubra.draw.PicturesUsed.Usual] {
+        let source = rubra.draw.solid_shader(pictures)
         for mixing in mixings {
             let made = pipeline_of(device, source, "see", "paint", .Things, mixing)?
-            all.insert(PipelineKey { shader: 0, has_images, mixing, purpose: .Things }, made)
+            all.insert(PipelineKey { shader: 0, pictures, mixing, purpose: .Things, is_rich: false }, made)
         }
     }
     let shadow = pipeline_of(device, rubra.draw.shadow_shader(), "see_from_sun", "", .Shadows)?
-    all.insert(PipelineKey { shader: 0, has_images: false, mixing: .Solid, purpose: .Shadows }, shadow)
+    let key = PipelineKey { shader: 0, pictures: .Nothing, mixing: .Solid, purpose: .Shadows, is_rich: false }
+    all.insert(key, shadow)
     all
 }
 
@@ -133,8 +149,7 @@ priv fn depth_state(device: Obj, compare: u64, writes: bool) -> Obj needs { Meta
 pub fn Card.close(move card: Card) needs { Metal } {
     for mark in card.meshes.keys_view() {
         if card.meshes.get_view(mark) is .Some(mesh) {
-            Metal.release(mesh.corners)
-            Metal.release(mesh.triangles)
+            release_mesh(mesh)
         }
     }
     for key in card.images.keys_view() {
@@ -234,9 +249,11 @@ priv fn Card.order_frame(
     card.shots += 1
     picture.lay_out(mut frame, paper.wide, paper.high)
     let orders = Metal.orders(card.queue)
-    card.order_shadows(orders, picture, frame)?
     let lists = lists_of(card, picture, frame)?
-    let drawn = try order_seen(mut card, orders, picture, frame, lists, paper, onto)
+    let drawn = try {
+        card.order_shadows(orders, picture, frame, lists.poses)?
+        order_seen(mut card, orders, picture, frame, lists, paper, onto)?
+    }
     release_lists(lists)
     drawn?
     card.forget_old()
@@ -249,6 +266,7 @@ priv fn Card.order_shadows(
     orders: Obj,
     picture: rubra.draw.Picture,
     frame: rubra.draw.Frame,
+    poses: Obj,
 ) needs { Metal } fails { Problem } {
     if frame.shadow_dots == 0 { return () }
     if card.shadow_dots != frame.shadow_dots {
@@ -267,7 +285,7 @@ priv fn Card.order_shadows(
         Metal.set_after(depth, KEEP)
         Metal.set_clear_depth(depth, 1.0)
         let painter = Metal.painter(orders, pass)
-        let drawn = try card.order_layer(painter, picture, frame, frame.shadows[i], frame.layers[i])
+        let drawn = try card.order_layer(painter, picture, frame, frame.shadows[i], poses, frame.layers[i])
         Metal.end(painter)
         drawn?
     }
@@ -279,6 +297,7 @@ priv fn Card.order_layer(
     picture: rubra.draw.Picture,
     frame: rubra.draw.Frame,
     batch: rubra.draw.Batch,
+    poses: Obj,
     layer: Vec<f32>,
 ) needs { Metal } fails { Problem } {
     if batch.orders.is_empty() { return () }
@@ -287,12 +306,14 @@ priv fn Card.order_layer(
     Metal.give_corners(painter, layer, layer.len() * BYTES_OF_FLOAT, rubra.draw.LAYER_AT)
     // The shader of a game may move corners by the time.
     Metal.give_corners(painter, frame.globals, frame.globals.len() * BYTES_OF_FLOAT, rubra.draw.GLOBALS_AT)
-    let things = numbers_on(card, batch.things)?
-    defer Metal.release(things)
+    let things = things_on(card, batch)?
+    defer release_things(things)
+    Metal.give_buffer(painter, poses, 0, rubra.draw.POSES_AT)
     for i in 0..batch.orders.len() {
         let one = batch.orders[i]
         let material: view rubra.draw.KeptMaterial = picture.kept_materials()[one.material]
-        Metal.use_pipeline(painter, pipeline_for(mut card, picture, material, .Shadows)?)
+        let pipeline = pipeline_for(mut card, picture, material, .Shadows, is_rich(picture, one))?
+        Metal.use_pipeline(painter, pipeline)
         if material.shader.is_some() { give_material_to_corners(mut card, painter, picture, material)? }
         let .Some(mesh) = one.mesh else { continue }
         order_mesh(mut card, painter, picture, mesh, one, things)?
@@ -332,8 +353,7 @@ priv fn Card.forget_old(mut card: Card) needs { Metal } {
     ]
     for mark in old {
         let .Some(mesh) = card.meshes.remove(mark) else { continue }
-        Metal.release(mesh.corners)
-        Metal.release(mesh.triangles)
+        release_mesh(mesh)
     }
     let unused = [
         key for key in card.images.keys_view() if is_unused(card.images.lookup(key), card.shots)
@@ -358,16 +378,14 @@ priv fn load_mesh(mut card: Card, kept: rubra.draw.KeptMesh) -> Loaded needs { M
         card.meshes.insert(kept.mark, again)
         return again
     }
-    let long = kept.corners.len() * BYTES_OF_FLOAT
-    let count = kept.triangles.len()
-    let made = Metal.buffer(card.device, kept.corners, long, SHARED)
-    let .Some(corners) = made else { fail Problem { why: "the card has no room for a mesh" } }
-    let more = Metal.buffer_of_corners(card.device, kept.triangles, count * BYTES_OF_FLOAT, SHARED)
-    let .Some(triangles) = more else {
-        Metal.release(corners)
-        fail Problem { why: "the card has no room for a mesh" }
+    let corners = numbers_on(card, kept.corners)?
+    let triangles = whole_numbers_on(card, kept.triangles)?
+    let rich: Option<(Obj, Obj)> = if kept.rich.corners.is_empty() {
+        .None
+    } else {
+        .Some((whole_numbers_on(card, kept.rich.corners)?, numbers_on(card, kept.rich.changes)?))
     }
-    let mesh = Loaded { corners, triangles, count, used: card.shots }
+    let mesh = Loaded { corners, triangles, rich, used: card.shots }
     card.meshes.insert(kept.mark, mesh)
     mesh
 }

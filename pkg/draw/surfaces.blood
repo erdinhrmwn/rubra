@@ -1,0 +1,133 @@
+/// What a dot of a surface is made of, from the numbers of its material and from the pictures on it. There
+/// are three pieces, so that a thing only pays for pictures that it has.
+namespace rubra.draw
+
+/// The surface of a material without pictures.
+priv const BARE: str = """
+fn surface_of(seen: Seen, normal: vec3f) -> Surface {
+    let own = material.surface;
+    let coat = material.coat;
+    let colour = material.colour * seen.colour;
+    let mirror = material.mirror.rgb;
+    return Surface(
+        colour, material.glow.rgb, normal, own.x, own.y, 1.0, mirror, coat.z, coat.x, coat.y, normal);
+}
+"""
+
+/// What materials with pictures have in common: the usual ones, and how something looks with them.
+priv const DRESSED: str = """
+@group(0) @binding(17) var colour_image: texture_2d<f32>;
+@group(0) @binding(18) var surface_image: texture_2d<f32>;
+@group(0) @binding(19) var bumps_image: texture_2d<f32>;
+@group(0) @binding(20) var shade_image: texture_2d<f32>;
+@group(0) @binding(21) var glow_image: texture_2d<f32>;
+@group(0) @binding(6) var colour_sampler: sampler;
+@group(0) @binding(7) var surface_sampler: sampler;
+@group(0) @binding(8) var bumps_sampler: sampler;
+@group(0) @binding(9) var shade_sampler: sampler;
+@group(0) @binding(10) var glow_sampler: sampler;
+
+fn place_in_image(seen: Seen, i: i32) -> vec2f {
+    let x = material.images[i * 2];
+    let y = material.images[i * 2 + 1];
+    let uv = select(seen.uv, seen.second_uv, y.w > 0.5);
+    return vec2f(dot(x.xy, uv) + x.z, dot(y.xy, uv) + y.z);
+}
+
+// Bumps are told along the picture. Which way that runs over the thing follows from how the place on the
+// thing and the place in the picture change from dot to dot, so that no mesh has to say it.
+fn bumped(seen: Seen, normal: vec3f, uv: vec2f, dot_of_image: vec3f, strength: f32) -> vec3f {
+    let bump = dot_of_image * 2.0 - 1.0;
+    let across = dpdx(seen.place);
+    let down = dpdy(seen.place);
+    let u = dpdx(uv);
+    let v = dpdy(uv);
+    let p = cross(normal, down);
+    let q = cross(across, normal);
+    let right = p * u.x + q * v.x;
+    let below = p * u.y + q * v.y;
+    let long = inverseSqrt(max(max(dot(right, right), dot(below, below)), 1e-20));
+    // In glTF files green points up in the picture.
+    let made = right * (bump.x * strength * long) - below * (bump.y * strength * long) + normal * bump.z;
+    return normalize(made);
+}
+
+fn dressed(seen: Seen, normal: vec3f) -> Surface {
+    let own = material.surface;
+    let coat = material.coat;
+    let colour = material.colour * seen.colour;
+    let mirror = material.mirror.rgb;
+    // The coat is smooth, whatever bumps are below it.
+    var made = Surface(
+        colour, material.glow.rgb, normal, own.x, own.y, 1.0, mirror, coat.z, coat.x, coat.y, normal);
+    if material.images[0].w > 0.5 {
+        made.colour *= textureSample(colour_image, colour_sampler, place_in_image(seen, 0));
+    }
+    if material.images[2].w > 0.5 {
+        let both = textureSample(surface_image, surface_sampler, place_in_image(seen, 1));
+        made.rough *= both.g;
+        made.metal *= both.b;
+    }
+    if material.images[4].w > 0.5 {
+        let uv = place_in_image(seen, 2);
+        made.normal = bumped(seen, normal, uv, textureSample(bumps_image, bumps_sampler, uv).xyz, own.z);
+    }
+    if material.images[6].w > 0.5 {
+        let shade = textureSample(shade_image, shade_sampler, place_in_image(seen, 3)).r;
+        made.shade = 1.0 + own.w * (shade - 1.0);
+    }
+    if material.images[8].w > 0.5 {
+        made.glow *= textureSample(glow_image, glow_sampler, place_in_image(seen, 4)).rgb;
+    }
+    return made;
+}
+"""
+
+/// The surface of a material that only has the usual pictures.
+priv const USUAL: str = """
+fn surface_of(seen: Seen, normal: vec3f) -> Surface { return dressed(seen, normal); }
+"""
+
+/// The surface of a material that may have all pictures.
+priv const ALL_PICTURES: str = """
+@group(0) @binding(24) var reflection_image: texture_2d<f32>;
+@group(0) @binding(25) var reflection_colour_image: texture_2d<f32>;
+@group(0) @binding(26) var coat_image: texture_2d<f32>;
+@group(0) @binding(27) var coat_roughness_image: texture_2d<f32>;
+@group(0) @binding(28) var coat_bumps_image: texture_2d<f32>;
+
+fn surface_of(seen: Seen, normal: vec3f) -> Surface {
+    var made = dressed(seen, normal);
+    if material.images[10].w > 0.5 {
+        let part = textureSample(reflection_image, colour_sampler, place_in_image(seen, 5)).a;
+        made.mirror *= part;
+        made.side *= part;
+    }
+    if material.images[12].w > 0.5 {
+        let uv = place_in_image(seen, 6);
+        made.mirror *= textureSample(reflection_colour_image, colour_sampler, uv).rgb;
+    }
+    if material.images[14].w > 0.5 {
+        made.coat *= textureSample(coat_image, colour_sampler, place_in_image(seen, 7)).r;
+    }
+    if material.images[16].w > 0.5 {
+        let uv = place_in_image(seen, 8);
+        made.coat_rough *= textureSample(coat_roughness_image, colour_sampler, uv).g;
+    }
+    if material.images[18].w > 0.5 {
+        let uv = place_in_image(seen, 9);
+        let bump = textureSample(coat_bumps_image, colour_sampler, uv).xyz;
+        made.coat_normal = bumped(seen, normal, uv, bump, material.through.w);
+    }
+    return made;
+}
+"""
+
+/// The piece of a shader that says what a dot of a surface is made of.
+priv fn surface_piece(pictures_used: PicturesUsed) -> str {
+    match pictures_used {
+        .Nothing => "$BARE"
+        .Usual => "$DRESSED$USUAL"
+        .All => "$DRESSED$ALL_PICTURES"
+    }
+}

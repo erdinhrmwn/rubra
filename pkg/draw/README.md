@@ -58,12 +58,37 @@ pub fn main() -> u8 {
 | The sun | `sun(way, colour, strength)`. A strength of 1 makes a white wall that faces it white |
 | Lamps | `lamp(Lamp { .. })` in every frame. With a `cone` it is a spot light. Up to 128 shine at once, and each dot only looks at those that reach it. Of more, those closest to the eye shine |
 | Materials | `keep_material` once, and then with every cube, ball or mesh that is made of it: rough or metal, clear coat, light through skin, glow, seen from both sides, with holes |
-| Pictures on them | `keep_file` for PNG and JPEG or `keep_dots`, and their ids to `keep_material`: colour, bumps, roughness and metal, shade, and glow. A mesh needs no directions for the bumps |
+| Pictures on them | `keep_file` for PNG, JPEG, WebP and KTX2, `keep_packed` for a KTX2 picture that was read already, or `keep_dots`. Their ids go to `keep_material`: colour, bumps, roughness and metal, shade, glow, reflection and its colour, and coat with its roughness and bumps. A mesh needs no directions for the bumps |
+| Large pictures | KTX2 with BC7 or ASTC stays packed on the card, which takes a quarter of the memory |
 | Shadows | The sun throws them by itself, in two layers by distance. `shadows` has how far they go, how fine and how dark they are |
 | Sky | `sky`: one colour, colours from the ground to the zenith with sun, stars and northern lights, or a picture of the game's own. Things are lit by it, and mirrors show it, blurred on rough ones |
 | Fog | `fog`: by distance in three ways, on the ground, and mixed with the sky |
 
 Lamps throw no shadows. Mirrors show the sky, and not what stands around them. 
+## Models and figures
+
+`keep_model` takes a model from [`rubra.model`](../model/README.md) with its materials and pictures. After that any number of figures can be drawn with it, each in a pose of its own. The card
+bends them, and those with the same model are drawn at once. Their shadows bend with them.
+
+<!-- at hand: mut picture: rubra.draw.Picture, model: rubra.model.Model, mut player: rubra.model.Player, mut pose: rubra.model.Pose, placing: rubra.core.Placing, seconds: f32, mut level: u64 -->
+```blood
+// Once, while the game loads. Two simpler versions are made for far away.
+let hero = picture.keep_model(model, [0.4, 0.1]) catch { wrong => return }
+
+// In every frame.
+player.advance(seconds)
+player.pose(model.figure, mut pose)
+level = picture.level_for(hero, placing, level)
+picture.figure(hero, pose, placing, rubra.core.Colour.WHITE, level)
+```
+
+| What | How |
+|---|---|
+| A model that stands still | `picture.model(hero, placing)` |
+| Simpler versions | `level_for` gives the simplest whose mistakes are smaller than a dot. Keep it for each figure and hand it in again, so that nothing flickers |
+| A mesh with bones or other shapes by hand | `keep`, and then `bent(mesh, placing, bones, shapes)` with a matrix for each bone. `keep_versions` adds simpler triangles |
+| Pictures in files of their own | `keep_model(model, [], [("bricks.png", bytes)])` |
+
 ## Glass, sparks and marks
 
 A material with `see_through: .Blended` lets shine through what is behind it, as far as its colour is not solid. Such things are sorted by themselves, the furthest first. `Extras` say more about
@@ -253,21 +278,25 @@ Three are ready: `keep_water` with waves, foam and a depth that is seen, `keep_l
 
 - 128 lamps shine in one picture, and none of them throws a shadow. Mirrors show the sky alone.
 - A shadow of the sun reaches 60 metres from the eye unless `Picture.shadows` says otherwise. What is seen through throws none.
-- A material has up to five pictures: colour, metal and roughness, bumps, shade and glow. They come from PNG, JPEG or dots. KTX2 files and pictures for reflection and coat come with stage 3.
+- A material has up to ten pictures. Those for reflection and coat are looked into the way the colour picture is, as cards have few samplers.
+- A KTX2 picture in blocks that has a single size gets no smaller ones, so it flickers far away: write such files with all sizes. One in BC7 or ASTC that begins with its lowest row is unpacked, and needs four
+  times the memory.
+- A corner hangs on 4 bones. How many bones a mesh has is not limited; up to 300 were tried.
 - See-through things are sorted by their middles, so two large ones that go through each other may look wrong.
 - Each mesh, material, picture and shader that is kept stays until the `Picture` goes. Only meshes can be dropped. Keep materials once, and not in every frame.
 
 ## How fast it is
 
-The hall of [`bench`](../../bench/README.md) in 2560 by 1440 dots with 4 samples: 400 boxes, 100 figures of 12 parts, 30 lamps, the sun with two layers of shadows, and 5,000 sparks.
+The hall of [`bench`](../../bench/README.md) in 2560 by 1440 dots with 4 samples: 400 boxes, 100 figures that walk, 30 lamps, the sun with two layers of shadows, and 5,000 sparks. A figure is
+one mesh that 12 bones bend, or 12 stiff parts.
 
-| Engine | ms for a frame |
-|---|---:|
-| Rubra, one thread | 2.04 |
-| Bevy 0.20.1 at its fastest | 4.30 (+111%) |
+| Engine | ms for a frame, with bones | with stiff parts |
+|---|---:|---:|
+| Rubra, one thread | 2.46 | 2.05 |
+| Bevy 0.20.1 at its fastest | 4.26 (+73%) | 4.26 (+108%) |
 
-Measured on 29 December 2026 on a MacBook with an M5. The two pictures are nearly the same. Laying out a picture that shows as much as the one before asks for no memory. Water, trails and
-picking were not measured.
+Each is the middle of three runs on 29 December 2026 on a MacBook with an M5. The pictures of both are nearly the same. Laying out a picture that shows as much as the one before asks for no
+memory. Water, trails, picking and pictures for reflection and coat were not measured.
 
 ## What it needs
 
@@ -279,5 +308,4 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 3 | `draw.figures` |
 | 8 | `draw.terrain`, `draw.scatter` |

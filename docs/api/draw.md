@@ -71,6 +71,8 @@ pub struct Order {
     pub mesh: Option<u64>
     /// The place in `Picture.kept_materials`.
     pub material: u64
+    /// Which version of the mesh, by its place in `KeptMesh.levels`.
+    pub level: u64
     /// The first of them in the list of things, and how many there are. For a loose shape these are places in
     /// `Picture.kept_loose_triangles`.
     pub first: u64
@@ -83,7 +85,13 @@ Things that are drawn at once, as they have the same mesh and the same material,
 ## Batch
 
 ```blood
-pub struct Batch { pub things: Vec<f32>, pub orders: Vec<Order> }
+pub struct Batch {
+    pub things: Vec<f32>
+    /// Where in `Picture.kept_poses` the pose of each thing begins, in fours. Things that do not bend have a
+    /// 0.
+    pub poses: Vec<u32>
+    pub orders: Vec<Order>
+}
 ```
 
 Things as they lie on the card, and the orders for them.
@@ -131,6 +139,115 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
 ```
 
 Lays a picture out that has so many dots.
+
+## ImageId
+
+```blood
+@derive(Copy, Eq)
+pub struct ImageId { index: u32 }
+```
+
+A picture for materials or for the sky, which was given to a `Picture` with `keep_dots`, `keep_file` or
+`keep_packed`.
+
+## KeptImage
+
+```blood
+pub struct KeptImage {
+    pub wide: u64
+    pub high: u64
+    /// Its dots or blocks from the upper left, with all sizes that it came with. Whether its numbers are for
+    /// the eye does not follow from it, but from what the picture is used for.
+    pub packed: rubra.model.PackedPicture
+    /// Two with the same number look the same.
+    pub mark: u64
+}
+```
+
+A picture as it lies on the card.
+
+## Broken
+
+```blood
+pub struct Broken { pub why: str }
+```
+
+Why a file cannot be used.
+
+## Picture.keep_dots
+
+```blood
+pub fn Picture.keep_dots(
+    mut picture: Picture,
+    move dots: Vec<u8>,
+    wide: u64,
+    high: u64,
+) -> ImageId requires wide > 0 && high > 0 && dots.len() == wide * high * 4
+```
+
+Keeps a picture of `wide` by `high` dots, with red, green, blue and how solid it is for each, from the
+upper left.
+
+## Picture.keep_file
+
+```blood
+pub fn Picture.keep_file(mut picture: Picture, file: [u8]) -> ImageId fails { Broken }
+```
+
+Keeps a picture from a PNG, JPEG, WebP or KTX2 file, by how it begins. One in KTX2 stays packed on a card
+that takes its form, which needs a quarter of the memory, and it brings its smaller sizes with it.
+
+```blood
+let bark = picture.keep_file(std.sys.Fs.read("bark.ktx2")?)?
+let trunk = picture.keep_material(rubra.model.Material { colour_picture: .Some(use) }, [bark])
+```
+
+## Picture.keep_packed
+
+```blood
+pub fn Picture.keep_packed(
+    mut picture: Picture,
+    move packed: rubra.model.PackedPicture,
+) -> ImageId fails { Broken }
+```
+
+Keeps a picture that was read with `rubra.model.read_packed_picture`, with all sizes that it has. One of
+blocks with a single size is only seen in that one, so it flickers far away. When its first row is the
+lowest one it is turned round, and unpacked where that cannot be done otherwise.
+
+## KeptImage.needs_sizes
+
+```blood
+pub fn KeptImage.needs_sizes(kept: KeptImage) -> bool
+```
+
+Whether whoever draws a picture has to make its smaller sizes. That is so for plain dots that came in one
+size.
+
+## KeptImage.unpacked
+
+```blood
+pub fn KeptImage.unpacked(kept: KeptImage, is_for_eyes: bool) -> rubra.model.PackedPicture
+```
+
+The picture in plain dots with all sizes that it came with, for the CPU and for cards that do not take its
+form. `is_for_eyes` says what it is used for, as blocks may be rounded in another way then.
+
+## Picture.kept_images
+
+```blood
+pub fn Picture.kept_images(picture: Picture) -> [KeptImage] from { picture }
+```
+
+All pictures that are kept, for the package that draws.
+
+## ImageId.number
+
+```blood
+pub fn ImageId.number(id: ImageId) -> u64
+```
+
+The place of a picture among those that are kept.
 
 ## MOST_LAMPS
 
@@ -239,6 +356,39 @@ pub const SKY_SAMPLER_AT: u64 = 11
 
 The sampler for the picture of the sky.
 
+## RICH_CORNERS_AT
+
+```blood
+pub const RICH_CORNERS_AT: u64 = 12
+```
+
+What bends meshes: `RichCorners.corners` and `RichCorners.changes` of the mesh, all poses of the picture,
+and where among them that of each thing is.
+
+## CHANGES_AT
+
+```blood
+pub const CHANGES_AT: u64 = 13
+```
+
+Where the shaders expect `RichCorners.changes`.
+
+## POSES_AT
+
+```blood
+pub const POSES_AT: u64 = 14
+```
+
+Where they expect `Picture.kept_poses`.
+
+## POSE_OF_AT
+
+```blood
+pub const POSE_OF_AT: u64 = 15
+```
+
+Where they expect `Batch.poses`.
+
 ## SHADOWS_AT
 
 ```blood
@@ -271,18 +421,28 @@ pub const SOLID_DEPTH_AT: u64 = 23
 
 How far away the solid things are, for shaders that ask for it.
 
+## MORE_IMAGES_AT
+
+```blood
+pub const MORE_IMAGES_AT: u64 = 24
+```
+
+The rare pictures of a material, one after the other: reflection, its colour, coat, its roughness and its
+bumps.
+
 ## solid_shader
 
 ```blood
-pub fn solid_shader(has_images: bool, piece: str = "") -> str
+pub fn solid_shader(pictures_used: PicturesUsed, piece: str = "", is_rich: bool = false) -> str
 ```
 
-The shader for things: `see` and `paint`. `piece` is the shader of a game, or nothing.
+The shader for things: `see` and `paint`. `piece` is the shader of a game, or nothing. A mesh with bones,
+other shapes, a second place in pictures or colours at its corners is rich.
 
 ## shadow_shader
 
 ```blood
-pub fn shadow_shader(piece: str = "") -> str
+pub fn shadow_shader(piece: str = "", is_rich: bool = false) -> str
 ```
 
 The shader for the shadows of the sun, which has only corners: `see_from_sun`.
@@ -674,11 +834,21 @@ tracks.draw_on_ground(mut picture, { x, z => land.height_at(x, z) }, tyre)
 ## PICTURES_OF_MATERIAL
 
 ```blood
-pub const PICTURES_OF_MATERIAL: u64 = 5
+pub const PICTURES_OF_MATERIAL: u64 = 10
 ```
 
 The pictures that a material may have, in the order in which the card gets them: colour, metal and
-roughness, bumps, shade, and glow.
+roughness, bumps, shade, and glow, and then the rare ones: reflection and its colour, coat, its roughness,
+and its bumps.
+
+## USUAL_PICTURES
+
+```blood
+pub const USUAL_PICTURES: u64 = 5
+```
+
+So many of them are usual. Each of these has a sampler of its own, and the others share the first one, as
+cards have few of them.
 
 ## MaterialId
 
@@ -714,30 +884,6 @@ pub const SHINING: MaterialId = MaterialId { index: 2 }
 
 Adds its colour to what is behind it, as sparks and flames do.
 
-## ImageId
-
-```blood
-@derive(Copy, Eq)
-pub struct ImageId { index: u32 }
-```
-
-A picture for materials or for the sky, which was given to a `Picture` with `keep_dots` or `keep_file`.
-
-## KeptImage
-
-```blood
-pub struct KeptImage {
-    pub wide: u64
-    pub high: u64
-    /// Red, green, blue and how solid it is, for each dot from the upper left.
-    pub dots: Vec<u8>
-    /// Two with the same number look the same.
-    pub mark: u64
-}
-```
-
-A picture as it lies on the card.
-
 ## ImageUse
 
 ```blood
@@ -753,13 +899,31 @@ pub struct ImageUse {
 
 How a picture lies on a thing, for the card.
 
+## PicturesUsed
+
+```blood
+@derive(Copy, Eq, Hash)
+pub enum PicturesUsed {
+    /// None at all.
+    Nothing
+    /// The first `USUAL_PICTURES`.
+    Usual
+    /// All of them. The shader of a game always gets this.
+    All
+}
+```
+
+Which pictures of a material its shader looks into. Each step costs more, so a material only has what it
+needs.
+
 ## KeptMaterial
 
 ```blood
 pub struct KeptMaterial {
     /// `NUMBERS_OF_MATERIAL`, in the order of `Material` in the shader.
     pub numbers: Vec<f32>
-    pub images: [Option<ImageUse>; 5]
+    pub images: [Option<ImageUse>; 10]
+    pub pictures_used: PicturesUsed
     pub states: States
     pub shader: Option<ShaderId>
     /// Whether it throws a shadow while it is solid. What has no light on it does not.
@@ -798,35 +962,32 @@ picture.mesh(sword, placing, rubra.core.Colour.WHITE, steel)
 `images` are the pictures that the material names by their numbers, and `extras` how it is mixed with what
 is behind it, or a shader of the game.
 
-## Picture.keep_dots
+## image_place
 
 ```blood
-pub fn Picture.keep_dots(
-    mut picture: Picture,
-    move dots: Vec<u8>,
-    wide: u64,
-    high: u64,
-) -> ImageId requires wide > 0 && high > 0 && dots.len() == wide * high * 4
+pub fn image_place(picture: u64) -> u64 requires picture < PICTURES_OF_MATERIAL
 ```
 
-Keeps a picture of `wide` by `high` dots, with red, green, blue and how solid it is for each, from the
-upper left.
+Where the shaders expect a picture of a material.
 
-## Picture.keep_file
+## is_image_for_eyes
 
 ```blood
-pub fn Picture.keep_file(mut picture: Picture, file: [u8]) -> ImageId fails { Broken }
+pub fn is_image_for_eyes(picture: u64) -> bool
 ```
 
-Keeps a picture from a PNG or JPEG file.
+Whether the numbers of a picture of a material are encoded for the eye, as those of colours are. The
+others are amounts.
 
-## Broken
+## KeptMaterial.look
 
 ```blood
-pub struct Broken { pub why: str }
+pub fn KeptMaterial.look(material: KeptMaterial, picture: u64) -> Option<ImageUse>
+requires picture < USUAL_PICTURES
 ```
 
-Why a file cannot be used.
+How the shader looks into a picture of a material, or nothing when any way will do. The rare pictures are
+looked into as that of the colour is, or as the first of them says when there is none.
 
 ## Picture.kept_materials
 
@@ -836,21 +997,108 @@ pub fn Picture.kept_materials(picture: Picture) -> [KeptMaterial] from { picture
 
 All materials that are kept, for the package that draws.
 
-## Picture.kept_images
+## ModelId
 
 ```blood
-pub fn Picture.kept_images(picture: Picture) -> [KeptImage] from { picture }
+@derive(Copy, Eq)
+pub struct ModelId { index: u32 }
 ```
 
-All pictures that are kept, for the package that draws.
+A model that was given to a picture with `keep_model`.
 
-## ImageId.number
+## Picture.keep_model
 
 ```blood
-pub fn ImageId.number(id: ImageId) -> u64
+pub fn Picture.keep_model(
+    mut picture: Picture,
+    model: rubra.model.Model,
+    simpler: [f32] = [],
+    files: [(str, Vec<u8>)] = [],
+) -> ModelId fails { Broken }
 ```
 
-The place of a picture among those that are kept.
+Keeps a model with all its materials and pictures, so that any number of figures can be drawn with it.
+
+```blood
+let hero = picture.keep_model(model, [0.4, 0.1])?
+// In every frame:
+player.pose(model.figure, mut pose)
+picture.figure(hero, pose, placing)
+
+```
+`simpler` are parts of its triangles for versions that are shown from further away, see
+`rubra.model.make_levels`. Making them takes a while, so do it while a game loads. `files` are pictures
+that lie beside the file of the model, by the names that it has for them, see `rubra.model.Picture`.
+
+## Picture.model
+
+```blood
+pub fn Picture.model(
+    mut picture: Picture,
+    id: ModelId,
+    placing: rubra.core.Placing,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    level: u64 = 0,
+) requires id.index.to_u64() < picture.models.len()
+```
+
+Draws a model in this frame as it stands at rest. `colour` tints all of it.
+
+## Picture.figure
+
+```blood
+pub fn Picture.figure(
+    mut picture: Picture,
+    id: ModelId,
+    pose: rubra.model.Pose,
+    placing: rubra.core.Placing,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    level: u64 = 0,
+) requires
+    id.index.to_u64() < picture.models.len()
+    && pose.in_model.len() == picture.models[id.index.to_u64()].rest.len()
+    && pose.shapes.len() == picture.models[id.index.to_u64()].shapes.len()
+
+```
+
+Draws a model in this frame in a pose. Each figure may have a pose of its own, and all of them are still
+drawn at once. The pose has to be one of this model, see `rubra.model.Player.pose`.
+
+`level` is the version that `level_for` chose, or 0 for the full one.
+
+## Picture.level_for
+
+```blood
+pub fn Picture.level_for(
+    picture: Picture,
+    id: ModelId,
+    placing: rubra.core.Placing,
+    before: u64 = 0,
+    dots_high: f32 = 1080.0,
+) -> u64 requires id.index.to_u64() < picture.models.len()
+```
+
+Which version of a model is good enough where it stands, for the eye as it is now: the simplest whose
+mistakes are smaller than a dot. Give the one that was shown last as `before`, so that nothing flickers
+between two of them.
+
+```blood
+guard.level = picture.level_for(hero, guard.placing, guard.level)
+
+```
+`dots_high` is how high the picture is in dots.
+
+## Picture.levels_of
+
+```blood
+pub fn Picture.levels_of(
+    picture: Picture,
+    id: ModelId,
+) -> u64 requires id.index.to_u64() < picture.models.len()
+```
+
+How many versions of a model there are. There may be fewer than were asked for, see
+`rubra.model.make_levels`.
 
 ## ParticleKind
 
@@ -1261,7 +1509,12 @@ A mesh that was given to a picture with `keep`, and stays there until `drop`.
 pub struct KeptMesh {
     /// `NUMBERS_OF_CORNER` for each corner.
     pub corners: Vec<f32>
+    /// Those of the fullest version first, and behind them those of simpler ones, see `levels`.
     pub triangles: Vec<u32>
+    /// Which of `triangles` each version has: the first of them, and how many.
+    pub levels: Vec<(u64, u64)>
+    /// What bends it, if anything does.
+    pub rich: RichCorners
     /// Two with the same number look the same, so a card needs only one of them.
     pub mark: u64
 }
@@ -1353,6 +1606,15 @@ let rock = picture.keep(model.meshes[0])
 picture.mesh(rock, rubra.core.Placing.at(place))
 ```
 
+## Picture.keep_versions
+
+```blood
+pub fn Picture.keep_versions(mut picture: Picture, mesh: rubra.model.Mesh, simpler: [Vec<u32>]) -> MeshId
+```
+
+The same with simpler versions of the mesh for far away, from `rubra.model.make_levels`: for each the
+triangles that are left. `level` says which of them is drawn, and 0 is the mesh itself.
+
 ## Picture.change
 
 ```blood
@@ -1392,6 +1654,22 @@ pub fn Picture.mesh(
 
 Draws a kept mesh in this frame, as often as it is called. Those with the same mesh are drawn at once by
 themselves. Returns whether the mesh is there.
+
+## Picture.placed
+
+```blood
+pub fn Picture.placed(
+    mut picture: Picture,
+    id: MeshId,
+    placing: math.Mat4,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    material: MaterialId = PLAIN,
+    level: u64 = 0,
+) -> bool requires material.index.to_u64() < picture.materials.len()
+```
+
+The same for something that is placed by a matrix, as the parts of a model are, or that is far away and
+shown in a simpler version, see `keep_versions`.
 
 ## Picture.cube
 
@@ -1551,6 +1829,67 @@ pub fn Picture.keep_rock(
 
 Keeps rock as a material. Its layers go through everything that is made of it, as they lie in the world
 and not on a mesh, so parts of a cliff fit together.
+
+## NUMBERS_OF_RICH_CORNER
+
+```blood
+pub const NUMBERS_OF_RICH_CORNER: u64 = 12
+```
+
+How many whole numbers lie on the card for what a corner has besides its place, its normal and its place
+in pictures: a tint, how strongly four bones hold it, a second place in pictures, and which bones those
+are.
+
+## RichCorners
+
+```blood
+pub struct RichCorners {
+    /// `NUMBERS_OF_RICH_CORNER` for each corner. Fractions lie there by their bits.
+    pub corners: Vec<u32>
+    /// For each shape and in it for each corner, how far its place and its normal go.
+    pub changes: Vec<f32>
+}
+```
+
+What bends a mesh, as it lies on the card. All of it is empty for a mesh that is plain.
+
+## Picture.bones_of
+
+```blood
+pub fn Picture.bones_of(picture: Picture, id: MeshId) -> u64
+```
+
+How many bones a kept mesh follows: as many matrices belong into `bent`. 0 for a stiff one.
+
+## Picture.bent
+
+```blood
+pub fn Picture.bent(
+    mut picture: Picture,
+    id: MeshId,
+    placing: math.Mat4,
+    bones: [math.Mat4],
+    shapes: [f32] = [],
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    material: MaterialId = PLAIN,
+    level: u64 = 0,
+) -> bool requires material.index.to_u64() < picture.materials.len()
+```
+
+Draws a kept mesh in this frame in a pose of its own. Many with the same mesh are still drawn at once.
+
+`bones` takes the corners from where they are at rest to where the bones are now, one for each bone, see
+`Figure.bone_matrices`. `shapes` says how strongly each shape of the mesh shows. What is missing in either
+stays as it is at rest. Returns whether the mesh is there.
+
+## Picture.kept_poses
+
+```blood
+pub fn Picture.kept_poses(picture: Picture) -> [f32] from { picture }
+```
+
+All poses of this frame one after the other, for the package that draws. `Batch.poses` says where that of
+each thing begins, in fours.
 
 ## LAYERS_OF_SHADOWS
 
@@ -1916,10 +2255,12 @@ fn painted(seen: Seen, own: Surface) -> Surface { .. }
 
 ```
 The pictures of the material are there as `colour_image` with `colour_sampler`, and likewise `surface`,
-`bumps`, `shade` and `glow`. `material.values` has the numbers of the game, and `seconds()` the time.
-`cloudy(place)` is something between 0 and 1 that changes slowly from place to place, `sky_in(way, rough)`
-what the sky looks like that way, and `depth_behind(seen)` how many metres from the eye the solid things
-behind a dot are, for something that is seen through. A mistake is told with its line in `source`.
+`bumps`, `shade` and `glow`. The rare ones, `reflection_image`, `reflection_colour_image`, `coat_image`,
+`coat_roughness_image` and `coat_bumps_image`, go with `colour_sampler` as well. `material.values` has
+the numbers of the game, and `seconds()` the time. `cloudy(place)` is something between 0 and 1 that
+changes slowly from place to place, `sky_in(way, rough)` what the sky looks like that way, and
+`depth_behind(seen)` how many metres from the eye the solid things behind a dot are, for something that is
+seen through. A mistake is told with its line in `source`.
 
 ## Picture.set_values
 

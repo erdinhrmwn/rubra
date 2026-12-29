@@ -1,0 +1,224 @@
+/// Poses as they are laid out for the card, and what is left out of a picture with figures.
+namespace rubra.draw
+
+/// A mesh by chance whose corners follow four bones, and with one other shape.
+priv fn limp(mut state: u64) -> rubra.model.Mesh {
+    let mesh = rubra.model.Mesh { positions: [], triangles: [0, 1, 2] }
+    let morph = rubra.model.Morph {}
+    for _ in 0..30 {
+        mesh.positions.push(somewhere(mut state, 1.0))
+        mesh.normals.push(math.Vec3.Y)
+        let part = some(mut state)
+        mesh.bones.push([(some(mut state) * 4.0).to_u16(), (some(mut state) * 4.0).to_u16(), 0, 0])
+        mesh.weights.push(math.Vec4.new(part, 1.0 - part, 0.0, 0.0))
+        morph.positions.push(somewhere(mut state, 0.5))
+    }
+    mesh.morphs.push(move morph)
+    mesh
+}
+
+priv fn bone_by_chance(mut state: u64) -> math.Mat4 {
+    let axis = somewhere(mut state, 1.0).normalize_or_zero()
+    rubra.core.Placing {
+        position: somewhere(mut state, 3.0)
+        rotation: math.Quat.from_axis_angle(axis, some(mut state) * 6.0)
+        scale: math.Vec3.splat(0.5 + some(mut state))
+    }.to_mat4()
+}
+
+test "draw.figures: the ball around a figure has all of its corners in it, whatever its pose is" {
+    let state: u64 = 21
+    for _ in 0..200 {
+        let mesh = limp(mut state)
+        let picture = Picture.new()
+        let id = picture.keep(mesh)
+        let count = picture.bones_of(id)
+        let bones = [ bone_by_chance(mut state) for _ in 0..count ]
+        let strength = some(mut state) * 2.0 - 1.0
+        assert picture.bent(id, math.Mat4.IDENTITY, bones, [strength])
+        let ball = picture.meshes[id.index.to_u64()].crowds[0].balls[0]
+        for i in 0..mesh.positions.len() {
+            let place = mesh.positions[i].add(mesh.morphs[0].positions[i].scale(strength))
+            let first = bones[mesh.bones[i][0].to_u64()].transform_point3(place).scale(mesh.weights[i].x)
+            let second = bones[mesh.bones[i][1].to_u64()].transform_point3(place).scale(mesh.weights[i].y)
+            assert first.add(second).distance(ball.truncate()) <= ball.w * 1.0001
+        }
+    }
+}
+
+test "draw.culling: a figure is looked for where its pose takes it, and not where it stands at rest" {
+    let state: u64 = 4
+    let picture = Picture.new()
+    let id = picture.keep(limp(mut state))
+    let count = picture.bones_of(id)
+    let frame = Frame.new()
+    for (x, is_seen) in [(0.0f32, true), (300.0, false)] {
+        let bones: Vec<math.Mat4> = Vec.filled(count, math.Mat4.from_translation(vec(x, 0.0, 0.0)))
+        picture.clear()
+        picture.look(vec(0.0, 0.0, 10.0), math.Vec3.ZERO)
+        assert picture.bent(id, math.Mat4.IDENTITY, bones)
+        picture.lay_out(mut frame, 100, 100)
+        assert frame.solids.orders.is_empty() != is_seen
+        picture.look(vec(300.0, 0.0, 10.0), vec(300.0, 0.0, 0.0))
+        picture.lay_out(mut frame, 100, 100)
+        assert frame.solids.orders.is_empty() == is_seen
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn draw_again(mut picture: Picture, id: ModelId, pose: rubra.model.Pose, mut frame: Frame) {
+    draw_crowd(mut picture, id, pose, mut frame)
+}
+
+priv fn draw_crowd(mut picture: Picture, id: ModelId, pose: rubra.model.Pose, mut frame: Frame) {
+    picture.clear()
+    for i in 0..50 {
+        let placing = rubra.core.Placing.at(vec(i.to_f32() * 0.1, 0.0, 0.0))
+        picture.figure(id, pose, placing, rubra.core.Colour.WHITE, picture.level_for(id, placing))
+    }
+    picture.lay_out(mut frame, 640, 360)
+}
+
+test "better.no-alloc: figures that move ask for no memory" {
+    let state: u64 = 9
+    let bones = [ rubra.model.Bone { node: i } for i in 0..4 ]
+    let nodes = [ rubra.model.Node { shape_count: if i == 0 { 1 } else { 0 } } for i in 0..4 ]
+    let model = rubra.model.Model {
+        meshes: [limp(mut state)]
+        parts: [rubra.model.Part { mesh: 0, node: 0, skin: .Some(0) }]
+        figure: rubra.model.Figure { nodes, skins: [rubra.model.Skin { bones }], shapes: [0.5] }
+    }
+    let picture = Picture.new()
+    let id = picture.keep_model(model)?
+    let (pose, frame) = (model.figure.rest(), Frame.new())
+    draw_crowd(mut picture, id, pose, mut frame)
+    draw_again(mut picture, id, pose, mut frame)
+    assert frame.solids.orders.len() == 1 && frame.solids.orders[0].count == 50
+}
+
+test "draw.meshes: a mesh without normals gets flat ones, also when it bends, and has no simpler versions" {
+    let state: u64 = 2
+    let mesh = limp(mut state)
+    mesh.normals = []
+    let picture = Picture.new()
+    let id = picture.keep_versions(mesh, [[0, 1, 2]])
+    let kept: view KeptMesh = picture.kept()[id.index.to_u64()]
+    // Three corners for its triangle, each with its bones.
+    assert kept.corners.len() == 3 * NUMBERS_OF_CORNER && kept.levels.len() == 1
+    assert kept.rich.corners.len() == 3 * NUMBERS_OF_RICH_CORNER
+}
+
+test "model.gltf: a model whose picture lies elsewhere asks for it by its name" {
+    let model = rubra.model.Model {
+        meshes: [cube_mesh()]
+        materials: [rubra.model.Material { colour_picture: .Some(rubra.model.PictureUse { picture: 0 }) }]
+        pictures: [rubra.model.Picture { name: "bricks.png", kind: .Elsewhere, bytes: [] }]
+        parts: [rubra.model.Part { mesh: 0, node: 0 }]
+        figure: rubra.model.Figure { nodes: [rubra.model.Node {}] }
+    }
+    let picture = Picture.new()
+    assert (try picture.keep_model(model)) is .Err(wrong) && wrong.why.contains("bricks.png")
+    let file = image.png_encode(image.Image { w: 1, h: 1, pixels: [255, 0, 0, 255] })?
+    let _ = picture.keep_model(model, [], [("bricks.png", file)])?
+    assert picture.kept_images().len() == 1
+}
+
+test "model.packed-textures: a picture in KTX2 stays packed when its whole model is kept" {
+    let level = rubra.model.PictureLevel { width: 4, height: 4, bytes: Vec.filled(16, 3) }
+    let packed = rubra.model.PackedPicture { form: .Bc7, is_for_eyes: true, levels: [level] }
+    let model = rubra.model.Model {
+        meshes: [cube_mesh()]
+        materials: [rubra.model.Material { colour_picture: .Some(rubra.model.PictureUse { picture: 0 }) }]
+        pictures: [rubra.model.Picture { name: "", kind: .Ktx2, bytes: packed.to_ktx2()? }]
+        parts: [rubra.model.Part { mesh: 0, node: 0 }]
+        figure: rubra.model.Figure { nodes: [rubra.model.Node {}] }
+    }
+    let picture = Picture.new()
+    let _ = picture.keep_model(model)?
+    assert picture.kept_images()[0].packed.form == .Bc7
+    assert picture.kept_images()[0].packed.levels[0].bytes == packed.levels[0].bytes
+}
+
+test "draw.figures: a figure of one bone is no larger and no smaller than its bone and its shape make it" {
+    let mesh = cube_mesh()
+    for _ in 0..mesh.positions.len() {
+        mesh.bones.push([0, 0, 0, 0])
+        mesh.weights.push(math.Vec4.X)
+    }
+    let far = [ place.scale(1.0) for place in mesh.positions ]
+    mesh.morphs.push(rubra.model.Morph { positions: far })
+    let picture = Picture.new()
+    let id = picture.keep(mesh)
+    let twice = math.Mat4.from_scale(math.Vec3.splat(2.0))
+    assert picture.bent(id, math.Mat4.IDENTITY, [twice], [1.0])
+    // The shape makes the cube twice as large, and the bone does so once more. A corner is 0.87 metres away
+    // at first.
+    let ball = picture.meshes[id.index.to_u64()].crowds[0].balls[0]
+    let furthest = std.f32.sqrt(3.0) / 2.0 * 4.0
+    assert ball.w >= furthest * 0.999 && ball.w < furthest * 2.0
+}
+
+test "draw.figures: two meshes that differ only in their bones are not taken for one" {
+    let state: u64 = 6
+    let (mesh, picture) = (limp(mut state), Picture.new())
+    let marks: Vec<u64> = []
+    for bone in [0u16, 1] {
+        mesh.bones[0][0] = bone
+        let id = picture.keep(mesh)
+        marks.push(picture.kept()[id.index.to_u64()].mark)
+    }
+    mesh.morphs[0].positions[0] = math.Vec3.ONE
+    let id = picture.keep(mesh)
+    assert marks[0] != marks[1] && picture.kept()[id.index.to_u64()].mark != marks[1]
+}
+
+test "model.gltf: each part of a model goes along with its own node" {
+    let nodes: Vec<rubra.model.Node> = [
+        rubra.model.Node { rest: rubra.core.Placing.at(vec(1.0, 0.0, 0.0)) }
+        rubra.model.Node { parent: .Some(0), rest: rubra.core.Placing.at(vec(0.0, 2.0, 0.0)) }
+    ]
+    let model = rubra.model.Model {
+        meshes: [cube_mesh()]
+        parts: [rubra.model.Part { mesh: 0, node: 0 }, rubra.model.Part { mesh: 0, node: 1 }]
+        figure: rubra.model.Figure { nodes }
+    }
+    let picture = Picture.new()
+    let id = picture.keep_model(model)?
+    let pose = model.figure.rest()
+    pose.placings[1].position.z = 5.0
+    model.figure.settle(mut pose)
+    for (is_posed, z) in [(false, 0.0f32), (true, 5.0)] {
+        picture.clear()
+        let placing = rubra.core.Placing.at(vec(10.0, 0.0, 0.0))
+        if is_posed { picture.figure(id, pose, placing) } else { picture.model(id, placing) }
+        let mesh = picture.models[id.index.to_u64()].parts[0].mesh.index.to_u64()
+        let things = picture.meshes[mesh].crowds[0].things.view_of()
+        // The last number of each row says where a thing is.
+        assert things.len() == 2 * NUMBERS_OF_THING && things[3] == 11.0 && things[7] == 0.0
+        assert things[NUMBERS_OF_THING + 3] == 11.0 && things[NUMBERS_OF_THING + 7] == 2.0
+        assert things[NUMBERS_OF_THING + 11] == z
+    }
+}
+
+test "model.detail: coming closer the full version is shown later than it was left" {
+    let model = rubra.model.Model {
+        meshes: [ball_mesh(1.0, 48)]
+        parts: [rubra.model.Part { mesh: 0, node: 0 }]
+        figure: rubra.model.Figure { nodes: [rubra.model.Node {}] }
+    }
+    let picture = Picture.new()
+    let id = picture.keep_model(model, [0.3])?
+    picture.look(math.Vec3.ZERO, math.Vec3.NEG_Z)
+    let changes: [f32; 2] = [0.0, 0.0]
+    for (way, first) in [(0u64, 0u64), (1, 1)] {
+        let level = first
+        for i in 0..4000 {
+            let step = if way == 0 { i } else { 3999 - i }
+            let placing = rubra.core.Placing.at(vec(0.0, 0.0, -(step.to_f32()) * 0.05))
+            let next = picture.level_for(id, placing, level)
+            if next != level { changes[way] = step.to_f32() * 0.05 }
+            level = next
+        }
+    }
+    assert changes[1] > 1.0 && changes[0] > changes[1] * 1.1
+}

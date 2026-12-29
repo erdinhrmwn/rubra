@@ -15,7 +15,12 @@ pub struct MeshId { index: u32, generation: u32 }
 pub struct KeptMesh {
     /// `NUMBERS_OF_CORNER` for each corner.
     pub corners: Vec<f32>
+    /// Those of the fullest version first, and behind them those of simpler ones, see `levels`.
     pub triangles: Vec<u32>
+    /// Which of `triangles` each version has: the first of them, and how many.
+    pub levels: Vec<(u64, u64)>
+    /// What bends it, if anything does.
+    pub rich: RichCorners
     /// Two with the same number look the same, so a card needs only one of them.
     pub mark: u64
     /// What is to be drawn with it in this frame, by what it is made of.
@@ -27,8 +32,16 @@ pub struct KeptMesh {
     priv is_there: bool
 }
 
-/// Things in a frame that have the same mesh and the same material, `NUMBERS_OF_THING` for each.
-priv struct Crowd { material: u32, things: Vec<f32> }
+/// Things in a frame that have the same mesh in the same version, and the same material.
+priv struct Crowd {
+    material: u32
+    level: u64
+    /// `NUMBERS_OF_THING` for each.
+    things: Vec<f32>
+    /// For a mesh that bends, where in `Picture.poses` the pose of each is, and the ball around each.
+    poses: Vec<u32>
+    balls: Vec<math.Vec4>
+}
 
 /// Light from very far away, such as that of the sun.
 @derive(Copy)
@@ -58,6 +71,9 @@ pub struct Picture {
     priv images: Vec<KeptImage>
     priv shaders: Vec<KeptShader>
     priv lamps: Vec<Lamp>
+    /// How things that bend stand in this frame. The first is the pose of all that stand as they were made.
+    priv poses: Vec<f32>
+    priv models: Vec<KeptModel>
     priv loose_corners: Vec<f32>
     priv loose_triangles: Vec<u32>
     priv pieces: Vec<Piece>
@@ -86,6 +102,8 @@ pub fn Picture.new() -> Picture {
         images: []
         shaders: []
         lamps: []
+        poses: [0.0, 0.0, 0.0, 0.0]
+        models: []
         loose_corners: []
         loose_triangles: []
         pieces: []
@@ -112,9 +130,14 @@ pub fn Picture.new() -> Picture {
 /// Takes everything out that was put in for the last frame. Meshes, the eye and the light stay.
 pub fn Picture.clear(mut picture: Picture) {
     for i in 0..picture.meshes.len() {
-        for k in 0..picture.meshes[i].crowds.len() { picture.meshes[i].crowds[k].things.clear() }
+        for k in 0..picture.meshes[i].crowds.len() {
+            picture.meshes[i].crowds[k].things.clear()
+            picture.meshes[i].crowds[k].poses.clear()
+            picture.meshes[i].crowds[k].balls.clear()
+        }
     }
     picture.lamps.clear()
+    picture.poses.truncate(NUMBERS_OF_HEAD)
     picture.loose_corners.clear()
     picture.loose_triangles.clear()
     picture.pieces.clear()
@@ -141,20 +164,13 @@ pub fn Picture.sun(
 ///     let rock = picture.keep(model.meshes[0])
 ///     picture.mesh(rock, rubra.core.Placing.at(place))
 pub fn Picture.keep(mut picture: Picture, mesh: rubra.model.Mesh) -> MeshId {
-    let (corners, triangles) = laid_out(mesh)
-    let kept = KeptMesh {
-        mark: mark_of(corners, triangles)
-        corners
-        triangles
-        crowds: []
-        middle: math.Vec3.ZERO
-        radius: 0.0
-        generation: 0
-        is_there: true
-    }
-    let (middle, radius) = ball_around_mesh(mesh)
-    kept.middle = middle
-    kept.radius = radius
+    picture.keep_versions(mesh, [])
+}
+
+/// The same with simpler versions of the mesh for far away, from `rubra.model.make_levels`: for each the
+/// triangles that are left. `level` says which of them is drawn, and 0 is the mesh itself.
+pub fn Picture.keep_versions(mut picture: Picture, mesh: rubra.model.Mesh, simpler: [Vec<u32>]) -> MeshId {
+    let kept = kept_mesh(mesh, simpler)
     if picture.free.try_pop() is .Some(index) {
         kept.generation = picture.meshes[index.to_u64()].generation
         picture.meshes[index.to_u64()] = move kept
@@ -164,18 +180,43 @@ pub fn Picture.keep(mut picture: Picture, mesh: rubra.model.Mesh) -> MeshId {
     MeshId { index: (picture.meshes.len() - 1).to_u32(), generation: 0 }
 }
 
+priv fn kept_mesh(mesh: rubra.model.Mesh, simpler: [Vec<u32>]) -> KeptMesh {
+    // One without normals gets flat ones, and with them every triangle has corners of its own, so that
+    // simpler versions do not fit any more.
+    if mesh.normals.len() != mesh.positions.len() { return kept_mesh(mesh.with_flat_normals(), []) }
+    let corners = numbers_of(mesh)
+    let triangles = mesh.triangles.clone()
+    let levels: Vec<(u64, u64)> = [(0, triangles.len())]
+    for one in simpler {
+        levels.push((triangles.len(), one.len()))
+        triangles.append_copy(one)
+    }
+    let rich = rich_corners_of(mesh)
+    let (middle, radius) = ball_around_mesh(mesh)
+    KeptMesh {
+        mark: mark_of(corners, triangles, rich)
+        corners
+        triangles
+        levels
+        rich
+        crowds: []
+        middle
+        radius
+        generation: 0
+        is_there: true
+    }
+}
+
 /// Puts another mesh in the place of one that is kept, such as water that moves. Returns whether it was
 /// there.
 pub fn Picture.change(mut picture: Picture, id: MeshId, mesh: rubra.model.Mesh) -> bool {
     if !picture.has(id) { return false }
     let at = id.index.to_u64()
-    let (corners, triangles) = laid_out(mesh)
-    let (middle, radius) = ball_around_mesh(mesh)
-    picture.meshes[at].middle = middle
-    picture.meshes[at].radius = radius
-    picture.meshes[at].mark = mark_of(corners, triangles)
-    picture.meshes[at].corners = move corners
-    picture.meshes[at].triangles = move triangles
+    let kept = kept_mesh(mesh, [])
+    kept.generation = id.generation
+    // What was put into this frame already shows the new one.
+    kept.crowds = std.mem.take(mut picture.meshes[at].crowds)
+    picture.meshes[at] = move kept
     true
 }
 
@@ -184,16 +225,10 @@ pub fn Picture.drop(mut picture: Picture, id: MeshId) -> bool {
     if !picture.has(id) { return false }
     let at = id.index.to_u64()
     let generation = picture.meshes[at].generation.wrapping_add(1)
-    picture.meshes[at] = KeptMesh {
-        corners: []
-        triangles: []
-        mark: 0
-        crowds: []
-        middle: math.Vec3.ZERO
-        radius: 0.0
-        generation
-        is_there: false
-    }
+    let nothing = kept_mesh(no_mesh(), [])
+    nothing.generation = generation
+    nothing.is_there = false
+    picture.meshes[at] = move nothing
     picture.free.push(id.index)
     true
 }
@@ -213,32 +248,56 @@ pub fn Picture.mesh(
     colour: rubra.core.Colour = rubra.core.Colour.WHITE,
     material: MaterialId = PLAIN,
 ) -> bool requires material.index.to_u64() < picture.materials.len() {
+    picture.placed(id, placing.to_mat4(), colour, material)
+}
+
+/// The same for something that is placed by a matrix, as the parts of a model are, or that is far away and
+/// shown in a simpler version, see `keep_versions`.
+pub fn Picture.placed(
+    mut picture: Picture,
+    id: MeshId,
+    placing: math.Mat4,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    material: MaterialId = PLAIN,
+    level: u64 = 0,
+) -> bool requires material.index.to_u64() < picture.materials.len() {
     if !picture.has(id) { return false }
-    let turn = placing.rotation.to_mat3()
-    let (x, y, z) = (
-        turn.x_axis.scale(placing.scale.x),
-        turn.y_axis.scale(placing.scale.y),
-        turn.z_axis.scale(placing.scale.z),
-    )
-    let (at, light) = (placing.position, colour.to_light())
+    let at = id.index.to_u64()
+    let ball = picture.meshes[at].middle.extend(picture.meshes[at].radius)
+    push_thing(mut picture.meshes[at], placing, colour.to_light(), material.index, level, 0, ball)
+    true
+}
+
+priv fn push_thing(
+    mut kept: KeptMesh,
+    placing: math.Mat4,
+    light: math.Vec4,
+    material: u32,
+    level: u64,
+    pose: u32,
+    ball: math.Vec4,
+) {
+    let (x, y, z, at) = (placing.x_axis, placing.y_axis, placing.z_axis, placing.w_axis)
     let numbers: [f32; 16] = [
         x.x, y.x, z.x, at.x
         x.y, y.y, z.y, at.y
         x.z, y.z, z.z, at.z
         light.x, light.y, light.z, light.w
     ]
-    let at = id.index.to_u64()
-    let crowd = crowd_of(mut picture.meshes[at], material.index)
-    push_all(mut picture.meshes[at].crowds[crowd].things, numbers)
-    true
+    let crowd = crowd_of(mut kept, material, std.num.min(level, kept.levels.len() - 1))
+    push_all(mut kept.crowds[crowd].things, numbers)
+    if kept.rich.corners.is_empty() { return }
+    kept.crowds[crowd].poses.push(pose)
+    kept.crowds[crowd].balls.push(ball)
 }
 
-/// The place of those of a mesh that are made of one material. There are few, so they are looked through.
-priv fn crowd_of(mut kept: KeptMesh, material: u32) -> u64 {
+/// The place of those of a mesh that are made of one material and shown in one version. There are few, so
+/// they are looked through.
+priv fn crowd_of(mut kept: KeptMesh, material: u32, level: u64 = 0) -> u64 {
     for i in 0..kept.crowds.len() {
-        if kept.crowds[i].material == material { return i }
+        if kept.crowds[i].material == material && kept.crowds[i].level == level { return i }
     }
-    kept.crowds.push(Crowd { material, things: [] })
+    kept.crowds.push(Crowd { material, level, things: [], poses: [], balls: [] })
     kept.crowds.len() - 1
 }
 
@@ -309,13 +368,7 @@ priv fn push_all(mut numbers: Vec<f32>, more: [f32]) {
     for number in more { numbers.push(number) }
 }
 
-/// The corners and triangles of a mesh as they lie on the card. One without normals gets flat ones.
-priv fn laid_out(mesh: rubra.model.Mesh) -> (Vec<f32>, Vec<u32>) {
-    if mesh.normals.len() == mesh.positions.len() { return (numbers_of(mesh), mesh.triangles.clone()) }
-    let flat = mesh.with_flat_normals()
-    (numbers_of(flat), flat.triangles.clone())
-}
-
+/// The corners of a mesh as they lie on the card.
 priv fn numbers_of(mesh: rubra.model.Mesh) -> Vec<f32> {
     let numbers: Vec<f32> = Vec.with_capacity(mesh.positions.len() * NUMBERS_OF_CORNER)
     for i in 0..mesh.positions.len() {
@@ -327,9 +380,12 @@ priv fn numbers_of(mesh: rubra.model.Mesh) -> Vec<f32> {
     numbers
 }
 
-priv fn mark_of(corners: Vec<f32>, triangles: Vec<u32>) -> u64 {
-    let bytes = std.bytes.Bytes.with_capacity((corners.len() + triangles.len()) * 4)
+priv fn mark_of(corners: Vec<f32>, triangles: Vec<u32>, rich: RichCorners) -> u64 {
+    let count = corners.len() + triangles.len() + rich.corners.len() + rich.changes.len()
+    let bytes = std.bytes.Bytes.with_capacity(count * 4)
     for number in corners { bytes.push_u32_le(number.to_bits()) }
     for corner in triangles { bytes.push_u32_le(corner) }
+    for number in rich.corners { bytes.push_u32_le(number) }
+    for number in rich.changes { bytes.push_u32_le(number.to_bits()) }
     std.hash.xxh64(bytes.view_of(), corners.len())
 }

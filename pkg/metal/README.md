@@ -41,13 +41,14 @@ canvas.close()
 
 ## Limits
 
-A picture and a texture have at most 16,384 dots along each side. Edges are smooth by 4 samples for each dot. Meshes that were not drawn for 60 pictures are taken off the card, and textures
-after 3,600. It was tried on a Mac with an M5 alone.
+A picture and a texture have at most 16,384 dots along each side. Edges are smooth by 4 samples for each dot. Meshes that were not drawn for 60 pictures are taken off the card, and
+textures after 3,600. Pictures in BC3, BC7 and ASTC go to the card as they are, with all their sizes, and a card that lacks the form gets them unpacked. It was tried on a Mac with an M5
+alone, which takes all three.
 
 ## How fast it is
 
-The hall of [`bench`](../../bench/README.md), with 400 boxes, 100 figures, 30 lamps, two layers of shadows and 5,000 sparks in 2560 by 1440 dots, takes 2.04 ms for each frame. Bevy 0.20.1
-takes 4.30 ms at its fastest. Measured on 29 December 2026 on a MacBook with an M5.
+The hall of [`bench`](../../bench/README.md), with 400 boxes, 100 figures with bones, 30 lamps, two layers of shadows and 5,000 sparks in 2560 by 1440 dots, takes 2.46 ms for each frame.
+Bevy 0.20.1 takes 4.26 ms at its fastest. Measured on 29 December 2026 on a MacBook with an M5.
 
 ## What it needs
 

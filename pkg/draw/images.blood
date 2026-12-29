@@ -1,0 +1,176 @@
+/// Pictures for materials and for the sky, as they are kept for the card.
+namespace rubra.draw
+
+/// How the light of a sky is counted: from so many blocks of each picture at most.
+priv const BLOCKS_LOOKED_AT: u64 = 512
+/// A block has 4 by 4 dots in 16 bytes, whatever its form.
+priv const SIDE_OF_BLOCK: u64 = 4
+priv const BYTES_OF_BLOCK: u64 = 16
+
+/// A picture for materials or for the sky, which was given to a `Picture` with `keep_dots`, `keep_file` or
+/// `keep_packed`.
+@derive(Copy, Eq)
+pub struct ImageId { index: u32 }
+
+/// A picture as it lies on the card.
+pub struct KeptImage {
+    pub wide: u64
+    pub high: u64
+    /// Its dots or blocks from the upper left, with all sizes that it came with. Whether its numbers are for
+    /// the eye does not follow from it, but from what the picture is used for.
+    pub packed: rubra.model.PackedPicture
+    /// Two with the same number look the same.
+    pub mark: u64
+    /// The light that comes from its upper and from its lower half on average, when it is a sky.
+    priv above: math.Vec3
+    priv below: math.Vec3
+}
+
+/// Why a file cannot be used.
+pub struct Broken { pub why: str }
+
+/// Keeps a picture of `wide` by `high` dots, with red, green, blue and how solid it is for each, from the
+/// upper left.
+pub fn Picture.keep_dots(
+    mut picture: Picture,
+    move dots: Vec<u8>,
+    wide: u64,
+    high: u64,
+) -> ImageId requires wide > 0 && high > 0 && dots.len() == wide * high * 4 {
+    let level = rubra.model.PictureLevel { width: wide.to_u32(), height: high.to_u32(), bytes: move dots }
+    keep_image(mut picture, rubra.model.PackedPicture { form: .Plain, is_for_eyes: true, levels: [level] })
+}
+
+/// Keeps a picture from a PNG, JPEG, WebP or KTX2 file, by how it begins. One in KTX2 stays packed on a card
+/// that takes its form, which needs a quarter of the memory, and it brings its smaller sizes with it.
+///
+///     let bark = picture.keep_file(std.sys.Fs.read("bark.ktx2")?)?
+///     let trunk = picture.keep_material(rubra.model.Material { colour_picture: .Some(use) }, [bark])
+pub fn Picture.keep_file(mut picture: Picture, file: [u8]) -> ImageId fails { Broken } {
+    if rubra.model.PictureKind.of(file) == .Some(.Ktx2) {
+        let packed = rubra.model.read_packed_picture(file) catch { why => fail cannot_use(why) }
+        return picture.keep_packed(move packed)?
+    }
+    let read = image.decode(file, image.Caps {}) catch {
+        why => fail Broken { why: "this is no picture: $why" }
+    }
+    let (wide, high) = (read.w.to_u64(), read.h.to_u64())
+    if wide == 0 || high == 0 { fail Broken { why: "this picture is empty" } }
+    picture.keep_dots(read.pixels.clone(), wide, high)
+}
+
+/// Keeps a picture that was read with `rubra.model.read_packed_picture`, with all sizes that it has. One of
+/// blocks with a single size is only seen in that one, so it flickers far away. When its first row is the
+/// lowest one it is turned round, and unpacked where that cannot be done otherwise.
+pub fn Picture.keep_packed(
+    mut picture: Picture,
+    move packed: rubra.model.PackedPicture,
+) -> ImageId fails { Broken } {
+    packed.check() catch { why => fail cannot_use(why) }
+    if packed.is_upside_down && !packed.flip() {
+        packed = unpacked(packed, packed.is_for_eyes)
+        packed.is_upside_down = true
+        let _ = packed.flip()
+    }
+    keep_image(mut picture, move packed)
+}
+
+priv fn cannot_use(why: rubra.model.Refused) -> Broken { Broken { why: why.why() } }
+
+priv fn keep_image(mut picture: Picture, move packed: rubra.model.PackedPicture) -> ImageId {
+    let (wide, high) = (packed.levels[0].width.to_u64(), packed.levels[0].height.to_u64())
+    let mark = std.hash.xxh64([], wide << 32 | high) ^ packed.form.number(false).to_u64()
+    for level in packed.levels { mark = std.hash.xxh64(level.bytes, mark) }
+    let (above, below) = light_of_halves(packed)
+    picture.images.push(KeptImage { wide, high, packed: move packed, mark, above, below })
+    ImageId { index: (picture.images.len() - 1).to_u32() }
+}
+
+/// Whether whoever draws a picture has to make its smaller sizes. That is so for plain dots that came in one
+/// size.
+pub fn KeptImage.needs_sizes(kept: KeptImage) -> bool {
+    !kept.packed.form.is_blocks() && kept.packed.levels.len() == 1
+}
+
+/// The picture in plain dots with all sizes that it came with, for the CPU and for cards that do not take its
+/// form. `is_for_eyes` says what it is used for, as blocks may be rounded in another way then.
+pub fn KeptImage.unpacked(kept: KeptImage, is_for_eyes: bool) -> rubra.model.PackedPicture {
+    unpacked(kept.packed, is_for_eyes)
+}
+
+priv fn unpacked(packed: rubra.model.PackedPicture, is_for_eyes: bool) -> rubra.model.PackedPicture {
+    let plain = rubra.model.PackedPicture { form: .Plain, is_for_eyes, levels: [] }
+    for level in packed.levels {
+        let one = rubra.model.PackedPicture { form: packed.form, is_for_eyes, levels: [level.clone()] }
+        plain.levels.push(rubra.model.PictureLevel {
+            width: level.width
+            height: level.height
+            bytes: one.unpack()
+        })
+    }
+    plain
+}
+
+/// The light that comes from the upper and from the lower half of a picture on average.
+priv fn light_of_halves(packed: rubra.model.PackedPicture) -> (math.Vec3, math.Vec3) {
+    let first: view rubra.model.PictureLevel = packed.levels[0]
+    let (wide, high) = (first.width.to_u64(), first.height.to_u64())
+    if !packed.form.is_blocks() {
+        let half = high / 2 * wide * BYTES_OF_DOT
+        return (light_in(first.bytes[0..half]), light_in(first.bytes[half..]))
+    }
+
+    // Only some blocks are unpacked, side by side. An odd step does not stay in the same columns.
+    let count = first.bytes.len() / BYTES_OF_BLOCK
+    let step = if count <= BLOCKS_LOOKED_AT { 1 } else { count / BLOCKS_LOOKED_AT | 1 }
+    let bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < count {
+        bytes.push_bytes(first.bytes[i * BYTES_OF_BLOCK..(i + 1) * BYTES_OF_BLOCK])
+        i += step
+    }
+    let long = bytes.len() / BYTES_OF_BLOCK * SIDE_OF_BLOCK
+    let row = rubra.model.PictureLevel {
+        width: long.to_u32()
+        height: SIDE_OF_BLOCK.to_u32()
+        bytes: std.bytes.Bytes.into_vec(move bytes)
+    }
+    let some = rubra.model.PackedPicture { form: packed.form, is_for_eyes: true, levels: [row] }
+    let dots = some.unpack()
+
+    let (upper, lower) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let across = (wide + SIDE_OF_BLOCK - 1) / SIDE_OF_BLOCK
+    for at in 0..long * SIDE_OF_BLOCK {
+        let (x, y) = (at % long, at / long)
+        let block = x / SIDE_OF_BLOCK * step
+        let place = (block % across * SIDE_OF_BLOCK + x % SIDE_OF_BLOCK, block / across * SIDE_OF_BLOCK + y)
+        // A block at the edge may reach beyond the picture.
+        if place.0 >= wide || place.1 >= high { continue }
+        let dot = dots[at * BYTES_OF_DOT..(at + 1) * BYTES_OF_DOT]
+        if place.1 < high / 2 { upper.push_bytes(dot) } else { lower.push_bytes(dot) }
+    }
+    (light_in(upper), light_in(lower))
+}
+
+/// The light of dots on average.
+priv fn light_in(dots: [u8]) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    if dots.len() < 4 { return sum }
+    // Some thousand of them say as much as all.
+    let step = std.num.max(dots.len() / 4 / 4096, 1)
+    let count: f32 = 0.0
+    let i: u64 = 0
+    while i * 4 + 3 < dots.len() {
+        let colour = rubra.core.Colour.new(dots[i * 4], dots[i * 4 + 1], dots[i * 4 + 2])
+        sum = sum.add(colour.to_light().truncate())
+        count += 1.0
+        i += step
+    }
+    sum.scale(1.0 / count)
+}
+
+/// All pictures that are kept, for the package that draws.
+pub fn Picture.kept_images(picture: Picture) -> [KeptImage] from { picture } { picture.images.view_of() }
+
+/// The place of a picture among those that are kept.
+pub fn ImageId.number(id: ImageId) -> u64 { id.index.to_u64() }

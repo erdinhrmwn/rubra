@@ -1,0 +1,314 @@
+/// Figures on the real card, beside the same figures that `rubra.model` bends without one.
+namespace rubra.metal
+
+/// An arm with two bones, a shape, a picture, and two materials of which one is glass. See its README there.
+priv const ARM: str = "pkg/model/testdata/arm.glb"
+
+priv fn arm() -> rubra.model.Model needs { std.sys.Fs } fails { std.sys.IoError, rubra.model.Refused } {
+    rubra.model.read(std.sys.Fs.read(ARM)?)?
+}
+
+/// Ground and light for something that stands in the middle.
+priv fn stand() -> rubra.draw.Picture {
+    let picture = rubra.draw.Picture.new()
+    picture.look(vec(3.0, 3.0, 5.0), vec(0.0, 0.8, 0.0))
+    picture.sun(vec(-0.6, -1.0, -0.4), rubra.core.Colour.WHITE, 1.0)
+    picture.shadows.dots = 1024
+    picture.plane(vec(0.0, -1.0, 0.0), 12.0, rubra.core.Colour.new(190, 190, 180))
+    picture
+}
+
+/// The pose of the arm at a moment of its movement, with some of its shape.
+priv fn arm_at(model: rubra.model.Model, seconds: f32, shape: f32) -> rubra.model.Pose {
+    let pose = model.figure.rest()
+    model.figure.sample(0, seconds, mut pose)
+    for i in 0..pose.shapes.len() { pose.shapes[i] = shape }
+    model.figure.settle(mut pose)
+    pose
+}
+
+/// Puts the arm in as meshes that were bent before the card gets them.
+priv fn stiff_arm(
+    mut picture: rubra.draw.Picture,
+    model: rubra.model.Model,
+    pose: rubra.model.Pose,
+    placing: rubra.core.Placing,
+) fails { rubra.draw.Broken } {
+    let images = [ picture.keep_file(one.bytes)? for one in model.pictures ]
+    let materials = [ picture.keep_material(one, images) for one in model.materials ]
+    for i in 0..model.parts.len() {
+        let mesh = picture.keep(model.shaped(pose, i))
+        let at = placing.to_mat4().mul(model.place_of(pose, i))
+        let material = materials[model.meshes[model.parts[i].mesh].material]
+        assert picture.placed(mesh, at, rubra.core.Colour.WHITE, material)
+    }
+}
+
+/// Counts the dots that differ, and by how much at most.
+priv fn unlike(a: rubra.draw.Shot, b: rubra.draw.Shot) -> rubra.draw.Difference { a.compare(b, 2) }
+
+test "draw.figures: a figure that the card bends looks like one that was bent before, with its shadow" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let model = arm()?
+        let placing = rubra.core.Placing {
+            position: vec(0.2, 0.0, 0.1)
+            rotation: math.Quat.from_rotation_y(0.6)
+            scale: vec(1.2, 0.9, 1.1)
+        }
+        let before: Option<rubra.draw.Shot> = .None
+        for (seconds, shape) in [(0.0f32, 0.0f32), (0.4, 0.0), (0.5, 1.0), (0.9, 0.5)] {
+            let pose = arm_at(model, seconds, shape)
+            let picture = stand()
+            let hero = picture.keep_model(model)?
+            picture.figure(hero, pose, placing)
+            let shot = card.shoot(picture, 200, 150)?
+            let other = stand()
+            stiff_arm(mut other, model, pose, placing)?
+            let found = unlike(shot, card.shoot(other, 200, 150)?)
+            assert found.dots < 20
+            // Each pose looks different, so there is something to see.
+            if before is .Some(last) { assert unlike(shot, last).dots > 200 }
+            before = .Some(move shot)
+        }
+        card.close()
+    }
+}
+
+test "draw.figures: each of many has its own pose, and all are drawn with one order for each part" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let model = arm()?
+        let (picture, other) = (stand(), stand())
+        picture.look(vec(0.0, 9.0, 12.0), math.Vec3.ZERO)
+        other.look(vec(0.0, 9.0, 12.0), math.Vec3.ZERO)
+        let hero = picture.keep_model(model)?
+        for i in 0..9 {
+            let pose = arm_at(model, i.to_f32() * 0.11, (i % 3).to_f32() * 0.5)
+            let (x, z) = ((i % 3).to_f32() * 3.0 - 3.0, (i / 3).to_f32() * 3.0 - 3.0)
+            let placing = rubra.core.Placing.at(vec(x, 0.0, z))
+            picture.figure(hero, pose, placing)
+            stiff_arm(mut other, model, pose, placing)?
+        }
+        assert unlike(card.shoot(picture, 240, 180)?, card.shoot(other, 240, 180)?).dots < 60
+        let frame = rubra.draw.Frame.new()
+        picture.lay_out(mut frame, 240, 180)
+        // The ground, and the part of the arm that is solid. What is glass is sorted with whatever is around
+        // it.
+        assert frame.solids.orders.len() == 2 && frame.solids.orders[1].count == 9
+        card.close()
+    }
+}
+
+/// A worm along `x` with as many bones as parts, each of which holds a ring of corners and half of the next
+/// one.
+priv fn worm(bones: u64) -> rubra.model.Mesh {
+    let mesh = rubra.model.Mesh { positions: [], triangles: [] }
+    let sides: u64 = 8
+    for ring in 0..=bones {
+        for side in 0..=sides {
+            let (sine, cosine) = std.f32.sin_cos(side.to_f32() / sides.to_f32() * std.f32.TAU)
+            mesh.positions.push(vec(ring.to_f32() * 0.1, cosine * 0.1, sine * 0.1))
+            mesh.normals.push(vec(0.0, cosine, sine))
+            let own = std.num.min(ring, bones - 1).to_u16()
+            let last = if ring > 0 { (ring - 1).to_u16() } else { 0 }
+            mesh.bones.push([own, last, 0, 0])
+            mesh.weights.push(math.Vec4.new(0.5, 0.5, 0.0, 0.0))
+        }
+    }
+    for ring in 0..bones {
+        for side in 0..sides {
+            let here = (ring * (sides + 1) + side).to_u32()
+            let next = here + sides.to_u32() + 1
+            for corner in [here, here + 1, next + 1, here, next + 1, next] { mesh.triangles.push(corner) }
+        }
+    }
+    mesh
+}
+
+test "draw.figures: 64 bones and more bend one mesh, and it is seen wherever they take it" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        for count in [64u64, 300] {
+            let picture = plan()
+            picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, 0.0)
+            let id = picture.keep(worm(count))
+            assert picture.bones_of(id) == count
+            let unlit = picture.keep_material(rubra.model.Material { is_unlit: true, is_two_sided: true })
+            // The last bone alone goes three metres up in the picture, and the others stay out of sight.
+            let bones: Vec<math.Mat4> = Vec.filled(count, math.Mat4.from_translation(vec(500.0, 0.0, 0.0)))
+            let end = (count - 1).to_f32() * 0.1 + 0.05
+            bones[count - 1] = math.Mat4.from_translation(vec(-end, 0.0, -3.0))
+            bones[count - 2] = bones[count - 1]
+            assert picture.bent(id, math.Mat4.IDENTITY, bones, [], rubra.core.Colour.GOLD, unlit)
+            let shot = card.shoot(picture, 100, 100)?
+            assert is_near(on_ground(shot, 0.0, -3.0), rubra.core.Colour.GOLD)
+            assert on_ground(shot, 0.0, 0.0) == rubra.core.Colour.BLACK
+        }
+        card.close()
+    }
+}
+
+priv const TO_THE_RIGHT: str = """
+fn moved(corner: Moved) -> Moved {
+    var made = corner;
+    made.place.x += material.values[0].x;
+    return made;
+}
+"""
+
+test "draw.figures: a shader of the game moves a figure that is bent, and its shadow" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let model = arm()?
+        let pose = arm_at(model, 0.5, 0.0)
+        let shots: Vec<rubra.draw.Shot> = []
+        for is_moved in [true, false] {
+            let picture = stand()
+            let shader = picture.keep_shader(TO_THE_RIGHT)?
+            let way = if is_moved { math.Vec4.X } else { math.Vec4.ZERO }
+            let zero = math.Vec4.ZERO
+            let extras = rubra.draw.Extras { shader: .Some(shader), values: [way, zero, zero, zero] }
+            let stuff = picture.keep_material(rubra.model.Material { metal: 0.0 }, [], extras)
+            let placing = math.Mat4.from_translation(if is_moved { math.Vec3.ZERO } else { math.Vec3.X })
+            for i in 0..model.parts.len() {
+                let used = model.parts[i]
+                let id = picture.keep(model.meshes[used.mesh])
+                let shape = rubra.model.Shape.of(model, i)
+                model.shape_into(pose, i, mut shape)
+                assert picture.bent(id, placing, shape.matrices, [], rubra.core.Colour.WHITE, stuff)
+            }
+            shots.push(card.shoot(picture, 200, 150)?)
+        }
+        // Without any shader of the game it has to look the same.
+        let picture = stand()
+        let stuff = picture.keep_material(rubra.model.Material { metal: 0.0 })
+        for i in 0..model.parts.len() {
+            let id = picture.keep(model.meshes[model.parts[i].mesh])
+            let shape = rubra.model.Shape.of(model, i)
+            model.shape_into(pose, i, mut shape)
+            let there = math.Mat4.from_translation(math.Vec3.X)
+            assert picture.bent(id, there, shape.matrices, [], rubra.core.Colour.WHITE, stuff)
+        }
+        shots.push(card.shoot(picture, 200, 150)?)
+        assert unlike(shots[0], shots[1]).dots < 10 && has_much_to_see(shots[0])
+        assert unlike(shots[0], shots[2]).dots < 10
+        card.close()
+    }
+}
+
+test "draw.figures: corners have a tint and a second place in pictures of their own" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        let unlit = picture.keep_material(rubra.model.Material { is_unlit: true })
+        let mesh = rubra.draw.plane_mesh(4.0, 4.0)
+        for i in 0..mesh.positions.len() {
+            let is_left = mesh.positions[i].x < 0.0
+            mesh.colours.push(if is_left { math.Vec4.new(1.0, 0.0, 0.0, 1.0) } else { math.Vec4.ONE })
+        }
+        let id = picture.keep(mesh)
+        assert picture.mesh(id, rubra.core.Placing.SAME, rubra.core.Colour.WHITE, unlit)
+        let shot = card.shoot(picture, 100, 100)?
+        // Red at the left edge, half way to white in the middle, and white at the right one.
+        assert on_ground(shot, -1.95, 0.0).g < 40 && on_ground(shot, 1.95, 0.0).g > 245
+        let middle = on_ground(shot, 0.0, 0.0).to_light()
+        assert std.f32.abs(middle.y - 0.5) < 0.02 && middle.x > 0.99
+        card.close()
+    }
+}
+
+test "draw.figures: far away a simpler version is enough, and it looks nearly the same" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let ball = rubra.model.Model {
+            meshes: [rubra.draw.ball_mesh(1.0, 96)]
+            materials: [rubra.model.Material { metal: 0.0, roughness: 0.8 }]
+            parts: [rubra.model.Part { mesh: 0, node: 0 }]
+            figure: rubra.model.Figure { nodes: [rubra.model.Node {}] }
+        }
+        let picture = rubra.draw.Picture.new()
+        let id = picture.keep_model(ball, [0.3, 0.05])?
+        assert picture.levels_of(id) == 3
+        picture.look(vec(0.0, 0.0, 2.0), math.Vec3.ZERO)
+        assert picture.level_for(id, rubra.core.Placing.at(vec(0.0, 0.0, 0.5))) == 0
+        let last: u64 = 0
+        for i in 0..400 {
+            let next = picture.level_for(id, rubra.core.Placing.at(vec(0.0, 0.0, -(i.to_f32()))), last, 200.0)
+            assert next >= last
+            last = next
+        }
+        assert last == 2
+        // Around the place where it changes it does not go back and forth.
+        let changes: u64 = 0
+        for i in 0..200 {
+            let away = 40.0 + 0.3 * std.f32.sin(i.to_f32())
+            let next = picture.level_for(id, rubra.core.Placing.at(vec(0.0, 0.0, -away)), last, 200.0)
+            if next != last { changes += 1 }
+            last = next
+        }
+        assert changes <= 1
+
+        let shots: Vec<rubra.draw.Shot> = []
+        for level in 0..3 {
+            picture.clear()
+            picture.model(id, rubra.core.Placing.at(vec(0.0, 0.0, -30.0)), rubra.core.Colour.GOLD, level)
+            shots.push(card.shoot(picture, 200, 200)?)
+        }
+        assert shots[0].compare(shots[2], 40).dots < 30 && shots[0].dots != shots[2].dots
+        card.close()
+    }
+}
+
+test "draw.software: figures bend and change their shape as on the card" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        let model = arm()?
+        let picture = stand()
+        picture.shadows.dots = 512
+        let hero = picture.keep_model(model)?
+        for i in 0..3 {
+            let placing = rubra.core.Placing.at(vec(i.to_f32() * 1.6 - 1.6, 0.0, 0.0))
+            picture.figure(hero, arm_at(model, 0.3 * i.to_f32(), 0.5 * i.to_f32()), placing)
+        }
+        // The arm has a picture on it, which a card looks into in its own way.
+        agree(mut both, picture, 120, 16)?
+        both.card.close()
+    }
+}
+
+test "model.bones: four bones hold a corner on the card as strongly as they do without one" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let chance = rubra.core.Random.new(8)
+        let mesh = rubra.draw.plane_mesh(3.0, 3.0, 12)
+        for _ in 0..mesh.positions.len() {
+            let parts = [chance.fraction(), chance.fraction(), chance.fraction(), chance.fraction()]
+            let sum = parts[0] + parts[1] + parts[2] + parts[3]
+            mesh.weights.push(math.Vec4.new(parts[0], parts[1], parts[2], parts[3]).scale(1.0 / sum))
+            mesh.bones.push([3, 1, 0, 2])
+        }
+        let nodes: Vec<rubra.model.Node> = []
+        for _ in 0..4 {
+            let (x, z) = (chance.between(-1.0, 1.0), chance.between(-1.0, 1.0))
+            let position = vec(x, chance.between(-0.5, 0.5), z)
+            let rotation = math.Quat.from_rotation_y(chance.between(-0.6, 0.6))
+            nodes.push(rubra.model.Node { rest: rubra.core.Placing { position, rotation } })
+        }
+        let model = rubra.model.Model {
+            meshes: [mesh]
+            parts: [rubra.model.Part { mesh: 0, node: 0, skin: .Some(0) }]
+            figure: rubra.model.Figure {
+                nodes
+                skins: [rubra.model.Skin { bones: [ rubra.model.Bone { node: i } for i in 0..4 ] }]
+            }
+        }
+        let (picture, other) = (stand(), stand())
+        let id = picture.keep_model(model)?
+        picture.model(id, rubra.core.Placing.at(math.Vec3.Y))
+        let bent = other.keep(model.shaped(model.figure.rest(), 0))
+        assert other.mesh(bent, rubra.core.Placing.at(math.Vec3.Y))
+        assert unlike(card.shoot(picture, 200, 150)?, card.shoot(other, 200, 150)?).dots < 20
+        card.close()
+    }
+}

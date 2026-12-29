@@ -18,46 +18,131 @@ priv const WAYS_TO_DRAW: [(str, str, str, str, str); 5] = [
 ]
 
 priv fn compare_pictures() needs { std.sys.Host, rubra.metal.Metal } {
-    say("\n## Pictures\n")
-    say("Milliseconds for a frame of the hall, with $DOTS_WIDE by $DOTS_HIGH dots and without a display.\n")
-    say("| Engine | ms |\n|---|---:|")
     let hall = hall()
-    let took = draw_in_rubra(hall) catch {
-        wrong => {
-            std.sys.Stdio.eprintln("Rubra could not draw: ${wrong.why}")
-            return
-        }
-    }
-    say("| Rubra | ${fixed(took, 2)} |")
     if !has_written(HALL_FILE, text_of_hall(hall)) { return }
+
+    say("\n## Pictures\n")
+    say("Milliseconds for a frame of the hall, with $DOTS_WIDE by $DOTS_HIGH dots and without a display.")
+    let ours = shown_time(try draw_in_rubra(hall))
+    say_pictures(ours, "parts", "hall")
+
+    say("\n## Pictures with skins\n")
+    say("The same hall, but each figure is one mesh that 12 bones bend on the card.")
+    let ours = shown_time(try draw_skins_in_rubra(hall))
+    say_pictures(ours, "skins", "hall-skins")
+}
+
+/// A table with the time of Rubra, and with that of each way to draw the hall in Bevy. `figures` is what its
+/// program calls the kind of figures, and `picture` how the files with the last frames begin.
+priv fn say_pictures(
+    ours: str,
+    figures: str,
+    picture: str,
+) needs { std.sys.Process, std.sys.Stdio } {
+    say("\n| Engine | ms |\n|---|---:|")
+    say("| Rubra | $ours |")
     let rival = bevy_picture()
+    let file = "dist/$picture-bevy.png"
     for (name, threads, waits, sparks, orders) in WAYS_TO_DRAW {
-        let words: Vec<str> = [rival.program.clone(), HALL_FILE, "$WARM_FRAMES", "$FRAMES"]
-        words.push("dist/hall-bevy.png")
+        let words: Vec<str> = [rival.program.clone(), HALL_FILE, "$WARM_FRAMES", "$FRAMES", file.clone()]
         words.push(threads.clone())
         words.push(waits.clone())
         words.push(sparks.clone())
         words.push(orders.clone())
+        words.push(figures.clone())
         let took: Option<f64> = .None
         if said_by(words) is .Some(text) { took = number(text.trim()) }
         let ms = if took is .Some(n) { fixed(n, 2) } else { "not built" }
         say("| ${rival.name}, $name | $ms |")
     }
-    say("\nHow it looks: bench/dist/hall-rubra.png and bench/dist/hall-bevy.png")
+    say("\nHow it looks: bench/dist/$picture-rubra.png and bench/$file")
 }
 
-/// Draws the hall frame after frame, and returns the milliseconds for each.
+/// The time that Rubra took, or why there is none.
+priv fn shown_time(took: Result<f64, rubra.metal.Problem>) -> str {
+    match took {
+        .Ok(ms) => fixed(ms, 2)
+        .Err(wrong) => wrong.why.clone()
+    }
+}
+
+/// Draws the hall with stiff parts.
 priv fn draw_in_rubra(
     hall: Hall,
 ) -> f64 needs { std.sys.Fs, std.sys.Clock, rubra.metal.Metal } fails { rubra.metal.Problem } {
     let picture = rubra.draw.Picture.new()
-    let cube = picture.keep(rubra.draw.cube_mesh())
     let ball = picture.keep(rubra.draw.ball_mesh())
+    let paints = paints_of(mut picture, hall)
+    let colours = colours_of(hall)
+    draw_frames(mut picture, hall, "dist/hall-rubra.png", { mut frame, seconds =>
+        for limb in hall.limbs {
+            let _ = frame.mesh(ball, limb_at(limb, seconds), colours[limb.paint], paints[limb.paint])
+        }
+    })?
+}
+
+/// Draws the hall with figures of one mesh each, which bones bend on the card.
+priv fn draw_skins_in_rubra(
+    hall: Hall,
+) -> f64 needs { std.sys.Fs, std.sys.Clock, rubra.metal.Metal } fails { rubra.metal.Problem } {
+    let picture = rubra.draw.Picture.new()
+    // Figures differ in the colour of their shirts, and every second one has the same.
+    let meshes = [
+        picture.keep(figure_mesh(hall.limbs[0..PARTS], hall.paints))
+        picture.keep(figure_mesh(hall.limbs[PARTS..PARTS * 2], hall.paints))
+    ]
+    let skin = skin_of_all(mut picture, hall)
+    draw_frames(mut picture, hall, "dist/hall-skins-rubra.png", { mut frame, seconds =>
+        for i in 0..hall.limbs.len() / PARTS {
+            let bones = bones_at(hall.limbs[i * PARTS..(i + 1) * PARTS], seconds)
+            let white = rubra.core.Colour.WHITE
+            let _ = frame.bent(meshes[i % 2], math.Mat4.IDENTITY, bones, [], white, skin)
+        }
+    })?
+}
+
+/// The material of every figure. The mesh has the colours, and a picture with a dot for each paint says how
+/// rough and how much metal they are.
+priv fn skin_of_all(mut picture: rubra.draw.Picture, hall: Hall) -> rubra.draw.MaterialId {
+    let dots: Vec<u8> = []
+    for paint in hall.paints {
+        for part in [0.0f32, paint.rough, paint.metal, 1.0] {
+            dots.push(std.f32.round(part * 255.0).to_u8())
+        }
+    }
+    let surfaces = picture.keep_dots(move dots, hall.paints.len(), 1)
+    let use = rubra.model.PictureUse { picture: 0, is_blocky: true }
+    let material = rubra.model.Material {
+        metal: 1.0
+        roughness: 1.0
+        metal_and_roughness_picture: .Some(use)
+    }
+    picture.keep_material(material, [surfaces])
+}
+
+priv fn paints_of(mut picture: rubra.draw.Picture, hall: Hall) -> Vec<rubra.draw.MaterialId> {
     let paints: Vec<rubra.draw.MaterialId> = []
     for paint in hall.paints {
         let material = rubra.model.Material { metal: paint.metal, roughness: paint.rough }
         paints.push(picture.keep_material(material))
     }
+    paints
+}
+
+priv fn colours_of(hall: Hall) -> Vec<rubra.core.Colour> {
+    [ rubra.core.Colour.new(p.colour[0], p.colour[1], p.colour[2]) for p in hall.paints ]
+}
+
+/// Draws the hall frame after frame, with the figures that `add_figures` puts in, and returns the
+/// milliseconds for each. How the last one looks goes into a file.
+priv fn draw_frames(
+    mut picture: rubra.draw.Picture,
+    hall: Hall,
+    file: str,
+    add_figures: (mut rubra.draw.Picture, f32) -> (),
+) -> f64 needs { std.sys.Fs, std.sys.Clock, rubra.metal.Metal } fails { rubra.metal.Problem } {
+    let cube = picture.keep(rubra.draw.cube_mesh())
+    let paints = paints_of(mut picture, hall)
     let card = rubra.metal.open()?
     let canvas = card.canvas(DOTS_WIDE, DOTS_HIGH)?
     let began: u64 = 0
@@ -66,7 +151,9 @@ priv fn draw_in_rubra(
             card.finish(canvas)?
             began = std.sys.Clock.now()
         }
-        fill_picture(mut picture, hall, cube, ball, paints, (frame + 1).to_f32() / 60.0)
+        let seconds = (frame + 1).to_f32() / 60.0
+        fill_picture(mut picture, hall, cube, paints, seconds)
+        add_figures(mut picture, seconds)
         card.paint(mut canvas, picture)?
     }
     card.finish(canvas)?
@@ -75,17 +162,17 @@ priv fn draw_in_rubra(
     canvas.close()
     card.close()
     let png = shot.to_png() catch { wrong => fail rubra.metal.Problem { why: wrong.why.clone() } }
-    std.sys.Fs.write("dist/hall-rubra.png", png) catch {
+    std.sys.Fs.write(file, png) catch {
         why => fail rubra.metal.Problem { why: "cannot write the picture: $why" }
     }
     took
 }
 
+/// Puts in everything but the figures.
 priv fn fill_picture(
     mut picture: rubra.draw.Picture,
     hall: Hall,
     cube: rubra.draw.MeshId,
-    ball: rubra.draw.MeshId,
     paints: Vec<rubra.draw.MaterialId>,
     seconds: f32,
 ) {
@@ -107,7 +194,7 @@ priv fn fill_picture(
             reach: lamp.reach
         })
     }
-    let colours = [ rubra.core.Colour.new(p.colour[0], p.colour[1], p.colour[2]) for p in hall.paints ]
+    let colours = colours_of(hall)
     for crate in hall.crates {
         let rotation = math.Quat.from_rotation_y(crate.turn)
         let placing = rubra.core.Placing { position: crate.at, rotation, scale: crate.size }
@@ -119,8 +206,5 @@ priv fn fill_picture(
     for spark in hall.sparks {
         let (at, size) = spark_at(spark, seconds)
         picture.lit_square(at, right.scale(size), up.scale(size), seen)
-    }
-    for limb in hall.limbs {
-        let _ = picture.mesh(ball, limb_at(limb, seconds), colours[limb.paint], paints[limb.paint])
     }
 }

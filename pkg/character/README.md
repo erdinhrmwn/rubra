@@ -80,6 +80,36 @@ if w.ahead() is .Some(wall) { let pushes = wall.entity }
 let holds_breath = w.at_eyes() & rubra.physics.WATER != 0
 ```
 
+### Let the feet stay where they stand
+
+`gait` says how much of standing, walking, running, jumping, falling, climbing and swimming a figure should show, and how far through the stride it is. It takes that from the way that was really
+covered over the ground. So whoever pushes against a wall stands, and so does whoever rides on a lift.
+
+<!-- at hand: w: rubra.character.Walker, body: rubra.physics.Body, steps: rubra.core.Steps, clock: f32, hero: rubra.model.Model, mut spare: rubra.model.Pose, mut pose: rubra.model.Pose, stand: u64, walk: u64, run: u64, fall: u64 -->
+```blood
+let legs = w.gait(body, steps.between())
+let movements = hero.figure.movements.view_of()
+let moves = [
+    rubra.model.Move { movement: stand, seconds: clock, weight: legs.standing },
+    rubra.model.Move { movement: walk, seconds: legs.phase * movements[walk].seconds, weight: legs.walking },
+    rubra.model.Move { movement: run, seconds: legs.phase * movements[run].seconds, weight: legs.running },
+    rubra.model.Move { movement: fall, seconds: clock, weight: legs.jumping + legs.falling },
+]
+hero.figure.blend(moves, mut spare, mut pose)
+hero.figure.settle(mut pose)
+```
+
+Ask after the step of the world, and draw the body between the same two steps. For feet that stay where they are, the movements have to fit:
+
+- They walk and run on the spot, with one stride in each: a step of the left foot and one of the right.
+- At their beginning the left foot is right below the body, and half way through the right one. One that begins elsewhere gets a part of its length added to its seconds.
+- `Build.walk_stride` and `Build.run_stride` are how many metres one such stride covers. That is the way of a foot along the ground, from where it comes down to where it is lifted, divided by the part
+  of the movement in which it is down.
+
+`turn` says how far to turn the hips for somebody who looks elsewhere than they go. Beyond the side the phase runs backwards, and `is_backwards` is there for games with a movement of
+its own for that. `ducking` is how much of the standing and walking is ducked, with `Build.ducked_stride`, and `landing` how much the knees give way after a fall. Climbing and swimming move the
+phase as well, by `Build.climb_stride` and `Build.swim_stride`.
+
 ### Make somebody else
 
 <!-- at hand: mut world: rubra.physics.World, child: rubra.core.Entity -->
@@ -90,6 +120,8 @@ let build = rubra.character.Build {
     radius: 0.2
     mass: 20.0
     jump_speed: 4.0
+    walk_stride: 1.0
+    run_stride: 2.0
     filter: rubra.physics.Filter.OTHERS
     ..rubra.character.Build {}
 }
@@ -102,12 +134,16 @@ world.add(child, build.body_at(math.Vec3.ZERO))
 
 - Somebody is an upright capsule. Arms and legs are only drawn.
 - Nobody walks up something loose like a stair: it is pushed.
+- Feet stay where they are for walking ahead, backwards and to the side at any speed, also while it changes. They do slide for a moment in three cases: when somebody stops all at once, as both feet
+  come below the body from up to a quarter of a stride away; when somebody sets out in another direction than they look, until the hips have turned, by 7 cm walking and 14 cm running
+  to the side, and up to 19 cm when they turn right round; and in curves, where a foot turns along with the body.
+- On ice somebody walks who only slides. `ground` says whether it is slippery, for games that want to show something else.
 - Between a lift and the ground somebody is held, and sinks into the ground a little until the lift goes up again.
 
 ## How fast it is
 
-About 2.2 microseconds for each figure in a step of `walk`, on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26: 2.0 with 100 of them and 2.2 with 1,000, on a floor with 400
-low blocks. The step of the world comes on top. It was not compared with a rival, as `bench` has no scene with figures.
+About 1.9 microseconds for each of 1,000 people in a step of `walk`, and 0.1 for `gait`, on a floor with 400 low blocks. It is the middle of three runs of `rubra bench models` on 29 December
+2026 on a MacBook with an M5, with Blood 0.0.26. The step of the world comes on top. No rival was measured beside it.
 
 ## What it needs
 
@@ -117,5 +153,4 @@ low blocks. The step of the world comes on top. It was not compared with a rival
 
 | Stage | |
 |---:|---|
-| 3 | `game.gait` |
 | 8 | `physics.characters-anywhere` |

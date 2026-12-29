@@ -223,6 +223,20 @@ pub fn Image.from_dots(
 A picture of `wide` by `high` dots with red, green, blue and how solid it is for each, layer after layer.
 When it `is_for_eyes`, its numbers are decoded into amounts of light, as those of colours have to be.
 
+## Image.from_sizes
+
+```blood
+pub fn Image.from_sizes(
+    sizes: Vec<Vec<u8>>,
+    wide: u64,
+    high: u64,
+    is_for_eyes: bool,
+) -> Image requires wide > 0 && high > 0 && !sizes.is_empty()
+```
+
+A picture whose smaller sizes are made already: the dots of `wide` by `high`, and then those of half the
+size each, rounded down. There may be fewer than down to a single dot.
+
 ## Image.with_depths
 
 ```blood

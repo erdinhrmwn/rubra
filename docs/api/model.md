@@ -973,6 +973,15 @@ pub fn PackedPicture.to_ktx2(picture: PackedPicture, is_smaller: bool = false) -
 The bytes of a KTX2 file with this picture. `is_smaller` packs it once more with Zstandard, which cards do
 not read: it is unpacked while it is loaded.
 
+## PackedPicture.check
+
+```blood
+pub fn PackedPicture.check(picture: PackedPicture) fails { Refused }
+```
+
+Refuses a picture whose versions do not follow from each other, or do not have as many bytes as they need.
+One that was read from a file is always right, and one that a program made may not be.
+
 ## LARGEST_PICTURE
 
 ```blood

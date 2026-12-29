@@ -1,0 +1,375 @@
+/// Pictures for the reflection and the coat of a material, and pictures that lie as the second places of a
+/// mesh say, on the real card and on the CPU.
+namespace rubra.metal
+
+/// Balls and a tilted sheet under a sky, a sun and a lamp, so that they are seen and lit from many sides.
+priv fn shown(material: rubra.model.Material, dots: [[u8; 4]]) -> rubra.draw.Picture {
+    let picture = yard()
+    picture.sky = .Coloured(rubra.draw.ColouredSky {})
+    picture.sun(vec(-0.3, -1.0, -0.5), rubra.core.Colour.WHITE, 0.5)
+    picture.lamp(rubra.draw.Lamp { at: vec(0.5, 3.0, 2.5), strength: 2.0 })
+    let images: Vec<rubra.draw.ImageId> = []
+    for dot in dots { images.push(one_dot(mut picture, dot)) }
+    let stuff = picture.keep_material(material, images)
+    picture.ball(vec(-1.2, 1.2, 1.0), 1.2, GREY, stuff)
+    let rotation = math.Quat.from_rotation_x(0.4)
+    let sheet = picture.keep(rubra.draw.plane_mesh(2.0, 2.0))
+    let placing = rubra.core.Placing { position: vec(1.5, 1.0, 1.0), rotation }
+    assert picture.mesh(sheet, placing, rubra.core.Colour.WHITE, stuff)
+    picture
+}
+
+/// Whether two materials look the same, dot by dot, on the card and on the CPU.
+priv fn is_same_look(
+    mut both: Both,
+    a: rubra.draw.Picture,
+    b: rubra.draw.Picture,
+) -> bool needs { Metal } fails { Problem, rubra.headless.Problem } {
+    let on_card = both.card.shoot(a, WIDE, HIGH)?.compare(both.card.shoot(b, WIDE, HIGH)?, 1)
+    let on_cpu = both.painter.shoot(a, WIDE, HIGH)?.compare(both.painter.shoot(b, WIDE, HIGH)?, 1)
+    // Both have to say the same, or one of them is wrong.
+    assert (on_card.dots == 0) == (on_cpu.dots == 0)
+    on_card.dots == 0
+}
+
+priv fn paint() -> rubra.model.Material { rubra.model.Material { metal: 0.0, roughness: 0.3 } }
+
+priv fn coated() -> rubra.model.Material {
+    rubra.model.Material { metal: 0.0, roughness: 0.9, coat: 1.0, coat_roughness: 1.0 }
+}
+
+test "draw.maps: pictures say how much and in which colour something reflects, and where coat is" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        let half = 128.0f32 / 255.0
+        // A material with a picture of one dot, the same one with that number and no picture, and how it is
+        // without either. The other parts of each dot are there to be left out.
+        let cases = [
+            (
+                rubra.model.Material { reflection_picture: use_of(0), ..paint() },
+                [255u8, 0, 255, 128],
+                rubra.model.Material { reflection: half, ..paint() },
+                paint(),
+            )
+            (
+                rubra.model.Material { reflection_colour_picture: use_of(0), ..paint() },
+                [255, 128, 0, 9],
+                rubra.model.Material {
+                    reflection_colour: rubra.core.Colour.new(255, 128, 0).to_light().truncate()
+                    ..paint()
+                },
+                paint(),
+            )
+            (
+                rubra.model.Material { coat_picture: use_of(0), coat_roughness: 0.2, ..coated() },
+                [128, 255, 0, 9],
+                rubra.model.Material { coat: half, coat_roughness: 0.2, ..coated() },
+                rubra.model.Material { coat_roughness: 0.2, ..coated() },
+            )
+            (
+                rubra.model.Material { coat_roughness_picture: use_of(0), ..coated() },
+                [255, 64, 0, 9],
+                rubra.model.Material { coat_roughness: 64.0 / 255.0, ..coated() },
+                coated(),
+            )
+        ]
+        for (with_picture, dot, with_number, without) in cases {
+            let own = shown(with_picture, [dot])
+            assert is_same_look(mut both, own, shown(with_number, []))?
+            assert !is_same_look(mut both, own, shown(without, []))?
+            agree(mut both, own)?
+        }
+        both.card.close()
+    }
+}
+
+test "draw.maps: what is seen along a surface reflects as much as the picture says, and metal all of it" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        let part = 128.0f32 / 255.0
+        let paint = rubra.model.Material { metal: 0.0, roughness: 0.5, reflection_picture: use_of(0) }
+        // How much blue each of them reflects straight on and from the side. Red metal has none straight on.
+        for (own, colour, straight_on, from_side) in [
+            (paint, rubra.core.Colour.BLACK, 0.04 * part, part)
+            (rubra.model.Material { roughness: 0.5 }, rubra.core.Colour.new(255, 0, 0), 0.0, 1.0)
+        ] {
+            let picture = plan()
+            let stuff = picture.keep_material(own, [one_dot(mut picture, [255, 255, 255, 128])])
+            picture.plane(math.Vec3.ZERO, 10.0, colour, stuff)
+            // The eye and the sun are both 10 degrees above the ground, on opposite sides.
+            let (up, along) = std.f32.sin_cos(std.f32.PI / 18.0)
+            picture.look(vec(0.0, up * 10.0, along * 10.0), math.Vec3.ZERO)
+            picture.sun(vec(0.0, -up, along), rubra.core.Colour.WHITE, 0.1)
+            // The formula of the test in `light_tests`.
+            let a: f32 = 0.25
+            let hidden = 0.5 / ((1.0 - a) * 2.0 * up * up + a * 2.0 * up)
+            let side = straight_on + (from_side - straight_on) * std.f32.pow(1.0 - up, 5.0)
+            let light = 0.1 / (a * a) * hidden * side * up
+            for shot in [both.card.shoot(picture, 100, 100)?, both.painter.shoot(picture, 100, 100)?] {
+                let got = shot.at(50, 50).to_light().z
+                assert got > light * 0.95 && got < light * 1.1
+            }
+        }
+        both.card.close()
+    }
+}
+
+/// Coat over something that throws nothing back.
+priv fn bare() -> rubra.model.Material {
+    rubra.model.Material { coat: 1.0, coat_roughness: 0.5, ..no_mirror() }
+}
+
+/// How bright white ground with coat is for an eye above it, under a sun of this strength at `to_sun`. This
+/// is the usual formula once more, for coat with a roughness of 0.5 that faces the way `normal`.
+priv fn coated_ground(to_sun: math.Vec3, normal: math.Vec3, scattered: f32, strength: f32) -> f32 {
+    let a: f32 = 0.25
+    let half = to_sun.add(math.Vec3.Y).normalize_or_zero()
+    let (n_l, n_v, n_h) = (normal.dot(to_sun), normal.y, normal.dot(half))
+    let d = n_h * n_h * (a * a - 1.0) + 1.0
+    let hidden = 0.5 / ((1.0 - a) * 2.0 * n_l * n_v + a * (n_l + n_v))
+    let side = 0.04 + 0.96 * std.f32.pow(1.0 - half.y, 5.0)
+    strength * (scattered * (1.0 - side) + a * a / (d * d) * hidden * side * n_l)
+}
+
+test "draw.maps: bumps of the coat turn only the coat, and other bumps only what is below it" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        // Everything is lit by a tenth, or the shine would be too bright to be seen.
+        let strength: f32 = 0.1
+        // A slope of 45 degrees to the right of the picture, one to its upper edge, and none at all.
+        let slopes = [[218u8, 128, 218, 255], [128, 218, 218, 255], [128, 128, 255, 255]]
+        let steep = std.f32.sqrt(0.5)
+        for (material, scattered) in [
+            (bare(), 1.0f32)
+            (rubra.model.Material { coat_bumps_picture: use_of(2), ..bare() }, 1.0)
+            (rubra.model.Material { bumps_picture: use_of(0), ..bare() }, steep)
+            // Without strength the picture says nothing.
+            (rubra.model.Material { coat_bumps_picture: use_of(0), coat_bumps: 0.0, ..bare() }, 1.0)
+        ] {
+            let picture = plan()
+            let images: Vec<rubra.draw.ImageId> = []
+            for dot in slopes { images.push(one_dot(mut picture, dot)) }
+            let stuff = picture.keep_material(material, images)
+            picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.WHITE, stuff)
+            picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, strength)
+            let light = coated_ground(math.Vec3.Y, math.Vec3.Y, scattered, strength)
+            for shot in [both.card.shoot(picture, 100, 100)?, both.painter.shoot(picture, 100, 100)?] {
+                assert is_within(shot.at(50, 50), seen_as(math.Vec3.splat(light)), 2)
+            }
+        }
+
+        // Light from nearly the horizon is thrown up to the eye by coat that leans half way towards it. When
+        // the coat leans away, only the ground is seen.
+        for (image, towards) in [(0u64, vec(1.0, 0.0, 0.0)), (1, vec(0.0, 0.0, -1.0))] {
+            for is_towards in [true, false] {
+                let picture = plan()
+                let images: Vec<rubra.draw.ImageId> = []
+                for dot in slopes { images.push(one_dot(mut picture, dot)) }
+                let own = rubra.model.Material { coat_bumps_picture: use_of(image), ..bare() }
+                let stuff = picture.keep_material(own, images)
+                picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.WHITE, stuff)
+                picture.shadows.is_on = false
+                let to_sun = (if is_towards { towards } else { towards.neg() }).add(vec(0.0, 0.1, 0.0))
+                    .normalize_or_zero()
+                picture.sun(to_sun.neg(), rubra.core.Colour.WHITE, 0.5)
+                let leans = towards.add(math.Vec3.Y).normalize_or_zero()
+                let light = if is_towards {
+                    coated_ground(to_sun, leans, to_sun.y, 0.5)
+                } else {
+                    to_sun.y * 0.5
+                }
+                for shot in [both.card.shoot(picture, 100, 100)?, both.painter.shoot(picture, 100, 100)?] {
+                    assert is_within(shot.at(50, 50), seen_as(math.Vec3.splat(light)), 2)
+                }
+            }
+        }
+        both.card.close()
+    }
+}
+
+test "draw.maps: coat that looks away from the light takes none of it from the ground" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        let picture = plan()
+        // It leans to the lower edge of its picture, which is where the eye is, and the sun is behind it.
+        let images = [one_dot(mut picture, [128, 38, 218, 255])]
+        let own = rubra.model.Material { coat_bumps_picture: use_of(0), ..bare() }
+        let stuff = picture.keep_material(own, images)
+        picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.WHITE, stuff)
+        // Both are so low that coat would throw back 0.4 of the light.
+        let (up, along) = std.f32.sin_cos(std.f32.PI / 18.0)
+        picture.look(vec(0.0, up * 10.0, along * 10.0), math.Vec3.ZERO)
+        picture.sun(vec(0.0, -up, along), rubra.core.Colour.WHITE, 1.0)
+        picture.shadows.is_on = false
+        for shot in [both.card.shoot(picture, 100, 100)?, both.painter.shoot(picture, 100, 100)?] {
+            assert is_near(shot.at(50, 50), lit(rubra.core.Colour.WHITE, up))
+        }
+        both.card.close()
+    }
+}
+
+test "draw.maps: coat with bumps mirrors the sky where they face" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        for has_bumps in [false, true] {
+            let picture = dark_plan()
+            picture.light_above = rubra.core.Colour.new(255, 0, 0)
+            picture.light_below = rubra.core.Colour.new(0, 0, 255)
+            // A slope of 60 degrees, so that an eye above it sees what is below the horizon.
+            let images = [one_dot(mut picture, [238, 128, 191, 255])]
+            let own = rubra.model.Material { coat: 1.0, ..no_mirror() }
+            if has_bumps { own.coat_bumps_picture = use_of(0) }
+            let stuff = picture.keep_material(own, images)
+            picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.BLACK, stuff)
+            for shot in [both.card.shoot(picture, 100, 100)?, both.painter.shoot(picture, 100, 100)?] {
+                let dot = shot.at(50, 50)
+                let (seen, hidden) = if has_bumps { (dot.b, dot.r) } else { (dot.r, dot.b) }
+                assert seen > 40 && hidden == 0
+            }
+        }
+        both.card.close()
+    }
+}
+
+/// How bright each quarter of a ground is that is 8 metres wide, from left to right.
+priv fn quarters(shot: rubra.draw.Shot) -> Vec<u8> {
+    [ on_ground(shot, i.to_f32() * 2.0 - 3.0, 0.0).r for i in 0..4 ]
+}
+
+test "draw.maps: the picture of the coat ends as it says when there is none for the colour" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        for (beside, is_coated) in [
+            (rubra.model.Beside.Again, [false, true, false, true])
+            (rubra.model.Beside.Edge, [false, true, true, true])
+        ] {
+            let picture = plan()
+            let image = picture.keep_dots([0, 0, 0, 255, 255, 0, 0, 255], 2, 1)
+            let scale = math.Vec2 { x: 2.0, y: 1.0 }
+            let use = rubra.model.PictureUse { picture: 0, scale, beside, is_blocky: true }
+            let own = rubra.model.Material {
+                coat: 1.0
+                coat_roughness: 0.3
+                coat_picture: .Some(use)
+                ..no_mirror()
+            }
+            picture.plane(math.Vec3.ZERO, 8.0, GREY, picture.keep_material(own, [image]))
+            picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, 0.3)
+            let without = lit(GREY, 0.3).r
+            for shot in [both.card.shoot(picture, 100, 100)?, both.painter.shoot(picture, 100, 100)?] {
+                let seen = quarters(shot)
+                for i in 0..4 {
+                    assert if is_coated[i] { seen[i] > without + 40 } else { apart(seen[i], without) <= 1 }
+                }
+            }
+        }
+        both.card.close()
+    }
+}
+
+test "draw.maps: the shader of a game gets the rare pictures as well, also where there are none" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        let looks = "
+            fn painted(seen: Seen, own: Surface) -> Surface {
+                var made = own;
+                let uv = seen.uv;
+                made.glow = vec3f(
+                    textureSample(reflection_image, colour_sampler, uv).a,
+                    textureSample(coat_image, colour_sampler, uv).r,
+                    textureSample(coat_roughness_image, colour_sampler, uv).g);
+                made.glow *= textureSample(reflection_colour_image, colour_sampler, uv).rgb;
+                made.glow *= textureSample(coat_bumps_image, colour_sampler, uv).rgb;
+                return made;
+            }"
+        for has_pictures in [true, false] {
+            let picture = plan()
+            let dots = [[51u8, 102, 153, 204], [255, 255, 255, 255]]
+            let images = [one_dot(mut picture, dots[0]), one_dot(mut picture, dots[1])]
+            let shader = picture.keep_shader(looks)?
+            let own = rubra.model.Material { is_unlit: true, colour: math.Vec4.new(0.0, 0.0, 0.0, 1.0) }
+            if has_pictures {
+                own.reflection_picture = use_of(0)
+                own.coat_picture = use_of(0)
+                own.coat_roughness_picture = use_of(0)
+                own.reflection_colour_picture = use_of(1)
+                own.coat_bumps_picture = use_of(1)
+            }
+            let stuff = picture.keep_material(own, images, rubra.draw.Extras { shader: .Some(shader) })
+            picture.plane(math.Vec3.ZERO, 10.0, rubra.core.Colour.WHITE, stuff)
+            let light = if has_pictures { vec(0.8, 0.2, 0.4) } else { math.Vec3.ONE }
+            for shot in [both.card.shoot(picture, 100, 100)?, both.painter.shoot(picture, 100, 100)?] {
+                assert is_near(shot.at(50, 50), seen_as(light))
+            }
+        }
+        both.card.close()
+    }
+}
+
+test "model.gltf: a picture lies as the second places of the mesh say when its use does" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        // Red on the left and green on the right.
+        for is_second in [true, false] {
+            let picture = plan()
+            let image = picture.keep_dots([255, 0, 0, 255, 0, 255, 0, 255], 2, 1)
+            let use = rubra.model.PictureUse { picture: 0, is_second, is_blocky: true }
+            let own = rubra.model.Material { is_unlit: true, colour_picture: .Some(use) }
+            let stuff = picture.keep_material(own, [image])
+            let sheet = rubra.draw.plane_mesh(8.0, 8.0)
+            // The second places are those of a mirror.
+            sheet.second_uvs = [ math.Vec2.new(1.0 - uv.x, uv.y) for uv in sheet.uvs ]
+            let kept = picture.keep(sheet)
+            assert picture.mesh(kept, rubra.core.Placing.SAME, rubra.core.Colour.WHITE, stuff)
+            for shot in [both.card.shoot(picture, 100, 100)?, both.painter.shoot(picture, 100, 100)?] {
+                let (left, right) = (on_ground(shot, -2.0, 0.0), on_ground(shot, 2.0, 0.0))
+                let (red, green) = if is_second { (right, left) } else { (left, right) }
+                assert red == rubra.core.Colour.new(255, 0, 0) && green == rubra.core.Colour.new(0, 255, 0)
+            }
+        }
+        both.card.close()
+    }
+}
+
+/// Everything that a material may have at once, with pictures that are more than one dot.
+priv fn lacquer() -> rubra.draw.Picture {
+    let picture = yard()
+    picture.sky = .Coloured(rubra.draw.ColouredSky {})
+    let images = [picture.keep_dots(squares(64, 64), 64, 64), picture.keep_dots(quilt(64), 64, 64)]
+    let all = rubra.model.Material {
+        metal: 0.3
+        roughness: 0.7
+        coat: 1.0
+        coat_roughness: 0.6
+        coat_bumps: 0.7
+        colour_picture: way_of(0)
+        bumps_picture: way_of(1)
+        metal_and_roughness_picture: way_of(0)
+        reflection_picture: way_of(1)
+        reflection_colour_picture: way_of(0)
+        coat_picture: way_of(0)
+        coat_roughness_picture: way_of(0)
+        coat_bumps_picture: way_of(1)
+    }
+    let only_coat = rubra.model.Material { metal: 0.0, coat: 1.0, coat_bumps_picture: way_of(1) }
+    for (x, own, colour) in [
+        (-1.7f32, all, rubra.core.Colour.WHITE)
+        (1.7, only_coat, rubra.core.Colour.DARK_GREEN)
+    ] {
+        let stuff = picture.keep_material(own, images)
+        picture.cube(vec(x, 0.8, 0.0), 1.6, colour, stuff)
+        picture.ball(vec(x, 0.8, 2.2), 0.8, colour, stuff)
+    }
+    picture.lamp(rubra.draw.Lamp { at: vec(0.0, 2.0, 3.0) })
+    picture
+}
+
+test "draw.software: things with all kinds of pictures look nearly as on the card" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        // As for the other pictures on things, one dot in a hundred may be off. The shine on the bumps of a
+        // coat is so small and bright that one of them is off by 21.
+        agree(mut both, lacquer(), WIDE * HIGH / 100, 24)?
+        both.card.close()
+    }
+}

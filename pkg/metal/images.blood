@@ -30,30 +30,95 @@ priv fn load_image(
     texture
 }
 
+/// A new picture on the card, in its own form when the card takes that, and in plain dots otherwise.
 priv fn image_on(
     device: Obj,
     queue: Obj,
     kept: rubra.draw.KeptImage,
     is_for_eyes: bool,
 ) -> Obj needs { Metal } fails { Problem } {
-    let (wide, high) = (kept.wide, kept.high)
-    if wide > LARGEST_IMAGE || high > LARGEST_IMAGE {
-        fail Problem { why: "a picture of $wide by $high dots is too large, $LARGEST_IMAGE is the most" }
+    if kept.wide > LARGEST_IMAGE || kept.high > LARGEST_IMAGE {
+        let size = "${kept.wide} by ${kept.high} dots"
+        fail Problem { why: "a picture of $size is too large, $LARGEST_IMAGE is the most" }
     }
+    if kept.needs_sizes() { return image_with_made_sizes(device, queue, kept, is_for_eyes)? }
+    if takes(device, kept.packed.form) { return image_as_it_is(device, kept.packed, is_for_eyes)? }
+    image_as_it_is(device, kept.unpacked(is_for_eyes), is_for_eyes)?
+}
+
+/// Whether the card takes pictures of this form without unpacking them.
+priv fn takes(device: Obj, form: rubra.model.PictureForm) -> bool needs { Metal } {
+    match form {
+        .Plain => true
+        .Bc3 | .Bc7 => Metal.takes_bc(device)
+        .Astc => Metal.is_of_family(device, OWN_CARDS)
+    }
+}
+
+/// The number that the card has for a form.
+priv fn number_of_form(form: rubra.model.PictureForm, is_for_eyes: bool) -> u64 {
+    match form {
+        .Plain => if is_for_eyes { RED_FIRST_FOR_EYES } else { RED_FIRST }
+        .Bc3 => if is_for_eyes { BC3_FOR_EYES } else { BC3 }
+        .Bc7 => if is_for_eyes { BC7_FOR_EYES } else { BC7 }
+        .Astc => if is_for_eyes { ASTC_FOR_EYES } else { ASTC }
+    }
+}
+
+/// Room for a picture with `sizes`, and `usage` for what the card does with it.
+priv fn room_for(
+    device: Obj,
+    size: (u64, u64),
+    format: u64,
+    sizes: u64,
+    usage: u64,
+) -> Obj needs { Metal } fails { Problem } {
     let how = Metal.new(Metal.texture_class())
     defer Metal.release(how)
     Metal.set_type(how, FLAT)
-    Metal.set_dot_format(how, if is_for_eyes { RED_FIRST_FOR_EYES } else { RED_FIRST })
-    Metal.set_width(how, wide)
-    Metal.set_height(how, high)
-    let sizes = sizes_of(wide, high)
+    Metal.set_dot_format(how, format)
+    Metal.set_width(how, size.0)
+    Metal.set_height(how, size.1)
     Metal.set_sizes(how, sizes)
     Metal.set_storage(how, SHARED)
-    Metal.set_usage(how, TO_READ | TO_DRAW_ON)
+    Metal.set_usage(how, usage)
     let .Some(texture) = Metal.texture(device, how) else {
-        fail Problem { why: "the card has no room for a picture of $wide by $high dots" }
+        fail Problem { why: "the card has no room for a picture of ${size.0} by ${size.1} dots" }
     }
-    Metal.write(texture, Region { width: wide, height: high }, 0, kept.dots, wide * BYTES_OF_DOT)
+    texture
+}
+
+/// A picture with the sizes that it came with.
+priv fn image_as_it_is(
+    device: Obj,
+    packed: rubra.model.PackedPicture,
+    is_for_eyes: bool,
+) -> Obj needs { Metal } fails { Problem } {
+    let first: view rubra.model.PictureLevel = packed.levels[0]
+    let size = (first.width.to_u64(), first.height.to_u64())
+    let format = number_of_form(packed.form, is_for_eyes)
+    let texture = room_for(device, size, format, packed.levels.len(), TO_READ)?
+    for i in 0..packed.levels.len() {
+        let one: view rubra.model.PictureLevel = packed.levels[i]
+        let part = Region { width: one.width.to_u64(), height: one.height.to_u64() }
+        Metal.write(texture, part, i, one.bytes, packed.form.row_bytes(one.width))
+    }
+    texture
+}
+
+/// A picture of plain dots, of which the card makes the smaller sizes.
+priv fn image_with_made_sizes(
+    device: Obj,
+    queue: Obj,
+    kept: rubra.draw.KeptImage,
+    is_for_eyes: bool,
+) -> Obj needs { Metal } fails { Problem } {
+    let (wide, high) = (kept.wide, kept.high)
+    let sizes = sizes_of(wide, high)
+    let format = number_of_form(.Plain, is_for_eyes)
+    let texture = room_for(device, (wide, high), format, sizes, TO_READ | TO_DRAW_ON)?
+    let whole = Region { width: wide, height: high }
+    Metal.write(texture, whole, 0, kept.packed.levels[0].bytes, wide * BYTES_OF_DOT)
     if sizes > 1 {
         let orders = Metal.orders(queue)
         let copier = Metal.copier(orders)

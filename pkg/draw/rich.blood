@@ -1,0 +1,250 @@
+/// Meshes that bend and change their shape on the card, each thing in a pose of its own: corners that follow
+/// bones, shapes such as a smile, and what else belongs to single corners.
+namespace rubra.draw
+
+/// How many whole numbers lie on the card for what a corner has besides its place, its normal and its place
+/// in pictures: a tint, how strongly four bones hold it, a second place in pictures, and which bones those
+/// are.
+pub const NUMBERS_OF_RICH_CORNER: u64 = 12
+/// How many numbers a corner has for each shape that its mesh can change into.
+priv const NUMBERS_OF_CHANGE: u64 = 8
+/// A pose begins with these: how many shapes there are, how many corners the mesh has, and whether bones
+/// follow. Behind them come how strongly each shape shows, filled up to four, and three rows for each bone.
+priv const NUMBERS_OF_HEAD: u64 = 4
+priv const NUMBERS_OF_BONE: u64 = 12
+
+/// What bends a mesh, as it lies on the card. All of it is empty for a mesh that is plain.
+pub struct RichCorners {
+    /// `NUMBERS_OF_RICH_CORNER` for each corner. Fractions lie there by their bits.
+    pub corners: Vec<u32>
+    /// For each shape and in it for each corner, how far its place and its normal go.
+    pub changes: Vec<f32>
+    priv shapes: u64
+    /// For each bone a ball around all corners that it holds, and nothing for one that holds none.
+    priv bones: Vec<Option<math.Vec4>>
+    /// How far any corner goes for each shape at most.
+    priv furthest: Vec<f32>
+}
+
+/// Whether single corners of a mesh have more to say than those of any mesh.
+priv fn is_rich(mesh: rubra.model.Mesh) -> bool {
+    let can_bend = !mesh.bones.is_empty() || !mesh.morphs.is_empty()
+    can_bend || !mesh.colours.is_empty() || !mesh.second_uvs.is_empty()
+}
+
+priv fn rich_corners_of(mesh: rubra.model.Mesh) -> RichCorners {
+    let rich = RichCorners { corners: [], changes: [], shapes: 0, bones: [], furthest: [] }
+    if !is_rich(mesh) { return rich }
+    for i in 0..mesh.positions.len() {
+        let tint = mesh.colours.get_view(i) ?? math.Vec4.ONE
+        let weights = mesh.weights.get_view(i) ?? math.Vec4.ZERO
+        let uv = mesh.second_uvs.get_view(i) ?? (mesh.uvs.get_view(i) ?? math.Vec2.ZERO)
+        for four in [tint, weights] {
+            for number in [four.x, four.y, four.z, four.w] { rich.corners.push(number.to_bits()) }
+        }
+        rich.corners.push(uv.x.to_bits())
+        rich.corners.push(uv.y.to_bits())
+        let which = if i < mesh.bones.len() { mesh.bones[i] } else { [0u16; 4] }
+        rich.corners.push(which[0].to_u32() | (which[1].to_u32() << 16))
+        rich.corners.push(which[2].to_u32() | (which[3].to_u32() << 16))
+    }
+    rich.shapes = mesh.morphs.len()
+    for morph in mesh.morphs {
+        let furthest: f32 = 0.0
+        for i in 0..mesh.positions.len() {
+            let place = if i < morph.positions.len() { morph.positions[i] } else { math.Vec3.ZERO }
+            let normal = if i < morph.normals.len() { morph.normals[i] } else { math.Vec3.ZERO }
+            furthest = std.f32.max(furthest, place.length())
+            push_four(mut rich.changes, place.extend(0.0))
+            push_four(mut rich.changes, normal.extend(0.0))
+        }
+        rich.furthest.push(furthest)
+    }
+    rich.bones = balls_of_bones(mesh)
+    rich
+}
+
+/// A ball around the corners that each bone holds. A corner is somewhere between the places to which its
+/// bones take it, so all of them stay within what these balls reach together.
+priv fn balls_of_bones(mesh: rubra.model.Mesh) -> Vec<Option<math.Vec4>> {
+    let around: Vec<Option<rubra.model.Extent>> = []
+    let count = std.num.min(mesh.bones.len(), mesh.weights.len())
+    for i in 0..std.num.min(count, mesh.positions.len()) {
+        let weights = [mesh.weights[i].x, mesh.weights[i].y, mesh.weights[i].z, mesh.weights[i].w]
+        for k in 0..4 {
+            if weights[k] <= 0.0 { continue }
+            let bone = mesh.bones[i][k].to_u64()
+            while around.len() <= bone { around.push(.None) }
+            let place = mesh.positions[i]
+            around[bone] = .Some((around[bone] ?? rubra.model.Extent { low: place, high: place }).with(place))
+        }
+    }
+    [ if one is .Some(box) { .Some(box.middle().extend(box.radius())) } else { .None } for one in around ]
+}
+
+/// How many bones a kept mesh follows: as many matrices belong into `bent`. 0 for a stiff one.
+pub fn Picture.bones_of(picture: Picture, id: MeshId) -> u64 {
+    if !picture.has(id) { return 0 }
+    picture.meshes[id.index.to_u64()].rich.bones.len()
+}
+
+/// Draws a kept mesh in this frame in a pose of its own. Many with the same mesh are still drawn at once.
+///
+/// `bones` takes the corners from where they are at rest to where the bones are now, one for each bone, see
+/// `Figure.bone_matrices`. `shapes` says how strongly each shape of the mesh shows. What is missing in either
+/// stays as it is at rest. Returns whether the mesh is there.
+pub fn Picture.bent(
+    mut picture: Picture,
+    id: MeshId,
+    placing: math.Mat4,
+    bones: [math.Mat4],
+    shapes: [f32] = [],
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    material: MaterialId = PLAIN,
+    level: u64 = 0,
+) -> bool requires material.index.to_u64() < picture.materials.len() {
+    if !picture.has(id) { return false }
+    let at = id.index.to_u64()
+    if picture.meshes[at].rich.corners.is_empty() {
+        return picture.placed(id, placing, colour, material, level)
+    }
+
+    let start = (picture.poses.len() / NUMBERS_OF_HEAD).to_u32()
+    let ball = push_pose(mut picture.poses, picture.meshes[at], bones, shapes)
+    push_thing(mut picture.meshes[at], placing, colour.to_light(), material.index, level, start, ball)
+    true
+}
+
+/// Puts a pose behind the others, and gives the ball around the mesh in it.
+priv fn push_pose(mut poses: Vec<f32>, kept: KeptMesh, bones: [math.Mat4], shapes: [f32]) -> math.Vec4 {
+    let rich: view RichCorners = kept.rich
+    let corners = (kept.corners.len() / NUMBERS_OF_CORNER).to_f32()
+    let count = rich.bones.len()
+    let shown = std.num.min(rich.shapes, shapes.len())
+    push_all(mut poses, [shown.to_f32(), corners, if count > 0 { 1.0 } else { 0.0 }, 0.0])
+    let grows: f32 = 0.0
+    for i in 0..(shown + 3) / 4 * 4 {
+        let strength = if i < shown { shapes[i] } else { 0.0 }
+        poses.push(strength)
+        if i < shown { grows += std.f32.abs(strength) * rich.furthest[i] }
+    }
+    if count == 0 { return kept.middle.extend(kept.radius + grows) }
+
+    let around: Option<rubra.model.Extent> = .None
+    for i in 0..count {
+        let bone = if i < bones.len() { bones[i] } else { math.Mat4.IDENTITY }
+        let (x, y, z, w) = (bone.x_axis, bone.y_axis, bone.z_axis, bone.w_axis)
+        push_all(mut poses, [x.x, y.x, z.x, w.x, x.y, y.y, z.y, w.y, x.z, y.z, z.z, w.z])
+        let .Some(ball) = rich.bones[i] else { continue }
+        let middle = bone.transform_point3(ball.truncate())
+        let sides = [x.truncate().length_sq(), y.truncate().length_sq(), z.truncate().length_sq()]
+        let widest = std.f32.max(sides[0], std.f32.max(sides[1], sides[2]))
+        let reach = math.Vec3.splat((ball.w + grows) * std.f32.sqrt(widest))
+        let low = middle.sub(reach)
+        around = .Some((around ?? rubra.model.Extent { low, high: low }).with(low).with(middle.add(reach)))
+    }
+    let .Some(box) = around else { return kept.middle.extend(kept.radius + grows) }
+    box.middle().extend(box.radius())
+}
+
+/// All poses of this frame one after the other, for the package that draws. `Batch.poses` says where that of
+/// each thing begins, in fours.
+pub fn Picture.kept_poses(picture: Picture) -> [f32] from { picture } { picture.poses.view_of() }
+
+/// Bends a corner as the pose of its thing says, on the card. It stands before what places it in the world.
+priv const RICH: str = """
+struct RichCorner {
+    tint: vec4f,
+    weights: vec4f,
+    uv: vec2f,
+    // Two bones in each.
+    bones: vec2u,
+}
+
+@group(0) @binding(12) var<storage, read> rich_corners: array<RichCorner>;
+// For each shape and in it for each corner, how far its place and its normal go.
+@group(0) @binding(13) var<storage, read> changes: array<vec4f>;
+@group(0) @binding(14) var<storage, read> poses: array<vec4f>;
+@group(0) @binding(15) var<storage, read> pose_of: array<u32>;
+
+fn bent(corner: Corner, i: u32, start: u32) -> Corner {
+    var made = corner;
+    let head = poses[start];
+    let shapes = u32(head.x);
+    for (var k = 0u; k < shapes; k++) {
+        let much = poses[start + 1u + k / 4u][k % 4u];
+        if much == 0.0 { continue; }
+        let at = (k * u32(head.y) + i) * 2u;
+        made.place += changes[at].xyz * much;
+        made.normal += changes[at + 1u].xyz * much;
+    }
+    if head.z == 0.0 { return made; }
+    let bones = start + 1u + (shapes + 3u) / 4u;
+    let own = rich_corners[i];
+    let which = vec4u(own.bones.x & 0xffffu, own.bones.x >> 16u, own.bones.y & 0xffffu, own.bones.y >> 16u);
+    var x = vec4f();
+    var y = vec4f();
+    var z = vec4f();
+    for (var k = 0; k < 4; k++) {
+        let much = own.weights[k];
+        if much == 0.0 { continue; }
+        let at = bones + which[k] * 3u;
+        x += poses[at] * much;
+        y += poses[at + 1u] * much;
+        z += poses[at + 2u] * much;
+    }
+    let place = vec4f(made.place, 1.0);
+    made.normal = turned(made.normal, x, y, z);
+    made.place = vec3f(dot(x, place), dot(y, place), dot(z, place));
+    return made;
+}
+"""
+
+/// What the eye sees of such a corner.
+priv const SEE_RICH: str = """
+@vertex
+fn see(corner: Corner, thing: Thing, @builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> Seen {
+    var at = corner_in_world(bent(corner, i, pose_of[k]), thing);
+    at.own = corner.place;
+    at.colour *= rich_corners[i].tint;
+    at.second_uv = rich_corners[i].uv;
+    at = moved(at);
+    let dot = globals.to_screen * vec4f(at.place, 1.0);
+    return Seen(dot, at.place, at.normal, at.colour, at.uv, at.second_uv);
+}
+"""
+
+/// What the sun sees of it.
+priv const RICH_FROM_SUN: str = """
+@group(0) @binding(4) var<uniform> layer: mat4x4f;
+
+@vertex
+fn see_from_sun(
+    corner: Corner,
+    thing: Thing,
+    @builtin(vertex_index) i: u32,
+    @builtin(instance_index) k: u32,
+) -> @builtin(position) vec4f {
+    let place = vec4f(bent(corner, i, pose_of[k]).place, 1.0);
+    return layer * vec4f(dot(thing.x, place), dot(thing.y, place), dot(thing.z, place), 1.0);
+}
+"""
+
+/// The same when the shader of a game moves corners.
+priv const RICH_MOVED_FROM_SUN: str = """
+@group(0) @binding(4) var<uniform> layer: mat4x4f;
+
+@vertex
+fn see_from_sun(
+    corner: Corner,
+    thing: Thing,
+    @builtin(vertex_index) i: u32,
+    @builtin(instance_index) k: u32,
+) -> @builtin(position) vec4f {
+    var at = corner_in_world(bent(corner, i, pose_of[k]), thing);
+    at.own = corner.place;
+    at.colour *= rich_corners[i].tint;
+    at.second_uv = rich_corners[i].uv;
+    return layer * vec4f(moved(at).place, 1.0);
+}
+"""

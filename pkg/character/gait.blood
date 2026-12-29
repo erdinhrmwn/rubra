@@ -1,0 +1,287 @@
+/// What the legs of somebody do: how much of standing, walking, running and the rest a figure should
+/// show, and how far through the stride it is. All of it comes from the way that was really covered, so
+/// feet do not slide.
+namespace rubra.character
+
+/// Seconds in which most of a change is over: standing becomes walking, or walking becomes falling.
+priv const SETTLES: f32 = 0.1
+/// The same for knees that gave way after a landing.
+priv const STRAIGHTENS: f32 = 0.15
+/// Whoever comes down this fast bends the knees all the way, in metres per second. A fall of 1.3 m does
+/// that.
+priv const HARD_LANDING: f32 = 5.0
+/// A foot is on the ground from a quarter of a stride ahead of the body to a quarter behind it, as each
+/// of the two has one half.
+priv const QUARTER: f32 = 0.25
+/// Slower than this, in metres per second, nobody goes in any direction worth turning the hips for.
+priv const TURNS_HIPS: f32 = 0.1
+/// Going this far off the side, in radians, turns walking ahead into walking backwards, and the other way
+/// round. So whoever goes straight to the side does not change between both all the time.
+priv const PAST_THE_SIDE: f32 = 0.17
+/// Strides shorter than this are none, in metres.
+priv const LEAST_STRIDE: f32 = 0.001
+/// Closer than this to where it goes, a soft change is over.
+priv const NEARLY: f32 = 0.0001
+
+/// What a figure should show. Hand the numbers to whatever moves it, such as `rubra.model.Figure.blend`.
+///
+/// `standing`, `walking`, `running`, `jumping`, `falling`, `climbing` and `swimming` are never below 0
+/// and add up to 1. They change softly, and the same way however long a step of the game is.
+@derive(Copy)
+pub struct Gait {
+    pub standing: f32 = 1.0
+    pub walking: f32 = 0.0
+    pub running: f32 = 0.0
+    /// In the air and on the way up.
+    pub jumping: f32 = 0.0
+    /// In the air and on the way down.
+    pub falling: f32 = 0.0
+    pub climbing: f32 = 0.0
+    pub swimming: f32 = 0.0
+    /// How much of the standing and walking is ducked, from 0 to 1. It is no part of the sum.
+    pub ducking: f32 = 0.0
+    /// How much the knees give way after a landing, from 1 for a hard one down to 0. It is no part of the
+    /// sum.
+    pub landing: f32 = 0.0
+    /// How far through the stride it is, from 0 to 1. Walking and running share it. At 0 the left foot
+    /// stands right below the body, and at a half the right one. It runs backwards for whoever walks
+    /// backwards or climbs down, and stands still with them. Times the seconds of a movement it is the
+    /// moment to show.
+    pub phase: f32 = 0.0
+    /// How far to turn the hips and legs from where the eyes look, in radians, around the way up like
+    /// `Walker.facing`. A little more than a quarter of a circle to either side at most, as beyond that
+    /// somebody walks backwards.
+    pub turn: f32 = 0.0
+    /// Whether it walks backwards.
+    pub is_backwards: bool = false
+    /// How fast it goes, in metres per second, for games with movements of their own to choose. No more
+    /// than `Build.run_speed`.
+    pub speed: f32 = 0.0
+}
+
+/// What a figure should show for this walker, whose body is `body`. Ask after the step of the world.
+/// `part` is how much of the time to the next step has passed, `rubra.core.Steps.between`, so that the
+/// legs fit a body that is drawn between two steps, see `rubra.core.Smooth`.
+pub fn Walker.gait(walker: Walker, body: rubra.physics.Body, part: f32 = 1.0) -> Gait {
+    legs_after(walker, body, std.f32.clamp(part, 0.0, 1.0)).gait
+}
+
+/// The legs of somebody at the beginning of a step, and what is needed to go on from there.
+@derive(Copy)
+priv struct Legs {
+    gait: Gait
+    /// Which way they go and how fast, as it is shown, over what carries them.
+    pace: math.Vec3
+    /// How fast they came down when they were last seen in the air.
+    drop: f32
+    /// Where the soles were, how fast the ground went there, and how long the step is that began then.
+    /// Nothing before the first step.
+    start: Option<Start>
+}
+
+@derive(Copy)
+priv struct Start { feet: math.Vec3, carried: math.Vec3, seconds: f32 }
+
+priv const AT_REST: Legs = Legs { gait: Gait {}, pace: math.Vec3.ZERO, drop: 0.0, start: .None }
+
+/// What the legs are on.
+@derive(Copy, Eq)
+priv enum Footing {
+    Ground
+    Air
+    Ladder
+    Water
+}
+
+/// Remembers where a step of the world begins.
+priv fn begin_stride(mut walker: Walker, mover: Mover) {
+    let carried = match walker.ground {
+        .Some(ground) => ground.velocity
+        .None if walker.way is .Falling => walker.ride
+        .None => math.Vec3.ZERO
+    }
+    walker.legs.start = .Some(Start { feet: walker.feet(mover.body), carried, seconds: mover.seconds })
+}
+
+/// The legs when `part` of the step that began last is over, now that it is known how far it went.
+/// Working that out is more exact than mixing its beginning with its end, where feet would slide some
+/// millimetres.
+priv fn legs_after(walker: Walker, body: rubra.physics.Body, part: f32) -> Legs {
+    let legs = walker.legs
+    let .Some(start) = legs.start else { return legs }
+    let build = walker.build
+    let way = way_covered(walker, body, start)
+    let rise = way.dot(build.up)
+    let footing = footing_of(walker)
+    // What counts for the legs of it. Up a slope a foot stays below its place on the map, whatever the
+    // height.
+    let counts = match footing {
+        .Ladder => build.up.scale(rise)
+        .Water => way
+        _ => flat(way, build.up)
+    }
+    let velocity = counts.scale(1.0 / start.seconds)
+    let wanted = towards(math.Vec3.ZERO, velocity, build.run_speed)
+    let seconds = start.seconds * part
+    let kept = std.f32.exp(-seconds / SETTLES)
+    legs.pace = wanted.add(legs.pace.sub(wanted).scale(kept))
+    if legs.pace.sub(wanted).length() < NEARLY { legs.pace = wanted }
+
+    let before = legs.gait
+    let upwards = rise / start.seconds
+    mix_ways(mut legs.gait, build, footing, upwards, legs.pace.length(), kept)
+    let ducks: f32 = if walker.height < build.height { 1.0 } else { 0.0 }
+    legs.gait.ducking = soft(before.ducking, ducks, kept)
+    turn_hips(mut legs.gait, walker, flat(velocity, build.up), kept)
+    land(mut legs, footing, upwards, seconds, part)
+    legs.gait.phase = phase_after(walker, before, legs.gait, footing, way.scale(part))
+    legs
+}
+
+/// The way of the soles in this step over what carries them.
+priv fn way_covered(walker: Walker, body: rubra.physics.Body, start: Start) -> math.Vec3 {
+    let moved = walker.feet(body).sub(start.feet)
+    // Further than its speed can bring it a body only gets when a game puts it elsewhere. Nobody walked
+    // there.
+    let unexplained = moved.sub(body.velocity.scale(start.seconds)).length()
+    if unexplained > walker.build.radius { return math.Vec3.ZERO }
+    moved.sub(start.carried.scale(start.seconds))
+}
+
+priv fn footing_of(walker: Walker) -> Footing {
+    match walker.way {
+        .Climbing => .Ladder
+        .Swimming => .Water
+        _ if walker.since_jump >= TAKE_OFF && walker.since_ground < BUMP => .Ground
+        _ => .Air
+    }
+}
+
+/// Goes from one value to another, with `kept` of the way still ahead.
+priv fn soft(from: f32, to: f32, kept: f32) -> f32 {
+    let next = to + (from - to) * kept
+    if std.f32.abs(next - to) < NEARLY { to } else { next }
+}
+
+/// How much of everything there is, for somebody who goes with `speed`.
+priv fn mix_ways(mut gait: Gait, build: Build, footing: Footing, rise: f32, speed: f32, kept: f32) {
+    let is_rising = rise > 0.0
+    gait.jumping = soft(gait.jumping, share(footing is .Air && is_rising), kept)
+    gait.falling = soft(gait.falling, share(footing is .Air && !is_rising), kept)
+    gait.climbing = soft(gait.climbing, share(footing is .Ladder), kept)
+    gait.swimming = soft(gait.swimming, share(footing is .Water), kept)
+    let others = gait.jumping + gait.falling + gait.climbing + gait.swimming
+    let on_feet = std.num.max(1.0 - others, 0.0)
+
+    // Slower than walking is some of standing, which makes the strides shorter and not slower.
+    let moving = std.num.min(speed / build.walk_speed, 1.0)
+    let faster = build.run_speed - build.walk_speed
+    let runs = if faster > 0.0 { std.f32.clamp((speed - build.walk_speed) / faster, 0.0, 1.0) } else { 0.0 }
+    gait.standing = on_feet * (1.0 - moving)
+    gait.walking = on_feet * moving * (1.0 - runs)
+    gait.running = on_feet * moving * runs
+    gait.speed = speed
+}
+
+priv fn share(is_so: bool) -> f32 { if is_so { 1.0 } else { 0.0 } }
+
+/// Turns the hips towards where it goes, or straight backwards of that.
+priv fn turn_hips(mut gait: Gait, walker: Walker, velocity: math.Vec3, kept: f32) {
+    let goal = gait.turn
+    if velocity.length() > TURNS_HIPS {
+        let seen = upright(walker.build.up, walker.facing).conjugate().mul_vec3(velocity)
+        let aside = std.f32.atan2(seen.x, seen.z)
+        let quarter = std.f32.PI / 2.0
+        let limit = if gait.is_backwards { quarter - PAST_THE_SIDE } else { quarter + PAST_THE_SIDE }
+        gait.is_backwards = std.f32.abs(aside) > limit
+        goal = if !gait.is_backwards {
+            aside
+        } else if aside > 0.0 {
+            aside - std.f32.PI
+        } else {
+            aside + std.f32.PI
+        }
+    } else if gait.speed < TURNS_HIPS {
+        goal = 0.0
+    }
+    gait.turn = soft(gait.turn, goal, kept)
+}
+
+/// Bends the knees of whoever came down in this step.
+priv fn land(mut legs: Legs, footing: Footing, rise: f32, seconds: f32, part: f32) {
+    legs.gait.landing = soft(legs.gait.landing, 0.0, std.f32.exp(-seconds / STRAIGHTENS))
+    if footing is .Air {
+        // The last step before the ground is cut short, so the fastest one counts.
+        legs.drop = if rise > 0.0 { 0.0 } else { std.num.max(legs.drop, -rise) }
+        return
+    }
+    if footing is .Ground {
+        let bend = std.num.min(legs.drop / HARD_LANDING, 1.0)
+        legs.gait.landing = std.num.max(legs.gait.landing, bend * part)
+    }
+    legs.drop = 0.0
+}
+
+/// How far through the stride it is after a step that went along `way`.
+priv fn phase_after(
+    walker: Walker,
+    before: Gait,
+    now: Gait,
+    footing: Footing,
+    way: math.Vec3,
+) -> f32 {
+    let build = walker.build
+    if footing is .Ladder { return around(before.phase + way.dot(build.up) / build.climb_stride) }
+    if footing is .Water {
+        let long = way.length() / build.swim_stride
+        return around(before.phase + (if now.is_backwards { -long } else { long }))
+    }
+    // Only what goes along with the legs moves them, and against them it moves them backwards.
+    let hips = upright(build.up, walker.facing + now.turn).mul_vec3(math.Vec3.Z)
+    let went = way.dot(hips)
+    let stride = stride_of(build, now)
+    if stride < LEAST_STRIDE { return before.phase }
+    if footing is .Air {
+        // The legs go on as they would on the ground, and are ready for it.
+        let on_feet = now.standing + now.walking + now.running
+        return around(before.phase + went * on_feet / stride)
+    }
+    stand_on(before.phase, stride_of(build, before), stride, went)
+}
+
+/// How far through the stride it is when the foot on the ground stays where it is, while the body goes on
+/// by `went` and the stride becomes `after` long.
+///
+/// That foot is the one closest to the place right below the body, and `ahead` of that by a part of the
+/// stride. A stride that gets longer or shorter would take it along if that part did not change.
+priv fn stand_on(phase: f32, before: f32, after: f32, went: f32) -> f32 {
+    let below = std.f32.round(phase * 2.0) / 2.0
+    let ahead = below - phase
+    let next = (ahead * before - went) / after
+    if std.f32.abs(next) <= QUARTER { return around(below - next) }
+    // Where a foot leaves the ground when the body goes this way.
+    let edge = if went > 0.0 { -QUARTER } else { QUARTER }
+    // So short a stride does not reach as far ahead as the foot stands, and draws it in.
+    if went == 0.0 || next * edge < 0.0 { return around(below - std.f32.copysign(QUARTER, next)) }
+
+    // It left the ground on the way, and from then on the other foot stands where it came down.
+    let reach = std.f32.abs(ahead - edge) * before
+    let gains = std.f32.abs(went + edge * (after - before))
+    let part = if gains > reach { reach / gains } else { 1.0 }
+    let came_down = -edge * std.f32.lerp(before, after, part)
+    let other = std.f32.clamp((came_down - went * (1.0 - part)) / after, -QUARTER, QUARTER)
+    around(below - 2.0 * edge - other)
+}
+
+/// How far somebody comes with one stride when they show this. Standing, falling and all else in which
+/// the feet stay below the body makes it shorter.
+priv fn stride_of(build: Build, gait: Gait) -> f32 {
+    let tall = gait.walking * build.walk_stride + gait.running * build.run_stride
+    std.f32.lerp(tall, (gait.walking + gait.running) * build.ducked_stride, gait.ducking)
+}
+
+/// The same place in the stride, from 0 up to but without 1.
+priv fn around(phase: f32) -> f32 {
+    let within = phase - std.f32.floor(phase)
+    if within < 1.0 { within } else { 0.0 }
+}

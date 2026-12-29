@@ -17,7 +17,12 @@ pub struct Problem { pub why: str }
 
 /// Which shader, by its mark or 0 for that of Rubra alone, and what it is for.
 @derive(Copy, Eq, Hash)
-priv struct StagesKey { shader: u64, has_images: bool, is_for_shadows: bool }
+priv struct StagesKey {
+    shader: u64
+    pictures: rubra.draw.PicturesUsed
+    is_for_shadows: bool
+    is_rich: bool
+}
 
 @derive(Copy, Eq, Hash)
 priv struct ImageKey { mark: u64, is_for_eyes: bool }
@@ -107,6 +112,7 @@ priv fn give_all(mut painter: Painter, picture: rubra.draw.Picture, frame: rubra
     painter.given.give(rubra.draw.GLOBALS_AT, frame.globals)
     painter.given.give(rubra.draw.LAMPS_AT, frame.lamps)
     painter.given.give_whole(rubra.draw.CELLS_AT, frame.cells)
+    painter.given.give(rubra.draw.POSES_AT, picture.kept_poses())
     let sky = if frame.sky is .Some(id) { kept_image(mut painter, picture, id, true) } else { WHITE_AT }
     painter.given.image_at[rubra.draw.SKY_AT] = sky
     painter.given.samplers[rubra.draw.SKY_SAMPLER_AT] = rubra.shader.Sampler {
@@ -129,7 +135,14 @@ priv fn kept_image(
     let key = ImageKey { mark: kept.mark, is_for_eyes }
     if painter.images.lookup(key) is .Some(known) { return known }
     let at = painter.given.images.len()
-    painter.given.images.push(rubra.shader.Image.from_dots(kept.dots, kept.wide, kept.high, is_for_eyes))
+    let packed = kept.unpacked(is_for_eyes)
+    let image = if kept.needs_sizes() {
+        rubra.shader.Image.from_dots(packed.levels[0].bytes, kept.wide, kept.high, is_for_eyes)
+    } else {
+        let sizes = [ level.bytes.clone() for level in packed.levels ]
+        rubra.shader.Image.from_sizes(sizes, kept.wide, kept.high, is_for_eyes)
+    }
+    painter.given.images.push(move image)
     painter.images.insert(key, at)
     at
 }
@@ -140,26 +153,33 @@ priv fn stages_for(
     picture: rubra.draw.Picture,
     material: rubra.draw.KeptMaterial,
     is_for_shadows: bool,
+    is_rich: bool,
 ) -> u64 fails { Problem } {
-    let has_images = material.images.any({ one => one.is_some() })
     let (shader, piece) = (0u64, "")
     if material.shader is .Some(id) {
         let kept: view rubra.draw.KeptShader = picture.kept_shaders()[id.number()]
         shader = kept.mark
         piece = kept.source.clone()
-        // The shader of a game may look into any picture.
-        has_images = true
     }
-    let key = StagesKey { shader, has_images: has_images && !is_for_shadows, is_for_shadows }
+    let pictures: rubra.draw.PicturesUsed = if is_for_shadows { .Nothing } else { material.pictures_used }
+    let key = StagesKey { shader, pictures, is_for_shadows, is_rich }
     if painter.known.lookup(key) is .Some(known) { return known }
     let made = if is_for_shadows {
-        stages_of(rubra.draw.shadow_shader(piece), "see_from_sun", "")?
+        stages_of(rubra.draw.shadow_shader(piece, is_rich), "see_from_sun", "")?
     } else {
-        stages_of(rubra.draw.solid_shader(has_images, piece), "see", "paint")?
+        stages_of(rubra.draw.solid_shader(pictures, piece, is_rich), "see", "paint")?
     }
     painter.stages.push(move made)
     painter.known.insert(key, painter.stages.len() - 1)
     painter.stages.len() - 1
+}
+
+/// Hands over what bends a mesh. Of a plain one there is nothing.
+priv fn give_mesh(mut painter: Painter, mesh: rubra.draw.KeptMesh, batch: rubra.draw.Batch) {
+    if mesh.rich.corners.is_empty() { return }
+    painter.given.give_whole(rubra.draw.RICH_CORNERS_AT, mesh.rich.corners)
+    painter.given.give(rubra.draw.CHANGES_AT, mesh.rich.changes)
+    painter.given.give_whole(rubra.draw.POSE_OF_AT, batch.poses)
 }
 
 /// Hands over what a material needs, and lets the shaders take everything in.
@@ -172,13 +192,13 @@ priv fn give_material(
     painter.given.give(rubra.draw.MATERIAL_AT, material.numbers)
     for i in 0..rubra.draw.PICTURES_OF_MATERIAL {
         let image = WHITE_AT
-        let sampler = rubra.shader.Sampler {}
         if material.images[i] is .Some(use) {
-            // Colour and glow are for the eye, and the others are numbers.
-            image = kept_image(mut painter, picture, use.image, i == 0 || i == 4)
-            sampler = sampler_of(use)
+            image = kept_image(mut painter, picture, use.image, rubra.draw.is_image_for_eyes(i))
         }
-        painter.given.image_at[rubra.draw.IMAGES_AT + i] = image
+        painter.given.image_at[rubra.draw.image_place(i)] = image
+    }
+    for i in 0..rubra.draw.USUAL_PICTURES {
+        let sampler = if material.look(i) is .Some(use) { sampler_of(use) } else { rubra.shader.Sampler {} }
         painter.given.samplers[rubra.draw.SAMPLERS_AT + i] = sampler
     }
     begin(mut painter.stages[at], painter.given)
@@ -249,15 +269,26 @@ priv fn draw_layer(
         let order = batch.orders[i]
         let .Some(number) = order.mesh else { continue }
         let material: view rubra.draw.KeptMaterial = picture.kept_materials()[order.material]
-        let at = stages_for(mut painter, picture, material, true)?
-        give_material(mut painter, picture, material, at)
         let mesh: view rubra.draw.KeptMesh = picture.kept()[number]
+        let at = stages_for(mut painter, picture, material, true, !mesh.rich.corners.is_empty())?
+        give_mesh(mut painter, mesh, batch)
+        give_material(mut painter, picture, material, at)
+        let (first, count) = mesh.levels[order.level]
+        let triangles = mesh.triangles[first..first + count]
         for k in order.first..order.first + order.count {
             let thing = batch.things[k * rubra.draw.NUMBERS_OF_THING..(k + 1) * rubra.draw.NUMBERS_OF_THING]
             let layout = Layout { numbers: rubra.draw.NUMBERS_OF_CORNER, colour_at: .None }
-            see_corners(mut painter.stages[at], painter.given, mesh.corners, layout, thing, mut painter.seen)
-            for t in 0..mesh.triangles.len() / 3 {
-                take_shape(mut painter, mesh.triangles[t * 3..t * 3 + 3], 0, NUMBERS_OF_PLACE, 2)
+            see_corners(
+                mut painter.stages[at],
+                painter.given,
+                mesh.corners,
+                layout,
+                thing,
+                k,
+                mut painter.seen,
+            )
+            for t in 0..triangles.len() / 3 {
+                take_shape(mut painter, triangles[t * 3..t * 3 + 3], 0, NUMBERS_OF_PLACE, 2)
                 for corner in 2..painter.shape.len() / NUMBERS_OF_PLACE {
                     draw_depths(mut onto, dots, painter.shape, NUMBERS_OF_PLACE, [0, corner - 1, corner])
                 }
@@ -283,15 +314,17 @@ priv fn draw_batch(
     picture: rubra.draw.Picture,
     batch: rubra.draw.Batch,
 ) fails { Problem } {
-    let before: Option<u64> = .None
+    let before: Option<(u64, Option<u64>)> = .None
     let at: u64 = 0
     for i in 0..batch.orders.len() {
         let order = batch.orders[i]
         let material: view rubra.draw.KeptMaterial = picture.kept_materials()[order.material]
-        if before != .Some(order.material) {
-            at = stages_for(mut painter, picture, material, false)?
+        if before != .Some((order.material, order.mesh)) {
+            let is_rich = order.mesh is .Some(number) && !picture.kept()[number].rich.corners.is_empty()
+            at = stages_for(mut painter, picture, material, false, is_rich)?
+            if order.mesh is .Some(number) { give_mesh(mut painter, picture.kept()[number], batch) }
             give_material(mut painter, picture, material, at)
-            before = .Some(order.material)
+            before = .Some((order.material, order.mesh))
         }
         let how = How { states: material.states, is_sky: false }
         let .Some(number) = order.mesh else {
@@ -302,8 +335,17 @@ priv fn draw_batch(
         let layout = Layout { numbers: rubra.draw.NUMBERS_OF_CORNER, colour_at: .None }
         for k in order.first..order.first + order.count {
             let thing = batch.things[k * rubra.draw.NUMBERS_OF_THING..(k + 1) * rubra.draw.NUMBERS_OF_THING]
-            see_corners(mut painter.stages[at], painter.given, mesh.corners, layout, thing, mut painter.seen)
-            draw_seen(mut painter, at, mesh.triangles, 0, how)
+            see_corners(
+                mut painter.stages[at],
+                painter.given,
+                mesh.corners,
+                layout,
+                thing,
+                k,
+                mut painter.seen,
+            )
+            let (first, count) = mesh.levels[order.level]
+            draw_seen(mut painter, at, mesh.triangles[first..first + count], 0, how)
         }
     }
 }
@@ -325,7 +367,7 @@ priv fn draw_loose(
     let numbers = rubra.draw.NUMBERS_OF_LOOSE_CORNER
     let layout = Layout { numbers, colour_at: .Some(rubra.draw.NUMBERS_OF_CORNER) }
     let corners = picture.kept_loose_corners()[first.to_u64() * numbers..(last.to_u64() + 1) * numbers]
-    see_corners(mut painter.stages[at], painter.given, corners, layout, AS_IT_IS, mut painter.seen)
+    see_corners(mut painter.stages[at], painter.given, corners, layout, AS_IT_IS, 0, mut painter.seen)
     draw_seen(mut painter, at, triangles, first, how)
 }
 

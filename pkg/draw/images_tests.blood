@@ -1,0 +1,141 @@
+/// Pictures as they are kept for the card, from files of all kinds.
+namespace rubra.draw
+
+priv fn model_file(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("pkg/model/testdata/$name")?
+}
+
+test "draw.maps: a picture comes from a PNG or WebP file, and a broken file is refused with a reason" {
+    let dots: Vec<u8> = [255, 0, 0, 255, 0, 255, 0, 128]
+    let own = image.Image { w: 2, h: 1, pixels: dots.clone() }
+    for file in [image.png_encode(own)?, image.webp_encode(own)?] {
+        let picture = Picture.new()
+        let id = picture.keep_file(file)?
+        let kept: view KeptImage = picture.kept_images()[id.number()]
+        assert kept.wide == 2 && kept.high == 1 && kept.needs_sizes()
+        assert kept.packed.levels[0].bytes == dots
+        assert (try picture.keep_file(file[0..20])) is .Err(why) && !why.why.is_empty()
+    }
+    let none = Picture.new()
+    assert (try none.keep_file([])) is .Err(_) && none.kept_images().is_empty()
+}
+
+test "model.packed-textures: a KTX2 file is known by how it begins, and is kept in its blocks" {
+    for (name, form) in [
+        ("dots_bc3.ktx2", rubra.model.PictureForm.Bc3)
+        ("dots_bc7.ktx2", rubra.model.PictureForm.Bc7)
+        ("dots_astc.ktx2", rubra.model.PictureForm.Astc)
+    ] {
+        let file = provide { std.sys.Host } { model_file(name)? }
+        let picture = Picture.new()
+        let id = picture.keep_file(file)?
+        let kept: view KeptImage = picture.kept_images()[id.number()]
+        assert kept.wide == 32 && kept.high == 24 && !kept.needs_sizes()
+        assert kept.packed.form == form && kept.packed.levels.len() == 6
+        let plain = kept.unpacked(true)
+        assert plain.form == .Plain && plain.levels.len() == 6 && plain.levels[5].bytes.len() == 4
+        // A file that ends too early says so.
+        assert (try picture.keep_file(file[0..300])) is .Err(why) && why.why.contains("only 300 are there")
+    }
+    let picture = Picture.new()
+    let empty = rubra.model.PackedPicture { form: .Bc7, is_for_eyes: true, levels: [] }
+    assert (try picture.keep_packed(empty.clone())) is .Err(why) && why.why.contains("empty")
+    empty.levels.push(rubra.model.PictureLevel { width: 8, height: 4, bytes: Vec.filled(16, 0) })
+    assert (try picture.keep_packed(move empty)) is .Err(few) && few.why.contains("needs 32")
+}
+
+test "model.packed-textures: two pictures are only taken for the same when they look the same" {
+    let picture = Picture.new()
+    let bytes: Vec<u8> = Vec.filled(64, 1)
+    // The same bytes in another form, in other sizes, and with another smaller version.
+    for (form, width, height) in [
+        (rubra.model.PictureForm.Bc7, 8u32, 8u32)
+        (rubra.model.PictureForm.Bc3, 8, 8)
+        (rubra.model.PictureForm.Plain, 4, 4)
+        (rubra.model.PictureForm.Bc7, 7, 8)
+        (rubra.model.PictureForm.Bc7, 8, 7)
+        (rubra.model.PictureForm.Bc7, 16, 4)
+    ] {
+        let level = rubra.model.PictureLevel { width, height, bytes: bytes.clone() }
+        let _ = picture.keep_packed(rubra.model.PackedPicture { form, is_for_eyes: true, levels: [level] })?
+    }
+    for last in [1u8, 2] {
+        let levels: Vec<rubra.model.PictureLevel> = []
+        levels.push(rubra.model.PictureLevel { width: 8, height: 8, bytes: bytes.clone() })
+        levels.push(rubra.model.PictureLevel { width: 4, height: 4, bytes: Vec.filled(16, last) })
+        let _ = picture.keep_packed(rubra.model.PackedPicture { form: .Bc7, is_for_eyes: true, levels })?
+    }
+    let marks: Set<u64> = Set.new()
+    for kept in picture.kept_images() { assert marks.insert(kept.mark) }
+    assert marks.len() == 8
+    let again = picture.keep_dots(bytes.clone(), 4, 4)
+    assert picture.kept_images()[again.number()].mark == picture.kept_images()[2].mark
+}
+
+/// The light of all dots on average, without leaving any out.
+priv fn light_of_all(dots: [u8]) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    for i in 0..dots.len() / 4 {
+        let colour = rubra.core.Colour.new(dots[i * 4], dots[i * 4 + 1], dots[i * 4 + 2])
+        sum = sum.add(colour.to_light().truncate())
+    }
+    sum.scale(4.0 / dots.len().to_f32())
+}
+
+test "model.packed-textures: the light of a sky in blocks is that of its dots" {
+    for name in ["dots_bc3.ktx2", "dots_bc7.ktx2", "dots_astc.ktx2"] {
+        let packed = rubra.model.read_packed_picture(provide { std.sys.Host } { model_file(name)? })?
+        // All of it, only 32 by 5 dots, whose halves meet within a block, and one that is large.
+        for (width, height, times) in [(32u32, 24u32, 1u64), (32, 5, 1), (512, 384, 256)] {
+            let bytes: Vec<u8> = []
+            while bytes.len() < packed.levels[0].bytes.len() * times {
+                bytes.append_copy(packed.levels[0].bytes)
+            }
+            bytes.truncate(packed.form.level_bytes(width, height))
+            let level = rubra.model.PictureLevel { width, height, bytes }
+            let one = rubra.model.PackedPicture { form: packed.form, is_for_eyes: true, levels: [level] }
+            let (above, below) = light_of_halves(one)
+            let dots = one.unpack()
+            let half = (height / 2 * width * 4).to_u64()
+            let (dots_above, dots_below) = (light_of_all(dots[0..half]), light_of_all(dots[half..]))
+            // Of the large one only some blocks are looked at.
+            let room: f32 = if times == 1 { 0.0001 } else { 0.03 }
+            assert above.distance(dots_above) < room && below.distance(dots_below) < room
+            // The upper and the lower half are not the same, or it would not matter which is which.
+            assert times > 1 || above.distance(below) > 0.01
+        }
+    }
+}
+
+test "model.gltf: a material asks for no more than it has, and knows how its pictures are looked into" {
+    let picture = Picture.new()
+    let images = [picture.keep_dots([255, 255, 255, 255], 1, 1)]
+    let plain = rubra.model.PictureUse { picture: 0 }
+    let edge = rubra.model.PictureUse { picture: 0, beside: .Edge }
+    let nowhere = rubra.model.PictureUse { picture: 7 }
+    for (own, used) in [
+        (rubra.model.Material {}, PicturesUsed.Nothing)
+        (rubra.model.Material { glow_picture: .Some(plain) }, PicturesUsed.Usual)
+        (rubra.model.Material { coat_bumps_picture: .Some(plain) }, PicturesUsed.All)
+        // A picture that is not there is none.
+        (rubra.model.Material { coat_picture: .Some(nowhere) }, PicturesUsed.Nothing)
+    ] {
+        let id = picture.keep_material(own, images)
+        assert picture.kept_materials()[id.index.to_u64()].pictures_used == used
+    }
+
+    // The colour says how, then the first of the rare ones, and the other usual ones each for themselves.
+    let coat = rubra.model.Material { coat_picture: .Some(edge), glow_picture: .Some(plain) }
+    let both = rubra.model.Material { coat_picture: .Some(edge), colour_picture: .Some(plain) }
+    let (first, second) = (picture.keep_material(coat, images), picture.keep_material(both, images))
+    let kept = picture.kept_materials()
+    assert kept[first.index.to_u64()].look(0) is .Some(use) && use.right == .Edge
+    assert kept[first.index.to_u64()].look(1) is .None
+    assert kept[first.index.to_u64()].look(4) is .Some(glow) && glow.right == .Again
+    assert kept[second.index.to_u64()].look(0) is .Some(own) && own.right == .Again
+    // As the shaders have them.
+    for i in 0..PICTURES_OF_MATERIAL {
+        assert image_place(i) == [17u64, 18, 19, 20, 21, 24, 25, 26, 27, 28][i]
+        assert is_image_for_eyes(i) == [true, false, false, false, true, false, true, false, false, false][i]
+    }
+}

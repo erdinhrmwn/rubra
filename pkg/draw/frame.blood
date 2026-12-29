@@ -9,6 +9,8 @@ pub struct Order {
     pub mesh: Option<u64>
     /// The place in `Picture.kept_materials`.
     pub material: u64
+    /// Which version of the mesh, by its place in `KeptMesh.levels`.
+    pub level: u64
     /// The first of them in the list of things, and how many there are. For a loose shape these are places in
     /// `Picture.kept_loose_triangles`.
     pub first: u64
@@ -16,7 +18,13 @@ pub struct Order {
 }
 
 /// Things as they lie on the card, and the orders for them.
-pub struct Batch { pub things: Vec<f32>, pub orders: Vec<Order> }
+pub struct Batch {
+    pub things: Vec<f32>
+    /// Where in `Picture.kept_poses` the pose of each thing begins, in fours. Things that do not bend have a
+    /// 0.
+    pub poses: Vec<u32>
+    pub orders: Vec<Order>
+}
 
 /// A picture that is laid out for the card. Keep it from frame to frame, so that its room is used again.
 pub struct Frame {
@@ -47,9 +55,9 @@ pub struct Frame {
 
 /// A thing that is seen through, before it is sorted.
 @derive(Copy)
-priv struct Waiting { mesh: Option<u64>, crowd: u64, material: u64, first: u64, count: u64 }
+priv struct Waiting { mesh: Option<u64>, crowd: u64, material: u64, level: u64, first: u64, count: u64 }
 
-priv fn empty_batch() -> Batch { Batch { things: [], orders: [] } }
+priv fn empty_batch() -> Batch { Batch { things: [], poses: [], orders: [] } }
 
 /// Room for a picture.
 pub fn Frame.new() -> Frame {
@@ -147,12 +155,12 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
         let material = piece.material.to_u64()
         if !is_simple(picture.materials[material].states) { continue }
         if !is_within(planes, piece.middle, piece.radius) { continue }
-        frame.solids.orders.push(Order { mesh: .None, material, first: piece.first, count: piece.count })
+        let order = Order { mesh: .None, material, level: 0, first: piece.first, count: piece.count }
+        frame.solids.orders.push(order)
     }
     lay_out_see_through(mut frame, picture, planes, sight)
     for i in 0..LAYERS_OF_SHADOWS {
-        frame.shadows[i].things.clear()
-        frame.shadows[i].orders.clear()
+        clear_batch(mut frame.shadows[i])
         if !has_shadows { continue }
         let layer = layers[i]
         lay_out_things(mut frame.shadows[i], picture, true, { middle, radius =>
@@ -178,8 +186,7 @@ priv fn lay_out_things(
     only_shadows: bool,
     is_wanted: (math.Vec3, f32) -> bool,
 ) {
-    batch.things.clear()
-    batch.orders.clear()
+    clear_batch(mut batch)
     for mesh in 0..picture.meshes.len() {
         let kept: view KeptMesh = picture.meshes[mesh]
         if kept.triangles.is_empty() { continue }
@@ -191,11 +198,15 @@ priv fn lay_out_things(
             let first = batch.things.len() / NUMBERS_OF_THING
             for i in 0..things.len() / NUMBERS_OF_THING {
                 let thing = things[i * NUMBERS_OF_THING..(i + 1) * NUMBERS_OF_THING]
-                let (middle, radius) = ball_of(thing, kept.middle, kept.radius)
-                if is_wanted(middle, radius) { push_all(mut batch.things, thing) }
+                let (middle, radius) = ball_of(thing, ball_in(kept, crowd, i))
+                if !is_wanted(middle, radius) { continue }
+                push_all(mut batch.things, thing)
+                batch.poses.push(pose_in(kept, crowd, i))
             }
             let count = batch.things.len() / NUMBERS_OF_THING - first
-            if count > 0 { batch.orders.push(Order { mesh: .Some(mesh), material, first, count }) }
+            if count == 0 { continue }
+            let level = kept.crowds[crowd].level
+            batch.orders.push(Order { mesh: .Some(mesh), material, level, first, count })
         }
     }
 }
@@ -203,8 +214,7 @@ priv fn lay_out_things(
 /// Sorts what is seen through, the furthest first, and puts things together that follow each other and are
 /// alike.
 priv fn lay_out_see_through(mut frame: Frame, picture: Picture, planes: [math.Vec4; 6], sight: Sight) {
-    frame.see_through.things.clear()
-    frame.see_through.orders.clear()
+    clear_batch(mut frame.see_through)
     frame.waiting.clear()
     frame.by_distance.clear()
     frame.needs_depth = false
@@ -216,9 +226,10 @@ priv fn lay_out_see_through(mut frame: Frame, picture: Picture, planes: [math.Ve
             if things.is_empty() || is_simple(picture.materials[material].states) { continue }
             for i in 0..things.len() / NUMBERS_OF_THING {
                 let thing = things[i * NUMBERS_OF_THING..(i + 1) * NUMBERS_OF_THING]
-                let (middle, radius) = ball_of(thing, kept.middle, kept.radius)
+                let (middle, radius) = ball_of(thing, ball_in(kept, crowd, i))
                 if !is_within(planes, middle, radius) { continue }
-                let one = Waiting { mesh: .Some(mesh), crowd, material, first: i, count: 1 }
+                let level = kept.crowds[crowd].level
+                let one = Waiting { mesh: .Some(mesh), crowd, material, level, first: i, count: 1 }
                 let is_on_top = !picture.materials[material].states.is_hidden
                 wait_for_turn(mut frame, one, middle.sub(sight.place).dot(sight.way), is_on_top)
             }
@@ -228,7 +239,8 @@ priv fn lay_out_see_through(mut frame: Frame, picture: Picture, planes: [math.Ve
         let material = piece.material.to_u64()
         if is_simple(picture.materials[material].states) { continue }
         if !is_within(planes, piece.middle, piece.radius) { continue }
-        let one = Waiting { mesh: .None, crowd: 0, material, first: piece.first, count: piece.count }
+        let (first, count) = (piece.first, piece.count)
+        let one = Waiting { mesh: .None, crowd: 0, material, level: 0, first, count }
         let is_on_top = !picture.materials[material].states.is_hidden
         wait_for_turn(mut frame, one, piece.middle.sub(sight.place).dot(sight.way), is_on_top)
     }
@@ -240,24 +252,25 @@ priv fn lay_out_see_through(mut frame: Frame, picture: Picture, planes: [math.Ve
             frame.needs_depth = frame.needs_depth || picture.shaders[id.number()].needs_depth
         }
         let .Some(mesh) = one.mesh else {
-            let order = Order { mesh: .None, material: one.material, first: one.first, count: one.count }
-            frame.see_through.orders.push(order)
+            let (material, first, count) = (one.material, one.first, one.count)
+            frame.see_through.orders.push(Order { mesh: .None, material, level: 0, first, count })
             continue
         }
         let first = frame.see_through.things.len() / NUMBERS_OF_THING
         let things = picture.meshes[mesh].crowds[one.crowd].things.view_of()
         let from = one.first * NUMBERS_OF_THING
         push_all(mut frame.see_through.things, things[from..from + NUMBERS_OF_THING])
+        frame.see_through.poses.push(pose_in(picture.meshes[mesh], one.crowd, one.first))
         let last = frame.see_through.orders.len()
         if last > 0 {
             let before = frame.see_through.orders[last - 1]
-            if before.mesh == .Some(mesh) && before.material == one.material {
+            if before.mesh == .Some(mesh) && before.material == one.material && before.level == one.level {
                 frame.see_through.orders[last - 1].count += 1
                 continue
             }
         }
-        let order = Order { mesh: .Some(mesh), material: one.material, first, count: 1 }
-        frame.see_through.orders.push(order)
+        let (material, level) = (one.material, one.level)
+        frame.see_through.orders.push(Order { mesh: .Some(mesh), material, level, first, count: 1 })
     }
 }
 
@@ -272,8 +285,26 @@ priv fn wait_for_turn(mut frame: Frame, one: Waiting, distance: f32, is_on_top: 
     frame.waiting.push(one)
 }
 
+priv fn clear_batch(mut batch: Batch) {
+    batch.things.clear()
+    batch.poses.clear()
+    batch.orders.clear()
+}
+
+/// The ball around a thing before it is placed: that of its mesh, or its own when it bends.
+priv fn ball_in(kept: KeptMesh, crowd: u64, i: u64) -> math.Vec4 {
+    let balls: view Vec<math.Vec4> = kept.crowds[crowd].balls
+    if i < balls.len() { balls[i] } else { kept.middle.extend(kept.radius) }
+}
+
+priv fn pose_in(kept: KeptMesh, crowd: u64, i: u64) -> u32 {
+    let poses: view Vec<u32> = kept.crowds[crowd].poses
+    if i < poses.len() { poses[i] } else { 0 }
+}
+
 /// The ball around a thing in the world.
-priv fn ball_of(thing: [f32], middle: math.Vec3, radius: f32) -> (math.Vec3, f32) {
+priv fn ball_of(thing: [f32], ball: math.Vec4) -> (math.Vec3, f32) {
+    let (middle, radius) = (ball.truncate(), ball.w)
     let at = math.Vec3 {
         x: thing[0] * middle.x + thing[1] * middle.y + thing[2] * middle.z + thing[3]
         y: thing[4] * middle.x + thing[5] * middle.y + thing[6] * middle.z + thing[7]

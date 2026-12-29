@@ -23,7 +23,7 @@ Measured on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26, one thr
 "Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
 about large scenes on all cores.
 
-Bevy has no physics of its own, so it is measured by its entities and by its pictures, of which one takes 4.30 ms in the hall of `bench` at its fastest, and 2.04 ms in Rubra. Times change by some percent from run to run, so a delta below 10% is close to a draw. [bench](bench/README.md)
+Bevy has no physics of its own, so it is measured by its entities and by its pictures, of which one takes 4.26 ms in the hall of `bench` at its fastest, and 2.46 ms in Rubra, with figures that bones bend. Times change by some percent from run to run, so a delta below 10% is close to a draw. [bench](bench/README.md)
 measures this again.
 
 ## Rules

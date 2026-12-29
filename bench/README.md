@@ -9,7 +9,7 @@ rubra bench
 ```
 
 `rubra bench build` builds the rivals in other languages, once. That takes some minutes, most of them for the pictures of Bevy. `rubra bench` takes about two minutes. After it can come
-`physics`, `rays`, `entities`, `sound` or `pictures` for one part.
+`physics`, `rays`, `entities`, `sound`, `pictures` or `models` for one part.
 Let nothing else run beside it.
 
 `rubra measure` does what is too long for a test, and takes about two minutes. It compares where each box ends up with the steadiest rival, looks how far large stacks went aside
@@ -42,16 +42,45 @@ Rubra has its own delta, as a game chooses one for each component. The fastest w
 through. Each has 2560 by 1440 dots with 4 samples. 600 frames follow each other as fast as they can, without a window and without waiting for a display, and the clock stops when the card is
 done with the last one. Two layers of shadows have 2048 dots along each side, and reach 20 and 60 metres. Everything moves by the same formulas, and how the last frame looks in each engine lies
 in `dist/` for whoever wants to see that they did the same work. The hall was written before Rubra could draw its lamps, shadows and sparks. The figures are made of stiff
-parts until stage 3 brings bones.
+parts here.
 
 | Engine | ms for a frame |
 |---|---:|
-| Rubra | 2.04 |
-| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, all threads | 4.30 (+111%) |
-| Bevy 0.20.1 as it comes, on one thread | 4.56 (+124%) |
+| Rubra | 2.05 |
+| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, one thread | 4.26 (+108%) |
+| Bevy 0.20.1 as it comes, on one thread | 4.44 (+117%) |
 
 Each is the middle of three runs on 29 December 2026 on a MacBook with an M5. Rubra draws on one thread. The two pictures are nearly the same: one dot in 800 differs by more than a tenth of
 the whole range, most of them at the edges of shadows. Rubra also sorts all sparks by distance, which one mesh does not.
+
+**Pictures with skins** are of the same hall, in which each figure is one mesh that 12 bones bend on the card (`figures.blood`). The mesh is that of the twelve stretched balls, with as many
+corners and triangles as twelve parts have, and each bone moves by the formula of its part. A corner is held by the bone of its part, and near the joint also by the one that this part hangs on
+and a little by the one after that, by a formula that ends without a kink. Both engines get places, normals, bones and weights from the same function, and both have to work out a new matrix for every
+bone in each frame. That the skins are right is seen without any clock: with only one bone for each corner a figure stands where its twelve stiff parts stand. A test shows that for the numbers
+of `figures.blood`, and the program for Bevy draws it when its last word is `stiff-skins` in place of `skins`, for a picture to lay beside that of `parts`.
+
+| Engine | ms for a frame |
+|---|---:|
+| Rubra | 2.46 |
+| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, all threads | 4.26 (+73%) |
+| Bevy 0.20.1 as it comes, on one thread | 4.31 (+75%) |
+
+Again the middle of three runs on the same day. One dot in 1,000 differs by more than a tenth of the whole range. Skins take 20% longer than stiff parts in Rubra, and no longer in Bevy.
+
+What Bevy does with them is what its guides show, with what its source says is least work:
+- `SkinnedMesh` with an entity for each bone. The bones hang on nothing, as the formulas say where each is in the world, so Bevy has no tree to walk through.
+- One mesh and one entity for a figure. Its three paints differ in colour and in how rough they are, and come from two pictures with a dot for each paint. A mesh for each colour would be three
+  times as many things, and Bevy would send the bones for each of them again.
+- Corners in the short form that Bevy offers for them (`MeshCompressionArgs::regular`), 32 bytes in place of 56. Its stiff parts are drawn as before, in the long form, which has 32 bytes
+  without bones.
+- The box around a figure follows its bones (`DynamicSkinnedMeshBounds`), so that figures beside the picture are left out. Nothing has to be set for figures to be drawn together: on a card
+  with storage buffers, such as this one, Bevy does so by itself.
+
+What differs and stays so: roughness has 8 bits in those pictures and 32 in the stiff parts, and the balls of Bevy's stiff parts have their poles in front and behind, while those of the
+figure's mesh are above and below, as in Rubra. Neither is seen but in single dots at edges.
+
+**Models** are measured in Rubra alone, in `models.blood` and `walkers.blood`: standing a figure, making a mesh simpler, unpacking pictures, and people who walk about. No rival here does the
+same work by itself. The numbers are on the pages of [`rubra.model`](../pkg/model/README.md) and [`rubra.character`](../pkg/character/README.md).
 
 A delta of +7% means that the rival takes 7% longer. Times change by some percent from run to run, so below 10% it is close to a draw.
 

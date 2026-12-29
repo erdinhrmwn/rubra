@@ -1,0 +1,104 @@
+/// How fast `rubra.model` does what a game asks of it in every frame, and while it loads. No rival does the
+/// same work here: the one that bends figures on the card is measured with whole pictures.
+namespace bench
+
+/// Bones of the figure, about as many as a person in a game has.
+priv const FIGURE_BONES: u64 = 60
+/// Moments of each track, and seconds from the first to the last.
+priv const KEYS_OF_TRACK: u64 = 31
+priv const MOVEMENT_SECONDS: f32 = 1.0
+priv const POSES: u64 = 20_000
+/// Dots along each side of the picture.
+priv const PACKED_SIDE: u32 = 1024
+priv const PACKED_FILES: [(str, str); 3] = [
+    ("BC3", "dots_bc3.ktx2")
+    ("BC7", "dots_bc7.ktx2")
+    ("ASTC", "dots_astc.ktx2")
+]
+
+priv fn compare_models() needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    say("\n## Models\n")
+    say("Rubra alone, on one thread.\n")
+    say("| Work | Time |\n|---|---:|")
+    let figure = figure_that_moves()
+    let (spare, pose) = (figure.rest(), figure.rest())
+    let bones = Vec.filled<math.Mat4>(FIGURE_BONES, math.Mat4.IDENTITY)
+    let posing = best_of(POSES, { =>
+        for i in 0..POSES {
+            let seconds = i.to_f32() * PACE
+            let moves = [
+                rubra.model.Move { movement: 0, seconds, weight: 0.6 }
+                rubra.model.Move { movement: 1, seconds, weight: 0.4 }
+            ]
+            figure.blend(moves, mut spare, mut pose)
+            figure.settle(mut pose)
+            figure.bone_matrices(pose, 0, mut bones)
+        }
+    })
+    let _ = bones[FIGURE_BONES - 1].transform_point3(math.Vec3.ZERO).x.black_box()
+    say("| Two movements mixed for $FIGURE_BONES bones | ${fixed(posing / 1000.0, 2)} microseconds |")
+    compare_walkers()
+
+    let ball = rubra.draw.ball_mesh(0.5, 160)
+    let count = ball.triangle_count()
+    let simpler = best_of(1, { =>
+        let _ = ball.simplify(count / 4).triangles.len().black_box()
+    })
+    say("| $count triangles made ${count / 4} | ${fixed(simpler / 1.0e6, 1)} ms |")
+
+    for (name, file) in PACKED_FILES {
+        let read: Option<rubra.model.PackedPicture> = try large_picture(file)
+        let .Some(picture) = read else {
+            say("| $PACKED_SIDE by $PACKED_SIDE dots of $name unpacked | no file |")
+            continue
+        }
+        let unpacking = best_of(1, { =>
+            let _ = picture.unpack().len().black_box()
+        })
+        say("| $PACKED_SIDE by $PACKED_SIDE dots of $name unpacked | ${fixed(unpacking / 1.0e6, 1)} ms |")
+    }
+}
+
+/// A chain of bones with two movements, in which every bone turns at each moment.
+priv fn figure_that_moves() -> rubra.model.Figure {
+    let nodes: Vec<rubra.model.Node> = []
+    let bones: Vec<rubra.model.Bone> = []
+    for i in 0..FIGURE_BONES {
+        let parent: Option<u64> = if i == 0 { .None } else { .Some((i - 1) / 2) }
+        let rest = rubra.core.Placing { position: math.Vec3.new(0.0, 0.1, 0.0) }
+        nodes.push(rubra.model.Node { parent, rest })
+        bones.push(rubra.model.Bone { node: i })
+    }
+    rubra.model.Figure {
+        nodes: move nodes
+        skins: [rubra.model.Skin { bones: move bones }]
+        movements: [movement_of(1.0), movement_of(2.0)]
+    }
+}
+
+priv fn movement_of(pace: f32) -> rubra.model.Movement {
+    let tracks: Vec<rubra.model.Track> = []
+    for node in 0..FIGURE_BONES {
+        let (times, values): (Vec<f32>, Vec<f32>) = ([], [])
+        for moment in 0..KEYS_OF_TRACK {
+            let part = moment.to_f32() / (KEYS_OF_TRACK - 1).to_f32()
+            let turn = math.Quat.from_rotation_x(std.f32.sin((part * pace + node.to_f32()) * std.f32.PI))
+            times.push(part * MOVEMENT_SECONDS)
+            for number in [turn.x, turn.y, turn.z, turn.w] { values.push(number) }
+        }
+        tracks.push(rubra.model.Track { node, moved: .Rotation, times: move times, values: move values })
+    }
+    rubra.model.Movement { seconds: MOVEMENT_SECONDS, tracks: move tracks }
+}
+
+/// A picture of many dots, with the blocks of a small one again and again.
+priv fn large_picture(
+    file: str,
+) -> rubra.model.PackedPicture needs { std.sys.Fs } fails { std.sys.IoError, rubra.model.Refused } {
+    let small = rubra.model.read_packed_picture(std.sys.Fs.read("../pkg/model/testdata/$file")?)?
+    let size = small.form.level_bytes(PACKED_SIDE, PACKED_SIDE)
+    let blocks = small.levels[0].bytes.clone()
+    let bytes = [ blocks[i % blocks.len()] for i in 0..size ]
+    let level = rubra.model.PictureLevel { width: PACKED_SIDE, height: PACKED_SIDE, bytes }
+    rubra.model.PackedPicture { form: small.form, is_for_eyes: small.is_for_eyes, levels: [level] }
+}

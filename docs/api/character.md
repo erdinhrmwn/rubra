@@ -3,6 +3,57 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/character/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Gait
+
+```blood
+@derive(Copy)
+pub struct Gait {
+    pub standing: f32 = 1.0
+    pub walking: f32 = 0.0
+    pub running: f32 = 0.0
+    /// In the air and on the way up.
+    pub jumping: f32 = 0.0
+    /// In the air and on the way down.
+    pub falling: f32 = 0.0
+    pub climbing: f32 = 0.0
+    pub swimming: f32 = 0.0
+    /// How much of the standing and walking is ducked, from 0 to 1. It is no part of the sum.
+    pub ducking: f32 = 0.0
+    /// How much the knees give way after a landing, from 1 for a hard one down to 0. It is no part of the
+    /// sum.
+    pub landing: f32 = 0.0
+    /// How far through the stride it is, from 0 to 1. Walking and running share it. At 0 the left foot
+    /// stands right below the body, and at a half the right one. It runs backwards for whoever walks
+    /// backwards or climbs down, and stands still with them. Times the seconds of a movement it is the
+    /// moment to show.
+    pub phase: f32 = 0.0
+    /// How far to turn the hips and legs from where the eyes look, in radians, around the way up like
+    /// `Walker.facing`. A little more than a quarter of a circle to either side at most, as beyond that
+    /// somebody walks backwards.
+    pub turn: f32 = 0.0
+    /// Whether it walks backwards.
+    pub is_backwards: bool = false
+    /// How fast it goes, in metres per second, for games with movements of their own to choose. No more
+    /// than `Build.run_speed`.
+    pub speed: f32 = 0.0
+}
+```
+
+What a figure should show. Hand the numbers to whatever moves it, such as `rubra.model.Figure.blend`.
+
+`standing`, `walking`, `running`, `jumping`, `falling`, `climbing` and `swimming` are never below 0
+and add up to 1. They change softly, and the same way however long a step of the game is.
+
+## Walker.gait
+
+```blood
+pub fn Walker.gait(walker: Walker, body: rubra.physics.Body, part: f32 = 1.0) -> Gait
+```
+
+What a figure should show for this walker, whose body is `body`. Ask after the step of the world.
+`part` is how much of the time to the next step has passed, `rubra.core.Steps.between`, so that the
+legs fit a body that is drawn between two steps, see `rubra.core.Smooth`.
+
 ## walk
 
 ```blood
@@ -34,6 +85,15 @@ pub struct Build {
     pub jump_speed: f32 = 5.0
     pub climb_speed: f32 = 1.5
     pub swim_speed: f32 = 1.5
+    /// Metres from one step of the left foot to its next, in the movements that a game shows for walking and
+    /// running. Feet slide where these do not fit the movements, so somebody small needs smaller ones.
+    pub walk_stride: f32 = 1.5
+    pub run_stride: f32 = 3.3
+    /// The same in the movement for walking while ducking.
+    pub ducked_stride: f32 = 1.0
+    /// Metres of one round of climbing, and of one stroke of swimming.
+    pub climb_stride: f32 = 0.6
+    pub swim_stride: f32 = 1.5
     /// Nobody falls faster than this.
     pub fall_speed: f32 = 55.0
     /// Steeper ground than this does not hold, in radians.

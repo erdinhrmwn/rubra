@@ -82,7 +82,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `draw.meshes` 2: meshes kept on the card, changed and removed, and cubes, planes and balls at once. **Better:** everything is kept on the card by itself
 - [x] `draw.mesh-making` 2: cube, plane, ball, cylinder, cone, ring, land from a picture, sky dome
 - [x] `draw.instances` 2: many of one mesh with places and tints of their own
-- [ ] `draw.figures` 3: figures with 64 bones, bent on the card, also in shadows and with shaders of the game. **Better:** each in its own pose
+- [x] `draw.figures` 3: figures with 64 bones, bent on the card, also in shadows and with shaders of the game. **Better:** each in its own pose
 - [x] `draw.lights` 2: sun, point and spot lights, 16 at once. **Better:** at least 30, worked out for each pixel
 - [x] `draw.materials` 2: plain, rough and metal (GGX), clear coat, light through skin, glow. **Better:** right brightness on every kind of screen
 - [x] `draw.maps` 2: maps for normals, roughness and metal, dark corners and glow, with directions worked out when a mesh has none
@@ -106,15 +106,15 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `draw.software` 2: the same picture worked out on the CPU, for tests
 
 ## Models
-- [ ] `model.gltf` 3: GLB with several meshes and materials, pictures, clear coat, reflection strength and glow strength. **Better:** also see-through, cut-out and two-sided
-- [ ] `model.obj` 3: OBJ
-- [ ] `model.bones` 3: skins, also without the card
-- [ ] `model.movements` 3: all movements of a file, in steps, straight and curved; fading from one to another, layers for parts of the body
-- [ ] `model.morphs` 3: changing shapes, such as faces, 16 for each part, also moved by movements
-- [ ] `model.reaching` 3: arms and legs that reach a place, chains, looking at something
-- [ ] `model.detail` 3: simpler meshes made without cracks, and changing between them without flicker
-- [ ] `model.packed-meshes` 3: meshopt, reading and writing, with its three filters
-- [ ] `model.packed-textures` 3: KTX2 with BC3, BC7 and ASTC, reading and writing, on the card or unpacked
+- [x] `model.gltf` 3: GLB with several meshes and materials, pictures, clear coat, reflection strength and glow strength. **Better:** also see-through, cut-out and two-sided
+- [x] `model.obj` 3: OBJ
+- [x] `model.bones` 3: skins, also without the card
+- [x] `model.movements` 3: all movements of a file, in steps, straight and curved; fading from one to another, layers for parts of the body
+- [x] `model.morphs` 3: changing shapes, such as faces, 16 for each part, also moved by movements
+- [x] `model.reaching` 3: arms and legs that reach a place, chains, looking at something
+- [x] `model.detail` 3: simpler meshes made without cracks, and changing between them without flicker
+- [x] `model.packed-meshes` 3: meshopt, reading and writing, with its three filters
+- [x] `model.packed-textures` 3: KTX2 with BC3, BC7 and ASTC, reading and writing, on the card or unpacked
 
 ## Drawing in 2D
 - [ ] `draw2d.camera` 4: a camera with place, turn and size
@@ -202,7 +202,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.smooth` 2: things drawn between two steps, so that nothing trembles at any frame rate
 - [x] `game.camera` 2: a camera that follows softly, looks around with mouse and stick, and aims
 - [x] `game.camera-walls` 2: a camera that comes nearer when a wall is in the way
-- [ ] `game.gait` 3: standing, walking, running and falling mixed by the real speed, so that feet do not slide
+- [x] `game.gait` 3: standing, walking, running and falling mixed by the real speed, so that feet do not slide
 - [x] `game.actions` 2: actions such as "jump" in place of keys, which players can change, and what each is called on the device in use
 - [ ] `game.levels` 6: levels from files with kinds, paths, areas, points and data of the game, and messages that name the line
 - [ ] `game.reload` 6: levels that begin anew as soon as their file is saved
@@ -236,7 +236,7 @@ These have no function to point to, so each has its proof. None may be given up 
 | [x] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards. Beside the steadiest rival in `bench`, in every scene that is not chaos: each box at most 5 cm higher or lower than there, and none gone aside more than 1 cm further than the furthest there. Measured on 29 December 2026 |
 | [x] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and those for joints, meshes and shapes in stage 8 |
 | [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest. Measured on 29 December 2026: 3.1 MB from the first hour to the fourth, and nobody fell out |
-| [ ] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |
+| [x] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |
 | [x] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |
 | [x] `better.small` 2 | Small programs | A game with figures, physics, sound and a camera stays under 3 MB. Measured on 29 December 2026: 1.2 MB |
 | [ ] `better.small-pages` 7 | Small pages in the browser | JavaScript stays under 60 KB |

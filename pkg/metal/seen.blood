@@ -4,12 +4,32 @@ namespace rubra.metal
 /// Lists on the card that all things of a frame share.
 @derive(Copy)
 priv struct Lists {
-    solids: Obj
-    see_through: Obj
+    solids: Things
+    see_through: Things
+    /// How everything that bends stands.
+    poses: Obj
     cells: Obj
     lamps: Obj
     loose_corners: Obj
     loose_triangles: Obj
+}
+
+/// The things of a batch, and where the pose of each is.
+@derive(Copy)
+priv struct Things { numbers: Obj, poses: Obj }
+
+priv fn things_on(card: Card, batch: rubra.draw.Batch) -> Things needs { Metal } fails { Problem } {
+    Things { numbers: numbers_on(card, batch.things)?, poses: whole_numbers_on(card, batch.poses)? }
+}
+
+priv fn release_things(things: Things) needs { Metal } {
+    Metal.release(things.numbers)
+    Metal.release(things.poses)
+}
+
+/// Whether the mesh of an order bends or has more to say at its corners.
+priv fn is_rich(picture: rubra.draw.Picture, one: rubra.draw.Order) -> bool {
+    one.mesh is .Some(number) && !picture.kept()[number].rich.corners.is_empty()
 }
 
 priv fn lists_of(
@@ -18,8 +38,9 @@ priv fn lists_of(
     frame: rubra.draw.Frame,
 ) -> Lists needs { Metal } fails { Problem } {
     Lists {
-        solids: numbers_on(card, frame.solids.things)?
-        see_through: numbers_on(card, frame.see_through.things)?
+        solids: things_on(card, frame.solids)?
+        see_through: things_on(card, frame.see_through)?
+        poses: numbers_on(card, picture.kept_poses())?
         cells: whole_numbers_on(card, frame.cells)?
         lamps: numbers_on(card, frame.lamps)?
         loose_corners: numbers_on(card, picture.kept_loose_corners())?
@@ -29,7 +50,9 @@ priv fn lists_of(
 
 /// Lets go of them. The orders hold on to them until they are done.
 priv fn release_lists(lists: Lists) needs { Metal } {
-    for one in [lists.solids, lists.see_through, lists.cells, lists.lamps] { Metal.release(one) }
+    release_things(lists.solids)
+    release_things(lists.see_through)
+    for one in [lists.poses, lists.cells, lists.lamps] { Metal.release(one) }
     for one in [lists.loose_corners, lists.loose_triangles] { Metal.release(one) }
 }
 
@@ -153,6 +176,7 @@ priv fn give_all(
     Metal.set_front(painter, AGAINST_THE_CLOCK)
     Metal.give_corners(painter, frame.globals, bytes, rubra.draw.GLOBALS_AT)
     Metal.give_dots(painter, frame.globals, bytes, rubra.draw.GLOBALS_AT)
+    Metal.give_buffer(painter, lists.poses, 0, rubra.draw.POSES_AT)
     let sky = if frame.sky is .Some(id) {
         load_image(mut card, picture.kept_images()[id.number()], true)?
     } else {
@@ -183,17 +207,18 @@ priv fn order_things(
     painter: Obj,
     picture: rubra.draw.Picture,
     batch: rubra.draw.Batch,
-    things: Obj,
+    things: Things,
     lists: Lists,
 ) needs { Metal } fails { Problem } {
-    let before: Option<(u64, bool)> = .None
+    let before: Option<(u64, bool, bool)> = .None
     for i in 0..batch.orders.len() {
         let one = batch.orders[i]
-        let is_loose = one.mesh.is_none()
-        if before != .Some((one.material, is_loose)) {
+        let (is_loose, is_rich) = (one.mesh.is_none(), is_rich(picture, one))
+        if before != .Some((one.material, is_loose, is_rich)) {
             let material: view rubra.draw.KeptMaterial = picture.kept_materials()[one.material]
-            use_material(mut card, painter, picture, material, if is_loose { .Loose } else { .Things })?
-            before = .Some((one.material, is_loose))
+            let purpose: Purpose = if is_loose { .Loose } else { .Things }
+            use_material(mut card, painter, picture, material, purpose, is_rich)?
+            before = .Some((one.material, is_loose, is_rich))
         }
         if one.mesh is .Some(mesh) {
             order_mesh(mut card, painter, picture, mesh, one, things)?
@@ -210,13 +235,22 @@ priv fn order_mesh(
     picture: rubra.draw.Picture,
     number: u64,
     one: rubra.draw.Order,
-    things: Obj,
+    things: Things,
 ) needs { Metal } fails { Problem } {
-    let mesh = load_mesh(mut card, picture.kept()[number])?
+    let kept: view rubra.draw.KeptMesh = picture.kept()[number]
+    let mesh = load_mesh(mut card, kept)?
     let from = one.first * rubra.draw.NUMBERS_OF_THING * BYTES_OF_FLOAT
     Metal.give_buffer(painter, mesh.corners, 0, CORNERS)
-    Metal.give_buffer(painter, things, from, THINGS)
-    Metal.draw(painter, TRIANGLES, mesh.count, NUMBERS_OF_32_BITS, mesh.triangles, 0, one.count)
+    Metal.give_buffer(painter, things.numbers, from, THINGS)
+    if mesh.rich is .Some((corners, changes)) {
+        Metal.give_buffer(painter, corners, 0, rubra.draw.RICH_CORNERS_AT)
+        Metal.give_buffer(painter, changes, 0, rubra.draw.CHANGES_AT)
+        // The card counts the things of each order from 0.
+        Metal.give_buffer(painter, things.poses, one.first * BYTES_OF_FLOAT, rubra.draw.POSE_OF_AT)
+    }
+    let (first, count) = kept.levels[one.level]
+    let begin = first * BYTES_OF_FLOAT
+    Metal.draw(painter, TRIANGLES, count, NUMBERS_OF_32_BITS, mesh.triangles, begin, one.count)
 }
 
 /// A thing that leaves everything where it is.
@@ -241,8 +275,9 @@ priv fn use_material(
     picture: rubra.draw.Picture,
     material: rubra.draw.KeptMaterial,
     purpose: Purpose,
+    is_rich: bool,
 ) needs { Metal } fails { Problem } {
-    Metal.use_pipeline(painter, pipeline_for(mut card, picture, material, purpose)?)
+    Metal.use_pipeline(painter, pipeline_for(mut card, picture, material, purpose, is_rich)?)
     Metal.use_depth(painter, card.depths[depth_number(material.states)])
     Metal.hide(painter, match material.states.side {
         .Outside => BACK
@@ -251,10 +286,11 @@ priv fn use_material(
     })
     let bytes = material.numbers.len() * BYTES_OF_FLOAT
     Metal.give_dots(painter, material.numbers, bytes, rubra.draw.MATERIAL_AT)
-    for i in 0..rubra.draw.PICTURES_OF_MATERIAL {
-        let (texture, sampler) = image_of(mut card, picture, material, i)?
-        Metal.give_texture(painter, texture, rubra.draw.IMAGES_AT + i)
-        Metal.give_sampler(painter, sampler, rubra.draw.SAMPLERS_AT + i)
+    for i in 0..count_of_pictures(material) {
+        Metal.give_texture(painter, image_of(mut card, picture, material, i)?, rubra.draw.image_place(i))
+    }
+    for i in 0..rubra.draw.USUAL_PICTURES {
+        Metal.give_sampler(painter, sampler_for(card, material, i), rubra.draw.SAMPLERS_AT + i)
     }
     if material.shader.is_some() { give_material_to_corners(mut card, painter, picture, material)? }
 }
@@ -268,23 +304,32 @@ priv fn give_material_to_corners(
 ) needs { Metal } fails { Problem } {
     let bytes = material.numbers.len() * BYTES_OF_FLOAT
     Metal.give_corners(painter, material.numbers, bytes, rubra.draw.MATERIAL_AT)
-    for i in 0..rubra.draw.PICTURES_OF_MATERIAL {
-        let (texture, sampler) = image_of(mut card, picture, material, i)?
-        Metal.give_texture_to_corners(painter, texture, rubra.draw.IMAGES_AT + i)
-        Metal.give_sampler_to_corners(painter, sampler, rubra.draw.SAMPLERS_AT + i)
+    for i in 0..count_of_pictures(material) {
+        let texture = image_of(mut card, picture, material, i)?
+        Metal.give_texture_to_corners(painter, texture, rubra.draw.image_place(i))
+    }
+    for i in 0..rubra.draw.USUAL_PICTURES {
+        Metal.give_sampler_to_corners(painter, sampler_for(card, material, i), rubra.draw.SAMPLERS_AT + i)
     }
 }
 
-/// One of the pictures of a material with its sampler, or a white dot.
+/// How many pictures the shader of a material may look into.
+priv fn count_of_pictures(material: rubra.draw.KeptMaterial) -> u64 {
+    if material.pictures_used == .All { rubra.draw.PICTURES_OF_MATERIAL } else { rubra.draw.USUAL_PICTURES }
+}
+
+/// One of the pictures of a material, or a white dot.
 priv fn image_of(
     mut card: Card,
     picture: rubra.draw.Picture,
     material: rubra.draw.KeptMaterial,
     i: u64,
-) -> (Obj, Obj) needs { Metal } fails { Problem } {
-    let .Some(use) = material.images[i] else { return (card.white, card.samplers[0]) }
-    // Colour and glow are for the eye, and the others are numbers.
-    let is_for_eyes = i == 0 || i == 4
-    let image = load_image(mut card, picture.kept_images()[use.image.number()], is_for_eyes)?
-    (image, card.samplers[sampler_number(use)])
+) -> Obj needs { Metal } fails { Problem } {
+    let .Some(use) = material.images[i] else { return card.white }
+    load_image(mut card, picture.kept_images()[use.image.number()], rubra.draw.is_image_for_eyes(i))?
+}
+
+priv fn sampler_for(card: Card, material: rubra.draw.KeptMaterial, i: u64) -> Obj {
+    let .Some(use) = material.look(i) else { return card.samplers[0] }
+    card.samplers[sampler_number(use)]
 }

@@ -1,0 +1,475 @@
+/// A figure made of formulas shows whether feet slide: two feet that go back under the body evenly while
+/// they are on the ground, as they do in any movement that was made for walking on the spot.
+namespace rubra.character
+
+/// What nobody sees at the size of a person, in metres.
+priv const UNSEEN: f32 = 0.004
+/// A foot is on the ground for a little less than half of a stride, so that the change from one to the
+/// other lies in no measurement.
+priv const ON_GROUND: f32 = 0.25001
+
+/// Where the left foot (0) or the right one (1) is, in metres ahead of the body along the hips, or
+/// nothing while it is in the air. Each movement is mixed in by its weight, as with the bones of a model.
+priv fn foot_ahead(build: Build, gait: Gait, side: u64) -> Option<f32> {
+    let from_middle = gait.phase - side.to_f32() / 2.0
+    from_middle -= std.f32.round(from_middle)
+    if abs(from_middle) > ON_GROUND { return .None }
+    let in_walking = -from_middle * build.walk_stride
+    let in_running = -from_middle * build.run_stride
+    let in_ducking = -from_middle * build.ducked_stride
+    let tall = gait.walking * in_walking + gait.running * in_running
+    let ducked = (gait.walking + gait.running) * in_ducking
+    .Some(tall * (1.0 - gait.ducking) + ducked * gait.ducking)
+}
+
+/// Follows both feet of somebody and remembers how far one slid while it was on the ground.
+@derive(Copy)
+priv struct Slide {
+    who: rubra.core.Entity
+    /// What they walk on, when it moves.
+    floor: Option<rubra.core.Entity> = .None
+    left: Option<math.Vec3> = .None
+    right: Option<math.Vec3> = .None
+    most: f32 = 0.0
+    /// How many times a foot came down.
+    steps: u64 = 0
+}
+
+priv fn Slide.look(mut slide: Slide, t: Town, feet_at: math.Vec3, gait: Gait) {
+    let w = walker(t, slide.who)
+    let hips = upright(w.build.up, w.facing() + gait.turn).mul_vec3(math.Vec3.Z)
+    slide.left = slide.follow(slide.left, foot_ahead(w.build, gait, 0), feet_at, hips)
+    slide.right = slide.follow(slide.right, foot_ahead(w.build, gait, 1), feet_at, hips)
+}
+
+priv fn Slide.follow(
+    mut slide: Slide,
+    stood: Option<math.Vec3>,
+    ahead: Option<f32>,
+    feet_at: math.Vec3,
+    hips: math.Vec3,
+) -> Option<math.Vec3> {
+    let .Some(metres) = ahead else { return .None }
+    let place = feet_at.add(hips.scale(metres))
+    let .Some(before) = stood else {
+        slide.steps += 1
+        return .Some(place)
+    }
+    slide.most = std.num.max(slide.most, before.distance(place))
+    stood
+}
+
+priv fn legs(t: Town, e: rubra.core.Entity, part: f32 = 1.0) -> Gait { walker(t, e).gait(body(t, e), part) }
+
+priv fn sum(g: Gait) -> f32 {
+    g.standing + g.walking + g.running + g.jumping + g.falling + g.climbing + g.swimming
+}
+
+priv fn step_by(mut t: Town, seconds: f32) {
+    walk(mut t.walkers, mut t.world, seconds)
+    t.world.step(seconds)
+}
+
+/// Walks for `seconds` along `+x` at the speed that `speed` says for each moment, and looks at the feet
+/// four times in each step, as a fast display does.
+priv fn follow(mut t: Town, mut slide: Slide, seconds: f32, speed: (f32) -> f32) {
+    let e = slide.who
+    for i in 0..(seconds / STEP).to_u64() {
+        let wish = vec(speed(i.to_f32() * STEP), 0.0, 0.0)
+        tell(mut t, e, { mut w => w.steer(wish) })
+        let (from, floor_from) = (feet(t, e), floor_of(t, slide))
+        play(mut t, 1)
+        for quarter in 1..=4 {
+            let part = quarter.to_f32() / 4.0
+            let floor = floor_from.lerp(floor_of(t, slide), part)
+            let place = flat(from.lerp(feet(t, e), part).sub(floor), math.Vec3.Y)
+            slide.look(t, place, legs(t, e, part))
+        }
+    }
+}
+
+/// Somebody who looks along `+x`.
+priv fn runner(mut t: Town, feet: math.Vec3) -> rubra.core.Entity {
+    let e = put_in(mut t, Build {}.body_at(feet))
+    let _ = t.walkers.insert(e, Walker.new(Build {}, std.f32.PI / 2.0))
+    e
+}
+
+priv fn floor_of(t: Town, slide: Slide) -> math.Vec3 {
+    if slide.floor is .Some(floor) { body(t, floor).position } else { math.Vec3.ZERO }
+}
+
+/// How far feet slide while somebody goes with this speed, once they have settled into it.
+priv fn slide_at(
+    mut t: Town,
+    e: rubra.core.Entity,
+    speed: f32,
+    floor: Option<rubra.core.Entity> = .None,
+) -> Slide {
+    let slide = Slide { who: e, floor }
+    follow(mut t, mut slide, 1.0, { _ => speed })
+    slide = Slide { who: e, floor }
+    follow(mut t, mut slide, 3.0, { _ => speed })
+    slide
+}
+
+test "game.gait: a foot on the ground stays where it is, at any speed" {
+    for (speed, stands, walks, runs) in [
+        (0.5f32, 0.655f32, 0.345f32, 0.0f32),
+        (1.45, 0.0, 1.0, 0.0),
+        (2.5, 0.0, 0.667, 0.333),
+        (4.6, 0.0, 0.0, 1.0),
+        (6.0, 0.0, 0.0, 1.0),
+    ] {
+        let t = town()
+        let e = runner(mut t, vec(-20.0, 0.0, 0.0))
+        let slide = slide_at(mut t, e, speed)
+        let g = legs(t, e)
+        assert slide.most < UNSEEN
+        assert abs(g.standing - stands) < 0.001
+        assert abs(g.walking - walks) < 0.001 && abs(g.running - runs) < 0.001
+        assert abs(g.speed - std.num.min(speed, 4.6)) < 0.001
+        // Two steps for each stride, and the one that it began with.
+        let stride = walks * 1.5 + runs * 3.3
+        assert abs(slide.steps.to_f32() - 3.0 * speed / stride * 2.0) <= 1.5
+    }
+}
+
+test "game.gait: feet do not slide while somebody gets faster and slower" {
+    for over in [1.0f32, 3.0] {
+        let t = town()
+        let slide = Slide { who: runner(mut t, vec(-20.0, 0.0, 0.0)) }
+        follow(mut t, mut slide, over, { s => 4.6 * s / over })
+        assert slide.most < UNSEEN && slide.steps >= 3 && legs(t, slide.who).running > 0.8
+        slide = Slide { who: slide.who }
+        follow(mut t, mut slide, over, { s => 4.6 * (1.0 - s / over) })
+        assert slide.most < UNSEEN && slide.steps >= 3 && legs(t, slide.who).standing > 0.5
+    }
+    // As fast as the grip allows, from standing to running in a sixth of a second.
+    let t = town()
+    let slide = Slide { who: runner(mut t, vec(-20.0, 0.0, 0.0)) }
+    follow(mut t, mut slide, 1.0, { _ => 4.6 })
+    assert slide.most < UNSEEN && slide.steps >= 3
+}
+
+test "game.gait: whoever sets out to the side slides a little, and no more once the hips have turned" {
+    for (speed, most) in [(1.45f32, 0.08f32), (4.6, 0.15)] {
+        let t = town()
+        let slide = Slide { who: runner(mut t, math.Vec3.ZERO) }
+        tell(mut t, slide.who, { mut w => w.look(0.0) })
+        follow(mut t, mut slide, 0.8, { _ => speed })
+        assert slide.most < most && slide.steps >= 2
+        slide = Slide { who: slide.who }
+        follow(mut t, mut slide, 1.0, { _ => speed })
+        assert slide.most < UNSEEN
+    }
+}
+
+test "game.gait: whoever stops all at once stands within a moment" {
+    for i in 0..5 {
+        let t = town()
+        let e = runner(mut t, vec(-20.0, 0.0, 0.0))
+        let slide = Slide { who: e }
+        follow(mut t, mut slide, 1.0 + i.to_f32() * 0.08, { _ => 1.45 })
+        slide = Slide { who: e }
+        follow(mut t, mut slide, 0.7, { _ => 0.0 })
+        // Both feet have to come below the body from wherever they are, a quarter of a stride away at most.
+        assert slide.most < 1.5 / 4.0 && legs(t, e).standing > 0.99
+        play(mut t, 60)
+        let before = legs(t, e).phase
+        play(mut t, 60)
+        assert legs(t, e).standing == 1.0 && abs(legs(t, e).phase - before) < 0.001
+    }
+}
+
+test "game.gait: feet do not slide on a slope" {
+    for degrees in [20.0f32, 40.0] {
+        let t = empty_town()
+        let rotation = math.Quat.from_rotation_z(degrees * rubra.core.RADIANS_PER_DEGREE)
+        let middle = rotation.mul_vec3(math.Vec3.NEG_Y)
+        let _ = put_in(mut t, rubra.physics.Body { rotation, ..block(vec(50.0, 1.0, 5.0), middle) })
+        let e = runner(mut t, vec(0.0, 0.05, 0.0))
+        for speed in [1.45f32, -1.45] {
+            let slide = slide_at(mut t, e, speed)
+            assert slide.most < UNSEEN && slide.steps >= 5 && legs(t, e).walking > 0.98
+        }
+    }
+}
+
+test "game.gait: feet do not slide on a floor that moves, and nobody walks who is carried" {
+    let t = empty_town()
+    let boat = rubra.physics.Body.driven(.Box(vec(20.0, 0.2, 5.0)), vec(0.0, -0.2, 0.0), vec(2.0, 0.5, 1.0))
+    let floor = put_in(mut t, boat)
+    let e = runner(mut t, math.Vec3.ZERO)
+    // Until the grip has brought them to the speed of the boat, they do slide on it.
+    play(mut t, 60)
+    for _ in 0..120 {
+        play(mut t, 1)
+        assert legs(t, e).standing > 0.999
+    }
+    let slide = slide_at(mut t, e, 1.45, .Some(floor))
+    assert slide.most < UNSEEN && slide.steps >= 5 && legs(t, e).walking > 0.999
+    // A jump straight up from the boat goes along with it, and is no running in the air.
+    tell(mut t, e, { mut w =>
+        w.steer(math.Vec3.ZERO)
+        w.look(0.0)
+    })
+    play(mut t, 60)
+    tell(mut t, e, { mut w => w.jump() })
+    play(mut t, 30)
+    assert legs(t, e).speed < 0.1 && legs(t, e).standing < 0.01
+
+    let table = empty_town()
+    let disc = rubra.physics.Body.driven(.Box(vec(3.0, 0.2, 3.0)), vec(0.0, -0.2, 0.0))
+    let _ = put_in(mut table, rubra.physics.Body { spin: math.Vec3.Y, ..disc })
+    let carried = somebody(mut table, vec(2.0, 0.0, 0.0))
+    play(mut table, 180)
+    assert legs(table, carried).standing > 0.98
+}
+
+test "game.gait: whoever pushes against a wall stands" {
+    let t = town()
+    let _ = put_in(mut t, block(vec(0.5, 2.0, 5.0), vec(2.5, 2.0, 0.0)))
+    let e = runner(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(4.6, 0.0, 0.0)) })
+    play(mut t, 20)
+    assert legs(t, e).running > 0.5
+    play(mut t, 60)
+    let phase = legs(t, e).phase
+    assert legs(t, e).standing > 0.99 && walker(t, e).ahead().is_some()
+    play(mut t, 60)
+    assert abs(legs(t, e).phase - phase) < 0.01
+}
+
+test "game.gait: a jump rises, falls and bends the knees" {
+    let t = town()
+    let e = runner(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(1.45, 0.0, 0.0)) })
+    play(mut t, 30)
+    tell(mut t, e, { mut w => w.jump() })
+    play(mut t, 1)
+    // It shows with the step in which the feet leave the ground.
+    assert legs(t, e).jumping > 0.1 && legs(t, e).landing == 0.0
+    play(mut t, 24)
+    let up = legs(t, e)
+    assert up.jumping > 0.97 && up.falling == 0.0 && feet(t, e).y > 1.0
+    play(mut t, 33)
+    let down = legs(t, e)
+    assert down.falling > 0.9 && down.landing == 0.0 && feet(t, e).y > 0.05
+    let bend = 0.0f32
+    for _ in 0..15 {
+        play(mut t, 1)
+        bend = std.num.max(bend, legs(t, e).landing)
+    }
+    // It comes down as fast as it went up.
+    assert bend > 0.9 && walker(t, e).is_standing()
+    play(mut t, 60)
+    assert legs(t, e).walking > 0.99 && legs(t, e).landing < 0.02
+}
+
+test "game.gait: a step down a stair is no fall, and walking off a roof is one" {
+    let t = town()
+    let _ = put_in(mut t, block(vec(2.0, 0.1, 1.0), vec(0.0, 0.1, 0.0)))
+    let _ = put_in(mut t, block(vec(2.0, 2.0, 1.0), vec(0.0, 2.0, 8.0)))
+    let (stair, roof) = (runner(mut t, vec(0.0, 0.2, 0.0)), runner(mut t, vec(0.0, 4.0, 8.0)))
+    for e in [stair, roof] { tell(mut t, e, { mut w => w.steer(vec(1.45, 0.0, 0.0)) }) }
+    let (least_walking, most_falling) = (1.0f32, 0.0f32)
+    for i in 0..160 {
+        play(mut t, 1)
+        most_falling = std.num.max(most_falling, legs(t, roof).falling)
+        assert legs(t, roof).jumping == 0.0
+        if i > 60 { least_walking = std.num.min(least_walking, legs(t, stair).walking) }
+    }
+    assert least_walking > 0.9 && most_falling > 0.99
+}
+
+test "game.gait: backwards the stride runs backwards, and to the side the hips turn" {
+    for (look, turn, is_backwards) in [
+        (0.5f32, -0.5f32, false),
+        // Straight to the side, which must not change its mind.
+        (std.f32.PI / 2.0, -std.f32.PI / 2.0, false),
+        (-std.f32.PI / 2.0, std.f32.PI / 2.0, false),
+        (std.f32.PI, 0.0, true),
+        (2.5, std.f32.PI - 2.5, true),
+    ] {
+        let t = town()
+        let e = runner(mut t, vec(-20.0, 0.0, 0.0))
+        tell(mut t, e, { mut w => w.look(std.f32.PI / 2.0 + look) })
+        let slide = slide_at(mut t, e, 1.45)
+        let before = legs(t, e)
+        assert slide.most < UNSEEN && slide.steps >= 5
+        assert abs(before.turn - turn) < 0.01 && before.is_backwards == is_backwards
+        play(mut t, 6)
+        let gone = legs(t, e).phase - before.phase
+        gone -= std.f32.round(gone)
+        // A tenth of a second at 1.45 metres per second, with strides of 1.5 metres.
+        assert abs(gone - (if is_backwards { -0.0967 } else { 0.0967 })) < 0.001
+    }
+}
+
+test "game.gait: whoever goes about straight to the side does not change between ahead and backwards" {
+    let t = town()
+    let e = runner(mut t, vec(-20.0, 0.0, 0.0))
+    tell(mut t, e, { mut w => w.look(0.0) })
+    for i in 0..240 {
+        let sway: f32 = if i % 40 < 20 { 0.1 } else { -0.1 }
+        tell(mut t, e, { mut w => w.steer(vec(1.45, 0.0, sway)) })
+        play(mut t, 1)
+        assert !legs(t, e).is_backwards
+    }
+}
+
+test "game.gait: ducking, climbing and swimming show, each with a stride of its own" {
+    let t = town()
+    let ducked = runner(mut t, vec(-20.0, 0.0, 0.0))
+    tell(mut t, ducked, { mut w => w.duck(true) })
+    let slide = slide_at(mut t, ducked, 1.45)
+    assert slide.most < UNSEEN && legs(t, ducked).ducking == 1.0 && slide.steps >= 8
+    // While it gets up again, too.
+    slide = Slide { who: ducked }
+    tell(mut t, ducked, { mut w => w.duck(false) })
+    follow(mut t, mut slide, 1.0, { _ => 1.45 })
+    assert slide.most < UNSEEN && legs(t, ducked).ducking < 0.01
+
+    let wall = block(vec(0.5, 5.0, 1.0), vec(1.0, 5.0, 10.0))
+    let vine = t.world.surfaces.add(rubra.physics.Surface { is_climbable: true })
+    let _ = put_in(mut t, rubra.physics.Body { material: vine, ..wall })
+    let climber = runner(mut t, vec(0.0, 0.0, 10.0))
+    tell(mut t, climber, { mut w => w.steer(vec(1.0, 0.0, 0.0)) })
+    play(mut t, 90)
+    let (from, before) = (feet(t, climber).y, legs(t, climber))
+    play(mut t, 20)
+    let gone = legs(t, climber).phase - before.phase
+    let rounds = (feet(t, climber).y - from) / 0.6
+    assert before.climbing > 0.99 && rounds > 0.3 && abs(gone - rounds + std.f32.round(rounds - gone)) < 0.001
+
+    let pool = town()
+    let _ = put_in(mut pool, rubra.physics.Body.water(.Box(vec(20.0, 1.5, 20.0)), vec(0.0, 1.5, 0.0)))
+    let swimmer = runner(mut pool, vec(0.0, 1.4, 0.0))
+    tell(mut pool, swimmer, { mut w => w.steer(vec(1.5, 0.0, 0.0)) })
+    play(mut pool, 180)
+    let begun = legs(pool, swimmer)
+    play(mut pool, 30)
+    let stroke = legs(pool, swimmer).phase - begun.phase
+    stroke -= std.f32.floor(stroke)
+    // Half a second at 1.5 metres per second, with strokes of 1.5 metres.
+    assert begun.swimming > 0.999 && abs(stroke - 0.5) < 0.02
+}
+
+test "game.gait: everything adds up to 1, is never below 0, and changes without a jump" {
+    let t = town()
+    let _ = put_in(mut t, block(vec(0.5, 2.0, 5.0), vec(12.0, 2.0, 0.0)))
+    let _ = put_in(mut t, rubra.physics.Body.water(.Box(vec(4.0, 1.0, 5.0)), vec(-8.0, 1.0, 0.0)))
+    let e = runner(mut t, math.Vec3.ZERO)
+    let before = legs(t, e)
+    let most = 0.0f32
+    for i in 0..900 {
+        let speed = [4.6f32, 1.0, 0.0, -4.6, -4.6, 1.45, 4.6, 0.3, 4.6][i / 100]
+        tell(mut t, e, { mut w =>
+            w.steer(vec(speed, 0.0, 0.0))
+            w.duck(i / 70 % 3 == 1)
+            if i % 130 == 60 { w.jump() }
+        })
+        play(mut t, 1)
+        let g = legs(t, e)
+        assert abs(sum(g) - 1.0) < 0.00001
+        for (was, is) in [
+            (before.standing, g.standing),
+            (before.walking, g.walking),
+            (before.running, g.running),
+            (before.jumping, g.jumping),
+            (before.falling, g.falling),
+            (before.climbing, g.climbing),
+            (before.swimming, g.swimming),
+            (before.ducking, g.ducking),
+        ] {
+            assert is >= 0.0 && is <= 1.0
+            most = std.num.max(most, abs(is - was))
+        }
+        before = g
+    }
+    // Six steps from standing to walking for somebody who begins to run as fast as the grip allows.
+    // Jumping, falling and the rest change by 1 - exp(-1/6) = 0.154 at most.
+    assert most < 0.25
+}
+
+/// How somebody goes who gets faster, runs, and slows down again, seen every sixth of a second.
+priv fn seen_with(steps_per_second: u64) -> Vec<Gait> {
+    let t = town()
+    let e = runner(mut t, vec(-20.0, 0.0, 0.0))
+    let seconds = 1.0 / steps_per_second.to_f32()
+    let seen: Vec<Gait> = []
+    for i in 0..steps_per_second * 3 {
+        let speed = [1.0f32, 3.0, 4.6, 4.6, 2.0, 0.0][i * 2 / steps_per_second]
+        tell(mut t, e, { mut w => w.steer(vec(speed, 0.0, 0.0)) })
+        step_by(mut t, seconds)
+        if (i + 1) % (steps_per_second / 6) == 0 { seen.push(legs(t, e)) }
+    }
+    seen
+}
+
+test "game.gait: it looks the same at 30, 60 and 120 steps a second" {
+    let fine = seen_with(120)
+    assert fine.len() == 18
+    let (weights, phases) = (0.0f32, 0.0f32)
+    for rate in [30u64, 60] {
+        let seen = seen_with(rate)
+        for i in 0..fine.len() {
+            let (a, b) = (fine[i], seen[i])
+            weights = std.num.max(weights, abs(a.standing - b.standing))
+            weights = std.num.max(weights, abs(a.running - b.running))
+            let apart = a.phase - b.phase
+            phases = std.num.max(phases, abs(apart - std.f32.round(apart)))
+        }
+    }
+    assert weights < 0.05 && phases < 0.05
+}
+
+test "game.gait: between two steps it goes from one to the next, also where the stride begins again" {
+    let t = town()
+    let e = runner(mut t, vec(-20.0, 0.0, 0.0))
+    tell(mut t, e, { mut w => w.steer(vec(4.6, 0.0, 0.0)) })
+    let last = legs(t, e)
+    let rounds: u64 = 0
+    for _ in 0..180 {
+        play(mut t, 1)
+        for quarter in 0..=4 {
+            let g = legs(t, e, quarter.to_f32() / 4.0)
+            let on = g.phase - last.phase
+            if on < -0.5 { rounds += 1 }
+            on -= std.f32.round(on)
+            assert on > -0.0001 && on < 0.1 && abs(g.running - last.running) < 0.1
+            if quarter == 0 { assert abs(on) < 0.0001 && abs(g.running - last.running) < 0.0001 }
+            last = g
+        }
+    }
+    assert rounds == 4 && legs(t, e, 7.0).phase == legs(t, e).phase
+}
+
+test "game.gait: whoever is put elsewhere did not run there" {
+    let t = town()
+    let e = runner(mut t, math.Vec3.ZERO)
+    play(mut t, 10)
+    let _ = t.world.edit(e, { mut b => b.position.x = 20.0 })
+    for _ in 0..30 {
+        play(mut t, 1)
+        assert legs(t, e).standing > 0.99
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gait_without_memory(mut t: Town, e: rubra.core.Entity) -> f32 {
+    play(mut t, 1)
+    let .Some(body) = t.world.body(e) else { return 0.0 }
+    t.walkers.rows[0].gait(body, 0.5).phase
+}
+
+test "better.no-alloc: legs are moved without asking for memory" {
+    let t = town()
+    let e = runner(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(1.45, 0.0, 0.0)) })
+    play(mut t, 60)
+    let phase = legs(t, e).phase
+    for _ in 0..30 { assert gait_without_memory(mut t, e) > 0.0 }
+    assert abs(legs(t, e).phase - phase) > 0.1
+}

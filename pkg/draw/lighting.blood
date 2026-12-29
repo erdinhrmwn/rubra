@@ -22,6 +22,15 @@ pub const SHADOW_SAMPLER_AT: u64 = 5
 pub const SAMPLERS_AT: u64 = 6
 /// The sampler for the picture of the sky.
 pub const SKY_SAMPLER_AT: u64 = 11
+/// What bends meshes: `RichCorners.corners` and `RichCorners.changes` of the mesh, all poses of the picture,
+/// and where among them that of each thing is.
+pub const RICH_CORNERS_AT: u64 = 12
+/// Where the shaders expect `RichCorners.changes`.
+pub const CHANGES_AT: u64 = 13
+/// Where they expect `Picture.kept_poses`.
+pub const POSES_AT: u64 = 14
+/// Where they expect `Batch.poses`.
+pub const POSE_OF_AT: u64 = 15
 /// The layers of shadows.
 pub const SHADOWS_AT: u64 = 16
 /// The pictures of a material, one after the other.
@@ -30,6 +39,9 @@ pub const IMAGES_AT: u64 = 17
 pub const SKY_AT: u64 = 22
 /// How far away the solid things are, for shaders that ask for it.
 pub const SOLID_DEPTH_AT: u64 = 23
+/// The rare pictures of a material, one after the other: reflection, its colour, coat, its roughness and its
+/// bumps.
+pub const MORE_IMAGES_AT: u64 = 24
 
 priv const GLOBALS: str = """
 struct Globals {
@@ -81,6 +93,15 @@ struct Thing {
     @location(5) z: vec4f,
     @location(6) colour: vec4f,
 }
+
+// A normal as three rows turn it. What is longer one way than another turns its normals away from that, and
+// this is right for all.
+fn turned(n: vec3f, x: vec4f, y: vec4f, z: vec4f) -> vec3f {
+    let a = vec3f(x.x, y.x, z.x);
+    let b = vec3f(x.y, y.y, z.y);
+    let c = vec3f(x.z, y.z, z.z);
+    return n.x * cross(b, c) + n.y * cross(c, a) + n.z * cross(a, b);
+}
 """
 
 /// What the sun sees: only how far away things are.
@@ -116,9 +137,10 @@ struct Material {
     // Clear coat, its roughness, how strongly it reflects seen from the side, and whether its light is added
     // to what is behind it.
     coat: vec4f,
+    // Light that goes through, and how strong the bumps of the coat are.
     through: vec4f,
     // For each picture two rows that turn a place on the thing into one in the picture.
-    images: array<vec4f, 10>,
+    images: array<vec4f, 20>,
     // Numbers for the shader of a game.
     values: array<vec4f, 4>,
 }
@@ -131,6 +153,8 @@ struct Seen {
     @location(1) normal: vec3f,
     @location(2) colour: vec4f,
     @location(3) uv: vec2f,
+    // The place in pictures that lie in a second way, for a mesh that has one.
+    @location(4) second_uv: vec2f,
 }
 
 // A corner in the world, which the shader of a game may move.
@@ -141,18 +165,14 @@ struct Moved {
     normal: vec3f,
     colour: vec4f,
     uv: vec2f,
+    second_uv: vec2f,
 }
 
 fn corner_in_world(corner: Corner, thing: Thing) -> Moved {
     let place = vec4f(corner.place, 1.0);
     let at = vec3f(dot(thing.x, place), dot(thing.y, place), dot(thing.z, place));
-    // A thing that is longer one way than another turns its normals away from that. This is right for all.
-    let a = vec3f(thing.x.x, thing.y.x, thing.z.x);
-    let b = vec3f(thing.x.y, thing.y.y, thing.z.y);
-    let c = vec3f(thing.x.z, thing.y.z, thing.z.z);
-    let n = corner.normal;
-    let normal = n.x * cross(b, c) + n.y * cross(c, a) + n.z * cross(a, b);
-    return Moved(at, corner.place, normal, thing.colour, corner.uv);
+    let normal = turned(corner.normal, thing.x, thing.y, thing.z);
+    return Moved(at, corner.place, normal, thing.colour, corner.uv, corner.uv);
 }
 
 // What a dot of a surface is like.
@@ -163,6 +183,13 @@ struct Surface {
     rough: f32,
     metal: f32,
     shade: f32,
+    // What it throws back seen straight on where it is no metal, and how much of that seen from the side.
+    mirror: vec3f,
+    side: f32,
+    // How much clear coat is on it, how rough that is, and the way that it faces.
+    coat: f32,
+    coat_rough: f32,
+    coat_normal: vec3f,
 }
 """
 
@@ -193,87 +220,21 @@ priv const SEE: str = """
 @vertex
 fn see(corner: Corner, thing: Thing) -> Seen {
     let at = moved(corner_in_world(corner, thing));
-    return Seen(globals.to_screen * vec4f(at.place, 1.0), at.place, at.normal, at.colour, at.uv);
+    let dot = globals.to_screen * vec4f(at.place, 1.0);
+    return Seen(dot, at.place, at.normal, at.colour, at.uv, at.second_uv);
 }
 """
 
-/// The surface of a material without pictures.
-priv const BARE: str = """
-fn surface_of(seen: Seen, normal: vec3f) -> Surface {
-    let own = material.surface;
-    return Surface(material.colour * seen.colour, material.glow.rgb, normal, own.x, own.y, 1.0);
-}
-"""
-
-/// The surface of a material with pictures.
-priv const DRESSED: str = """
-@group(0) @binding(17) var colour_image: texture_2d<f32>;
-@group(0) @binding(18) var surface_image: texture_2d<f32>;
-@group(0) @binding(19) var bumps_image: texture_2d<f32>;
-@group(0) @binding(20) var shade_image: texture_2d<f32>;
-@group(0) @binding(21) var glow_image: texture_2d<f32>;
-@group(0) @binding(6) var colour_sampler: sampler;
-@group(0) @binding(7) var surface_sampler: sampler;
-@group(0) @binding(8) var bumps_sampler: sampler;
-@group(0) @binding(9) var shade_sampler: sampler;
-@group(0) @binding(10) var glow_sampler: sampler;
-
-fn place_in_image(uv: vec2f, i: i32) -> vec2f {
-    let x = material.images[i * 2];
-    let y = material.images[i * 2 + 1];
-    return vec2f(dot(x.xy, uv) + x.z, dot(y.xy, uv) + y.z);
-}
-
-// Bumps are told along the picture. Which way that runs over the thing follows from how the place on the
-// thing and the place in the picture change from dot to dot, so that no mesh has to say it.
-fn bumped(seen: Seen, normal: vec3f, uv: vec2f) -> vec3f {
-    let bump = textureSample(bumps_image, bumps_sampler, uv).xyz * 2.0 - 1.0;
-    let across = dpdx(seen.place);
-    let down = dpdy(seen.place);
-    let u = dpdx(uv);
-    let v = dpdy(uv);
-    let p = cross(normal, down);
-    let q = cross(across, normal);
-    let right = p * u.x + q * v.x;
-    let below = p * u.y + q * v.y;
-    let long = inverseSqrt(max(max(dot(right, right), dot(below, below)), 1e-20));
-    let strength = material.surface.z;
-    // In glTF files green points up in the picture.
-    let made = right * (bump.x * strength * long) - below * (bump.y * strength * long) + normal * bump.z;
-    return normalize(made);
-}
-
-fn surface_of(seen: Seen, normal: vec3f) -> Surface {
-    let own = material.surface;
-    var made = Surface(material.colour * seen.colour, material.glow.rgb, normal, own.x, own.y, 1.0);
-    if material.images[0].w > 0.5 {
-        made.colour *= textureSample(colour_image, colour_sampler, place_in_image(seen.uv, 0));
-    }
-    if material.images[2].w > 0.5 {
-        let both = textureSample(surface_image, surface_sampler, place_in_image(seen.uv, 1));
-        made.rough *= both.g;
-        made.metal *= both.b;
-    }
-    if material.images[4].w > 0.5 { made.normal = bumped(seen, normal, place_in_image(seen.uv, 2)); }
-    if material.images[6].w > 0.5 {
-        let shade = textureSample(shade_image, shade_sampler, place_in_image(seen.uv, 3)).r;
-        made.shade = 1.0 + own.w * (shade - 1.0);
-    }
-    if material.images[8].w > 0.5 {
-        made.glow *= textureSample(glow_image, glow_sampler, place_in_image(seen.uv, 4)).rgb;
-    }
-    return made;
-}
-"""
-
-/// The shader for things: `see` and `paint`. `piece` is the shader of a game, or nothing.
-pub fn solid_shader(has_images: bool, piece: str = "") -> str {
-    "${before_piece(has_images)}${filled(piece)}$SEE$LIGHT"
+/// The shader for things: `see` and `paint`. `piece` is the shader of a game, or nothing. A mesh with bones,
+/// other shapes, a second place in pictures or colours at its corners is rich.
+pub fn solid_shader(pictures_used: PicturesUsed, piece: str = "", is_rich: bool = false) -> str {
+    let see = if is_rich { "$RICH$SEE_RICH" } else { SEE }
+    "${before_piece(pictures_used)}${filled(piece)}$see$LIGHT"
 }
 
 /// All that comes before the shader of a game.
-priv fn before_piece(has_images: bool) -> str {
-    "$GLOBALS$SKY_FUNCTIONS$THINGS$MATERIAL$DEPTH_BEHIND${if has_images { DRESSED } else { BARE }}"
+priv fn before_piece(pictures_used: PicturesUsed) -> str {
+    "$GLOBALS$SKY_FUNCTIONS$THINGS$MATERIAL$DEPTH_BEHIND${surface_piece(pictures_used)}"
 }
 
 /// The shader of a game, with the functions that it leaves out.
@@ -286,9 +247,10 @@ priv fn filled(piece: str) -> str {
 }
 
 /// The shader for the shadows of the sun, which has only corners: `see_from_sun`.
-pub fn shadow_shader(piece: str = "") -> str {
-    if piece.is_empty() { return "$THINGS$FROM_SUN" }
-    "${before_piece(true)}${filled(piece)}$MOVED_FROM_SUN"
+pub fn shadow_shader(piece: str = "", is_rich: bool = false) -> str {
+    if piece.is_empty() { return if is_rich { "$THINGS$RICH$RICH_FROM_SUN" } else { "$THINGS$FROM_SUN" } }
+    let see = if is_rich { "$RICH$RICH_MOVED_FROM_SUN" } else { MOVED_FROM_SUN }
+    "${before_piece(.All)}${filled(piece)}$see"
 }
 
 /// The shader for the sky: `see_sky` and `paint_sky`.

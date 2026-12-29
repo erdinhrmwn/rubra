@@ -31,23 +31,26 @@ struct Looked {
     facing: f32,
     alpha: f32,
     alpha_2: f32,
-    // What is scattered, and what is thrown back seen straight on.
+    // What is scattered, what is thrown back seen straight on, and how much of all light seen from the side.
     scatters: vec3f,
     mirrors: vec3f,
+    side: f32,
     // What rough mirrors lose when light goes from one little slope to the next is given back.
     gives_back: vec3f,
+    // Clear coat: how much there is, its roughness, the way that it faces, and the cosine to the eye.
+    coat: f32,
+    coat_rough: f32,
+    coat_normal: vec3f,
+    coat_facing: f32,
 }
 
 // How much a mirror throws towards the eye: GGX by Trowbridge and Reitz for the little slopes, the shadows
-// that they throw on each other after Hammon, and more seen from the side after Schlick.
-fn mirrored(facing: f32, alpha: f32, alpha_2: f32, mirrors: vec3f, n_l: f32, n_h: f32, l_h: f32) -> vec3f {
+// that they throw on each other after Hammon, and more seen from the side after Schlick. `mirrors` is what it
+// throws back in all.
+fn mirrored(facing: f32, alpha: f32, alpha_2: f32, mirrors: vec3f, n_l: f32, n_h: f32) -> vec3f {
     let d = (n_h * alpha_2 - n_h) * n_h + 1.0;
     let hidden = 0.5 / mix(2.0 * n_l * facing, n_l + facing, alpha);
-    let side = 1.0 - l_h;
-    let side_2 = side * side;
-    let more = side_2 * side_2 * side;
-    let whole = saturate(50.0 * mirrors.g);
-    return (mirrors + (whole - mirrors) * more) * (alpha_2 / (d * d) * hidden);
+    return mirrors * (alpha_2 / (d * d) * hidden);
 }
 
 // What a light from one direction does, for a light of 1.
@@ -61,18 +64,26 @@ fn lit_from(looked: Looked, to_light: vec3f) -> vec3f {
         let behind = pow(saturate(dot(looked.to_eye, -to_light)), 4.0) * 0.5;
         made = looked.scatters * through * (wrapped - max(straight, 0.0) + behind);
     }
-    if straight <= 0.0 { return made; }
+    if straight <= 0.0 && looked.coat <= 0.0 { return made; }
     let half_way = normalize(to_light + looked.to_eye);
-    let n_h = saturate(dot(looked.normal, half_way));
-    let l_h = saturate(dot(to_light, half_way));
-    let shine = mirrored(looked.facing, looked.alpha, looked.alpha_2, looked.mirrors, straight, n_h, l_h);
-    made += (looked.scatters + shine * looked.gives_back) * straight;
-    let coat = material.coat;
-    if coat.x > 0.0 {
-        let alpha = max(coat.y * coat.y, 0.002);
-        let on_top = mirrored(looked.facing, alpha, alpha * alpha, vec3f(0.04), straight, n_h, l_h);
-        let side = pow(1.0 - l_h, 5.0);
-        made = made * (1.0 - coat.x * (0.04 + 0.96 * side)) + on_top * (coat.x * straight);
+    let from_side = 1.0 - saturate(dot(to_light, half_way));
+    let from_side_2 = from_side * from_side;
+    let more = from_side_2 * from_side_2 * from_side;
+    if straight > 0.0 {
+        let mirrors = looked.mirrors + (looked.side - looked.mirrors) * more;
+        let n_h = saturate(dot(looked.normal, half_way));
+        let shine = mirrored(looked.facing, looked.alpha, looked.alpha_2, mirrors, straight, n_h);
+        made += (looked.scatters + shine * looked.gives_back) * straight;
+    }
+    if looked.coat > 0.0 {
+        // The coat may face another way than what is below it.
+        let on_coat = dot(looked.coat_normal, to_light);
+        if on_coat <= 0.0 { return made; }
+        let alpha = max(looked.coat_rough * looked.coat_rough, 0.002);
+        let mirrors = 0.04 + 0.96 * more;
+        let n_h = saturate(dot(looked.coat_normal, half_way));
+        let on_top = mirrored(looked.coat_facing, alpha, alpha * alpha, vec3f(mirrors), on_coat, n_h);
+        made = made * (1.0 - looked.coat * mirrors) + on_top * (looked.coat * on_coat);
     }
     return made;
 }
@@ -172,9 +183,16 @@ fn paint(seen: Seen, @builtin(front_facing) is_front: bool) -> @location(0) vec4
     looked.alpha = rough * rough;
     looked.alpha_2 = looked.alpha * looked.alpha;
     looked.scatters = own.colour.rgb * (1.0 - own.metal);
-    looked.mirrors = mix(material.mirror.rgb, own.colour.rgb, own.metal);
+    looked.mirrors = mix(own.mirror, own.colour.rgb, own.metal);
+    looked.side = mix(own.side, 1.0, own.metal);
     let all = mirror_of_all(looked.facing, rough);
     looked.gives_back = 1.0 + looked.mirrors * (1.0 / max(all.x + all.y, 0.01) - 1.0);
+    looked.coat = own.coat;
+    if own.coat > 0.0 {
+        looked.coat_rough = own.coat_rough;
+        looked.coat_normal = own.coat_normal;
+        looked.coat_facing = max(dot(own.coat_normal, looked.to_eye), 0.0001);
+    }
 
     let sun = lit_by_sun(seen.place, normal, depth);
     var light = own.glow;
@@ -184,13 +202,12 @@ fn paint(seen: Seen, @builtin(front_facing) is_front: bool) -> @location(0) vec4
     // Light from the sky and from the ground.
     let around = mix(globals.below.rgb, globals.above.rgb, own.normal.y * 0.5 + 0.5);
     let reflected = reflect(-looked.to_eye, own.normal);
-    // What throws nothing back seen straight on throws nothing back at all.
-    let more = all.y * saturate(50.0 * looked.mirrors.g);
-    let shine = sky_in(reflected, rough) * (looked.mirrors * all.x + more) * looked.gives_back;
+    let shine = sky_in(reflected, rough) * (looked.mirrors * all.x + looked.side * all.y) * looked.gives_back;
     light += (looked.scatters * around + shine) * own.shade;
-    if material.coat.x > 0.0 {
-        let on_top = mirror_of_all(looked.facing, material.coat.y);
-        light += sky_in(reflected, material.coat.y) * (0.04 * on_top.x + on_top.y) * material.coat.x;
+    if own.coat > 0.0 {
+        let on_top = mirror_of_all(looked.coat_facing, own.coat_rough);
+        let thrown_back = reflect(-looked.to_eye, own.coat_normal);
+        light += sky_in(thrown_back, own.coat_rough) * (0.04 * on_top.x + on_top.y) * own.coat;
     }
     return vec4f(with_fog(light, seen.place), own.colour.a);
 }
