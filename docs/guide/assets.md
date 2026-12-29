@@ -10,7 +10,7 @@ All of these tools are free. Take one when you need it, and not all of them at o
 | Wood, dirt and wear on a model | [TextureCraft](https://github.com/storytold/texturecraft) | GLB with its pictures |
 | Grass, bricks and skies | [A page of their own](surfaces.md). For one that nobody has: [MaterialCraft](https://github.com/storytold/materialcraft) | JPG, or PNG through TextureCraft |
 | People | [Ara 3D Gen](https://ara3dgen.com): body, clothes, bones, faces and 260 movements, in a browser or from the terminal. [Grab3D](https://grab3d.com/tools/character-mixer/) for simple, round ones | GLB |
-| Animals and monsters | [A page of their own](creatures.md) | GLB |
+| Animals, monsters, trees, rocks | [Animals and monsters](creatures.md), [trees, rocks and plants](plants.md) | GLB |
 | People that neither can make | [Blender](https://www.blender.org) with [MPFB](https://github.com/makehumancommunity/mpfb2) | GLB |
 | Machines, cloth and ropes that move | [BoneDry](https://github.com/wrong-nebula/bonedry) | GLB |
 | Signs, logos, icons, posters | [VectorCraft](https://github.com/storytold/vectorcraft) or [Graphite](https://github.com/GraphiteEditor/Graphite), and [PhotoCraft](https://github.com/storytold/photocraft) for photos | PNG, WebP |
@@ -80,22 +80,23 @@ window.picture.model(crate, rubra.core.Placing.at(place))
 
 ## What Rubra loads
 
-| | |
-|---|---|
-| Models | GLB, glTF with everything written into it, OBJ |
-| Pictures | PNG, JPEG, WebP, KTX2 |
-| Sounds | WAV, FLAC, QOA, Ogg Vorbis, MP3 |
-| Fonts | TrueType, collections and CFF |
+Models as GLB, glTF with everything written into it, and OBJ. Pictures as PNG, JPEG, WebP and KTX2. Sounds as WAV, FLAC, QOA, Ogg Vorbis and MP3. Fonts as TrueType, collections and CFF.
 
-Any of them may come from anywhere, as each reader takes bytes and refuses what is damaged or too large. Not FBX, and not yet a `.gltf` with a `.bin` beside it: save those as one GLB, in Blender or with `ara3d`. A GLB from some tools for the web, such as Mesh2Motion, is refused with "this is no picture" for now, as its pictures have zeros behind their end. From stage 6a on, `game.assets` loads each by its name, and nobody has to read bytes.
+Any of them may come from anywhere, as each reader takes bytes and refuses what is damaged or too large. Two kinds of files need a command first, which [glTF Transform](https://gltf-transform.dev) has:
+
+```bash
+bunx --bun @gltf-transform/cli@4.5.1 copy model.gltf model.glb
+bunx --bun @gltf-transform/cli@4.5.1 webp model.glb smaller.glb
+```
+
+`copy` makes one GLB of a `.gltf` with a `.bin` and pictures beside it. `webp` packs the pictures anew, which makes most files smaller, and **helps when Rubra says "this is no picture"**: some tools for the web leave zeros behind the end of a PNG. FBX is not read. From stage 6a on, `game.assets` loads each file by its name, and nobody has to read bytes.
 
 ## Everything else
 
 - **A material of your own:** `materialcraft-cli export boards.sbs boards --profile maps --normal-format opengl` writes a folder of pictures, and `file.importPbrFolder` takes it into TextureCraft. The straight way, `material.load` with a `.mcmat`, stopped with an error on the Mac where this was tried.
 - **People:** `ARA3D_TELEMETRY=0 bunx --bun ara3d@0.34.0 export --preset "The Chef" --animations walk,run,idle,jump_air --detail low --out models`. The first time it loads 50 MB. `ara3d new hero` begins one of your own. The movements are called `Walk`, `Run`, `Idle` and `Jump (in air)` in the file, and `find_movement` wants the name as it is there.
 - **People of others:** `ara3d export --model body.gltf --animations walk,run,idle` gives a body from elsewhere bones that move, and makes one GLB of it. That went well with the [free bodies of Quaternius](https://quaternius.com/packs/universalbasecharacters.html). With an avatar in VRM the arms broke at the shoulders, so look at each one. **With Blender,** write each step as a script for `blender -b -P`, export GLB with `export_animation_mode='NLA_TRACKS'`, and keep to 4 bones for each corner.
-- **Signs:** `vectorcraft-cli run --in sign.svg --export sign.png --width 1024`.
-- **Flat figures:** `file.export_sprite_sheet` in AniCraft writes all frames into one PNG, with their places in a JSON beside it. Turn `background` off, and `keep_parts` of [`rubra.draw2d`](../../pkg/draw2d/README.md) cuts it.
+- **Signs:** `vectorcraft-cli run --in sign.svg --export sign.png --width 1024`. **Flat figures:** `file.export_sprite_sheet` in AniCraft writes all frames into one PNG, with their places in a JSON beside it. Turn `background` off, and `keep_parts` of [`rubra.draw2d`](../../pkg/draw2d/README.md) cuts it.
 - **Left out:** Hullyeah, as TextureCraft lays surfaces out and `rubra.model` makes the simpler versions. noise-rs and fundsp, as Blood makes noise and sounds from code itself. GeoMeshy is worth a look for things with much detail, and not for people.
 
 ## With an agent
@@ -103,8 +104,7 @@ Any of them may come from anywhere, as each reader takes bytes and refuses what 
 The apps can be worked by an agent over MCP. It asks the ArtCraft gateway in this order: `craft_list_apps`, `craft_find_tools`, `craft_describe_tool`, `craft_call_tool`. For the wood above that is `mesh_import`, `command_batch` with the same steps, and `mesh_export`.
 
 - Files go through `~/Documents/ArtCraft/Agents/` and the name of the app. Other folders are refused. AniCraft and FigCraft have servers of their own. SoundCraft brings none for the Mac yet, so there it is the window.
-- The app opens while the agent works. Save your own work in it first, and let the agent look at what is open before it begins something new.
-- Look at the picture afterwards. An agent says "done" when the command went well, and not when the crate looks good.
+- The app opens while the agent works. Save your own work in it first, and let the agent look at what is open before it begins something new. Look at the picture afterwards. An agent says "done" when the command went well, and not when the crate looks good.
 
 ## Before it goes into the game
 

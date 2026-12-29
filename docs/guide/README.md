@@ -9,6 +9,7 @@ Pages without a link are not written yet. They come with the stage behind them.
 | [Begin](begin.md) | open a window, and change what is in it | 2 |
 | [Vectors and turns](vectors.md) | say where something is, and where it goes | 1 |
 | [Making assets](assets.md) | make a crate with its wood, and know the tool for everything else | 3 |
+| [Trees, rocks and plants](plants.md) | plant a small wood | 3 |
 | [Surfaces and skies](surfaces.md) | have grass, bricks and clouds, and pack them for the card | 3 |
 | [Animals and monsters](creatures.md) | let a skeleton walk, and find a fox, a horse and a dragon | 3 |
 | [Making sounds](making-sounds.md) | have clicks, coins and a song of one's own | 5 |
