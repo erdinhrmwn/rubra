@@ -37,6 +37,8 @@ window.mixer.play(click)
 
 Other places have other licences, often a different one for each file. Write down where each comes from before it goes into the game.
 
+For people who speak there is [a page of its own](voices.md).
+
 ## A song of your own
 
 In the window of SoundCraft a tune is played or drawn, and bounced to a file. It also works without the window, by a program that comes on its [page of releases](https://github.com/storytold/soundcraft/releases) as `soundcraft-cli`. Write
