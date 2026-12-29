@@ -68,9 +68,8 @@ Each part stands for lines of [PARITY.md](../../PARITY.md). When the game needs 
 
 **What it does not prove**, and what therefore needs another proof in 6a:
 
-- `core.codes`, as nothing is shared here
-- from `core.desktop` the clipboard, files that are dropped, and links
-- `show.smallest`, the other two games of `show.games`, `better.simple` and `better.guide`
+- `core.codes`, `better.simple` and `better.guide`, and from `core.desktop` the clipboard, files that are dropped, and links: all of that is for [Coins](../coins/README.md)
+- `show.smallest`, and Breakout from `show.games`
 
 ## When it is done
 

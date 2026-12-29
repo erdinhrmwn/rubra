@@ -13,7 +13,7 @@ No game is said to be possible before 6a, even when all of its parts are there: 
 |---|---|---:|
 | The smallest ones | A picture without a window, a window, physics alone, and a game to begin from: `show.smallest` | 6a |
 | [Collect the Balls](balls/README.md) | Three levels against the clock, with lifts and a pit | 6a |
-| Coins | Walk about and pick up coins, in one file | 6a |
+| [Coins](coins/README.md) | Walk about and pick up coins, in one file, and send the meadow to a friend | 6a |
 | Breakout | A flat game with sharp text, a paddle and bricks | 6a |
 | The demo | One scene for each thing that Rubra can do: `show.features` | 8 |
 
