@@ -12,6 +12,10 @@ When there is a folder `notes/`, read `notes/AGENTS.md` first. It has what only 
 - **The repository speaks only of Rubra.** Other projects are named in `bench/`, where its numbers are shown, and in licence notices, and nowhere else.
 - **Every package is written anew**, with a page of its own in `pkg/NAME/README.md`. Before the code of a package its page gets what it is for
   and the smallest example; the rest at the end of the stage, after [docs/package-page.md](docs/package-page.md).
+- **Blood's own packages come first.** Look with `blood pkg search` before writing something. Only what is not good enough there, or does not fit, is
+  written here.
+- **Blood is raised step by step.** Look for a new version with `blood update --check` at the start of each session. Raise it one version at a time, in
+  `workspace.blood` and `bench/workspace.blood`, and keep it only when `rubra check` passes and `rubra bench` is not slower.
 - One stage at a time. At the end of each: measure, tick off PARITY.md, finish the pages, bring MILESTONES.md up to date, say what was not tested, and ask for
   the commit.
 - No release and no "alpha" label before Rubra is faster than its rivals.
