@@ -1,0 +1,121 @@
+/// The movements of a glTF file.
+namespace rubra.model
+
+/// How a track is sampled: which moments, which values, and how it goes from one to the next.
+@derive(Copy)
+priv struct FileSampler { times: u64, values: u64, between: Between }
+
+priv fn read_movements(
+    root: std.json.DocNode,
+    mut sources: Sources,
+    tree: FileTree,
+    figure: Figure,
+    limits: Limits,
+) -> (Vec<Movement>, Vec<str>) fails { Refused } {
+    let movements: Vec<Movement> = []
+    let left_out: Vec<str> = []
+    let .Some(list) = list_in(root, "animations", "the file")? else { return (movements, left_out) }
+    at_most(list.len(), limits.movements, "movements")?
+    let tracks: u64 = 0
+    let each = list.elems()
+    while each.next(list) is .Some(node) {
+        let what = "movement ${movements.len()}"
+        tracks += count_of(node, "channels", what)?
+        at_most(tracks, limits.tracks, "tracks")?
+        let movement = Movement { name: text_in(node, "name"), seconds: 0.0, tracks: [] }
+        read_tracks(node, mut sources, tree, figure, mut movement, mut left_out, what)?
+        movements.push(movement)
+    }
+    (movements, left_out)
+}
+
+priv fn read_tracks(
+    node: std.json.DocNode,
+    mut sources: Sources,
+    tree: FileTree,
+    figure: Figure,
+    mut movement: Movement,
+    mut left_out: Vec<str>,
+    what: str,
+) fails { Refused } {
+    let samplers = samplers_of(node, sources.accessors.len(), what)?
+    let .Some(list) = list_in(node, "channels", what)? else { return }
+    let each = list.elems()
+    while each.next(list) is .Some(channel) {
+        let .Some(target) = channel.get("target") else { fail wrong(what, "target", "there") }
+        // A track for nothing is allowed, and does nothing.
+        let .Some(moves) = number_of(target, "node", tree.nodes.len(), what)? else { continue }
+        let .Some(sampler) = number_of(channel, "sampler", samplers.len(), what)? else {
+            fail wrong(what, "sampler", "there")
+        }
+        let at = tree.new_number[moves]
+        let moved = match text_in(target, "path") {
+            "translation" => Moved.Position
+            "rotation" => Moved.Rotation
+            "scale" => Moved.Scale
+            "weights" => Moved.Shapes
+            _ => {
+                note(mut left_out, "movements of something else than places and shapes")
+                continue
+            }
+        }
+        let width = if moved == .Shapes { figure.nodes[at].shape_count } else { width_of_moved(moved) }
+        if width == 0 || figure.nodes[at].slanted.is_some() {
+            note(mut left_out, "movements of what cannot move")
+            continue
+        }
+        let track = track_of(mut sources, samplers[sampler], at, moved, width, what)?
+        movement.seconds = std.f32.max(movement.seconds, track.times[track.times.len() - 1])
+        movement.tracks.push(track)
+    }
+}
+
+priv fn width_of_moved(moved: Moved) -> u64 { if moved == .Rotation { 4 } else { 3 } }
+
+priv fn samplers_of(
+    node: std.json.DocNode,
+    accessors: u64,
+    what: str,
+) -> Vec<FileSampler> fails { Refused } {
+    let samplers: Vec<FileSampler> = []
+    let .Some(list) = list_in(node, "samplers", what)? else { return samplers }
+    let each = list.elems()
+    while each.next(list) is .Some(item) {
+        let input = number_of(item, "input", accessors, what)?
+        let output = number_of(item, "output", accessors, what)?
+        let .Some(times) = input else { fail wrong(what, "input", "there") }
+        let .Some(values) = output else { fail wrong(what, "output", "there") }
+        let between = match text_in(item, "interpolation") {
+            "" | "LINEAR" => Between.Straight
+            "STEP" => Between.Steps
+            "CUBICSPLINE" => Between.Curved
+            other => fail .Unknown("$what goes from one moment to the next in an unknown way, \"$other\"")
+        }
+        samplers.push(FileSampler { times, values, between })
+    }
+    samplers
+}
+
+priv fn track_of(
+    mut sources: Sources,
+    sampler: FileSampler,
+    node: u64,
+    moved: Moved,
+    width: u64,
+    what: str,
+) -> Track fails { Refused } {
+    let times = floats_of(mut sources, Wish { accessor: sampler.times, width: 1 }, "$what: the moments")?
+    if times.is_empty() { fail .Damaged("$what has a track without moments") }
+    for i in 1..times.len() {
+        if times[i] < times[i - 1] { fail .Damaged("$what goes back in time at moment $i") }
+    }
+    // Strengths of shapes are listed one by one, and all others together.
+    let together = if moved == .Shapes { 1u64 } else { width }
+    let wish = Wish { accessor: sampler.values, width: together }
+    let values = floats_of(mut sources, wish, "$what: the values")?
+    let parts: u64 = if sampler.between == .Curved { PARTS_OF_CURVE } else { 1 }
+    if values.len() / width / parts != times.len() || values.len() % (width * parts) != 0 {
+        fail .Damaged("$what has ${times.len()} moments and ${values.len()} numbers for them")
+    }
+    Track { node, moved, between: sampler.between, times, values }
+}

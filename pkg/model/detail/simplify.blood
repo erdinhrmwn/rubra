@@ -1,0 +1,165 @@
+/// Simpler versions of a mesh for things that are far away, which are made from its own corners.
+namespace rubra.model
+
+/// Meshes with fewer triangles.
+pub struct Simpler {
+    /// The triangles of each mesh, between the corners that it has already. So all versions of a mesh can
+    /// share one list of corners, and pictures, bones and shapes go on to fit.
+    pub triangles: Vec<Vec<u32>>
+    /// How far the surface has moved at most, in metres. It is worked out from the distances to the planes of
+    /// the triangles that were there, in the mean, and what else changed counts as well.
+    pub error: f32
+}
+
+/// A step that may be taken: moving the point `from` onto the point `to`. Which versions both had tells later
+/// whether that is still the same step.
+@derive(Copy)
+priv struct Step {
+    cost: f64
+    from: u32
+    to: u32
+    from_version: u32
+    to_version: u32
+    /// Whether the cost has everything in it, and not only the shape.
+    is_priced: bool
+}
+
+/// The cheapest one comes first, and among equal ones the order does not depend on chance.
+impl std.Ord for Step {
+    fn cmp(a: Self, b: Self) -> Ordering {
+        if a.cost < b.cost { return .Greater }
+        if a.cost > b.cost { return .Less }
+        if a.from != b.from { return b.from.cmp(a.from) }
+        b.to.cmp(a.to)
+    }
+    fn unordered(v: Self) -> bool { std.f64.is_nan(v.cost) }
+}
+
+impl std.Eq for Step {
+    fn eq(a: Self, b: Self) -> bool { a.cmp(b) == .Equal }
+}
+
+/// Makes a mesh simpler until only `most_triangles` are left or it would move further than `most_error`
+/// metres. It may stay above that number: borders, sharp edges and seams in pictures are kept as long as they
+/// can be. Corners that nothing uses any more are left out.
+pub fn Mesh.simplify(
+    mesh: Mesh,
+    most_triangles: u64,
+    most_error: f32 = std.f32.INFINITY,
+) -> Mesh {
+    let simpler = simplify([mesh.clone()], most_triangles, most_error)
+    let fewer = mesh.clone()
+    fewer.triangles = simpler.triangles[0].clone()
+    fewer.compact()
+}
+
+/// Makes several meshes simpler that touch each other, such as the skin and the clothes of a figure. No gap
+/// opens between them, as what lies at one place moves together. They count as one for `most_triangles`.
+pub fn simplify(
+    meshes: [Mesh],
+    most_triangles: u64,
+    most_error: f32 = std.f32.INFINITY,
+) -> Simpler {
+    let work = Work { surface: surface_of(meshes) }
+    work.is_blocked = Vec.filled(work.surface.places.len(), false)
+    let most = std.f32.max(most_error, 0.0).to_f64()
+    let dearest: f64 = 0.0
+    let before = std.u64.MAX
+    // What could not be moved may become free later, so all are tried again until nothing changes any more.
+    while work.surface.left > most_triangles && work.surface.left < before {
+        before = work.surface.left
+        for point in 0..work.surface.places.len() { add_steps(mut work, point.to_u32(), false) }
+        dearest = std.num.max(dearest, take_steps(mut work, meshes, most_triangles, most * most))
+    }
+    Simpler { triangles: triangles_left(work.surface, meshes.len()), error: std.f64.sqrt(dearest).to_f32() }
+}
+
+/// A surface that is being made simpler, and what may be done next.
+priv struct Work {
+    surface: Surface
+    steps: std.BinaryHeap<Step> = std.BinaryHeap.new()
+    /// By point: whether something was in the way of moving it.
+    is_blocked: Vec<bool> = []
+    around: Around = Around {}
+}
+
+/// Takes the cheapest steps until one of both limits is there or none is left, and returns what the dearest
+/// one cost.
+priv fn take_steps(mut work: Work, meshes: [Mesh], most_triangles: u64, most_cost: f64) -> f64 {
+    let dearest: f64 = 0.0
+    while work.surface.left > most_triangles {
+        let .Some(step) = work.steps.pop() else { break }
+        if step.cost > most_cost { break }
+        if !is_current(work.surface, step) { continue }
+        let .Some(price) = price_of(work.surface, meshes, step.from, step.to, mut work.around) else {
+            work.is_blocked[step.from.to_u64()] = true
+            continue
+        }
+        if !step.is_priced && price > 0.0 {
+            work.steps.push(Step { cost: step.cost + price, is_priced: true, ..step })
+            continue
+        }
+        take_in(mut work.surface, step.from, step.to, work.around.old_corners, work.around.new_corners)
+        dearest = std.num.max(dearest, step.cost)
+        add_steps(mut work, step.to, true)
+        free_neighbours(mut work)
+    }
+    work.steps.clear()
+    dearest
+}
+
+/// Tries the neighbours again that were looked at last, now that something beside them has moved.
+priv fn free_neighbours(mut work: Work) {
+    let neighbours = work.around.points.clone()
+    for point in neighbours {
+        if !work.is_blocked[point.to_u64()] { continue }
+        work.is_blocked[point.to_u64()] = false
+        add_steps(mut work, point, false)
+    }
+}
+
+priv fn is_current(surface: Surface, step: Step) -> bool {
+    surface.versions[step.from.to_u64()] == step.from_version
+        && surface.versions[step.to.to_u64()] == step.to_version
+        && surface.first_slot[step.from.to_u64()] != NOWHERE
+}
+
+/// Adds the steps from a point to all of its neighbours, and those the other way round if asked for.
+priv fn add_steps(mut work: Work, point: u32, is_both: bool) {
+    if work.surface.slots[point.to_u64()] > MOST_AROUND { return }
+    look_around(work.surface, point, mut work.around.points, mut work.around.shared)
+    for i in 0..work.around.points.len() {
+        let other = work.around.points[i]
+        work.steps.push(step_between(work.surface, point, other))
+        if is_both { work.steps.push(step_between(work.surface, other, point)) }
+    }
+}
+
+/// Where the shape does not say which step is better, such as on a wall, the shorter one is taken. Long ones
+/// would leave long thin triangles. It counts for a millionth of a distance, so that it decides nothing else.
+priv const SHORTER: f64 = 1.0e-12
+
+priv fn step_between(surface: Surface, from: u32, to: u32) -> Step {
+    let both = joined(surface.quadrics[from.to_u64()], surface.quadrics[to.to_u64()])
+    let (here, there) = (surface.places[from.to_u64()], surface.places[to.to_u64()])
+    Step {
+        cost: squared_distance(both, there) + here.distance_sq(there).to_f64() * SHORTER
+        from
+        to
+        from_version: surface.versions[from.to_u64()]
+        to_version: surface.versions[to.to_u64()]
+        is_priced: false
+    }
+}
+
+priv fn triangles_left(surface: Surface, meshes: u64) -> Vec<Vec<u32>> {
+    let left: Vec<Vec<u32>> = [ [] for _ in 0..meshes ]
+    for triangle in 0..surface.is_gone.len() {
+        if surface.is_gone[triangle] { continue }
+        let mesh = surface.mesh_of[surface.corners[triangle * THREE].to_u64()].to_u64()
+        for slot in triangle * THREE..(triangle + 1) * THREE {
+            left[mesh].push((surface.corners[slot].to_u64() - surface.first_corner[mesh]).to_u32())
+        }
+    }
+    left
+}

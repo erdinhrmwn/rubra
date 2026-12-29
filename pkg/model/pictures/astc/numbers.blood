@@ -1,0 +1,233 @@
+/// The numbers in a block of ASTC. They have as many values as fit, such as 5 or 12 or 192, and not only
+/// powers of 2. For that, 5 numbers with 3 values share 8 bits, and 3 numbers with 5 values share 7.
+namespace rubra.model
+
+/// How many values a number can have: 2 to the power of `bits`, times 1, 3 or 5.
+@derive(Copy, Eq)
+priv struct Scale { times: u64, bits: u64 }
+
+/// All that there are, from 2 to 256 values.
+priv const SCALES: [Scale; 21] = [
+    Scale { times: 1, bits: 1 },
+    Scale { times: 3, bits: 0 },
+    Scale { times: 1, bits: 2 },
+    Scale { times: 5, bits: 0 },
+    Scale { times: 3, bits: 1 },
+    Scale { times: 1, bits: 3 },
+    Scale { times: 5, bits: 1 },
+    Scale { times: 3, bits: 2 },
+    Scale { times: 1, bits: 4 },
+    Scale { times: 5, bits: 2 },
+    Scale { times: 3, bits: 3 },
+    Scale { times: 1, bits: 5 },
+    Scale { times: 5, bits: 3 },
+    Scale { times: 3, bits: 4 },
+    Scale { times: 1, bits: 6 },
+    Scale { times: 5, bits: 4 },
+    Scale { times: 3, bits: 5 },
+    Scale { times: 1, bits: 7 },
+    Scale { times: 5, bits: 5 },
+    Scale { times: 3, bits: 6 },
+    Scale { times: 1, bits: 8 },
+]
+/// Colours have 6 values at least, which is the fifth entry.
+priv const FEWEST_FOR_COLOURS: u64 = 4
+
+/// The scale of the steps for a number from 2 to 7: the first six in the list, or the six after them.
+priv fn step_scale(number: u32, has_more: bool) -> Option<Scale> {
+    if number < 2 { return .None }
+    .Some(SCALES[number.to_u64() - 2 + if has_more { 6 } else { 0 }])
+}
+
+/// How many bits `count` numbers take together.
+priv fn bits_for(scale: Scale, count: u64) -> u64 {
+    let shared = match scale.times {
+        3 => (count * 8 + 4) / 5
+        5 => (count * 7 + 2) / 3
+        _ => 0
+    }
+    count * scale.bits + shared
+}
+
+/// The finest scale with which `count` numbers fit into `room` bits.
+priv fn largest_scale(count: u64, room: u64) -> Option<Scale> {
+    let best: Option<Scale> = .None
+    for i in FEWEST_FOR_COLOURS..SCALES.len() {
+        if bits_for(SCALES[i], count) <= room { best = .Some(SCALES[i]) }
+    }
+    best
+}
+
+/// A number as it is in the block: its lower bits, and which of the 1, 3 or 5 ranges it is in.
+@derive(Copy)
+priv struct Scaled { bits: u32 = 0, times: u32 = 0 }
+
+/// Reads `count` numbers, at most 64.
+priv fn read_scaled(from: BlockBits, scale: Scale, count: u64) -> [Scaled; 64] {
+    let numbers: [Scaled; 64] = [Scaled {}; 64]
+    let bits = from
+    // What is shared lies between the bits of the numbers that share it.
+    let (group, pieces): (u64, [u64; 5]) = match scale.times {
+        3 => (5, [2, 2, 1, 2, 1])
+        5 => (3, [3, 2, 2, 0, 0])
+        _ => (1, [0, 0, 0, 0, 0])
+    }
+    let first: u64 = 0
+    while first < count {
+        let (shared, shift) = (0u32, 0u32)
+        let here = std.num.min(group, count - first)
+        for i in 0..here {
+            numbers[first + i].bits = take_bits(mut bits, scale.bits)
+            shared |= take_bits(mut bits, pieces[i]) << shift
+            shift += pieces[i].to_u32()
+        }
+        let ranges: [u32; 5] = match scale.times {
+            3 => five_threes(shared)
+            5 => three_fives(shared)
+            _ => [0; 5]
+        }
+        for i in 0..here { numbers[first + i].times = ranges[i] }
+        first += group
+    }
+    numbers
+}
+
+/// Bits `from` to `to` of a number, both of them included.
+priv fn bits_between(number: u32, from: u32, to: u32) -> u32 {
+    number >> from & (1u32 << (to - from + 1)) - 1
+}
+
+/// Five numbers from 0 to 2 out of 8 bits. There are 243 ways for them and 256 for the bits.
+priv fn five_threes(shared: u32) -> [u32; 5] {
+    let numbers: [u32; 5] = [0; 5]
+    let rest = bits_between(shared, 0, 4)
+    if bits_between(shared, 2, 4) == 7 {
+        rest = bits_between(shared, 5, 7) << 2 | bits_between(shared, 0, 1)
+        numbers[4] = 2
+        numbers[3] = 2
+    } else if bits_between(shared, 5, 6) == 3 {
+        numbers[4] = 2
+        numbers[3] = bits_between(shared, 7, 7)
+    } else {
+        numbers[4] = bits_between(shared, 7, 7)
+        numbers[3] = bits_between(shared, 5, 6)
+    }
+    if bits_between(rest, 0, 1) == 3 {
+        numbers[2] = 2
+        numbers[1] = bits_between(rest, 4, 4)
+        numbers[0] = without_both(bits_between(rest, 2, 3))
+    } else if bits_between(rest, 2, 3) == 3 {
+        numbers[2] = 2
+        numbers[1] = 2
+        numbers[0] = bits_between(rest, 0, 1)
+    } else {
+        numbers[2] = bits_between(rest, 4, 4)
+        numbers[1] = bits_between(rest, 2, 3)
+        numbers[0] = without_both(bits_between(rest, 0, 1))
+    }
+    numbers
+}
+
+/// Two bits of which the lower one does not count when the higher one is there: 3 becomes 2.
+priv fn without_both(two: u32) -> u32 { if two == 3 { 2 } else { two } }
+
+/// Three numbers from 0 to 4 out of 7 bits. There are 125 ways for them and 128 for the bits.
+priv fn three_fives(shared: u32) -> [u32; 5] {
+    let numbers: [u32; 5] = [0; 5]
+    let (middle, high) = (bits_between(shared, 1, 2), bits_between(shared, 5, 6))
+    if middle == 3 && high == 0 {
+        let lowest = shared & 1
+        let others = if lowest == 1 { 0 } else { bits_between(shared, 3, 4) }
+        numbers[2] = lowest << 2 | others
+        numbers[1] = 4
+        numbers[0] = 4
+        return numbers
+    }
+    let rest = bits_between(shared, 0, 4)
+    if middle == 3 {
+        numbers[2] = 4
+        rest = bits_between(shared, 3, 4) << 3 | (high ^ 3) << 1 | shared & 1
+    } else {
+        numbers[2] = high
+    }
+    if bits_between(rest, 0, 2) == 5 {
+        numbers[1] = 4
+        numbers[0] = bits_between(rest, 3, 4)
+    } else {
+        numbers[1] = bits_between(rest, 3, 4)
+        numbers[0] = bits_between(rest, 0, 2)
+    }
+    numbers
+}
+
+/// How numbers with 3 or 5 ranges are spread over 9 bits for colours, and over 7 for steps: how far one range
+/// is from the next, and where the second to the sixth bit of a number go within a range. Such as
+/// 0b1_0001_0110 for a bit that is in four places at once.
+@derive(Copy)
+priv struct Spread { times: u64, bits: u64, range: u32, places: [u32; 5] }
+
+priv const COLOUR_SPREADS: [Spread; 11] = [
+    Spread { times: 3, bits: 1, range: 204, places: [0, 0, 0, 0, 0] },
+    Spread { times: 5, bits: 1, range: 113, places: [0, 0, 0, 0, 0] },
+    Spread { times: 3, bits: 2, range: 93, places: [0b1_0001_0110, 0, 0, 0, 0] },
+    Spread { times: 5, bits: 2, range: 54, places: [0b1_0000_1100, 0, 0, 0, 0] },
+    Spread { times: 3, bits: 3, range: 44, places: [0b0_1000_0101, 0b1_0000_1010, 0, 0, 0] },
+    Spread { times: 5, bits: 3, range: 26, places: [0b0_1000_0010, 0b1_0000_0101, 0, 0, 0] },
+    Spread { times: 3, bits: 4, range: 22, places: [0b0_0100_0001, 0b0_1000_0010, 0b1_0000_0100, 0, 0] },
+    Spread { times: 5, bits: 4, range: 13, places: [0b0_0100_0000, 0b0_1000_0001, 0b1_0000_0010, 0, 0] },
+    Spread { times: 3, bits: 5, range: 11, places: [32, 64, 0b0_1000_0001, 0b1_0000_0010, 0] },
+    Spread { times: 5, bits: 5, range: 6, places: [32, 64, 128, 0b1_0000_0001, 0] },
+    Spread { times: 3, bits: 6, range: 5, places: [16, 32, 64, 128, 0b1_0000_0001] },
+]
+priv const STEP_SPREADS: [Spread; 5] = [
+    Spread { times: 3, bits: 1, range: 50, places: [0, 0, 0, 0, 0] },
+    Spread { times: 5, bits: 1, range: 28, places: [0, 0, 0, 0, 0] },
+    Spread { times: 3, bits: 2, range: 23, places: [0b100_0101, 0, 0, 0, 0] },
+    Spread { times: 5, bits: 2, range: 13, places: [0b100_0010, 0, 0, 0, 0] },
+    Spread { times: 3, bits: 3, range: 11, places: [0b010_0001, 0b100_0010, 0, 0, 0] },
+]
+
+/// A number spread over all bits up to `top`, which is one of those bits. Those with a lowest bit of 0 are
+/// the lower half, and the others are the upper half and run backwards.
+priv fn spread(number: Scaled, scale: Scale, spreads: [Spread], top: u32) -> u32 {
+    let at = spreads.find_index({ one => one.times == scale.times && one.bits == scale.bits }) ?? 0
+    let sum = number.times * spreads[at].range
+    for i in 1..scale.bits {
+        if number.bits >> i.to_u32() & 1 == 1 { sum += spreads[at].places[i - 1] }
+    }
+    let all = top * 4 - 1
+    if number.bits & 1 == 1 { top | (sum ^ all) >> 2 } else { sum >> 2 }
+}
+
+/// A number of a colour, from 0 to 255.
+priv fn to_colour(number: Scaled, scale: Scale) -> i32 {
+    if scale.times > 1 { return spread(number, scale, COLOUR_SPREADS, 0x80).to_i32() }
+    repeated(number.bits, scale.bits.to_u32(), 8).to_i32()
+}
+
+/// Steps with only 3 or 5 values, which are spread evenly.
+priv const THREE_STEPS: [u32; 3] = [0, 32, 63]
+priv const FIVE_STEPS: [u32; 5] = [0, 16, 32, 47, 63]
+
+/// How far a step is on the way from one colour to the other, from 0 to 64.
+priv fn to_step(number: Scaled, scale: Scale) -> u32 {
+    let step = if scale.times == 1 {
+        repeated(number.bits, scale.bits.to_u32(), 6)
+    } else if scale.bits == 0 {
+        if scale.times == 3 { THREE_STEPS[number.times.to_u64()] } else { FIVE_STEPS[number.times.to_u64()] }
+    } else {
+        spread(number, scale, STEP_SPREADS, 0x20)
+    }
+    // 63 is all of the way, so that the upper half moves by one.
+    if step > 32 { step + 1 } else { step }
+}
+
+/// The bits of a number again and again, until there are `wanted` of them.
+priv fn repeated(number: u32, bits: u32, wanted: u32) -> u32 {
+    let (sum, has) = (0u32, 0u32)
+    while has < wanted {
+        sum = sum << bits | number
+        has += bits
+    }
+    sum >> (has - wanted)
+}

@@ -1,0 +1,294 @@
+/// The tree of places of a glTF file, its skins, and where its meshes are.
+namespace rubra.model
+
+/// How far a matrix may be from what a place, a turn and a size say, for each number of it, beside its
+/// largest.
+priv const SLANT: f32 = 1.0e-4
+
+/// A node as the file has it. All numbers are those of the file.
+priv struct FileNode {
+    name: str
+    parent: Option<u64> = .None
+    placing: rubra.core.Placing = rubra.core.Placing {}
+    slanted: Option<math.Mat4> = .None
+    mesh: Option<u64> = .None
+    skin: Option<u64> = .None
+    shapes: Vec<f32> = []
+}
+
+/// The nodes in the order of the file, and which number each has in the figure.
+priv struct FileTree {
+    nodes: Vec<FileNode> = []
+    children: Vec<Vec<u64>> = []
+    /// The nodes in the order of the figure, each after what it hangs on.
+    order: Vec<u64> = []
+    new_number: Vec<u64> = []
+}
+
+priv fn read_nodes(
+    root: std.json.DocNode,
+    meshes: u64,
+    skins: u64,
+    limits: Limits,
+) -> FileTree fails { Refused } {
+    let tree = FileTree {}
+    let .Some(list) = list_in(root, "nodes", "the file")? else { return tree }
+    at_most(list.len(), limits.nodes, "nodes")?
+    let each = list.elems()
+    while each.next(list) is .Some(node) {
+        let what = "node ${tree.nodes.len()}"
+        let read = node_of(node, meshes, skins, limits, what)?
+        tree.nodes.push(read)
+        tree.children.push(numbers_of(node, "children", list.len(), what)?)
+    }
+    for i in 0..tree.nodes.len() {
+        for child in tree.children[i] {
+            if tree.nodes[child].parent.is_some() { fail .Damaged("node $child hangs on two others at once") }
+            tree.nodes[child].parent = .Some(i)
+        }
+    }
+    order_nodes(mut tree, limits)?
+    tree
+}
+
+/// A list of numbers of things, each below `count`.
+priv fn numbers_of(
+    node: std.json.DocNode,
+    key: str,
+    count: u64,
+    what: str,
+) -> Vec<u64> fails { Refused } {
+    let numbers: Vec<u64> = []
+    let .Some(list) = list_in(node, key, what)? else { return numbers }
+    let each = list.elems()
+    while each.next(list) is .Some(item) {
+        let .Some(number) = item.as_u64() else { fail wrong(what, key, "a list of whole numbers") }
+        if number >= count { fail .Damaged("$what: \"$key\" names $number, and there are only $count") }
+        numbers.push(number)
+    }
+    numbers
+}
+
+priv fn node_of(
+    node: std.json.DocNode,
+    meshes: u64,
+    skins: u64,
+    limits: Limits,
+    what: str,
+) -> FileNode fails { Refused } {
+    let read = FileNode {
+        name: text_in(node, "name")
+        mesh: number_of(node, "mesh", meshes, what)?
+        skin: number_of(node, "skin", skins, what)?
+    }
+    if list_in(node, "weights", what)? is .Some(list) {
+        at_most(list.len(), limits.morphs, "shapes")?
+        read.shapes = Vec.filled(list.len(), 0.0)
+        let _ = numbers_in(node, "weights", mut read.shapes.view_of_mut(), what)?
+    }
+    let m = Vec.filled<f32>(16, 0.0)
+    if numbers_in(node, "matrix", mut m.view_of_mut(), what)? {
+        let matrix = matrix_of(m, 0)
+        match placing_of(matrix) {
+            .Some(placing) => read.placing = placing
+            .None => read.slanted = .Some(matrix)
+        }
+        return read
+    }
+    let turn: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+    let _ = numbers_in(node, "rotation", mut turn, what)?
+    read.placing = rubra.core.Placing {
+        position: vector_in(node, "translation", math.Vec3.ZERO, what)?
+        rotation: math.Quat.from_xyzw(turn[0], turn[1], turn[2], turn[3]).normalize_or_identity()
+        scale: vector_in(node, "scale", math.Vec3.ONE, what)?
+    }
+    read
+}
+
+/// The matrix whose 16 numbers begin at `at`, column by column.
+priv fn matrix_of(numbers: Vec<f32>, at: u64) -> math.Mat4 {
+    let columns = [
+        math.Vec4.new(numbers[at + i], numbers[at + i + 1], numbers[at + i + 2], numbers[at + i + 3])
+        for i in [0u64, 4, 8, 12]
+    ]
+    math.Mat4.from_cols(columns[0], columns[1], columns[2], columns[3])
+}
+
+/// The place, turn and size that a matrix stands for, or nothing when it slants or flattens something.
+priv fn placing_of(matrix: math.Mat4) -> Option<rubra.core.Placing> {
+    let (x, y, z) = (matrix.x_axis.truncate(), matrix.y_axis.truncate(), matrix.z_axis.truncate())
+    let mirrored: f32 = if x.cross(y).dot(z) < 0.0 { -1.0 } else { 1.0 }
+    let scale = math.Vec3.new(x.length() * mirrored, y.length(), z.length())
+    if scale.x == 0.0 || scale.y == 0.0 || scale.z == 0.0 || !scale.is_finite() { return .None }
+    let turned = math.Mat3.from_cols(x.scale(1.0 / scale.x), y.scale(1.0 / scale.y), z.scale(1.0 / scale.z))
+    let placing = rubra.core.Placing {
+        position: matrix.w_axis.truncate()
+        rotation: turn_of(turned)
+        scale
+    }
+    if is_near(placing.to_mat4(), matrix) { .Some(placing) } else { .None }
+}
+
+priv fn is_near(a: math.Mat4, b: math.Mat4) -> bool {
+    let columns = [(a.x_axis, b.x_axis), (a.y_axis, b.y_axis), (a.z_axis, b.z_axis), (a.w_axis, b.w_axis)]
+    for (one, two) in columns {
+        let room = SLANT * std.f32.max(two.length(), std.f32.MIN_POSITIVE)
+        if !(one.distance(two) <= room) { return false }
+    }
+    true
+}
+
+/// The turn that a matrix of three axes at right angles stands for. It is worked out from whichever of the
+/// four numbers is largest, as the others are divided by it.
+priv fn turn_of(m: math.Mat3) -> math.Quat {
+    let (x, y, z) = (m.x_axis, m.y_axis, m.z_axis)
+    let squares = [
+        1.0 + x.x - y.y - z.z,
+        1.0 - x.x + y.y - z.z,
+        1.0 - x.x - y.y + z.z,
+        1.0 + x.x + y.y + z.z,
+    ]
+    let largest: u64 = 0
+    for i in 1..4 {
+        if squares[i] > squares[largest] { largest = i }
+    }
+    let turn = match largest {
+        0 => math.Quat.from_xyzw(squares[0], x.y + y.x, z.x + x.z, y.z - z.y)
+        1 => math.Quat.from_xyzw(x.y + y.x, squares[1], y.z + z.y, z.x - x.z)
+        2 => math.Quat.from_xyzw(z.x + x.z, y.z + z.y, squares[2], x.y - y.x)
+        _ => math.Quat.from_xyzw(y.z - z.y, z.x - x.z, x.y - y.x, squares[3])
+    }
+    turn.normalize_or_identity()
+}
+
+/// Brings the nodes into an order in which each comes after what it hangs on. Those in a circle hang on each
+/// other and on nothing else, so they are never reached.
+priv fn order_nodes(mut tree: FileTree, limits: Limits) fails { Refused } {
+    let count = tree.nodes.len()
+    tree.new_number = Vec.filled(count, count)
+    let waiting: Vec<(u64, u64)> = []
+    for i in 0..count {
+        let first = count - 1 - i
+        if tree.nodes[first].parent.is_none() { waiting.push((first, 1)) }
+    }
+    while waiting.try_pop() is .Some((node, depth)) {
+        at_most(depth, limits.depth, "nodes that hang on each other in a row")?
+        tree.new_number[node] = tree.order.len()
+        tree.order.push(node)
+        for i in 0..tree.children[node].len() {
+            waiting.push((tree.children[node][tree.children[node].len() - 1 - i], depth + 1))
+        }
+    }
+    if tree.order.len() < count {
+        let lost = tree.new_number.find_index({ number => number == count }) ?? 0
+        fail .Damaged("node $lost hangs on itself, over one or more others")
+    }
+}
+
+/// Which nodes are shown: those that hang on one of the scene that the file begins with.
+priv fn shown_nodes(root: std.json.DocNode, tree: FileTree) -> Vec<bool> fails { Refused } {
+    let count = tree.nodes.len()
+    let .Some(scenes) = list_in(root, "scenes", "the file")? else { return Vec.filled(count, true) }
+    let number = number_of(root, "scene", scenes.len(), "the file")? ?? 0
+    let .Some(scene) = scenes.at(number) else { return Vec.filled(count, true) }
+    let is_shown = Vec.filled<bool>(count, false)
+    for node in numbers_of(scene, "nodes", count, "scene $number")? { is_shown[node] = true }
+    for node in tree.order {
+        if tree.nodes[node].parent is .Some(parent) && is_shown[parent] { is_shown[node] = true }
+    }
+    is_shown
+}
+
+/// Makes a figure of the tree, and one part for each mesh at each node.
+priv fn figure_of(
+    tree: FileTree,
+    surfaces: Surfaces,
+    is_shown: Vec<bool>,
+    mut parts: Vec<Part>,
+    limits: Limits,
+) -> Figure fails { Refused } {
+    let figure = Figure { nodes: [] }
+    for number in tree.order {
+        let node = tree.nodes.view_of()[number]
+        let first_shape = figure.shapes.len()
+        if node.mesh is .Some(mesh) {
+            let group = surfaces.groups.view_of()[mesh]
+            add_shapes(mut figure.shapes, node.shapes, group.shapes, "node $number")?
+            at_most(figure.shapes.len(), limits.nodes, "shapes of all nodes")?
+            let count = if is_shown[number] { group.count } else { 0 }
+            at_most(parts.len() + count, limits.nodes, "parts")?
+            for i in 0..count {
+                parts.push(Part { mesh: group.first + i, node: figure.nodes.len(), skin: node.skin })
+            }
+        }
+        figure.nodes.push(Node {
+            name: node.name.clone()
+            parent: match node.parent {
+                .Some(parent) => .Some(tree.new_number[parent])
+                .None => .None
+            }
+            rest: node.placing
+            slanted: node.slanted
+            first_shape
+            shape_count: figure.shapes.len() - first_shape
+        })
+    }
+    figure
+}
+
+/// A node may say how its shapes show, and otherwise its mesh does.
+priv fn add_shapes(mut all: Vec<f32>, own: Vec<f32>, usual: Vec<f32>, what: str) fails { Refused } {
+    if !own.is_empty() && own.len() != usual.len() {
+        fail .Damaged("$what has ${own.len()} strengths for ${usual.len()} shapes")
+    }
+    for i in 0..usual.len() { all.push(if own.is_empty() { usual[i] } else { own[i] }) }
+}
+
+priv fn read_skins(
+    root: std.json.DocNode,
+    mut sources: Sources,
+    tree: FileTree,
+    limits: Limits,
+) -> Vec<Skin> fails { Refused } {
+    let skins: Vec<Skin> = []
+    let .Some(list) = list_in(root, "skins", "the file")? else { return skins }
+    at_most(list.len(), limits.skins, "skins")?
+    let bones: u64 = 0
+    let each = list.elems()
+    while each.next(list) is .Some(node) {
+        let what = "skin ${skins.len()}"
+        let joints = numbers_of(node, "joints", tree.nodes.len(), what)?
+        if joints.is_empty() { fail .Damaged("$what has no bones") }
+        bones += joints.len()
+        at_most(bones, limits.bones, "bones")?
+        let ways: Vec<f32> = []
+        let wanted = number_of(node, "inverseBindMatrices", sources.accessors.len(), what)?
+        if wanted is .Some(accessor) {
+            ways = floats_of(mut sources, Wish { accessor, width: 16 }, "$what: inverseBindMatrices")?
+            if ways.len() < joints.len() * 16 { fail .Damaged("$what has fewer matrices than bones") }
+        }
+        let made = Skin { name: text_in(node, "name"), bones: [] }
+        for i in 0..joints.len() {
+            let to_bone = if ways.is_empty() { math.Mat4.IDENTITY } else { matrix_of(ways, i * 16) }
+            made.bones.push(Bone { node: tree.new_number[joints[i]], to_bone })
+        }
+        skins.push(made)
+    }
+    skins
+}
+
+/// Lets a part follow its skin only where its mesh has bones, and refuses bones that the skin does not have.
+priv fn check_skins(mut parts: Vec<Part>, meshes: Vec<Mesh>, skins: Vec<Skin>) fails { Refused } {
+    let needed = [ mesh.bones_needed() for mesh in meshes ]
+    for i in 0..parts.len() {
+        let .Some(skin) = parts[i].skin else { continue }
+        let mesh = parts[i].mesh
+        if meshes[mesh].bones.is_empty() {
+            parts[i].skin = .None
+            continue
+        }
+        if needed[mesh] > skins[skin].bones.len() {
+            fail .Damaged("mesh $mesh is held by bone ${needed[mesh] - 1}, and skin $skin has fewer")
+        }
+    }
+}

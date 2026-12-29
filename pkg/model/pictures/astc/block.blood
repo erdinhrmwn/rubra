@@ -1,0 +1,161 @@
+/// Unpacking blocks of ASTC with 4 by 4 dots, in the range of light that a display shows. Each block chooses
+/// how many bits go into its colours and how many into the steps between them, so there are thousands of
+/// layouts. The numbers are those of the Khronos Data Format Specification, in its part about ASTC.
+namespace rubra.model
+
+/// A block that breaks a rule of the format is shown in this colour, which nobody overlooks.
+priv const BROKEN_DOT: [u8; 4] = [255, 0, 255, 255]
+priv const BROKEN_LINE: Line = Line { from: [255, 0, 255, 255], to: [255, 0, 255, 255] }
+/// The lowest 9 bits of a block that has a single colour.
+priv const SINGLE_COLOUR: u32 = 0x1FC
+/// Steps between colours have from 24 to 96 bits.
+priv const FEWEST_STEP_BITS: u64 = 24
+priv const MOST_STEP_BITS: u64 = 96
+/// The most numbers that the colours of a block may have.
+priv const MOST_NUMBERS: u64 = 18
+
+/// How the steps of a block are laid out: a grid that may be coarser than the dots, and how many values a
+/// step can have. With two layers, one of the four parts of a colour goes its own way.
+@derive(Copy)
+priv struct StepGrid { width: u64, height: u64, scale: Scale, is_double: bool }
+
+/// The 16 dots of a block, 4 bytes for each.
+priv fn unpack_astc(block: BlockBits, is_for_eyes: bool) -> [u8; 64] {
+    let start = block
+    let head = take_bits(mut start, 13)
+    if head & 0x1FF == SINGLE_COLOUR { return single_colour(block) }
+    let .Some(grid) = grid_of(head & 0x7FF) else { return all_broken() }
+    let layers: u64 = if grid.is_double { 2 } else { 1 }
+    let step_count = grid.width * grid.height * layers
+    let step_bits = bits_for(grid.scale, step_count)
+    let is_fine = step_bits >= FEWEST_STEP_BITS && step_bits <= MOST_STEP_BITS
+    let parts = (head >> 11).to_u64() + 1
+    if !is_fine || parts == 4 && grid.is_double { return all_broken() }
+
+    // The kinds of colours begin at bit 13, or after 10 bits that say how the dots are divided.
+    let division = if parts > 1 { take_bits(mut start, 10) } else { 0 }
+    let first_kinds = take_bits(mut start, if parts > 1 { 6 } else { 4 })
+    let (kinds, more_bits) = kinds_of(block, parts, first_kinds, step_bits)
+    let from: u64 = if parts > 1 { 29 } else { 17 }
+    let below = step_bits + more_bits + if grid.is_double { 2 } else { 0 }
+    let numbers: u64 = 0
+    for i in 0..parts { numbers += (kinds[i] / 4 + 1) * 2 }
+    if numbers > MOST_NUMBERS || from + below > 128 { return all_broken() }
+    let .Some(scale) = largest_scale(numbers, 128 - from - below) else { return all_broken() }
+
+    let values = read_scaled(bits_from(block, from), scale, numbers)
+    let lines: [Line; 4] = [Line {}; 4]
+    let at: u64 = 0
+    for i in 0..parts {
+        let own: [i32; 8] = [0; 8]
+        let count = (kinds[i] / 4 + 1) * 2
+        for k in 0..count { own[k] = to_colour(values[at + k], scale) }
+        // Only the dots of this part are broken when its colours are of a kind that a display cannot show.
+        lines[i] = line_of(kinds[i], own) ?? BROKEN_LINE
+        at += count
+    }
+    let apart = if grid.is_double { bits_at(block, 128 - step_bits - more_bits - 2, 2).to_u64() } else { 4 }
+    let steps = steps_of_dots(block, grid, step_count, layers)
+    blend_dots(lines, steps, parts, division, apart, is_for_eyes)
+}
+
+priv fn all_broken() -> [u8; 64] {
+    let dots: [u8; 64] = [0; 64]
+    for i in 0..64 { dots[i] = BROKEN_DOT[i % 4] }
+    dots
+}
+
+/// `count` bits from the bit `at` on.
+priv fn bits_at(block: BlockBits, at: u64, count: u64) -> u32 {
+    let bits = bits_from(block, at)
+    take_bits(mut bits, count)
+}
+
+/// The block without its first `at` bits, of which there have to be less than 128.
+priv fn bits_from(block: BlockBits, at: u64) -> BlockBits {
+    if at == 0 { return block }
+    if at >= 64 { return BlockBits { low: block.high >> (at - 64), high: 0 } }
+    BlockBits { low: block.low >> at | block.high << (64 - at), high: block.high >> at }
+}
+
+/// A block of one colour has 4 numbers of 16 bits. The bits before them say how large the area around with
+/// the same colour is, which only matters for speed, or are all ones. With bit 9 the colour is an amount of
+/// light without a limit.
+priv fn single_colour(block: BlockBits) -> [u8; 64] {
+    let is_known = bits_at(block, 9, 3) == 0b110
+    let sides = [ bits_at(block, 12 + i * 13, 13) for i in 0..4 ]
+    let has_area = sides[0] < sides[1] && sides[2] < sides[3]
+    if !is_known || !has_area && !sides.all({ side => side == ALL_OF_A_SIDE }) { return all_broken() }
+    let dots: [u8; 64] = [0; 64]
+    for i in 0..64u64 { dots[i] = to_byte(bits_at(block, 64 + i % 4 * 16, 16), false) }
+    dots
+}
+
+/// 13 bits that are all ones.
+priv const ALL_OF_A_SIDE: u32 = 0x1FFF
+
+/// A number of 16 bits as one of 8. Those for eyes are cut off, as the card looks them up in a table then.
+priv fn to_byte(number: u32, is_for_eyes: bool) -> u8 {
+    if is_for_eyes { return (number >> 8).to_u8() }
+    ((number * 255 + 32_767) / 65_535).to_u8()
+}
+
+/// Finds out from the first 11 bits how the steps are laid out. Nothing for what is kept free for later, and
+/// for grids that are finer than 4 by 4 dots, which are most of them.
+priv fn grid_of(mode: u32) -> Option<StepGrid> {
+    let (one, two) = ((mode >> 5 & 3).to_u64(), (mode >> 7 & 3).to_u64())
+    if mode & 3 == 0 { return .None }
+    let width = match mode >> 2 & 3 {
+        0 => two + 4
+        3 => two
+        _ => return .None
+    }
+    let height = one + 2
+    if width < 2 || width > 4 || height > 4 { return .None }
+    let .Some(scale) = step_scale((mode & 3) << 1 | mode >> 4 & 1, mode >> 9 & 1 == 1) else { return .None }
+    .Some(StepGrid { width, height, scale, is_double: mode >> 10 & 1 == 1 })
+}
+
+/// Which kind of colours each part has, and how many bits below the steps say so as well.
+priv fn kinds_of(block: BlockBits, parts: u64, first: u32, step_bits: u64) -> ([u64; 4], u64) {
+    let kinds: [u64; 4] = [first.to_u64(); 4]
+    if parts == 1 { return (kinds, 0) }
+    if first & 3 == 0 {
+        for i in 0..parts { kinds[i] = (first >> 2).to_u64() }
+        return (kinds, 0)
+    }
+    // One bit for each part, and then two for each. What does not fit into six bits lies below the steps.
+    let more = parts * 3 - 4
+    let all = first >> 2 | bits_at(block, 128 - step_bits - more, more) << 4
+    for i in 0..parts {
+        let class = (first & 3) - 1 + (all >> i.to_u32() & 1)
+        kinds[i] = (class << 2 | all >> (parts + i * 2).to_u32() & 3).to_u64()
+    }
+    (kinds, more)
+}
+
+/// Mixes the two colours of the part that each dot belongs to.
+priv fn blend_dots(
+    lines: [Line; 4],
+    steps: [[u32; 16]; 2],
+    parts: u64,
+    division: u32,
+    apart: u64,
+    is_for_eyes: bool,
+) -> [u8; 64] {
+    let dots: [u8; 64] = [0; 64]
+    for i in 0..BLOCK_DOTS {
+        let line = lines[astc_part(division, (i % 4).to_u32(), (i / 4).to_u32(), parts)]
+        for k in 0..4u64 {
+            let far = steps[if k == apart { 1 } else { 0 }][i]
+            // For eyes, half of what 8 bits leave open is added. Otherwise all ones become all ones.
+            let (a, b) = if is_for_eyes {
+                (line.from[k] << 8 | 0x80, line.to[k] << 8 | 0x80)
+            } else {
+                (line.from[k] * 257, line.to[k] * 257)
+            }
+            dots[i * 4 + k] = to_byte((a * (64 - far) + b * far + 32) / 64, is_for_eyes)
+        }
+    }
+    dots
+}

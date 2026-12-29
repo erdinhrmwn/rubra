@@ -1,0 +1,151 @@
+/// Writing KTX2.
+namespace rubra.model
+
+/// The program that made a file, which a file should say.
+priv const WRITER: str = "Rubra"
+/// The numbers that the Khronos Data Format has for the forms, for colours with the usual red, green and
+/// blue, and for how numbers are spaced: evenly, or for the eye.
+priv const MODEL_PLAIN: u8 = 1
+priv const MODEL_BC3: u8 = 130
+priv const MODEL_BC7: u8 = 134
+priv const MODEL_ASTC: u8 = 162
+priv const USUAL_COLOURS: u8 = 1
+priv const EVENLY: u8 = 1
+priv const FOR_EYES: u8 = 2
+/// The version of that format, and the bytes of its head and of each part of a dot.
+priv const DESCRIPTION_VERSION: u16 = 2
+priv const DESCRIPTION_HEAD: u64 = 24
+priv const DESCRIPTION_PART: u64 = 16
+/// The part of a dot that says how solid it is, and the mark for being spaced evenly while the others are
+/// not.
+priv const SOLID_PART: u8 = 15
+priv const SPACED_EVENLY: u8 = 0x10
+
+/// Some bits of a dot or a block: the first, how many, and what they are.
+@derive(Copy)
+priv struct DotPart { from: u16, bits: u64, part: u8 }
+
+/// The bytes of a KTX2 file with this picture. `is_smaller` packs it once more with Zstandard, which cards do
+/// not read: it is unpacked while it is loaded.
+pub fn PackedPicture.to_ktx2(picture: PackedPicture, is_smaller: bool = false) -> Vec<u8> fails { Refused } {
+    check_picture(picture)?
+    let description = description_of_form(picture.form, picture.is_for_eyes)
+    let words = words_about(picture)
+    let list_end = KTX2_HEAD + picture.levels.len() * LEVEL_ENTRY
+    let words_from = list_end + description.len()
+
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(KTX2_MAGIC)
+    let first = picture.levels.view_of()[0]
+    let packed_with = if is_smaller { WITH_ZSTD } else { NOT_PACKED }
+    for number in [
+        picture.form.number(picture.is_for_eyes), 1, first.width, first.height, 0, 0, 1,
+        picture.levels.len().to_u32(), packed_with,
+        list_end.to_u32(), description.len().to_u32(), words_from.to_u32(), words.len().to_u32()
+    ] {
+        out.push_u32_le(number)
+    }
+    // There is nothing that all versions share.
+    out.push_u64_le(0)
+    out.push_u64_le(0)
+
+    // The smallest version comes first in the file, so that something can be shown while the rest is loading.
+    let content = std.bytes.Bytes.new()
+    let places: Vec<(u64, u64)> = Vec.filled(picture.levels.len(), (0, 0))
+    let align: u64 = if is_smaller { 1 } else if picture.form.is_blocks() { PICTURE_BLOCK } else { DOT_BYTES }
+    let start = words_from + words.len()
+    for i in 0..picture.levels.len() {
+        let level = picture.levels.len() - 1 - i
+        while (start + content.len()) % align != 0 { content.push_byte(0) }
+        let from = start + content.len()
+        if is_smaller {
+            content.push_bytes(std.compress.zstd.compress(picture.levels[level].bytes))
+        } else {
+            content.push_bytes(picture.levels[level].bytes)
+        }
+        places[level] = (from, start + content.len() - from)
+    }
+    for i in 0..places.len() {
+        out.push_u64_le(places[i].0)
+        out.push_u64_le(places[i].1)
+        out.push_u64_le(picture.levels[i].bytes.len())
+    }
+    out.push_bytes(description)
+    out.push_bytes(words)
+    out.push_bytes(content)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Refuses a picture whose versions do not follow from each other.
+priv fn check_picture(picture: PackedPicture) fails { Refused } {
+    if picture.levels.is_empty() { fail .Damaged("the picture is empty") }
+    let (width, height) = (picture.levels[0].width, picture.levels[0].height)
+    if width == 0 || height == 0 || width > LARGEST_PICTURE || height > LARGEST_PICTURE {
+        fail .TooLarge("$width by $height dots cannot be written, and $LARGEST_PICTURE is the most")
+    }
+    let most = 32 - std.num.max(width, height).leading_zeros().to_u64()
+    if picture.levels.len() > most { fail .Damaged("a picture of this size has $most versions at most") }
+    for i in 0..picture.levels.len() {
+        let level = picture.levels.view_of()[i]
+        if level.width != half_size(width, i) || level.height != half_size(height, i) {
+            fail .Damaged("version $i does not have half the size of the one before")
+        }
+        let size = picture.form.level_bytes(level.width, level.height)
+        if level.bytes.len() != size {
+            fail .Damaged("version $i has ${level.bytes.len()} bytes, and needs $size")
+        }
+    }
+}
+
+/// What the bits of the picture mean, for programs that do not know the number of its form.
+priv fn description_of_form(form: PictureForm, is_for_eyes: bool) -> std.bytes.Bytes {
+    let (model, side, bytes): (u8, u8, u8) = match form {
+        .Plain => (MODEL_PLAIN, 0, 4)
+        .Bc3 => (MODEL_BC3, 3, 16)
+        .Bc7 => (MODEL_BC7, 3, 16)
+        .Astc => (MODEL_ASTC, 3, 16)
+    }
+    let solid = if is_for_eyes { SOLID_PART | SPACED_EVENLY } else { SOLID_PART }
+    let parts: Vec<DotPart> = match form {
+        .Plain => [
+            DotPart { from: 0, bits: 8, part: 0 },
+            DotPart { from: 8, bits: 8, part: 1 },
+            DotPart { from: 16, bits: 8, part: 2 },
+            DotPart { from: 24, bits: 8, part: solid },
+        ]
+        .Bc3 => [DotPart { from: 0, bits: 64, part: solid }, DotPart { from: 64, bits: 64, part: 0 }]
+        .Bc7 | .Astc => [DotPart { from: 0, bits: 128, part: 0 }]
+    }
+    let size = DESCRIPTION_HEAD + parts.len() * DESCRIPTION_PART
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le((size + 4).to_u32())
+    out.push_u32_le(0)
+    out.push_u16_le(DESCRIPTION_VERSION)
+    out.push_u16_le(size.to_u16())
+    out.push_bytes([model, USUAL_COLOURS, if is_for_eyes { FOR_EYES } else { EVENLY }, 0])
+    // The size of a block in dots, each less one, and then its bytes.
+    out.push_bytes([side, side, 0, 0])
+    out.push_bytes([bytes, 0, 0, 0, 0, 0, 0, 0])
+    for part in parts {
+        out.push_u16_le(part.from)
+        out.push_bytes([(part.bits - 1).to_u8(), part.part, 0, 0, 0, 0])
+        out.push_u32_le(0)
+        out.push_u32_le(if part.bits == 8 { 255 } else { std.u32.MAX })
+    }
+    out
+}
+
+/// Where up is, and who wrote the file.
+priv fn words_about(picture: PackedPicture) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let up = if picture.is_upside_down { "ru" } else { "rd" }
+    for (name, value) in [(ORIENTATION, up), ("KTXwriter", WRITER)] {
+        out.push_u32_le((name.len() + value.len() + 2).to_u32())
+        out.push_str(name)
+        out.push_byte(0)
+        out.push_str(value)
+        out.push_byte(0)
+        while out.len() % 4 != 0 { out.push_byte(0) }
+    }
+    out
+}

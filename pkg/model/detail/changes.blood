@@ -1,0 +1,128 @@
+/// What is lost beside the shape when a corner is gone: how its bones held it, its colour, where it was in
+/// the pictures, its normal, and where it went for other shapes.
+namespace rubra.model
+
+/// Where a corner that is gone lies on the surface that is left: in which triangle, and how much each of its
+/// three corners counts there.
+@derive(Copy)
+priv struct Spot {
+    corners: [u32; 3]
+    shares: [f32; 3]
+    /// The longest side of that triangle.
+    size: f32
+}
+
+/// Of the triangles that had the corner `old` and now have `new` in its place, the one in which the point
+/// `from` lies best. Nothing when none of them is left.
+priv fn spot_of(surface: Surface, from: u32, to: u32, old: u32, new: u32) -> Option<Spot> {
+    let best: Option<Spot> = .None
+    let best_inside = std.f32.NEG_INFINITY
+    let slot = surface.first_slot[from.to_u64()]
+    while slot != NOWHERE {
+        let at = slot.to_u64()
+        slot = surface.next[at]
+        if surface.corners[at] != old || has_point(points_of(surface, at / THREE), to) { continue }
+        let one = next_around(at)
+        let corners = [new, surface.corners[one], surface.corners[next_around(one)]]
+        let places = [ surface.places[surface.point_of[corner.to_u64()].to_u64()] for corner in corners ]
+        let shares = shares_at(surface.places[from.to_u64()], places[0], places[1], places[2])
+        let inside = std.f32.min(shares[0], std.f32.min(shares[1], shares[2]))
+        if inside <= best_inside { continue }
+        best_inside = inside
+        let size = std.f32.max(places[0].distance(places[1]), places[0].distance(places[2]))
+        best = .Some(Spot {
+            corners
+            shares: within(shares)
+            size: std.f32.max(size, places[1].distance(places[2]))
+        })
+    }
+    best
+}
+
+/// How much each corner of a triangle counts at a point above or below it. The three add up to 1, and one is
+/// below 0 when the point is beside the triangle.
+priv fn shares_at(point: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> [f32; 3] {
+    let normal = b.sub(a).cross(c.sub(a))
+    let whole = std.f32.max(normal.length_sq(), std.f32.MIN_POSITIVE)
+    let for_a = b.sub(point).cross(c.sub(point)).dot(normal) / whole
+    let for_b = c.sub(point).cross(a.sub(point)).dot(normal) / whole
+    [for_a, for_b, 1.0 - for_a - for_b]
+}
+
+/// The same for the nearest point that is inside, more or less.
+priv fn within(shares: [f32; 3]) -> [f32; 3] {
+    let inside = [ std.f32.max(share, 0.0) for share in shares ]
+    let sum = inside[0] + inside[1] + inside[2]
+    if !(sum > 0.0) { return [1.0, 0.0, 0.0] }
+    [inside[0] / sum, inside[1] / sum, inside[2] / sum]
+}
+
+/// How different a corner is from what is at its place once it is gone, as a distance. A bone, a colour or a
+/// normal that is all wrong counts as much as a mistake that is as large as the triangle.
+priv fn change_at(surface: Surface, meshes: [Mesh], old: u32, spot: Spot) -> f32 {
+    let number = surface.mesh_of[old.to_u64()].to_u64()
+    let mesh: view Mesh = meshes[number]
+    let first = surface.first_corner[number]
+    let own = old.to_u64() - first
+    let left: [u64; 3] = [
+        spot.corners[0].to_u64() - first,
+        spot.corners[1].to_u64() - first,
+        spot.corners[2].to_u64() - first,
+    ]
+    let part = std.f32.max(uv_change(mesh.uvs, own, left, spot), uv_change(mesh.second_uvs, own, left, spot))
+    if !mesh.normals.is_empty() {
+        let normal = blend3(mesh.normals, left, spot).normalize_or_zero()
+        part = std.f32.max(part, 1.0 - normal.dot(mesh.normals[own]))
+    }
+    if !mesh.colours.is_empty() {
+        let colours = [ mesh.colours[left[i]].scale(spot.shares[i]) for i in 0..3 ]
+        part = std.f32.max(part, colours[0].add(colours[1]).add(colours[2]).distance(mesh.colours[own]))
+    }
+    if !mesh.bones.is_empty() { part = std.f32.max(part, 1.0 - common_grip(mesh, own, left, spot)) }
+
+    let most = part * spot.size
+    for morph in mesh.morphs {
+        if morph.positions.is_empty() { continue }
+        most = std.f32.max(most, blend3(morph.positions, left, spot).distance(morph.positions[own]))
+    }
+    most
+}
+
+priv fn blend3(all: Vec<math.Vec3>, left: [u64; 3], spot: Spot) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    for i in 0..3 { sum = sum.add(all[left[i]].scale(spot.shares[i])) }
+    sum
+}
+
+/// How far the pictures slide, as a part of what the triangle shows of them.
+priv fn uv_change(uvs: Vec<math.Vec2>, own: u64, left: [u64; 3], spot: Spot) -> f32 {
+    if uvs.is_empty() { return 0.0 }
+    let (a, b, c) = (uvs[left[0]], uvs[left[1]], uvs[left[2]])
+    let there = a.scale(spot.shares[0]).add(b.scale(spot.shares[1])).add(c.scale(spot.shares[2]))
+    let shown = std.f32.max(a.distance(b), std.f32.max(b.distance(c), c.distance(a)))
+    let slid = there.distance(uvs[own])
+    if slid <= SAME_UV { 0.0 } else { std.f32.min(slid / std.f32.max(shown, SAME_UV), 1.0) }
+}
+
+/// How much of the grip of the bones is still the same: 1 when the same bones hold the place equally.
+priv fn common_grip(mesh: Mesh, own: u64, left: [u64; 3], spot: Spot) -> f32 {
+    let common: f32 = 0.0
+    let strengths = parts_of(mesh.weights[own])
+    for i in 0..BONES_PER_CORNER {
+        if strengths[i] <= 0.0 { continue }
+        let there: f32 = 0.0
+        for k in 0..THREE { there += spot.shares[k] * grip_of(mesh, left[k], mesh.bones[own][i]) }
+        common += std.f32.min(strengths[i], there)
+    }
+    std.f32.min(common, 1.0)
+}
+
+/// How strongly one bone holds a corner.
+priv fn grip_of(mesh: Mesh, corner: u64, bone: u16) -> f32 {
+    let strengths = parts_of(mesh.weights[corner])
+    let sum: f32 = 0.0
+    for i in 0..BONES_PER_CORNER {
+        if mesh.bones[corner][i] == bone { sum += strengths[i] }
+    }
+    sum
+}

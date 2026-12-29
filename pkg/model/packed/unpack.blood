@@ -1,0 +1,120 @@
+/// Meshes packed into fewer bytes, as `EXT_meshopt_compression` and `KHR_meshopt_compression` of glTF have
+/// it. The models that `read` reads are unpacked on the way, so a game only needs this for files of its own.
+namespace rubra.model
+
+/// What was packed.
+@derive(Copy, Eq, Show)
+pub enum PackedAs {
+    /// Anything that belongs to corners, such as places and normals. Neighbours are expected to be alike.
+    Corners
+    /// The corners of triangles. Each triangle may begin with another one of its three corners afterwards.
+    Triangles
+    /// Any other whole numbers, such as the corners of lines.
+    Numbers
+}
+
+/// What was done to the content before it was packed, so that it became smaller.
+@derive(Copy, Eq, Show)
+pub enum PackedFilter {
+    /// Nothing.
+    Plain
+    /// Directions as two numbers, for normals and tangents.
+    Directions
+    /// Turns as three numbers.
+    Turns
+    /// Broken numbers with as few digits as are needed.
+    Exponents
+    /// Colours as brightness and two differences. Only the newer of the two extensions has this.
+    Colours
+}
+
+/// The most bytes that one entry of `PackedAs.Corners` may have.
+priv const LARGEST_ENTRY: u64 = 256
+
+/// Unpacks `count` entries of `size` bytes each. Ask only for as much as you want to give memory to: the
+/// result is `count * size` bytes long, or the packed bytes are refused.
+pub fn unpack(
+    bytes: [u8],
+    count: u64,
+    size: u64,
+    packed_as: PackedAs,
+    filter: PackedFilter = .Plain,
+) -> Vec<u8> fails { Refused } {
+    let is_size_fine = if packed_as == .Corners {
+        size >= 4 && size <= LARGEST_ENTRY && size % 4 == 0
+    } else {
+        (size == 2 || size == 4) && filter == .Plain
+    }
+    if !is_size_fine { fail .Damaged("entries of $size bytes cannot be packed this way") }
+    if count > MOST_ENTRIES { fail .TooLarge("$count packed entries are more than $MOST_ENTRIES") }
+    match packed_as {
+        .Corners => {
+            let content = unpack_corners(bytes, count, size)?
+            undo_filter(mut content, size, filter)?
+            content
+        }
+        .Triangles => short_or_long(unpack_triangles(bytes, count)?, size)?
+        .Numbers => short_or_long(unpack_numbers(bytes, count)?, size)?
+    }
+}
+
+/// More than a large model has, and few enough that no sum here can grow too large.
+priv const MOST_ENTRIES: u64 = 268_435_456
+
+/// Whole numbers as bytes, 2 or 4 for each.
+priv fn short_or_long(numbers: Vec<u32>, size: u64) -> Vec<u8> fails { Refused } {
+    let out = std.bytes.Bytes.with_capacity(numbers.len() * size)
+    for number in numbers {
+        if size == 4 {
+            out.push_u32_le(number)
+            continue
+        }
+        if number > std.u16.MAX.to_u32() { fail .Damaged("$number does not fit into 2 bytes") }
+        out.push_u16_le(number.to_u16())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// How far a reader has come, and how far it may go.
+priv struct Reading { at: u64, end: u64 }
+
+/// The next byte. One that is missing is refused.
+priv fn next_byte(bytes: [u8], mut reading: Reading) -> u8 fails { Refused } {
+    if reading.at >= reading.end { fail .Damaged("the packed bytes end too early") }
+    let byte = bytes[reading.at]
+    reading.at += 1
+    byte
+}
+
+/// The place of the next `count` bytes, once it is sure that they are there.
+priv fn next_bytes(mut reading: Reading, count: u64) -> u64 fails { Refused } {
+    if count > reading.end - reading.at { fail .Damaged("the packed bytes end too early") }
+    let from = reading.at
+    reading.at += count
+    from
+}
+
+/// A number of up to 32 bits with 7 bits in each byte. The highest bit says that more follow.
+priv fn next_number(bytes: [u8], mut reading: Reading) -> u32 fails { Refused } {
+    let number: u32 = 0
+    for shift in [0u32, 7, 14, 21, 28] {
+        let byte = next_byte(bytes, mut reading)?.to_u32()
+        number |= (byte & 127) << shift
+        if byte < 128 { return number }
+    }
+    number
+}
+
+/// Numbers near 0, below or above it, as small numbers without a sign: 0, -1, 1, -2, 2 become 0, 1, 2, 3, 4.
+priv fn fold(difference: u32) -> u32 { difference << 1 ^ (0u32).wrapping_sub(difference >> 31) }
+
+priv fn unfold(folded: u32) -> u32 { folded >> 1 ^ (0u32).wrapping_sub(folded & 1) }
+
+priv fn push_number(mut out: std.bytes.Bytes, number: u32) {
+    let left = number
+    while left > 127 {
+        out.push_byte((left & 127 | 128).to_u8())
+        left = left >> 7
+    }
+    out.push_byte(left.to_u8())
+}

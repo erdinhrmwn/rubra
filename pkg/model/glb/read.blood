@@ -1,0 +1,99 @@
+/// Reading a whole glTF file, version 2.0.
+namespace rubra.model
+
+/// The version of glTF that is read, as every file names it.
+priv const GLTF_VERSION: str = "2."
+/// What goes beyond plain glTF and is understood here.
+priv const KNOWN: [str; 11] = [
+    "KHR_materials_clearcoat",
+    "KHR_materials_specular",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_ior",
+    "KHR_materials_unlit",
+    "KHR_texture_transform",
+    "KHR_texture_basisu",
+    "KHR_mesh_quantization",
+    "KHR_meshopt_compression",
+    "EXT_meshopt_compression",
+    "EXT_texture_webp",
+]
+
+/// Reads a model from the bytes of a GLB file, or of a glTF file that has everything written into it. A file
+/// that is broken or asks for more than `limits` is refused as a whole, whatever is in it.
+///
+///     let hero = rubra.model.read(bytes)?
+pub fn read(bytes: [u8], limits: Limits = Limits {}) -> Model fails { Refused } {
+    if bytes.len() > limits.file {
+        fail .TooLarge("the file has ${bytes.len()} bytes, and ${limits.file} is the most")
+    }
+    let chunks = chunks_of(bytes)?
+    let doc = description_of(bytes, chunks)?
+    let root = doc.root()
+    check_version(root)?
+    let left_out = left_out_of(root)?
+
+    let sources = read_sources(root, bytes, chunks, limits)?
+    let pictures = read_pictures(root, mut sources, limits)?
+    let looks = read_looks(root, pictures.len(), limits)?
+    let materials = read_materials(root, mut looks, limits)?
+    let surfaces = read_meshes(root, mut sources, materials.len(), limits)?
+    if surfaces.meshes.any({ mesh => mesh.material == materials.len() }) { materials.push(Material {}) }
+
+    let skin_count = count_of(root, "skins", "the file")?
+    let tree = read_nodes(root, surfaces.groups.len(), skin_count, limits)?
+    let parts: Vec<Part> = []
+    let figure = figure_of(tree, surfaces, shown_nodes(root, tree)?, mut parts, limits)?
+    figure.skins = read_skins(root, mut sources, tree, limits)?
+    check_skins(mut parts, surfaces.meshes, figure.skins)?
+    check_places(figure)?
+    let (movements, more_left_out) = read_movements(root, mut sources, tree, figure, limits)?
+    figure.movements = movements
+
+    for one in looks.left_out { note(mut left_out, one) }
+    for one in surfaces.left_out { note(mut left_out, one) }
+    for one in more_left_out { note(mut left_out, one) }
+    let model = Model { meshes: surfaces.meshes, materials, pictures, parts, figure, left_out }
+    add_missing_tangents(mut model)
+    model
+}
+
+priv fn check_version(root: std.json.DocNode) fails { Refused } {
+    let .Some(asset) = root.get("asset") else { fail .Damaged("the file does not say which glTF it is") }
+    let version = text_in(asset, "version")
+    if !version.starts_with(GLTF_VERSION) { fail .Unknown("this is glTF \"$version\", and only 2 is read") }
+}
+
+/// Refuses a file that cannot be shown without something unknown, and lists what is only nice to have.
+priv fn left_out_of(root: std.json.DocNode) -> Vec<str> fails { Refused } {
+    for name in texts_in(root, "extensionsRequired", "the file")? {
+        if !KNOWN.any({ known => known == name }) { fail .Unknown("the file cannot be shown without $name") }
+    }
+    let left_out: Vec<str> = []
+    for name in texts_in(root, "extensionsUsed", "the file")? {
+        if !KNOWN.any({ known => known == name }) { note(mut left_out, name) }
+    }
+    if count_of(root, "cameras", "the file")? > 0 { note(mut left_out, "cameras") }
+    left_out
+}
+
+/// Sizes and places that multiply along the tree can grow beyond all numbers.
+priv fn check_places(figure: Figure) fails { Refused } {
+    let pose = figure.rest()
+    for i in 0..pose.in_model.len() {
+        if pose.in_model[i].is_finite() { continue }
+        fail .Damaged("node \"${figure.nodes[i].name}\" is further away than numbers go")
+    }
+}
+
+/// Bumps need to know which way their picture runs.
+priv fn add_missing_tangents(mut model: Model) {
+    for i in 0..model.meshes.len() {
+        let material = model.meshes[i].material
+        let bumps = match model.materials[material].bumps_picture {
+            .Some(used) => Option<PictureUse>.Some(used)
+            .None => model.materials[material].coat_bumps_picture
+        }
+        let .Some(used) = bumps else { continue }
+        if model.meshes[i].tangents.is_empty() { model.meshes[i].add_tangents(used.is_second) }
+    }
+}

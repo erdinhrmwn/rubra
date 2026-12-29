@@ -1,0 +1,232 @@
+namespace rubra.model
+
+priv fn is_close(a: math.Vec3, x: f32, y: f32, z: f32) -> bool { a.distance(math.Vec3.new(x, y, z)) < 0.0001 }
+
+/// A file with one mesh of the given primitives at one node.
+priv fn one_node(making: Making, primitives: str, more: str = "") -> Vec<u8> {
+    finish(making, """
+    "meshes":[{"primitives":[$primitives]}],"nodes":[{"mesh":0}]$more
+    """)
+}
+
+test "model.gltf: what hangs on something is moved, turned and resized with it" {
+    let (making, lists) = square_making()
+    // The first hangs on the third, which is half as large, a quarter turned about Y and 10 metres up.
+    let bytes = finish(making, """
+    "meshes":[{"primitives":[{$lists}]}],
+    "nodes":[{"name":"flag","mesh":0,"translation":[2,0,0]},{"name":"alone"},
+    {"name":"pole","children":[0],"translation":[0,10,0],
+    "rotation":[0,0.70710678,0,0.70710678],"scale":[0.5,0.5,0.5]}]
+    """)
+    let model = read(bytes)?
+    let pose = model.figure.rest()
+    let .Some(flag) = model.figure.find("flag") else { return assert false }
+    let .Some(pole) = model.figure.find("pole") else { return assert false }
+    assert pole < flag && model.figure.nodes[flag].parent == .Some(pole)
+    assert model.figure.hangs_on(flag, pole) && !model.figure.hangs_on(pole, flag)
+    // X points along -Z after the quarter turn, so 2 metres at half the size are 1 metre there.
+    assert is_close(pose.in_model[flag].transform_point3(math.Vec3.ZERO), 0.0, 10.0, -1.0)
+    let extent = model.extent()
+    assert is_close(extent.low, 0.0, 10.0, -1.5) && is_close(extent.high, 0.0, 10.5, -1.0)
+    assert is_close(extent.middle(), 0.0, 10.25, -1.25) && is_close(extent.size(), 0.0, 0.5, 0.5)
+    // Half of the way across a square of half a metre.
+    assert std.f32.abs(extent.radius() - std.f32.sqrt(0.5) / 2.0) < 0.0001
+}
+
+test "model.gltf: a matrix becomes a place, a turn and a size, or stays when it slants" {
+    let turn = math.Quat.from_axis_angle(math.Vec3.new(1.0, 2.0, 3.0), 2.5)
+    for size in [math.Vec3.new(1.0, 2.0, 0.5), math.Vec3.new(-1.0, 1.0, 1.0)] {
+        let position = math.Vec3.new(4.0, 5.0, 6.0)
+        let placing = rubra.core.Placing { position, rotation: turn, scale: size }
+        let .Some(found) = placing_of(placing.to_mat4()) else { return assert false }
+        assert is_near(found.to_mat4(), placing.to_mat4())
+    }
+    let bytes = finish(new_making(), """
+    "nodes":[{"matrix":[1,0,0,0, 1,1,0,0, 0,0,1,0, 0,0,0,1]},{"matrix":[2,0,0,0, 0,2,0,0, 0,0,2,0, 7,0,0,1]}]
+    """)
+    let figure = read(bytes)?.figure
+    assert figure.nodes[0].slanted.is_some() && figure.nodes[1].slanted.is_none()
+    assert is_close(figure.nodes[1].rest.position, 7.0, 0.0, 0.0) && figure.nodes[1].rest.scale.x == 2.0
+    // What slants still is where the matrix puts it.
+    assert is_close(figure.rest().in_model[0].transform_point3(math.Vec3.Y), 1.0, 1.0, 0.0)
+}
+
+test "model.gltf: a material says everything about coat, reflections, glow and pictures" {
+    let (making, lists) = square_making()
+    let picture = add_view(mut making, b"\x89PNG\r\n\x1a\nrest")
+    let bytes = one_node(making, "{$lists,\"material\":0}", """
+    ,"images":[{"bufferView":$picture,"name":"paint"},{"uri":"rust.png"}],
+    "samplers":[{"magFilter":9728,"wrapS":33071,"wrapT":33648}],
+    "textures":[{"source":0,"sampler":0},{"source":1}],
+    "materials":[{"name":"car","doubleSided":true,"alphaMode":"MASK","alphaCutoff":0.25,
+    "pbrMetallicRoughness":{"baseColorFactor":[0.1,0.2,0.3,0.4],"metallicFactor":0.5,"roughnessFactor":0.6,
+    "baseColorTexture":{"index":0,"texCoord":1,"extensions":{"KHR_texture_transform":{
+    "offset":[0.5,0.25],"rotation":1.5707964,"scale":[2,4],"texCoord":0}}},
+    "metallicRoughnessTexture":{"index":1}},
+    "normalTexture":{"index":1,"scale":0.7,"texCoord":1},"occlusionTexture":{"index":1,"strength":0.8},
+    "emissiveTexture":{"index":0},"emissiveFactor":[1,0.5,0],
+    "extensions":{"KHR_materials_clearcoat":{"clearcoatFactor":0.9,"clearcoatRoughnessFactor":0.15,
+    "clearcoatTexture":{"index":0},"clearcoatRoughnessTexture":{"index":0},
+    "clearcoatNormalTexture":{"index":0,"scale":0.35}},
+    "KHR_materials_specular":{"specularFactor":0.65,"specularColorFactor":[0.1,0.2,0.3],
+    "specularTexture":{"index":0},"specularColorTexture":{"index":1}},
+    "KHR_materials_emissive_strength":{"emissiveStrength":12},"KHR_materials_ior":{"ior":1.33},
+    "KHR_materials_unlit":{}}}]
+    """)
+    let model = read(bytes)?
+    assert model.materials.len() == 1 && model.meshes[0].material == 0
+    let car = model.materials.view_of()[0]
+    assert car.name == "car" && car.is_two_sided && car.is_unlit && car.see_through == .CutOut(0.25)
+    assert car.colour == math.Vec4.new(0.1, 0.2, 0.3, 0.4) && car.metal == 0.5 && car.roughness == 0.6
+    assert car.bumps == 0.7 && car.shade == 0.8 && car.glow == math.Vec3.new(1.0, 0.5, 0.0)
+    assert car.glow_strength == 12.0 && car.bending == 1.33
+    assert car.coat == 0.9 && car.coat_roughness == 0.15 && car.coat_bumps == 0.35
+    assert car.reflection == 0.65 && car.reflection_colour == math.Vec3.new(0.1, 0.2, 0.3)
+
+    let on_first = [car.colour_picture, car.glow_picture, car.coat_picture, car.coat_roughness_picture]
+    assert on_first.all({ used => used is .Some(u) && u.picture == 0 && u.is_blocky })
+    assert car.coat_bumps_picture is .Some(a) && a.picture == 0
+    assert car.reflection_picture is .Some(b) && b.picture == 0
+    let on_second = [car.metal_and_roughness_picture, car.shade_picture, car.reflection_colour_picture]
+    assert on_second.all({ used => used is .Some(u) && u.picture == 1 && !u.is_blocky && u.beside == .Again })
+    assert car.bumps_picture is .Some(c) && c.picture == 1 && c.is_second
+
+    let .Some(paint) = car.colour_picture else { return assert false }
+    assert !paint.is_second && paint.beside == .Edge && paint.below == .Mirrored
+    // First 2 and 4 times as large, then a quarter turn as KHR_texture_transform has it: (u, v) to (v, -u).
+    let uv = paint.uv(math.Vec2.new(0.25, 0.5))
+    assert uv.distance(math.Vec2.new(2.5, -0.25)) < 0.0001
+
+    assert model.pictures[0].name == "paint" && model.pictures[0].bytes.view_of().ends_with(b"rest")
+    assert model.pictures[1].kind == .Elsewhere && model.pictures[1].name == "rust.png"
+}
+
+test "model.gltf: a mesh without a material is white, and solid as long as nothing else is said" {
+    let (making, lists) = square_making()
+    let materials = ",\"materials\":[{\"alphaMode\":\"BLEND\"}]"
+    let bytes = one_node(making, "{$lists},{$lists,\"material\":0}", materials)
+    let model = read(bytes)?
+    assert model.materials.len() == 2 && model.materials[0].see_through == .Blended
+    let usual = model.materials.view_of()[model.meshes[0].material]
+    assert usual.see_through == .Never && !usual.is_two_sided && usual.colour == math.Vec4.ONE
+}
+
+test "model.gltf: numbers are read in every form, also apart from each other and changed one by one" {
+    // From the specification: a signed number c stands for max(c / 127, -1), and one without a sign for c /
+    // 255.
+    let making = new_making()
+    let signed = add_view(mut making, b"\x7f\x81\x80\x00", ",\"byteStride\":4")
+    let _ = add_accessor(mut making, signed, 5120, "VEC3", 1, ",\"normalized\":true")
+    let plain = add_view(mut making, b"\xff\x00\x33")
+    let _ = add_accessor(mut making, plain, 5121, "VEC3", 1, ",\"normalized\":true")
+    let _ = add_accessor(mut making, signed, 5120, "VEC3", 1)
+    let shorts = add_view(mut making, bytes_of_shorts([32767, 0x8000, 65535, 0]))
+    let _ = add_accessor(mut making, shorts, 5122, "VEC2", 1, ",\"normalized\":true")
+    let _ = add_accessor(mut making, shorts, 5123, "VEC2", 1, ",\"normalized\":true,\"byteOffset\":4")
+    // Two of three numbers belong to a place, and the third to something else.
+    let apart = add_view(mut making, bytes_of_floats([1.0, 2.0, 9.0, 3.0, 4.0, 9.0]), ",\"byteStride\":12")
+    let _ = add_accessor(mut making, apart, 5126, "VEC2", 2)
+    let which = add_view(mut making, b"\x01")
+    let values = add_view(mut making, bytes_of_floats([7.0, 8.0]))
+    let _ = add_accessor(mut making, apart, 5126, "VEC2", 2, """
+    ,"sparse":{"count":1,"indices":{"bufferView":$which,"componentType":5121},"values":{"bufferView":$values}}
+    """)
+
+    let bytes = finish(making, "\"nodes\":[]")
+    let chunks = chunks_of(bytes)?
+    let doc = description_of(bytes, chunks)?
+    let sources = read_sources(doc.root(), bytes, chunks, Limits {})?
+    let expected: Vec<Vec<f32>> = [
+        [1.0, -1.0, -1.0],
+        [1.0, 0.0, 0.2],
+        [127.0, -127.0, -128.0],
+        [1.0, -1.0],
+        [1.0, 0.0],
+        [1.0, 2.0, 3.0, 4.0],
+        [1.0, 2.0, 7.0, 8.0],
+    ]
+    for accessor in 0..expected.len() {
+        let width = sources.accessors[accessor].width
+        assert floats_of(mut sources, Wish { accessor, width }, "it")? == expected[accessor]
+    }
+}
+
+test "model.gltf: strips, fans and plain corners become the triangles that they stand for" {
+    let making = new_making()
+    let places = add_floats(mut making, "VEC3", [
+        0.0, 0.0, 0.0,
+        1.0, 0.0, 0.0,
+        0.0, 1.0, 0.0,
+        1.0, 1.0, 0.0,
+        0.0, 2.0, 0.0,
+        1.0, 2.0, 0.0,
+    ])
+    let lists = "\"attributes\":{\"POSITION\":$places}"
+    let each_mode = [ "{$lists,\"mode\":$mode}" for mode in [4u64, 5, 6, 1] ]
+    let bytes = one_node(making, std.text.join(each_mode, ","))
+    let model = read(bytes)?
+    assert model.meshes.len() == 3 && model.left_out == ["points and lines"].to_vec()
+    // Triangle i of a strip is (i, i+1, i+2), and turned for odd i so that all look the same way.
+    let expected: Vec<Vec<u64>> = [
+        [0, 1, 2, 3, 4, 5],
+        [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4],
+        [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5],
+    ]
+    let all = read(finish(making, "\"nodes\":[]"))?
+    assert all.meshes.is_empty()
+    for i in 0..3 {
+        let mesh = model.meshes.view_of()[i]
+        assert mesh.triangles.len() == expected[i].len()
+        for k in 0..mesh.triangles.len() {
+            let corner = expected[i][k]
+            let place = mesh.positions[mesh.triangles[k].to_u64()]
+            assert is_close(place, (corner % 2).to_f32(), (corner / 2).to_f32(), 0.0)
+        }
+    }
+    let strip = model.meshes.view_of()[1]
+    assert strip.normals.all({ normal => normal == math.Vec3.Z })
+}
+
+test "model.gltf: without normals every edge is sharp, and bumps get their tangents" {
+    let (making, lists) = square_making()
+    let bytes = one_node(making, "{$lists,\"material\":0}", """
+    ,"images":[{"uri":"bumps.png"}],"textures":[{"source":0}],"materials":[{"normalTexture":{"index":0}}]
+    """)
+    let square = read(bytes)?.meshes[0].clone()
+    // The pictures run along X, and up is Y, which is Z x X. So the sign is +1.
+    assert square.tangents.len() == 4 && square.tangents.all({ t => t == math.Vec4.new(1.0, 0.0, 0.0, 1.0) })
+
+    // Two triangles that meet at a right angle.
+    let bent = Mesh {
+        positions: [math.Vec3.ZERO, math.Vec3.X, math.Vec3.Y, math.Vec3.Z]
+        triangles: [0, 1, 2, 0, 2, 3]
+    }
+    let flat = bent.with_flat_normals()
+    assert flat.corner_count() == 6 && flat.normals[0] == math.Vec3.Z && flat.normals[3] == math.Vec3.X
+    assert bent.edges().len() == 5 && square.edges().len() == 5
+}
+
+test "model.gltf: only the scene that the file begins with is shown" {
+    let (making, lists) = square_making()
+    let bytes = finish(making, """
+    "meshes":[{"primitives":[{$lists}]}],"scene":1,"scenes":[{"nodes":[0]},{"nodes":[1]}],
+    "nodes":[{"mesh":0,"name":"hidden"},{"children":[2]},{"mesh":0,"name":"shown"}]
+    """)
+    let model = read(bytes)?
+    assert model.parts.len() == 1 && model.figure.nodes[model.parts[0].node].name == "shown"
+}
+
+test "model.gltf: a file of plain text with everything written into it is read as well" {
+    let places = std.enc.base64_str(bytes_of_floats([0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0]), .Standard)
+    let text = """
+    {"asset":{"version":"2.0"},"buffers":[{"byteLength":36,
+    "uri":"data:application/octet-stream;base64,$places"}],
+    "bufferViews":[{"buffer":0,"byteLength":36}],
+    "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3}],
+    "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"nodes":[{"mesh":0}]}
+    """
+    assert is_close(read(std.bytes.of_str(text))?.extent().high, 2.0, 2.0, 0.0)
+    let elsewhere = text.replace("data:application/octet-stream;base64,$places", "far.bin")
+    let refused = try read(std.bytes.of_str(elsewhere))
+    assert refused is .Err(why) && why.why().contains("far.bin")
+}

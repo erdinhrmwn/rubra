@@ -1,0 +1,189 @@
+namespace rubra.model
+
+/// A track of one node that moves along X, with the given numbers for X alone.
+priv fn along_x(node: u64, between: Between, times: [f32], numbers: [f32]) -> Track {
+    let values: Vec<f32> = []
+    for x in numbers {
+        for number in [x, 0.0f32, 0.0] { values.push(number) }
+    }
+    Track { node, moved: .Position, between, times: times.to_vec(), values }
+}
+
+/// A body with a leg and an arm on it, which stands `x` metres to the right in the movement with that number.
+priv fn body_with(places: [f32]) -> Figure {
+    let figure = Figure { nodes: [
+        Node { name: "body" },
+        Node { name: "leg", parent: .Some(0) },
+        Node { name: "arm", parent: .Some(0) },
+        Node { name: "hand", parent: .Some(2), rest: rubra.core.Placing.at(math.Vec3.Y) },
+    ] }
+    for i in 0..places.len() {
+        let tracks: Vec<Track> = []
+        for node in 0..3 { tracks.push(along_x(node, .Straight, [0.0], [places[i]])) }
+        figure.movements.push(Movement { name: "stand $i", seconds: 1.0, tracks })
+    }
+    figure
+}
+
+priv fn x_after(track: Track, seconds: f32) -> f32 {
+    let figure = Figure { nodes: [Node {}] }
+    figure.movements.push(Movement { seconds: 4.0, tracks: [track.clone()] })
+    let pose = figure.rest()
+    figure.sample(0, seconds, mut pose)
+    pose.placings[0].position.x
+}
+
+priv fn differs(a: f32, b: f32) -> bool { !(std.f32.abs(a - b) < 0.0001) }
+
+test "model.movements: a track goes in steps, straight or along a curve" {
+    let steps = along_x(0, .Steps, [1.0, 3.0], [5.0, 7.0])
+    assert x_after(steps, 2.99) == 5.0 && x_after(steps, 3.0) == 7.0
+    let straight = along_x(0, .Straight, [1.0, 3.0], [5.0, 7.0])
+    assert !differs(x_after(straight, 1.5), 5.5)
+    // Before the first moment and after the last one it stays.
+    assert x_after(straight, 0.0) == 5.0 && x_after(straight, 9.0) == 7.0
+
+    // Each moment has how it comes in, what it is and how it leaves. Without a slope the curve is 3t² - 2t³.
+    let smooth = along_x(0, .Curved, [1.0, 3.0], [0.0, 5.0, 0.0, 0.0, 7.0, 0.0])
+    assert !differs(x_after(smooth, 1.5), 5.0 + 2.0 * 0.15625)
+    // Leaving with 1 metre a second for 2 seconds adds 2 (t³ - 2t² + t), and arriving with 4 adds 8 (t³ -
+    // t²).
+    let sloped = along_x(0, .Curved, [1.0, 3.0], [9.0, 0.0, 1.0, 4.0, 0.0, 9.0])
+    assert !differs(x_after(sloped, 2.0), 2.0 * 0.125 - 8.0 * 0.125)
+}
+
+test "model.movements: turns go the short way round and at an even speed" {
+    let (none, quarter) = (math.Quat.IDENTITY, math.Quat.from_rotation_z(std.f32.PI / 2.0).neg())
+    let values: Vec<f32> = [none.x, none.y, none.z, none.w, quarter.x, quarter.y, quarter.z, quarter.w]
+    let figure = Figure { nodes: [Node {}] }
+    let track = Track { node: 0, moved: .Rotation, times: [0.0, 1.0], values }
+    figure.movements.push(Movement { seconds: 1.0, tracks: [track] })
+    let pose = figure.rest()
+    for part in [0.25f32, 0.5, 0.75] {
+        figure.sample(0, part, mut pose)
+        let expected = math.Quat.from_rotation_z(std.f32.PI / 2.0 * part).mul_vec3(math.Vec3.X)
+        assert pose.placings[0].rotation.mul_vec3(math.Vec3.X).distance(expected) < 0.0001
+    }
+}
+
+test "model.movements: a figure between walking and running stands between both" {
+    let figure = body_with([1.0, 5.0, 100.0])
+    let (pose, spare) = (figure.rest(), figure.rest())
+    let moves = [
+        Move { movement: 0, weight: 3.0 },
+        Move { movement: 2, weight: 0.0 },
+        Move { movement: 1, weight: 1.0 },
+    ]
+    figure.blend(moves, mut spare, mut pose)
+    // Three parts of 1 and one part of 5.
+    assert !differs(pose.placings[0].position.x, 2.0)
+    figure.blend([], mut spare, mut pose)
+    assert pose.placings[0].position.x == 0.0
+}
+
+priv fn x_of(player: Player, figure: Figure, node: u64) -> f32 {
+    let pose = figure.rest()
+    let playing = player.clone()
+    playing.pose(figure, mut pose)
+    pose.placings[node].position.x
+}
+
+test "model.movements: one movement fades into another evenly, also when a third one interrupts" {
+    let figure = body_with([1.0, 3.0, 10.0])
+    let player = Player.new(figure)
+    assert player.playing() == .None && x_of(player, figure, 0) == 0.0
+    player.play(0)
+    assert x_of(player, figure, 0) == 1.0 && !player.is_fading() && player.faded() == 1.0
+    player.play(1, 1.0)
+    for step in 1..4 {
+        player.advance(0.125)
+        assert player.is_fading() && !differs(x_of(player, figure, 0), 1.0 + 2.0 * 0.125 * step.to_f32())
+        assert !differs(player.faded(), 0.125 * step.to_f32())
+    }
+    player.advance(0.125)
+    let before = x_of(player, figure, 0)
+    assert !differs(before, 2.0)
+    // Nothing jumps at the moment when a third movement is asked for.
+    player.play(2, 0.5)
+    assert !differs(x_of(player, figure, 0), before)
+    player.advance(0.25)
+    assert !differs(x_of(player, figure, 0), (before + 10.0) / 2.0)
+    player.advance(0.25)
+    assert x_of(player, figure, 0) == 10.0 && !player.is_fading() && player.playing() == .Some(2)
+    player.stop(1.0)
+    player.advance(0.5)
+    assert !differs(x_of(player, figure, 0), 5.0)
+    player.advance(0.5)
+    assert x_of(player, figure, 0) == 0.0
+}
+
+test "model.movements: many interruptions in a row never leave more than all of the figure" {
+    let figure = body_with([1.0, 1.0, 1.0])
+    let player = Player.new(figure)
+    player.play(0)
+    for i in 0..50 {
+        player.play(i % 3, 1.0)
+        player.advance(0.01)
+        // All movements stand at the same place, so any mixture whose weights add up to 1 does as well.
+        assert !differs(x_of(player, figure, 0), 1.0)
+    }
+}
+
+test "model.movements: what is repeated begins again, and what is not stays at its end" {
+    let figure = Figure { nodes: [Node {}] }
+    let track = along_x(0, .Straight, [0.0, 2.0], [0.0, 2.0])
+    figure.movements.push(Movement { name: "walk", seconds: 2.0, tracks: [track] })
+    let player = Player.new(figure)
+    player.play(0)
+    player.speed = 2.0
+    player.advance(1.25)
+    assert !differs(x_of(player, figure, 0), 0.5) && !player.is_over(figure)
+    // Asking for what plays already does not begin it again, so a game may ask in every frame.
+    player.play(0, 0.2)
+    assert !differs(x_of(player, figure, 0), 0.5) && !player.is_fading()
+    let falling = Player.new(figure)
+    falling.play(0, 0.0, false)
+    falling.advance(1.5)
+    assert !differs(x_of(falling, figure, 0), 1.5) && !falling.is_over(figure)
+    falling.advance(1.0)
+    assert x_of(falling, figure, 0) == 2.0 && falling.is_over(figure)
+    assert figure.find_movement("walk") == .Some(0) && figure.find_movement("swim") == .None
+}
+
+test "model.movements: a layer moves the arm alone, while the legs go on" {
+    let figure = body_with([1.0, 5.0])
+    let .Some(arm) = figure.find("arm") else { return assert false }
+    let mask = figure.mask_below(arm)
+    assert mask == [0.0f32, 0.0, 1.0, 1.0].to_vec()
+    let player = Player.new(figure)
+    let waving = player.add_layer(mask)
+    player.play(0)
+    player.play(1, 1.0, true, waving)
+    player.advance(0.5)
+    // Half way in, the arm is half way from where the walk has it to where the wave has it.
+    assert !differs(x_of(player, figure, arm), 3.0) && x_of(player, figure, 1) == 1.0
+    player.advance(0.5)
+    assert x_of(player, figure, arm) == 5.0 && x_of(player, figure, 1) == 1.0
+    player.stop(0.0, waving)
+    assert x_of(player, figure, arm) == 1.0 && player.playing(waving) == .None && player.playing() == .Some(0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn go_on(mut player: Player, figure: Figure, mut pose: Pose) {
+    player.advance(0.01)
+    player.pose(figure, mut pose)
+}
+
+test "better.no-alloc: a figure that goes on asks for no memory, also while it fades" {
+    let bytes = provide { std.sys.Host } { test_file("arm.glb")? }
+    let figure = read(bytes)?.figure.clone()
+    figure.movements.push(figure.movements[0].clone())
+    let player = Player.new(figure)
+    let _ = player.add_layer(figure.mask_below(1))
+    let pose = figure.rest()
+    player.play(0)
+    player.play(1, 0.5)
+    player.play(0, 0.1, true, 1)
+    for _ in 0..100 { go_on(mut player, figure, mut pose) }
+    assert !differs(player.seconds(), 0.0) || player.seconds() > 0.9
+}

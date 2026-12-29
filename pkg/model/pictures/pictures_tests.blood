@@ -1,0 +1,285 @@
+namespace rubra.model
+
+/// One line of testdata/blocks.txt: a block, and the 16 dots that a graphics card made of it.
+priv struct BlockSample { form: PictureForm, block: Vec<u8>, dots: Vec<u8> }
+
+priv fn block_samples(text: [u8]) -> Vec<BlockSample> fails { std.Malformed } {
+    let all: Vec<BlockSample> = []
+    for line in std.text.from_utf8_slice(text)?.lines() {
+        let words = line.split(" ")
+        if words.len() < 3 { continue }
+        let form = match words[0] {
+            "bc3" => PictureForm.Bc3
+            "bc7" => PictureForm.Bc7
+            _ => PictureForm.Astc
+        }
+        all.push(BlockSample {
+            form
+            block: std.enc.hex_decode_vec(words[1])?
+            dots: std.enc.hex_decode_vec(words[2])?
+        })
+    }
+    all
+}
+
+priv fn one_block(form: PictureForm, move bytes: Vec<u8>) -> PackedPicture {
+    let level = PictureLevel { width: 4, height: 4, bytes: move bytes }
+    PackedPicture { form, is_for_eyes: false, levels: [level] }
+}
+
+priv fn step_between_bytes(a: u8, b: u8) -> u32 { if a > b { (a - b).to_u32() } else { (b - a).to_u32() } }
+
+test "model.packed-textures: blocks of BC7 and ASTC have the dots that a graphics card makes of them" {
+    let samples = block_samples(provide { std.sys.Host } { test_file("blocks.txt")? })?
+    let (bc7, astc): (u64, u64) = (0, 0)
+    for sample in samples {
+        if sample.form == .Bc3 { continue }
+        let dots = one_block(sample.form, sample.block.clone()).unpack()
+        assert dots.len() == 64
+        // BC7 is exact by its specification. ASTC goes through numbers with 16 bits on the card, which may
+        // round the other way.
+        let room: u32 = if sample.form == .Bc7 { 0 } else { 1 }
+        for i in 0..64 { assert step_between_bytes(dots[i], sample.dots[i]) <= room }
+        if sample.form == .Bc7 { bc7 += 1 } else { astc += 1 }
+    }
+    // All eight layouts of BC7, and one that does not exist.
+    assert bc7 == 65 && astc > 100
+}
+
+test "model.packed-textures: blocks of BC3 have the dots that a graphics card makes of them" {
+    let samples = block_samples(provide { std.sys.Host } { test_file("blocks.txt")? })?
+    let count: u64 = 0
+    for sample in samples {
+        if sample.form != .Bc3 { continue }
+        count += 1
+        let dots = one_block(.Bc3, sample.block.clone()).unpack()
+        for part in 0..4u64 {
+            // Cards may be off by 1, and by 3 of 100 of what lies between the two colours of the block.
+            let (low, high) = (255u8, 0u8)
+            for i in 0..16u64 {
+                low = std.num.min(low, dots[i * 4 + part])
+                high = std.num.max(high, dots[i * 4 + part])
+            }
+            let room = 1.0 + 0.03 * (high - low).to_f32() + 0.5
+            for i in 0..16u64 {
+                let step = step_between_bytes(dots[i * 4 + part], sample.dots[i * 4 + part])
+                assert step.to_f32() <= room
+            }
+        }
+    }
+    assert count == 40
+    // Red and blue at the ends, and thirds between them: 170 and 85 are 2 and 1 thirds of 255.
+    let colours = colours_between(0xF800, 0x001F)
+    assert colours[2] == [170, 0, 85] && colours[3] == [85, 0, 170]
+    // Seven steps down from 255, or five up to it and both ends.
+    assert solids_between(255, 0) == [255, 0, 219, 182, 146, 109, 73, 36]
+    assert solids_between(0, 255) == [0, 255, 51, 102, 153, 204, 0, 255]
+}
+
+/// The picture of 32 by 24 dots that testdata/README.md describes, as plain dots.
+priv fn dots_picture() -> Vec<u8> {
+    let dots: Vec<u8> = []
+    for y in 0..24 {
+        for x in 0..32 {
+            let is_light = (x / 4 + y / 4) % 2 == 1
+            let wave = std.f64.sin((x + y).to_f64()) * 0.5 + 0.5
+            dots.push((x.to_f64() * 255.0 / 31.0).to_u8())
+            dots.push((y.to_f64() * 255.0 / 23.0).to_u8())
+            dots.push(if is_light { 255 } else { 40 })
+            dots.push(if x < 20 { 255 } else { (wave * 255.0).to_u8() })
+        }
+    }
+    dots
+}
+
+test "model.packed-textures: a KTX2 file from another program shows the picture that went in" {
+    let original = dots_picture()
+    for (name, form, is_for_eyes) in [
+        ("dots_bc3.ktx2", PictureForm.Bc3, true),
+        ("dots_bc7.ktx2", PictureForm.Bc7, false),
+        ("dots_astc.ktx2", PictureForm.Astc, true),
+    ] {
+        let picture = read_packed_picture(provide { std.sys.Host } { test_file(name)? })?
+        assert picture.form == form && picture.is_for_eyes == is_for_eyes && !picture.is_upside_down
+        // 32 by 24, and then halves down to 1 by 1.
+        assert picture.levels.len() == 6 && picture.levels[0].width == 32 && picture.levels[0].height == 24
+        assert picture.levels[3].width == 4 && picture.levels[3].height == 3 && picture.levels[5].width == 1
+        let dots = picture.unpack()
+        let sum: u64 = 0
+        for i in 0..dots.len() { sum += step_between_bytes(dots[i], original[i]).to_u64() }
+        // A dot that is shown at another place, or with its colours swapped, is off by 80 of 255 in the mean.
+        // What packing loses is less than 4.
+        assert dots.len() == original.len() && sum < dots.len() * 4
+        assert picture.unpack(5).len() == 4
+    }
+}
+
+priv fn is_same(a: PackedPicture, b: PackedPicture) -> bool {
+    if a.form != b.form || a.is_for_eyes != b.is_for_eyes { return false }
+    if a.is_upside_down != b.is_upside_down || a.levels.len() != b.levels.len() { return false }
+    for i in 0..a.levels.len() {
+        if a.levels[i].width != b.levels[i].width || a.levels[i].bytes != b.levels[i].bytes { return false }
+    }
+    true
+}
+
+test "model.packed-textures: a written KTX2 file is read back, and describes itself like others do" {
+    for name in ["dots_bc3.ktx2", "dots_bc7.ktx2", "dots_astc.ktx2"] {
+        let bytes = provide { std.sys.Host } { test_file(name)? }
+        let picture = read_packed_picture(bytes)?
+        let written = picture.to_ktx2()?
+        assert is_same(read_packed_picture(written)?, picture)
+        assert is_same(read_packed_picture(picture.to_ktx2(true)?)?, picture)
+        // The numbers at the beginning and the description of the form are the same bytes as in that file.
+        assert written[0..56] == bytes[0..56]
+        let from = std.bytes.load_u32_le(bytes, 48).to_u64()
+        let length = std.bytes.load_u32_le(bytes, 52).to_u64()
+        assert written[from..from + length] == bytes[from..from + length]
+    }
+    // A plain picture that is upside down, whose rows are all alike and so pack well.
+    let plain = PackedPicture {
+        form: .Plain
+        is_for_eyes: true
+        is_upside_down: true
+        levels: [PictureLevel { width: 64, height: 64, bytes: Vec.filled(64 * 64 * 4, 200) }]
+    }
+    let small = plain.to_ktx2(true)?
+    assert is_same(read_packed_picture(small)?, plain) && small.len() < 500
+    assert is_same(read_packed_picture(plain.to_ktx2()?)?, plain)
+
+    plain.levels[0].height = 63
+    assert (try plain.to_ktx2()) is .Err(why) && why.why().contains("needs")
+}
+
+test "model.packed-textures: versions packed with zlib are read as well" {
+    let picture = one_block(.Bc7, Vec.filled(16, 0x40))
+    let bytes = picture.to_ktx2()?
+    // The same file by hand: another number for how it is packed, and other bytes at the end.
+    let packed = std.compress.deflate.deflate_zlib(picture.levels[0].bytes)
+    let out = std.bytes.Bytes.from_vec(bytes.view_of()[0..bytes.len() - 16].to_vec())
+    let from = out.len()
+    out.push_bytes(packed)
+    let whole = std.bytes.Bytes.into_vec(move out)
+    whole[44] = 3
+    for i in 0..8u64 {
+        whole[80 + i] = (from >> (i * 8)).to_u8()
+        whole[88 + i] = (packed.len() >> (i * 8)).to_u8()
+    }
+    assert is_same(read_packed_picture(whole)?, picture)
+}
+
+test "model.packed-textures: a picture is turned upside down where that can be done" {
+    let plain = PackedPicture {
+        form: .Plain
+        is_for_eyes: false
+        levels: [PictureLevel { width: 1, height: 3, bytes: [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3] }]
+    }
+    assert plain.flip() && plain.is_upside_down
+    assert plain.levels[0].bytes == [3u8, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1].to_vec()
+
+    let bytes = provide { std.sys.Host } { test_file("dots_bc3.ktx2")? }
+    let picture = read_packed_picture(bytes)?
+    let before = [ picture.unpack(level) for level in 0..picture.levels.len() ]
+    // The version of 8 by 6 dots has a block that is only half filled.
+    assert !picture.flip() && !picture.is_upside_down
+    picture.levels.truncate(2)
+    assert picture.flip() && picture.is_upside_down
+    for level in 0..2 {
+        let (row, height) = (picture.levels[level].width.to_u64() * 4, picture.levels[level].height.to_u64())
+        let dots = picture.unpack(level)
+        for y in 0..height {
+            assert dots[y * row..(y + 1) * row] == before[level][(height - 1 - y) * row..(height - y) * row]
+        }
+    }
+    let low = PackedPicture { form: .Bc3, is_for_eyes: false, levels: [] }
+    low.levels.push(PictureLevel { width: 4, height: 2, bytes: picture.levels[1].bytes[0..16].to_vec() })
+    let low_before = low.unpack()
+    assert low.flip() && low.unpack()[0..16] == low_before[16..32]
+    for form in [PictureForm.Bc7, PictureForm.Astc] {
+        let fixed = one_block(form, Vec.filled(16, 1))
+        assert !fixed.flip()
+    }
+}
+
+test "model.packed-textures: forms have the sizes and numbers that cards know" {
+    // 5 by 5 dots need 2 by 2 blocks.
+    assert PictureForm.Bc7.level_bytes(5, 5) == 64 && PictureForm.Bc7.row_bytes(5) == 32
+    assert PictureForm.Plain.level_bytes(5, 5) == 100 && PictureForm.Astc.level_bytes(1, 1) == 16
+    assert PictureForm.Bc3.is_blocks() && !PictureForm.Plain.is_blocks()
+    // From the list of formats of Vulkan, evenly spaced and for eyes.
+    for (form, even, eyes) in [
+        (PictureForm.Plain, 37u32, 43u32), (PictureForm.Bc3, 137, 138),
+        (PictureForm.Bc7, 145, 146), (PictureForm.Astc, 157, 158)
+    ] {
+        assert form.number(false) == even && form.number(true) == eyes
+        assert PictureForm.of_number(even) is .Some((found, is_for_eyes)) && found == form && !is_for_eyes
+        assert PictureForm.of_number(eyes) is .Some((same, is_so)) && same == form && is_so
+    }
+    assert PictureForm.of_number(131) is .None
+}
+
+test "model.packed-textures: what cannot be read is refused with a reason" {
+    let good = one_block(.Bc7, Vec.filled(16, 0x40)).to_ktx2()?
+    // Which byte is changed, to what, and a word of the reason.
+    let cases = [
+        (0u64, 0u8, "no KTX2"), (12, 0, "the form"), (20, 0, "no size"), (23, 1, "the most"),
+        (28, 1, "flat picture"), (32, 2, "flat picture"), (36, 6, "flat picture"), (40, 4, "versions"),
+        (44, 1, "Basis"), (44, 7, "unknown way"), (44, 2, "cannot be unpacked"), (87, 255, "version 0"),
+        (88, 15, "needs 16"), (59, 255, "words"), (20, 9, "needs 48"),
+    ]
+    for (at, value, word) in cases {
+        let broken = good.clone()
+        broken[at] = value
+        assert (try read_packed_picture(broken)) is .Err(why) && why.why().contains(word)
+    }
+    // A packed version that has fewer bytes than its size asks for.
+    let short = one_block(.Bc7, Vec.filled(16, 0x40)).to_ktx2(true)?
+    short[20] = 5
+    assert (try read_packed_picture(short)) is .Err(few) && few.why().contains("has 16 bytes, and needs 32")
+    assert (try read_packed_picture(good, Limits { unpacked: 15 })) is .Err(much) && much is .TooLarge(_)
+    for length in 0..good.len() { assert (try read_packed_picture(good[0..length])).is_err() }
+}
+
+/// A file whose versions are packed with Zstandard. It has no checksum, which would find most of the damage
+/// before anything else is looked at.
+priv fn packed_without_checksum(picture: PackedPicture) -> Vec<u8> fails { Refused } {
+    let file = picture.to_ktx2()?
+    file[44] = WITH_ZSTD.to_u8()
+    for level in 0..picture.levels.len() {
+        let packed: Vec<u8> = []
+        let options = std.compress.zstd.EncodeOptions { checksum: false }
+        let encoder = std.compress.zstd.Encoder.with_options(options)
+        encoder.push(picture.levels[level].bytes, mut packed)
+        encoder.finish(mut packed) catch { _ => fail .Damaged("cannot be packed") }
+        let entry = KTX2_HEAD + level * LEVEL_ENTRY
+        for i in 0..8u64 {
+            file[entry + i] = (file.len() >> (i * 8)).to_u8()
+            file[entry + 8 + i] = (packed.len() >> (i * 8)).to_u8()
+        }
+        file.append_copy(packed)
+    }
+    file
+}
+
+test "better.files: thousands of broken pictures do no harm" {
+    let files: Vec<Vec<u8>> = []
+    for name in ["dots_bc3.ktx2", "dots_bc7.ktx2", "dots_astc.ktx2"] {
+        let picture = read_packed_picture(provide { std.sys.Host } { test_file(name)? })?
+        files.push(picture.to_ktx2()?)
+        files.push(packed_without_checksum(picture)?)
+    }
+    let chance = rubra.core.Random.new(9)
+    let count: u64 = 0
+    for i in 0..BROKEN {
+        let broken = break_some(files[i % files.len()], mut chance)
+        let done = try read_packed_picture(broken, SMALL)
+        if done is .Ok(picture) {
+            count += 1
+            // All blocks are unpacked now and then, whatever is in them.
+            let last = picture.levels.len() - 1
+            let _ = picture.unpack(if i % 10 == 0 { 0 } else { last })
+        }
+        if done is .Err(why) { assert !why.why().is_empty() }
+    }
+    assert count > BROKEN / 20 && count < BROKEN * 19 / 20
+}

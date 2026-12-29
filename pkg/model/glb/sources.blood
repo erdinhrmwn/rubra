@@ -1,0 +1,99 @@
+/// The bytes of a glTF file: which of them there are, and which part of them is for what.
+namespace rubra.model
+
+/// The two names of the extension that packs parts of a file. The newer one has the same fields.
+priv const PACKED_VIEWS: [str; 2] = ["EXT_meshopt_compression", "KHR_meshopt_compression"]
+
+priv fn read_sources(
+    root: std.json.DocNode,
+    bytes: [u8],
+    chunks: Chunks,
+    limits: Limits,
+) -> Sources fails { Refused } {
+    let sources = Sources { stores: [], purse: Purse { left: limits.unpacked } }
+    read_buffers(root, cut(bytes, chunks.bin_from, chunks.bin_length, "the second chunk")?, mut sources)?
+    read_views(root, mut sources)?
+    read_accessors(root, mut sources)?
+    sources
+}
+
+priv fn read_buffers(root: std.json.DocNode, bin: [u8], mut sources: Sources) fails { Refused } {
+    let .Some(list) = list_in(root, "buffers", "the file")? else { return }
+    let each = list.elems()
+    while each.next(list) is .Some(node) {
+        let what = "buffer ${sources.stores.len()}"
+        let address = text_in(node, "uri")
+        if address.is_empty() {
+            // Only the first one can be the second chunk. Any other is a stand-in for what is packed, and
+            // empty.
+            let is_chunk = sources.stores.is_empty() && !bin.is_empty()
+            if is_chunk { take(mut sources.purse, bin.len(), 1, what)? }
+            sources.stores.push(if is_chunk { bin.to_vec() } else { [] })
+            continue
+        }
+        take(mut sources.purse, address.len(), 1, what)?
+        let inside = bytes_in_address(address, what)?
+        let .Some(content) = inside else {
+            fail .Unknown("$what lies in a file of its own, \"$address\". Save the model as one GLB")
+        }
+        sources.stores.push(content)
+    }
+}
+
+priv fn read_views(root: std.json.DocNode, mut sources: Sources) fails { Refused } {
+    let .Some(list) = list_in(root, "bufferViews", "the file")? else { return }
+    take(mut sources.purse, list.len(), std.mem.size_of<View>(), "the list of buffer views")?
+    let each = list.elems()
+    while each.next(list) is .Some(node) {
+        let what = "buffer view ${sources.views.len()}"
+        let view = view_of_store(node, sources, what)?
+        if node.get("extensions") is .Some(extensions) {
+            for name in PACKED_VIEWS {
+                let .Some(packing) = extensions.get(name) else { continue }
+                view = unpacked(packing, mut sources, what)?
+                break
+            }
+        }
+        sources.views.push(view)
+    }
+}
+
+priv fn view_of_store(node: std.json.DocNode, sources: Sources, what: str) -> View fails { Refused } {
+    let .Some(store) = number_of(node, "buffer", sources.stores.len(), what)? else {
+        fail .Damaged("$what does not say which buffer it is in")
+    }
+    View {
+        store
+        start: whole_in(node, "byteOffset", what)? ?? 0
+        length: whole_in(node, "byteLength", what)? ?? 0
+        stride: whole_in(node, "byteStride", what)? ?? 0
+    }
+}
+
+/// Unpacks a view into a store of its own.
+priv fn unpacked(packing: std.json.DocNode, mut sources: Sources, what: str) -> View fails { Refused } {
+    let packed = view_of_store(packing, sources, what)?
+    let count = whole_in(packing, "count", what)? ?? 0
+    let mode = match text_in(packing, "mode") {
+        "ATTRIBUTES" => PackedAs.Corners
+        "TRIANGLES" => PackedAs.Triangles
+        "INDICES" => PackedAs.Numbers
+        other => fail .Unknown("$what is packed in an unknown way, \"$other\"")
+    }
+    let filter = match text_in(packing, "filter") {
+        "" | "NONE" => PackedFilter.Plain
+        "OCTAHEDRAL" => PackedFilter.Directions
+        "QUATERNION" => PackedFilter.Turns
+        "EXPONENTIAL" => PackedFilter.Exponents
+        "COLOR" => PackedFilter.Colours
+        other => fail .Unknown("$what is packed with an unknown filter, \"$other\"")
+    }
+    take(mut sources.purse, count, packed.stride, what)?
+    let bytes = cut(sources.stores[packed.store], packed.start, packed.length, what)?
+    let content = unpack(bytes, count, packed.stride, mode, filter) catch {
+        why => fail about(why, what)
+    }
+    sources.stores.push(content)
+    let length = count * packed.stride
+    View { store: sources.stores.len() - 1, start: 0, length, stride: packed.stride }
+}

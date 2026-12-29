@@ -1,0 +1,227 @@
+/// Playing the movements of a figure: fading from one to the next, several at once, and some for a part of
+/// the body alone.
+namespace rubra.model
+
+/// How many movements may fade into each other on one layer. When there are more, the weakest is dropped.
+priv const MOST_AT_ONCE: u64 = 8
+
+/// One movement in a mixture: which one, how far into it, and how much of it.
+@derive(Copy)
+pub struct Move {
+    /// Its number in `Figure.movements`.
+    pub movement: u64
+    pub seconds: f32 = 0.0
+    pub weight: f32 = 1.0
+    /// Whether it begins again at its end, such as walking, or stays there, such as falling down.
+    pub is_repeated: bool = true
+}
+
+/// How far into the movement that is, once it has begun again as often as it has to.
+priv fn seconds_into(figure: Figure, move_of: Move) -> f32 {
+    let length = figure.movements[move_of.movement].seconds
+    if !(length > 0.0) || !std.f32.is_finite(move_of.seconds) { return 0.0 }
+    if !move_of.is_repeated { return std.f32.clamp(move_of.seconds, 0.0, length) }
+    std.f32.rem_euclid(move_of.seconds, length)
+}
+
+/// Stands a figure somewhere between several movements, such as walking and running for a speed between both.
+/// Only how large the weights are beside each other matters. Those of 0 or less are left out, and without any
+/// that is left the figure is at rest. `spare` is a second pose of the same figure, to work in.
+pub fn Figure.blend(
+    figure: Figure,
+    moves: [Move],
+    mut spare: Pose,
+    mut pose: Pose,
+) requires figure.fits(pose) && figure.fits(spare) {
+    figure.reset(mut pose)
+    let so_far: f32 = 0.0
+    for one in moves {
+        if !(one.weight > 0.0) || !std.f32.is_finite(one.weight) { continue }
+        so_far += one.weight
+        if so_far == one.weight {
+            figure.sample(one.movement, seconds_into(figure, one), mut pose)
+            continue
+        }
+        figure.reset(mut spare)
+        figure.sample(one.movement, seconds_into(figure, one), mut spare)
+        // Each takes its share of what is there already, which comes to the weights asked for.
+        figure.mix(mut pose, spare, one.weight / so_far)
+    }
+}
+
+/// Movements for the whole body or a part of it. Later layers lie over earlier ones.
+priv struct Layer {
+    mask: Vec<f32>
+    /// Those that fade into each other. The last one is there to stay, and the weights add up to 1.
+    moves: Vec<Move>
+    /// Seconds until the last one is alone.
+    fade: f32
+    /// How much of the layers below is hidden, whether that is to become all or nothing, and in how many
+    /// seconds.
+    strength: f32
+    is_wanted: bool
+    strength_fade: f32
+}
+
+/// Plays movements on a figure. Each figure in the world has one of its own.
+pub struct Player {
+    /// How fast time goes for it. 1 is as fast as the movements were made.
+    pub speed: f32 = 1.0
+    priv layers: Vec<Layer>
+    priv mixed: Pose
+    priv spare: Pose
+}
+
+/// A player for `figure`, which stands still. Its first layer, number 0, is for the whole body.
+pub fn Player.new(figure: Figure) -> Player {
+    let player = Player { layers: [], mixed: figure.rest(), spare: figure.rest() }
+    let _ = player.add_layer([])
+    player
+}
+
+/// Adds a layer over all others and returns its number. It counts for each node as much as `mask` says, from
+/// 0 to 1, see `Figure.mask_below`. An empty one is for the whole body.
+pub fn Player.add_layer(mut player: Player, move mask: Vec<f32>) -> u64 {
+    let moves: Vec<Move> = Vec.with_capacity(MOST_AT_ONCE)
+    player.layers.push(Layer {
+        mask: move mask
+        moves: move moves
+        fade: 0.0
+        strength: 0.0
+        is_wanted: false
+        strength_fade: 0.0
+    })
+    player.layers.len() - 1
+}
+
+/// Goes over to another movement in `fade` seconds, from whatever is playing, also in the middle of a fade.
+/// When it is the one that plays already, it goes on.
+///
+///     player.play(running, 0.2)
+pub fn Player.play(
+    mut player: Player,
+    movement: u64,
+    fade: f32 = 0.0,
+    is_repeated: bool = true,
+    layer: u64 = 0,
+) {
+    if player.playing(layer) == .Some(movement) { return }
+    let time = std.f32.max(fade, 0.0)
+    start(mut player.layers[layer], Move { movement, weight: 0.0, is_repeated }, time)
+}
+
+priv fn start(mut layer: Layer, new: Move, fade: f32) {
+    let is_hidden = layer.strength <= 0.0
+    if is_hidden || fade == 0.0 { layer.moves.clear() }
+    if layer.moves.len() == MOST_AT_ONCE { drop_weakest(mut layer.moves) }
+    layer.moves.push(new)
+    let is_alone = layer.moves.len() == 1
+    if is_alone { layer.moves[0].weight = 1.0 }
+    layer.fade = if is_alone { 0.0 } else { fade }
+    layer.is_wanted = true
+    layer.strength_fade = fade
+    if fade == 0.0 { layer.strength = 1.0 }
+}
+
+/// The others share what it had.
+priv fn drop_weakest(mut moves: Vec<Move>) {
+    let weakest: u64 = 0
+    for i in 1..moves.len() {
+        if moves[i].weight < moves[weakest].weight { weakest = i }
+    }
+    let left = 1.0 - moves[weakest].weight
+    for i in weakest + 1..moves.len() { moves[i - 1] = moves[i] }
+    moves.truncate(moves.len() - 1)
+    for i in 0..moves.len() { moves[i].weight /= left }
+}
+
+/// Fades a layer out in `fade` seconds, so that what is below it shows, or the figure at rest.
+pub fn Player.stop(mut player: Player, fade: f32 = 0.0, layer: u64 = 0) {
+    player.layers[layer].is_wanted = false
+    player.layers[layer].strength_fade = std.f32.max(fade, 0.0)
+    if !(fade > 0.0) { player.layers[layer].strength = 0.0 }
+}
+
+/// The movement that a layer plays or fades to.
+pub fn Player.playing(player: Player, layer: u64 = 0) -> Option<u64> {
+    let moves = player.layers[layer].moves.view_of()
+    if !player.layers[layer].is_wanted || moves.is_empty() { return .None }
+    .Some(moves[moves.len() - 1].movement)
+}
+
+/// Whether a layer is between two movements, and has not come to the last one yet.
+pub fn Player.is_fading(player: Player, layer: u64 = 0) -> bool { player.layers[layer].moves.len() > 1 }
+
+/// How far the fade has come: 1 once only the last movement plays, and 0 when there is none.
+pub fn Player.faded(player: Player, layer: u64 = 0) -> f32 {
+    let moves = player.layers[layer].moves.view_of()
+    if moves.is_empty() { 0.0 } else { moves[moves.len() - 1].weight }
+}
+
+/// How many seconds into its movement a layer is.
+pub fn Player.seconds(player: Player, layer: u64 = 0) -> f32 {
+    let moves = player.layers[layer].moves.view_of()
+    if moves.is_empty() { 0.0 } else { moves[moves.len() - 1].seconds }
+}
+
+/// Whether a movement that is not repeated has come to its end.
+pub fn Player.is_over(player: Player, figure: Figure, layer: u64 = 0) -> bool {
+    let .Some(movement) = player.playing(layer) else { return true }
+    let moves = player.layers[layer].moves.view_of()
+    !moves[moves.len() - 1].is_repeated && player.seconds(layer) >= figure.movements[movement].seconds
+}
+
+/// Lets `seconds` go by.
+pub fn Player.advance(mut player: Player, seconds: f32) {
+    for i in 0..player.layers.len() {
+        advance_layer(mut player.layers[i], seconds, player.speed)
+    }
+}
+
+priv fn advance_layer(mut layer: Layer, seconds: f32, speed: f32) {
+    for i in 0..layer.moves.len() { layer.moves[i].seconds += seconds * speed }
+    advance_strength(mut layer, seconds)
+    if layer.moves.len() < 2 { return }
+    let last = layer.moves.len() - 1
+    if seconds >= layer.fade {
+        layer.moves[0] = layer.moves[last]
+        layer.moves[0].weight = 1.0
+        layer.moves.truncate(1)
+        return
+    }
+    // The last one grows evenly from 0 to 1 this way, also when it was not at 0 to begin with.
+    let part = seconds / layer.fade
+    layer.fade -= seconds
+    for i in 0..last { layer.moves[i].weight *= 1.0 - part }
+    layer.moves[last].weight += (1.0 - layer.moves[last].weight) * part
+}
+
+priv fn advance_strength(mut layer: Layer, seconds: f32) {
+    let goal: f32 = if layer.is_wanted { 1.0 } else { 0.0 }
+    if seconds >= layer.strength_fade {
+        layer.strength = goal
+        layer.strength_fade = 0.0
+        return
+    }
+    layer.strength += (goal - layer.strength) * seconds / layer.strength_fade
+    layer.strength_fade -= seconds
+}
+
+/// Stands `pose` the way that all layers want it now, ready to be drawn.
+pub fn Player.pose(mut player: Player, figure: Figure, mut pose: Pose) requires figure.fits(pose) {
+    for i in 0..player.layers.len() { begin_again(figure, mut player.layers[i].moves) }
+    figure.reset(mut pose)
+    for layer in player.layers {
+        if layer.strength <= 0.0 || layer.moves.is_empty() { continue }
+        figure.blend(layer.moves, mut player.spare, mut player.mixed)
+        figure.mix(mut pose, player.mixed, layer.strength, layer.mask)
+    }
+    figure.settle(mut pose)
+}
+
+/// Keeps the seconds of what is repeated small, as a large number says a moment less exactly.
+priv fn begin_again(figure: Figure, mut moves: Vec<Move>) {
+    for i in 0..moves.len() {
+        if moves[i].is_repeated { moves[i].seconds = seconds_into(figure, moves[i]) }
+    }
+}

@@ -1,0 +1,239 @@
+/// The meshes of a glTF file.
+namespace rubra.model
+
+/// How glTF numbers what the corners make. Points and lines are the numbers below.
+priv const TRIANGLES: u64 = 4
+priv const STRIP: u64 = 5
+priv const FAN: u64 = 6
+/// Bytes of a corner with everything that it can have, and of one more shape for it: three vectors.
+priv const PLAIN_CORNER: u64 = 100
+priv const SHAPED_CORNER: u64 = 36
+
+/// One mesh of the file, which becomes a `Mesh` for each of its materials.
+priv struct Group {
+    first: u64
+    count: u64 = 0
+    /// How strongly its shapes show at rest.
+    shapes: Vec<f32> = []
+}
+
+/// The meshes that were read so far, and what is left to give for them.
+priv struct Surfaces {
+    meshes: Vec<Mesh> = []
+    groups: Vec<Group> = []
+    morphs: u64 = 0
+    left_out: Vec<str> = []
+}
+
+priv fn read_meshes(
+    root: std.json.DocNode,
+    mut sources: Sources,
+    materials: u64,
+    limits: Limits,
+) -> Surfaces fails { Refused } {
+    let surfaces = Surfaces {}
+    let .Some(list) = list_in(root, "meshes", "the file")? else { return surfaces }
+    at_most(list.len(), limits.nodes, "meshes")?
+    let each = list.elems()
+    while each.next(list) is .Some(node) {
+        read_group(node, mut sources, mut surfaces, materials, limits)?
+    }
+    surfaces
+}
+
+priv fn read_group(
+    node: std.json.DocNode,
+    mut sources: Sources,
+    mut surfaces: Surfaces,
+    materials: u64,
+    limits: Limits,
+) fails { Refused } {
+    let what = "mesh ${surfaces.groups.len()}"
+    let group = Group { first: surfaces.meshes.len() }
+    let .Some(list) = list_in(node, "primitives", what)? else { fail wrong(what, "primitives", "there") }
+    at_most(surfaces.meshes.len() + list.len(), limits.nodes, "meshes")?
+    let names = names_of_shapes(node, what)?
+    let each = list.elems()
+    while each.next(list) is .Some(primitive) {
+        if (whole_in(primitive, "mode", what)? ?? TRIANGLES) < TRIANGLES {
+            note(mut surfaces.left_out, "points and lines")
+            continue
+        }
+        let mesh = mesh_of(primitive, mut sources, materials, what)?
+        surfaces.morphs += count_of(primitive, "targets", what)?
+        at_most(surfaces.morphs, limits.morphs, "shapes to change into")?
+        read_morphs(primitive, mut sources, names, mut mesh, what)?
+        finish_mesh(mut mesh, mut sources, what)?
+        surfaces.meshes.push(mesh)
+    }
+    group.count = surfaces.meshes.len() - group.first
+    group.shapes = shapes_of(node, surfaces.meshes, group, what)?
+    surfaces.groups.push(group)
+}
+
+priv fn count_of(node: std.json.DocNode, key: str, what: str) -> u64 fails { Refused } {
+    match list_in(node, key, what)? {
+        .Some(list) => list.len()
+        .None => 0
+    }
+}
+
+/// What the program that made the file calls the shapes. The place for that is not in glTF, but all use it.
+priv fn names_of_shapes(node: std.json.DocNode, what: str) -> Vec<str> fails { Refused } {
+    let .Some(extras) = node.get("extras") else { return [] }
+    texts_in(extras, "targetNames", what)?
+}
+
+/// How strongly the shapes show at rest. All meshes of a group have the same shapes.
+priv fn shapes_of(
+    node: std.json.DocNode,
+    meshes: Vec<Mesh>,
+    group: Group,
+    what: str,
+) -> Vec<f32> fails { Refused } {
+    if group.count == 0 { return [] }
+    let count = meshes[group.first].morphs.len()
+    for i in group.first..group.first + group.count {
+        if meshes[i].morphs.len() != count { fail .Damaged("$what has parts with different shapes") }
+    }
+    let shapes = Vec.filled<f32>(count, 0.0)
+    if count > 0 { let _ = numbers_in(node, "weights", mut shapes.view_of_mut(), what)? }
+    shapes
+}
+
+priv fn mesh_of(
+    node: std.json.DocNode,
+    mut sources: Sources,
+    materials: u64,
+    what: str,
+) -> Mesh fails { Refused } {
+    let .Some(lists) = node.get("attributes") else { fail wrong(what, "attributes", "there") }
+    let mesh = Mesh { positions: [], triangles: [] }
+    if corner_list(lists, "POSITION", 3, mut sources, what)? is .Some(all) { mesh.positions = vectors3(all) }
+    let count = mesh.positions.len()
+    if count == 0 { fail .Damaged("$what has no corners") }
+    if count > std.u32.MAX_U64 { fail .TooLarge("$what has more corners than can be numbered") }
+    if corner_list(lists, "NORMAL", 3, mut sources, what)? is .Some(all) { mesh.normals = vectors3(all) }
+    if corner_list(lists, "TANGENT", 4, mut sources, what)? is .Some(all) { mesh.tangents = vectors4(all) }
+    if corner_list(lists, "TEXCOORD_0", 2, mut sources, what)? is .Some(all) { mesh.uvs = vectors2(all) }
+    if corner_list(lists, "TEXCOORD_1", 2, mut sources, what)? is .Some(all) {
+        mesh.second_uvs = vectors2(all)
+    }
+    mesh.colours = colours_of(lists, mut sources, what)?
+    let is_even = [
+        mesh.normals.len(), mesh.tangents.len(), mesh.uvs.len(), mesh.second_uvs.len(), mesh.colours.len()
+    ].all({ length => length == 0 || length == count })
+    if !is_even { fail .Damaged("$what has lists of different lengths for its corners") }
+    read_bones(lists, mut sources, mut mesh, what)?
+    mesh.triangles = triangles_of(node, mut sources, count, what)?
+    // One more than the last stands for the usual material, which the file does not list.
+    mesh.material = number_of(node, "material", materials, what)? ?? materials
+    mesh
+}
+
+priv fn corner_list(
+    lists: std.json.DocNode,
+    name: str,
+    width: u64,
+    mut sources: Sources,
+    what: str,
+) -> Option<Vec<f32>> fails { Refused } {
+    let .Some(accessor) = number_of(lists, name, sources.accessors.len(), what)? else { return .None }
+    .Some(floats_of(mut sources, Wish { accessor, width }, "$what: $name")?)
+}
+
+/// Colours may come with or without a fourth number for how solid they are.
+priv fn colours_of(
+    lists: std.json.DocNode,
+    mut sources: Sources,
+    what: str,
+) -> Vec<math.Vec4> fails { Refused } {
+    let .Some(accessor) = number_of(lists, "COLOR_0", sources.accessors.len(), what)? else { return [] }
+    if sources.accessors[accessor].width == 4 {
+        return vectors4(floats_of(mut sources, Wish { accessor, width: 4 }, "$what: COLOR_0")?)
+    }
+    let solid = vectors3(floats_of(mut sources, Wish { accessor, width: 3 }, "$what: COLOR_0")?)
+    [ colour.extend(1.0) for colour in solid ]
+}
+
+/// The corners of the triangles, also when they come as a strip or a fan.
+priv fn triangles_of(
+    node: std.json.DocNode,
+    mut sources: Sources,
+    count: u64,
+    what: str,
+) -> Vec<u32> fails { Refused } {
+    let mode = whole_in(node, "mode", what)? ?? TRIANGLES
+    if mode > FAN { fail .Unknown("$what is made of something unknown, $mode") }
+    let listed = match number_of(node, "indices", sources.accessors.len(), what)? {
+        .Some(accessor) => wholes_of(mut sources, Wish { accessor, width: 1 }, "$what: indices")?
+        .None => {
+            take(mut sources.purse, count, 4, what)?
+            [ i.to_u32() for i in 0..count ]
+        }
+    }
+    for corner in listed {
+        if corner >= count { fail .Damaged("$what has a triangle with corner $corner of only $count") }
+    }
+    if mode == TRIANGLES {
+        if listed.len() % THREE != 0 { fail .Damaged("$what ends in the middle of a triangle") }
+        return listed
+    }
+    take(mut sources.purse, listed.len(), 4 * THREE, what)?
+    let triangles: Vec<u32> = []
+    for i in 2..std.num.max(listed.len(), 2) {
+        let first = if mode == FAN { 0u64 } else { i - 2 }
+        // Every other triangle of a strip runs the other way round.
+        let is_turned = mode == STRIP && i % 2 == 1
+        triangles.push(listed[first])
+        triangles.push(listed[if is_turned { i } else { i - 1 }])
+        triangles.push(listed[if is_turned { i - 1 } else { i }])
+    }
+    triangles
+}
+
+priv fn read_morphs(
+    node: std.json.DocNode,
+    mut sources: Sources,
+    names: Vec<str>,
+    mut mesh: Mesh,
+    what: str,
+) fails { Refused } {
+    let .Some(list) = list_in(node, "targets", what)? else { return }
+    let count = mesh.positions.len()
+    let each = list.elems()
+    while each.next(list) is .Some(lists) {
+        let number = mesh.morphs.len()
+        let about = "$what, shape $number"
+        let morph = Morph { name: names.get_cloned(number) ?? "" }
+        if corner_list(lists, "POSITION", 3, mut sources, about)? is .Some(all) {
+            morph.positions = vectors3(all)
+        }
+        if corner_list(lists, "NORMAL", 3, mut sources, about)? is .Some(all) {
+            morph.normals = vectors3(all)
+        }
+        if corner_list(lists, "TANGENT", 3, mut sources, about)? is .Some(all) {
+            morph.tangents = vectors3(all)
+        }
+        let is_even = [morph.positions.len(), morph.normals.len(), morph.tangents.len()]
+            .all({ length => length == 0 || length == count })
+        if !is_even { fail .Damaged("$about does not have as many corners as the mesh") }
+        mesh.morphs.push(morph)
+    }
+}
+
+/// Leaves out what no triangle uses, as many files share one long list of corners between all meshes. And
+/// gives a mesh without normals sharp edges, as glTF wants it.
+priv fn finish_mesh(mut mesh: Mesh, mut sources: Sources, what: str) fails { Refused } {
+    let used = Vec.filled<bool>(mesh.positions.len(), false)
+    for corner in mesh.triangles { used[corner.to_u64()] = true }
+    if !used.all({ is_used => is_used }) { mesh = mesh.compact() }
+    if !mesh.normals.is_empty() { return }
+    take(mut sources.purse, mesh.triangles.len(), bytes_per_corner(mesh), what)?
+    mesh = mesh.with_flat_normals()
+}
+
+/// How much memory a corner of this mesh takes.
+priv fn bytes_per_corner(mesh: Mesh) -> u64 {
+    PLAIN_CORNER + mesh.morphs.len() * SHAPED_CORNER
+}

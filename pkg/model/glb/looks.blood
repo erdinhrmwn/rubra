@@ -1,0 +1,243 @@
+/// The materials and pictures of a glTF file.
+namespace rubra.model
+
+/// How glTF numbers what is beside a picture, and pictures whose dots stay visible.
+priv const EDGE: u64 = 33_071
+priv const MIRRORED: u64 = 33_648
+priv const BLOCKY: u64 = 9_728
+
+/// A picture with what is around it, before a material says how it lies.
+@derive(Copy)
+priv struct Texture { picture: Option<u64>, beside: Beside, below: Beside, is_blocky: bool }
+
+/// Everything that a material can be read from.
+priv struct Looks { textures: Vec<Texture>, pictures: u64, left_out: Vec<str> }
+
+priv fn read_pictures(
+    root: std.json.DocNode,
+    mut sources: Sources,
+    limits: Limits,
+) -> Vec<Picture> fails { Refused } {
+    let pictures: Vec<Picture> = []
+    let .Some(list) = list_in(root, "images", "the file")? else { return pictures }
+    at_most(list.len(), limits.materials, "pictures")?
+    let each = list.elems()
+    while each.next(list) is .Some(node) {
+        pictures.push(picture_of(node, mut sources, "picture ${pictures.len()}")?)
+    }
+    pictures
+}
+
+priv fn picture_of(node: std.json.DocNode, mut sources: Sources, what: str) -> Picture fails { Refused } {
+    let name = text_in(node, "name")
+    if number_of(node, "bufferView", sources.views.len(), what)? is .Some(view) {
+        take(mut sources.purse, sources.views[view].length, 1, what)?
+        let bytes = bytes_of(sources, sources.views[view], 0, what)?.to_vec()
+        return Picture { name, kind: kind_of(bytes, what)?, bytes }
+    }
+    let address = text_in(node, "uri")
+    if address.is_empty() { fail .Damaged("$what lies nowhere") }
+    take(mut sources.purse, address.len(), 1, what)?
+    let inside = bytes_in_address(address, what)?
+    let .Some(bytes) = inside else { return Picture { name: address, kind: .Elsewhere, bytes: [] } }
+    Picture { name, kind: kind_of(bytes, what)?, bytes }
+}
+
+priv fn kind_of(bytes: [u8], what: str) -> PictureKind fails { Refused } {
+    let .Some(kind) = PictureKind.of(bytes) else {
+        fail .Unknown("$what is neither PNG, JPEG, WebP nor KTX2")
+    }
+    kind
+}
+
+/// How a picture goes on beside itself, and whether it is blocky.
+@derive(Copy)
+priv struct Sampler { beside: Beside, below: Beside, is_blocky: bool }
+
+priv fn read_looks(root: std.json.DocNode, pictures: u64, limits: Limits) -> Looks fails { Refused } {
+    let looks = Looks { textures: [], pictures, left_out: [] }
+    let samplers: Vec<Sampler> = []
+    if list_in(root, "samplers", "the file")? is .Some(list) {
+        at_most(list.len(), limits.materials, "samplers")?
+        let each = list.elems()
+        while each.next(list) is .Some(node) { samplers.push(sampler_of(node, "sampler ${samplers.len()}")?) }
+    }
+    let .Some(list) = list_in(root, "textures", "the file")? else { return looks }
+    at_most(list.len(), limits.materials, "textures")?
+    let each = list.elems()
+    while each.next(list) is .Some(node) {
+        looks.textures.push(texture_of(node, samplers, pictures, "texture ${looks.textures.len()}")?)
+    }
+    looks
+}
+
+priv fn sampler_of(node: std.json.DocNode, what: str) -> Sampler fails { Refused } {
+    Sampler {
+        beside: beside_of(whole_in(node, "wrapS", what)?)
+        below: beside_of(whole_in(node, "wrapT", what)?)
+        is_blocky: whole_in(node, "magFilter", what)? == .Some(BLOCKY)
+    }
+}
+
+priv fn beside_of(number: Option<u64>) -> Beside {
+    match number ?? 0 {
+        EDGE => .Edge
+        MIRRORED => .Mirrored
+        _ => .Again
+    }
+}
+
+priv fn texture_of(
+    node: std.json.DocNode,
+    samplers: Vec<Sampler>,
+    pictures: u64,
+    what: str,
+) -> Texture fails { Refused } {
+    let picture = number_of(node, "source", pictures, what)?
+    if node.get("extensions") is .Some(extensions) {
+        for name in ["KHR_texture_basisu", "EXT_texture_webp"] {
+            // A PNG or JPEG that is there as well can be read by everybody.
+            if picture.is_some() { break }
+            let .Some(other) = extensions.get(name) else { continue }
+            picture = number_of(other, "source", pictures, what)?
+        }
+    }
+    let plain = Sampler { beside: .Again, below: .Again, is_blocky: false }
+    let sampler = match number_of(node, "sampler", samplers.len(), what)? {
+        .Some(number) => samplers[number]
+        .None => plain
+    }
+    Texture { picture, beside: sampler.beside, below: sampler.below, is_blocky: sampler.is_blocky }
+}
+
+priv fn read_materials(
+    root: std.json.DocNode,
+    mut looks: Looks,
+    limits: Limits,
+) -> Vec<Material> fails { Refused } {
+    let materials: Vec<Material> = []
+    let .Some(list) = list_in(root, "materials", "the file")? else { return materials }
+    at_most(list.len(), limits.materials, "materials")?
+    let each = list.elems()
+    while each.next(list) is .Some(node) {
+        materials.push(material_of(node, mut looks, "material ${materials.len()}")?)
+    }
+    materials
+}
+
+priv fn material_of(node: std.json.DocNode, mut looks: Looks, what: str) -> Material fails { Refused } {
+    let material = Material { name: text_in(node, "name") }
+    if node.get("pbrMetallicRoughness") is .Some(base) {
+        let colour: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+        let _ = numbers_in(base, "baseColorFactor", mut colour, what)?
+        material.colour = math.Vec4.new(colour[0], colour[1], colour[2], colour[3])
+        material.metal = number_in(base, "metallicFactor", 1.0, what)?
+        material.roughness = number_in(base, "roughnessFactor", 1.0, what)?
+        material.colour_picture = use_in(base, "baseColorTexture", mut looks, what)?
+        material.metal_and_roughness_picture = use_in(base, "metallicRoughnessTexture", mut looks, what)?
+    }
+    material.bumps_picture = use_in(node, "normalTexture", mut looks, what)?
+    material.bumps = number_below(node, "normalTexture", "scale", what)?
+    material.shade_picture = use_in(node, "occlusionTexture", mut looks, what)?
+    material.shade = number_below(node, "occlusionTexture", "strength", what)?
+    material.glow_picture = use_in(node, "emissiveTexture", mut looks, what)?
+    material.glow = vector_in(node, "emissiveFactor", math.Vec3.ZERO, what)?
+    material.is_two_sided = flag_in(node, "doubleSided", what)?
+    material.see_through = match text_in(node, "alphaMode") {
+        "" | "OPAQUE" => .Never
+        "MASK" => .CutOut(number_in(node, "alphaCutoff", 0.5, what)?)
+        "BLEND" => .Blended
+        other => fail .Unknown("$what is see-through in an unknown way, \"$other\"")
+    }
+    if node.get("extensions") is .Some(extensions) {
+        read_extensions(extensions, mut looks, mut material, what)?
+    }
+    material
+}
+
+priv fn read_extensions(
+    extensions: std.json.DocNode,
+    mut looks: Looks,
+    mut material: Material,
+    what: str,
+) fails { Refused } {
+    if extensions.get("KHR_materials_clearcoat") is .Some(coat) {
+        material.coat = number_in(coat, "clearcoatFactor", 0.0, what)?
+        material.coat_picture = use_in(coat, "clearcoatTexture", mut looks, what)?
+        material.coat_roughness = number_in(coat, "clearcoatRoughnessFactor", 0.0, what)?
+        material.coat_roughness_picture = use_in(coat, "clearcoatRoughnessTexture", mut looks, what)?
+        material.coat_bumps_picture = use_in(coat, "clearcoatNormalTexture", mut looks, what)?
+        material.coat_bumps = number_below(coat, "clearcoatNormalTexture", "scale", what)?
+    }
+    if extensions.get("KHR_materials_specular") is .Some(shine) {
+        material.reflection = number_in(shine, "specularFactor", 1.0, what)?
+        material.reflection_picture = use_in(shine, "specularTexture", mut looks, what)?
+        material.reflection_colour = vector_in(shine, "specularColorFactor", math.Vec3.ONE, what)?
+        material.reflection_colour_picture = use_in(shine, "specularColorTexture", mut looks, what)?
+    }
+    if extensions.get("KHR_materials_emissive_strength") is .Some(glow) {
+        material.glow_strength = number_in(glow, "emissiveStrength", 1.0, what)?
+    }
+    if extensions.get("KHR_materials_ior") is .Some(bending) {
+        material.bending = number_in(bending, "ior", 1.5, what)?
+    }
+    material.is_unlit = extensions.get("KHR_materials_unlit").is_some()
+}
+
+/// A number that lies one step further down, such as how strong the bumps of a picture are.
+priv fn number_below(node: std.json.DocNode, key: str, below: str, what: str) -> f32 fails { Refused } {
+    let .Some(found) = node.get(key) else { return 1.0 }
+    number_in(found, below, 1.0, what)?
+}
+
+priv fn use_in(
+    node: std.json.DocNode,
+    key: str,
+    mut looks: Looks,
+    what: str,
+) -> Option<PictureUse> fails { Refused } {
+    let .Some(info) = node.get(key) else { return .None }
+    let .Some(number) = number_of(info, "index", looks.textures.len(), what)? else {
+        fail wrong(what, key, "a picture")
+    }
+    let texture = looks.textures[number]
+    let .Some(picture) = texture.picture else {
+        note(mut looks.left_out, "pictures of an unknown kind")
+        return .None
+    }
+    let layer = whole_in(info, "texCoord", what)? ?? 0
+    let used = PictureUse {
+        picture
+        beside: texture.beside
+        below: texture.below
+        is_blocky: texture.is_blocky
+    }
+    if info.get("extensions") is .Some(extensions) {
+        if extensions.get("KHR_texture_transform") is .Some(moved) {
+            layer = whole_in(moved, "texCoord", what)? ?? layer
+            move_picture(moved, mut used, what)?
+        }
+    }
+    if layer > 1 { note(mut looks.left_out, "pictures that lie in a third way") }
+    used.is_second = layer == 1
+    .Some(used)
+}
+
+priv fn move_picture(node: std.json.DocNode, mut used: PictureUse, what: str) fails { Refused } {
+    let shift: [f32; 2] = [0.0, 0.0]
+    let scale: [f32; 2] = [1.0, 1.0]
+    let _ = numbers_in(node, "offset", mut shift, what)?
+    let _ = numbers_in(node, "scale", mut scale, what)?
+    used.shift = math.Vec2.new(shift[0], shift[1])
+    used.scale = math.Vec2.new(scale[0], scale[1])
+    used.turn = number_in(node, "rotation", 0.0, what)?
+}
+
+/// How many different things are written down. Every new one is compared with all of them.
+priv const MOST_NOTES: u64 = 256
+
+/// Writes down once that something was left out. A file with very many of those only gets the first ones.
+priv fn note(mut left_out: Vec<str>, what: str) {
+    if left_out.len() == MOST_NOTES { return }
+    if !left_out.any({ known => known == what }) { left_out.push(what.clone()) }
+}

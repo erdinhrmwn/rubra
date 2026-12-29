@@ -1,0 +1,186 @@
+/// Movements that came with a model, such as walking.
+namespace rubra.model
+
+/// What of a node a track changes.
+@derive(Copy, Eq, Show)
+pub enum Moved {
+    /// Where it is, with 3 numbers for each moment.
+    Position
+    /// Which way it is turned, with 4 numbers.
+    Rotation
+    /// How large it is, with 3 numbers.
+    Scale
+    /// How strongly the shapes of its mesh show, with one number for each of them.
+    Shapes
+}
+
+/// How something gets from one moment to the next.
+@derive(Copy, Eq, Show)
+pub enum Between {
+    /// It stays, and jumps when the next moment has come.
+    Steps
+    /// Straight and at an even speed.
+    Straight
+    /// Along a smooth curve. Each moment has three values: how it comes in, what it is, and how it leaves.
+    Curved
+}
+
+/// How one node changes over time.
+pub struct Track {
+    pub node: u64
+    pub moved: Moved
+    pub between: Between = .Straight
+    /// Seconds from the beginning, each later than the one before.
+    pub times: Vec<f32>
+    /// The numbers for each of those moments, one moment after the other.
+    pub values: Vec<f32>
+}
+
+/// A movement of a whole figure.
+pub struct Movement {
+    pub name: str = ""
+    /// How long it takes.
+    pub seconds: f32
+    pub tracks: Vec<Track>
+}
+
+/// How a curve goes on is three numbers for each one: in, value, out.
+priv const PARTS_OF_CURVE: u64 = 3
+
+/// Where a moment lies between two of a track: the number of the one before, that of the one after, how far
+/// it is from one to the other, and how many seconds are between them.
+@derive(Copy)
+priv struct Moment { from: u64, to: u64, part: f32, gap: f32 }
+
+/// How many numbers a track has for each moment.
+pub fn Track.width(track: Track) -> u64 {
+    if track.times.is_empty() { return 0 }
+    let count = track.values.len() / track.times.len()
+    if track.between == .Curved { count / PARTS_OF_CURVE } else { count }
+}
+
+priv fn moment_at(times: Vec<f32>, seconds: f32) -> Moment {
+    // The first moment after `seconds`.
+    let (low, high) = (0u64, times.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if times[middle] <= seconds { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { return Moment { from: 0, to: 0, part: 0.0, gap: 0.0 } }
+    if low == times.len() { return Moment { from: low - 1, to: low - 1, part: 0.0, gap: 0.0 } }
+    let gap = times[low] - times[low - 1]
+    Moment { from: low - 1, to: low, part: (seconds - times[low - 1]) / gap, gap }
+}
+
+/// One of the numbers of a track at a moment. Turns that go straight are not made this way.
+priv fn number_at(track: Track, width: u64, moment: Moment, i: u64) -> f32 {
+    if track.between == .Curved { return on_curve(track, width, moment, i) }
+    let from = track.values[moment.from * width + i]
+    if track.between == .Steps { return from }
+    std.f32.lerp(from, track.values[moment.to * width + i], moment.part)
+}
+
+/// The curve of Hermite, as glTF describes it for `CUBICSPLINE`.
+priv fn on_curve(track: Track, width: u64, moment: Moment, i: u64) -> f32 {
+    let from = moment.from * width * PARTS_OF_CURVE + width + i
+    let to = moment.to * width * PARTS_OF_CURVE + width + i
+    if from == to { return track.values[from] }
+    let t = moment.part
+    let (squared, cubed) = (t * t, t * t * t)
+    let leaving = track.values[from + width] * moment.gap
+    let arriving = track.values[to - width] * moment.gap
+    let before = (2.0 * cubed - 3.0 * squared + 1.0) * track.values[from]
+    let start = before + (cubed - 2.0 * squared + t) * leaving
+    let end = (3.0 * squared - 2.0 * cubed) * track.values[to] + (cubed - squared) * arriving
+    start + end
+}
+
+/// Three numbers of a track at a moment, such as a place.
+priv fn vector_at(track: Track, moment: Moment) -> math.Vec3 {
+    math.Vec3.new(
+        number_at(track, 3, moment, 0),
+        number_at(track, 3, moment, 1),
+        number_at(track, 3, moment, 2),
+    )
+}
+
+/// A turn of a track at a moment.
+priv fn turn_at(track: Track, moment: Moment) -> math.Quat {
+    if track.between == .Straight {
+        return stored_turn(track, moment.from).slerp(stored_turn(track, moment.to), moment.part)
+    }
+    let turn = math.Quat.from_xyzw(
+        number_at(track, 4, moment, 0),
+        number_at(track, 4, moment, 1),
+        number_at(track, 4, moment, 2),
+        number_at(track, 4, moment, 3),
+    )
+    turn.normalize_or_identity()
+}
+
+priv fn stored_turn(track: Track, moment: u64) -> math.Quat {
+    let at = moment * 4
+    let v = track.values.view_of()
+    math.Quat.from_xyzw(v[at], v[at + 1], v[at + 2], v[at + 3])
+}
+
+/// Puts everything that a movement moves to where it is after `seconds`. The rest of the pose stays. Before
+/// the beginning that is the beginning, and after the end the end.
+pub fn Figure.sample(figure: Figure, movement: u64, seconds: f32, mut pose: Pose) requires figure.fits(pose) {
+    for track in figure.movements[movement].tracks {
+        let moment = moment_at(track.times, seconds)
+        match track.moved {
+            .Position => pose.placings[track.node].position = vector_at(track, moment)
+            .Rotation => pose.placings[track.node].rotation = turn_at(track, moment)
+            .Scale => pose.placings[track.node].scale = vector_at(track, moment)
+            .Shapes => sample_shapes(track, moment, figure.nodes[track.node].first_shape, mut pose)
+        }
+    }
+}
+
+priv fn sample_shapes(track: Track, moment: Moment, first: u64, mut pose: Pose) {
+    let width = track.width()
+    for i in 0..width { pose.shapes[first + i] = number_at(track, width, moment, i) }
+}
+
+/// Mixes some of another pose into `pose`: nothing with a part of 0, and all of it with 1. With a `mask`,
+/// that counts for each node only as much as the mask says, such as for the upper body alone.
+pub fn Figure.mix(
+    figure: Figure,
+    mut pose: Pose,
+    other: Pose,
+    part: f32,
+    mask: [f32] = [],
+) requires figure.fits(pose) && figure.fits(other) {
+    for i in 0..figure.nodes.len() {
+        let share = part * share_of(mask, i)
+        if !(share > 0.0) { continue }
+        pose.placings[i] = mixed(pose.placings[i], other.placings[i], share)
+        let first = figure.nodes[i].first_shape
+        for shape in first..first + figure.nodes[i].shape_count {
+            pose.shapes[shape] = std.f32.lerp(pose.shapes[shape], other.shapes[shape], share)
+        }
+    }
+}
+
+/// A mask for everything that hangs on `node`, and for `node` itself, such as an arm.
+pub fn Figure.mask_below(figure: Figure, node: u64) -> Vec<f32> {
+    let mask = Vec.filled<f32>(figure.nodes.len(), 0.0)
+    for i in node..figure.nodes.len() {
+        let hangs_there = figure.nodes[i].parent is .Some(parent) && mask[parent] > 0.0
+        if i == node || hangs_there { mask[i] = 1.0 }
+    }
+    mask
+}
+
+/// A node that a mask is too short for is moved in full.
+priv fn share_of(mask: [f32], node: u64) -> f32 { if node < mask.len() { mask[node] } else { 1.0 } }
+
+priv fn mixed(a: rubra.core.Placing, b: rubra.core.Placing, part: f32) -> rubra.core.Placing {
+    if part >= 1.0 { return b }
+    rubra.core.Placing {
+        position: a.position.lerp(b.position, part)
+        rotation: a.rotation.slerp(b.rotation, part)
+        scale: a.scale.lerp(b.scale, part)
+    }
+}

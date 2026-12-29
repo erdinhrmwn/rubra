@@ -1,0 +1,176 @@
+/// Writing numbers with fewer digits before they are packed, and getting them back.
+namespace rubra.model
+
+/// The largest number of a byte and of two bytes with a sign.
+priv const FULL_BYTE: f32 = 127.0
+priv const FULL_SHORT: f32 = 32_767.0
+/// The largest of the four numbers of a turn is left out, and no other can be larger than this.
+priv const LARGEST_OTHER: f32 = 0.707_106_77
+
+priv fn undo_filter(mut content: Vec<u8>, size: u64, filter: PackedFilter) fails { Refused } {
+    let is_size_fine = match filter {
+        .Plain | .Exponents => true
+        .Directions | .Colours => size == 4 || size == 8
+        .Turns => size == 8
+    }
+    if !is_size_fine { fail .Damaged("entries of $size bytes cannot have this filter") }
+    match filter {
+        .Plain => {}
+        .Directions => for at in 0..content.len() / size { undo_direction(mut content, at * size, size / 4) }
+        .Turns => for at in 0..content.len() / size { undo_turn(mut content, at * size) }
+        .Exponents => for at in 0..content.len() / 4 { undo_exponent(mut content, at * 4) }
+        .Colours => for at in 0..content.len() / size { undo_colour(mut content, at * size, size / 4) }
+    }
+}
+
+/// The number with a sign that has `width` bytes, 1 or 2.
+priv fn signed_at(content: Vec<u8>, at: u64, width: u64) -> i32 {
+    if width == 1 { content[at].to_i8().to_i32() } else { std.bytes.load_i16_le(content, at).to_i32() }
+}
+
+priv fn put_signed(mut content: Vec<u8>, at: u64, width: u64, number: i32) {
+    content[at] = number.to_u8()
+    if width == 2 { content[at + 1] = (number >> 8).to_u8() }
+}
+
+/// To the nearest whole number, and from half way away from 0.
+priv fn nearest(x: f32) -> i32 { (x + if x < 0.0 { -0.5 } else { 0.5 }).to_i32() }
+
+/// A direction is laid onto an octahedron, which is unfolded into a square. The third number says how long 1
+/// is, and the fourth is something else that stays as it is.
+priv fn undo_direction(mut content: Vec<u8>, at: u64, width: u64) {
+    let one = std.f32.max(signed_at(content, at + width * 2, width).to_f32(), 1.0)
+    let x = signed_at(content, at, width).to_f32() / one
+    let y = signed_at(content, at + width, width).to_f32() / one
+    let z = 1.0 - std.f32.abs(x) - std.f32.abs(y)
+    let folded = std.f32.max(-z, 0.0)
+    let direction = math.Vec3.new(
+        x - if x >= 0.0 { folded } else { -folded },
+        y - if y >= 0.0 { folded } else { -folded },
+        z,
+    ).normalize_or_zero()
+    let full = if width == 1 { FULL_BYTE } else { FULL_SHORT }
+    put_signed(mut content, at, width, nearest(direction.x * full))
+    put_signed(mut content, at + width, width, nearest(direction.y * full))
+    put_signed(mut content, at + width * 2, width, nearest(direction.z * full))
+}
+
+/// Of a turn, the largest number is left out. The last one that is there says which that was, in its two
+/// lowest bits, and how long 1 is.
+priv fn undo_turn(mut content: Vec<u8>, at: u64) {
+    let head = signed_at(content, at + 6, 2)
+    let one = std.f32.max((head | 3).to_f32(), 1.0)
+    let scale = LARGEST_OTHER / one
+    let left_out = (head & 3).to_u64()
+    let others: [f32; 3] = [0.0; 3]
+    let rest: f32 = 1.0
+    for i in 0..3u64 {
+        others[i] = signed_at(content, at + i * 2, 2).to_f32() * scale
+        rest -= others[i] * others[i]
+    }
+    put_signed(mut content, at + left_out * 2, 2, nearest(std.f32.sqrt(std.f32.max(rest, 0.0)) * FULL_SHORT))
+    for i in 0..3u64 {
+        put_signed(mut content, at + (left_out + 1 + i) % 4 * 2, 2, nearest(others[i] * FULL_SHORT))
+    }
+}
+
+/// A number with 24 bits and a sign, times 2 to the power of the 8 bits above.
+priv fn undo_exponent(mut content: Vec<u8>, at: u64) {
+    let word = std.bytes.load_i32_le(content, at)
+    let number = (word << 8 >> 8).to_f64() * power_of_two(word >> 24)
+    put_word(mut content, at, number.to_f32().to_bits())
+}
+
+/// 2 to a power from -1022 to 1023, put together from its bits.
+priv fn power_of_two(power: i32) -> f64 { std.f64.from_bits((power + 1023).to_u64() << 52) }
+
+priv fn put_word(mut content: Vec<u8>, at: u64, word: u32) {
+    for i in 0..4u64 { content[at + i] = (word >> (i * 8).to_u32()).to_u8() }
+}
+
+/// A colour as brightness and two differences, with fewer bits than there is room for. The highest bit of the
+/// fourth number says how many that are, and the rest of it is how solid the colour is.
+priv fn undo_colour(mut content: Vec<u8>, at: u64, width: u64) {
+    let (bits, full) = if width == 1 { (8u32, 255.0f32) } else { (16u32, 65_535.0f32) }
+    let mask: u32 = (1u32 << bits) - 1
+    let solid = signed_at(content, at + width * 3, width).to_u32() & mask
+    let used = std.u32.MAX >> std.num.min(solid.leading_zeros(), 31)
+    let brightness = (signed_at(content, at, width).to_u32() & mask).to_i32()
+    let (one, two) = (signed_at(content, at + width, width), signed_at(content, at + width * 2, width))
+    let scale = full / used.to_f32()
+    let colour = [
+        brightness + one - two,
+        brightness + two,
+        brightness - one - two,
+        (solid << 1 & used | solid & 1).to_i32(),
+    ]
+    for i in 0..4u64 {
+        let value = std.f32.clamp(colour[i].to_f32() * scale + 0.5, 0.0, full)
+        put_signed(mut content, at + i * width, width, value.to_i32())
+    }
+}
+
+/// Directions for `PackedFilter.Directions`, 8 bytes for each. `bits` says how exactly each is written, from
+/// 2 to 16: with 10 it is right to a tenth of a degree. What is in `w`, such as the side of a tangent, is
+/// kept as -1, 0 or 1.
+pub fn pack_directions(directions: [math.Vec4], bits: u32) -> Vec<u8> requires bits >= 2 && bits <= 16 {
+    let content = Vec.filled<u8>(directions.len() * 8, 0)
+    let one = ((1u32 << (bits - 1)) - 1).to_i32()
+    for i in 0..directions.len() {
+        let v = directions[i].truncate().normalize_or_zero()
+        let sum = std.f32.max(std.f32.abs(v.x) + std.f32.abs(v.y) + std.f32.abs(v.z), std.f32.MIN_POSITIVE)
+        let (x, y) = (v.x / sum, v.y / sum)
+        // What is below the middle is folded outwards over the edges of the square.
+        let (folded_x, folded_y) = (1.0 - std.f32.abs(y), 1.0 - std.f32.abs(x))
+        let u = if v.z >= 0.0 { x } else if x >= 0.0 { folded_x } else { -folded_x }
+        let w = if v.z >= 0.0 { y } else if y >= 0.0 { folded_y } else { -folded_y }
+        put_signed(mut content, i * 8, 2, nearest(u * one.to_f32()))
+        put_signed(mut content, i * 8 + 2, 2, nearest(w * one.to_f32()))
+        put_signed(mut content, i * 8 + 4, 2, one)
+        put_signed(mut content, i * 8 + 6, 2, nearest(std.f32.clamp(directions[i].w, -1.0, 1.0) * FULL_SHORT))
+    }
+    content
+}
+
+/// Turns for `PackedFilter.Turns`, 8 bytes for each. `bits` says how exactly each is written, from 4 to 16.
+pub fn pack_turns(turns: [math.Quat], bits: u32) -> Vec<u8> requires bits >= 4 && bits <= 16 {
+    let content = Vec.filled<u8>(turns.len() * 8, 0)
+    let one = ((1u32 << (bits - 1)) - 1).to_i32()
+    for i in 0..turns.len() {
+        let turn = turns[i].normalize_or_identity()
+        let numbers = [turn.x, turn.y, turn.z, turn.w]
+        let largest: u64 = 0
+        for k in 1..numbers.len() {
+            if std.f32.abs(numbers[k]) > std.f32.abs(numbers[largest]) { largest = k }
+        }
+        // Turning all signs round is the same turn, and so the one that is left out is never below 0.
+        let side: f32 = if numbers[largest] < 0.0 { -1.0 } else { 1.0 }
+        for k in 0..3u64 {
+            let number = numbers[(largest + 1 + k) % 4] * side / LARGEST_OTHER
+            let part = std.f32.clamp(number, -1.0, 1.0)
+            put_signed(mut content, i * 8 + k * 2, 2, nearest(part * one.to_f32()))
+        }
+        put_signed(mut content, i * 8 + 6, 2, one & -4 | largest.to_i32())
+    }
+    content
+}
+
+/// Broken numbers for `PackedFilter.Exponents`, 4 bytes for each. They are rounded to a multiple of `step`,
+/// or of the next smaller power of 2, such as 0.001 for places that are right to a millimetre.
+pub fn pack_exponents(numbers: [f32], step: f32) -> Vec<u8> requires step > 0.0 {
+    let content = Vec.filled<u8>(numbers.len() * 4, 0)
+    let smallest = std.num.clamp(std.f32.floor(std.f32.log2(step)).to_i32(), -100, 100)
+    for i in 0..numbers.len() {
+        let power = smallest
+        // Large numbers do not have that many digits.
+        let size = std.f64.abs(numbers[i].to_f64())
+        while power < LARGEST_POWER && size / power_of_two(power) > LARGEST_DIGITS { power += 1 }
+        let digits = std.f64.round(numbers[i].to_f64() / power_of_two(power)).to_i32()
+        put_word(mut content, i * 4, (digits & 0xFF_FFFF | power << 24).to_u32())
+    }
+    content
+}
+
+/// The largest number of 24 bits with a sign, and the largest power that 8 bits can say.
+priv const LARGEST_DIGITS: f64 = 8_388_607.0
+priv const LARGEST_POWER: i32 = 127

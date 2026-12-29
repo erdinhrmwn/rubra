@@ -1,0 +1,267 @@
+/// Reading OBJ, a text format for models without bones or movements.
+namespace rubra.model
+
+/// How a corner says that it has no such number.
+priv const NONE: u32 = 0xFFFF_FFFF
+
+/// One corner of a face: a place, where in the picture, and a normal, each a number in its own list. The mesh
+/// comes first, as each has its own corners.
+@derive(Copy, Eq)
+priv struct ObjCorner { mesh: u32, position: u32, uv: u32, normal: u32 }
+
+impl std.SipHash for ObjCorner {
+    fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 {
+        let first = key.hash13_le(two_in_one(x.mesh, x.position), 8)
+        key.hash13_le(first ^ two_in_one(x.uv, x.normal), 8)
+    }
+}
+
+priv fn two_in_one(a: u32, b: u32) -> u64 { a.to_u64() << 32 | b.to_u64() }
+
+/// Everything that was read so far.
+priv struct ObjFile {
+    positions: Vec<math.Vec3> = []
+    /// Beside the places. Some programs write colours there.
+    colours: Vec<math.Vec4> = []
+    has_colours: bool = false
+    uvs: Vec<math.Vec2> = []
+    normals: Vec<math.Vec3> = []
+    corners: std.SecureMap<ObjCorner, u32>
+    /// Where each name of a material is in `materials`.
+    material_names: std.SecureMap<str, u64>
+    materials: Vec<Material>
+    meshes: Vec<Mesh> = []
+    /// The mesh for each object with each of its materials.
+    mesh_of: std.SecureMap<u64, u64>
+    nodes: Vec<Node> = []
+    parts: Vec<Part> = []
+    material: Option<u64> = .None
+    left_out: Vec<str> = []
+    purse: Purse
+    /// Room for one face, to be used again.
+    outline: Vec<math.Vec3> = []
+    face: Vec<u32> = []
+    cuts: Vec<u64> = []
+}
+
+/// Reads a model from the bytes of an OBJ file. Its materials are in a second file, whose bytes go into
+/// `looks`; without that they are white. `Model.left_out` then says how the second file is called.
+pub fn read_obj(bytes: [u8], looks: [u8] = [], limits: Limits = Limits {}) -> Model fails { Refused } {
+    let size = std.u64.saturating_add(bytes.len(), looks.len())
+    if size > limits.file { fail .TooLarge("the file has $size bytes, and ${limits.file} is the most") }
+    let (materials, pictures) = read_mtl(looks, limits)?
+    let file = new_file(bytes, materials, limits.unpacked)
+    let words = Words { from: [], to: [], line: 0 }
+    let at: u64 = 0
+    while at < bytes.len() {
+        at = read_line(bytes, at, mut words)
+        if words.from.len() > 0 { obey(bytes, words, mut file, looks.is_empty(), limits)? }
+    }
+    if file.meshes.is_empty() { fail .Damaged("there is no face in the file") }
+    for i in 0..file.meshes.len() { finish_obj_mesh(mut file.meshes[i], mut file.purse)? }
+    let left_out = file.left_out.clone()
+    let figure = Figure { nodes: std.mem.take(mut file.nodes) }
+    let model = Model {
+        meshes: std.mem.take(mut file.meshes)
+        materials: std.mem.take(mut file.materials)
+        pictures
+        parts: std.mem.take(mut file.parts)
+        figure
+        left_out
+    }
+    add_missing_tangents(mut model)
+    model
+}
+
+/// Names and corners come from strangers, who must not know in which order they are looked up. So the key for
+/// that comes from the whole file.
+priv fn new_file(bytes: [u8], materials: Vec<Material>, unpacked: u64) -> ObjFile {
+    let hash = std.hash.blake3(bytes)
+    let half: [u8; 16] = [0; 16]
+    for i in 0..half.len() { half[i] = hash[i] }
+    let key = std.crypto.SipKey.from_bytes(half)
+    let file = ObjFile {
+        corners: std.SecureMap.with_key(key)
+        material_names: std.SecureMap.with_key(key)
+        mesh_of: std.SecureMap.with_key(key)
+        materials: materials.clone()
+        purse: Purse { left: unpacked }
+    }
+    for i in 0..materials.len() { file.material_names.insert(materials[i].name.clone(), i) }
+    file
+}
+
+/// Does what one line says. What is not known is left out, as most of it is about curves and groups.
+priv fn obey(
+    text: [u8],
+    words: Words,
+    mut file: ObjFile,
+    is_without_looks: bool,
+    limits: Limits,
+) fails { Refused } {
+    match std.text.from_utf8_lossy(word_at(text, words, 0)) {
+        "v" => add_position(text, words, mut file)?
+        "vt" => {
+            take(mut file.purse, 1, std.mem.size_of<math.Vec2>(), "the file")?
+            // Pictures begin at the bottom in OBJ, and at the top everywhere else.
+            let up = number_word(text, words, 2, .Some(0.0))?
+            file.uvs.push(math.Vec2.new(number_word(text, words, 1, .None)?, 1.0 - up))
+        }
+        "vn" => {
+            take(mut file.purse, 1, std.mem.size_of<math.Vec3>(), "the file")?
+            file.normals.push(vector_word(text, words)?)
+        }
+        "f" => add_face(text, words, mut file, limits)?
+        "o" => add_object(name_from(text, words, 1), mut file, limits)?
+        "usemtl" => use_material(name_from(text, words, 1), mut file, limits)?
+        "mtllib" => if is_without_looks {
+            note(mut file.left_out, "the materials in ${name_from(text, words, 1)}")
+        }
+        "l" | "p" => note(mut file.left_out, "points and lines")
+        "curv" | "curv2" | "surf" => note(mut file.left_out, "curved surfaces")
+        _ => {}
+    }
+}
+
+priv fn add_position(text: [u8], words: Words, mut file: ObjFile) fails { Refused } {
+    take(mut file.purse, 1, std.mem.size_of<math.Vec3>() + std.mem.size_of<math.Vec4>(), "the file")?
+    file.positions.push(vector_word(text, words)?)
+    // Six numbers are a place and a colour. Four are a place and a weight, which only curves need.
+    let has_colour = words.from.len() >= 7
+    file.has_colours = file.has_colours || has_colour
+    file.colours.push(if has_colour {
+        math.Vec4.new(
+            number_word(text, words, 4, .None)?,
+            number_word(text, words, 5, .None)?,
+            number_word(text, words, 6, .None)?,
+            1.0,
+        )
+    } else {
+        math.Vec4.ONE
+    })
+}
+
+priv fn add_object(move name: str, mut file: ObjFile, limits: Limits) fails { Refused } {
+    at_most(file.nodes.len() + 1, limits.nodes, "objects")?
+    file.nodes.push(Node { name: move name })
+}
+
+priv fn use_material(move name: str, mut file: ObjFile, limits: Limits) fails { Refused } {
+    let known = file.material_names.get_cloned(name)
+    if known is .Some(number) {
+        file.material = .Some(number)
+        return
+    }
+    at_most(file.materials.len() + 1, limits.materials, "materials")?
+    file.material = .Some(file.materials.len())
+    file.material_names.insert(name.clone(), file.materials.len())
+    file.materials.push(Material { name: move name, metal: 0.0 })
+}
+
+/// The mesh that faces go into now: one for each object and each of its materials.
+priv fn mesh_for_faces(mut file: ObjFile, limits: Limits) -> u64 fails { Refused } {
+    if file.nodes.is_empty() { file.nodes.push(Node {}) }
+    if file.material.is_none() { use_material("", mut file, limits)? }
+    let (node, material) = (file.nodes.len() - 1, file.material ?? 0)
+    let key = two_in_one(node.to_u32(), material.to_u32())
+    if file.mesh_of.get_cloned(key) is .Some(known) { return known }
+    let mesh = file.meshes.len()
+    at_most(mesh + 1, limits.nodes, "meshes")?
+    file.meshes.push(Mesh { positions: [], triangles: [], material })
+    file.parts.push(Part { mesh, node })
+    file.mesh_of.insert(key, mesh)
+    mesh
+}
+
+priv fn add_face(text: [u8], words: Words, mut file: ObjFile, limits: Limits) fails { Refused } {
+    if words.from.len() < 4 { fail on_line(words, "a face needs three corners") }
+    let mesh = mesh_for_faces(mut file, limits)?
+    take(mut file.purse, words.from.len(), PLAIN_CORNER + 4 * THREE, "the file")?
+    file.outline.clear()
+    file.face.clear()
+    file.cuts.clear()
+    for i in 1..words.from.len() {
+        let corner = read_corner(text, words, i, mesh.to_u32(), file)?
+        file.outline.push(file.positions[corner.position.to_u64()])
+        file.face.push(number_of_corner(mut file, corner))
+    }
+    if !cut_face(file.outline, mut file.cuts) {
+        fail .TooLarge("line ${words.line}: a face that is bent inwards has more than $MOST_BENT corners")
+    }
+    for i in 0..file.cuts.len() { file.meshes[mesh].triangles.push(file.face[file.cuts[i]]) }
+}
+
+/// Reads a word such as `3/1/2`, `3//2` or `-1`.
+priv fn read_corner(
+    text: [u8],
+    words: Words,
+    i: u64,
+    mesh: u32,
+    file: ObjFile,
+) -> ObjCorner fails { Refused } {
+    let word = word_at(text, words, i)
+    let first = std.bytes.find_byte(word, 0, word.len(), '/')
+    let after = std.num.min(first + 1, word.len())
+    let second = std.bytes.find_byte(word, after, word.len(), '/')
+    let last = std.num.min(second + 1, word.len())
+    let position = place_in(word[0..first], file.positions.len(), words)?
+    if position == NONE { fail on_line(words, "a corner has no place") }
+    ObjCorner {
+        mesh
+        position
+        uv: place_in(word[after..second], file.uvs.len(), words)?
+        normal: place_in(word[last..], file.normals.len(), words)?
+    }
+}
+
+/// The place in a list with `count` entries that a number stands for. It counts from 1, or backwards from the
+/// end when it is below 0.
+priv fn place_in(word: [u8], count: u64, words: Words) -> u32 fails { Refused } {
+    if word.is_empty() { return NONE }
+    let number = std.num.parse_i64_bytes(word) catch {
+        _ => fail on_line(words, "\"${std.text.from_utf8_lossy(word)}\" is no number of a corner")
+    }
+    let most = count.to_i64()
+    if number == 0 || number > most || number < -most {
+        fail on_line(words, "$number is asked for, and only $count are there so far")
+    }
+    (if number > 0 { number - 1 } else { most + number }).to_u32()
+}
+
+/// The number of a corner in its mesh, which gets it when it does not have it yet.
+priv fn number_of_corner(mut file: ObjFile, corner: ObjCorner) -> u32 {
+    if file.corners.get_cloned(corner) is .Some(known) { return known }
+    let at = corner.mesh.to_u64()
+    let number = file.meshes[at].positions.len().to_u32()
+    let position = corner.position.to_u64()
+    file.meshes[at].positions.push(file.positions[position])
+    if file.has_colours { file.meshes[at].colours.push(file.colours[position]) }
+    let uv = if corner.uv == NONE { math.Vec2.ZERO } else { file.uvs[corner.uv.to_u64()] }
+    file.meshes[at].uvs.push(uv)
+    let normal = if corner.normal == NONE { math.Vec3.ZERO } else { file.normals[corner.normal.to_u64()] }
+    file.meshes[at].normals.push(normal.normalize_or_zero())
+    file.corners.insert(corner, number)
+    number
+}
+
+/// Leaves out lists that say nothing, and makes up normals where the file has none.
+priv fn finish_obj_mesh(mut mesh: Mesh, mut purse: Purse) fails { Refused } {
+    if mesh.uvs.all({ uv => uv == math.Vec2.ZERO }) { mesh.uvs = [] }
+    // Colours may have begun only later in the file.
+    if mesh.colours.len() < mesh.positions.len() { mesh.colours = [] }
+    if mesh.normals.all({ normal => normal == math.Vec3.ZERO }) {
+        take(mut purse, mesh.triangles.len(), PLAIN_CORNER, "the file")?
+        mesh = mesh.with_flat_normals()
+        return
+    }
+    if !mesh.normals.any({ normal => normal == math.Vec3.ZERO }) { return }
+    let sums = Vec.filled<math.Vec3>(mesh.positions.len(), math.Vec3.ZERO)
+    for triangle in 0..mesh.triangle_count() {
+        let corners = corners_of(mesh, triangle)
+        for corner in corners { sums[corner] = sums[corner].add(normal_of(mesh, corners)) }
+    }
+    for i in 0..sums.len() {
+        if mesh.normals[i] != math.Vec3.ZERO { continue }
+        mesh.normals[i] = sums[i].try_normalize() ?? math.Vec3.Y
+    }
+}

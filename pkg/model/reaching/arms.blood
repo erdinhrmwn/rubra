@@ -1,0 +1,217 @@
+/// Arms, legs, tails and heads that reach for a place or look at it. This is only about points in space; how
+/// a figure does it is in figures.blood.
+namespace rubra.model
+
+/// How many joints a chain may have, such as a tail or a rope.
+pub const MOST_JOINTS: u64 = 128
+/// How near a chain has to come to its goal, in metres.
+priv const NEAR_ENOUGH: f32 = 0.001
+/// How often a chain is gone through at most. Most are there after 10 to 20.
+priv const MOST_TRIES: u64 = 64
+/// How much of its length a straight chain is bent to the side, so that it can fold at all.
+priv const NUDGE: f32 = 0.01
+/// A distance that stands for none, where something is divided by it.
+priv const NO_DISTANCE: f64 = 1.0e-12
+
+/// An arm or a leg once it has reached: where its elbow or knee is, and where its hand or foot is.
+@derive(Copy)
+pub struct Arm {
+    pub from: math.Vec3
+    pub middle: math.Vec3
+    pub end: math.Vec3
+    /// The way that the hinge of the elbow points, across the arm.
+    pub hinge: math.Vec3
+    /// Whether the goal was near enough. If not, the arm points at it.
+    pub has_reached: bool
+}
+
+/// The same in 2D.
+@derive(Copy)
+pub struct FlatArm {
+    pub from: math.Vec2
+    pub middle: math.Vec2
+    pub end: math.Vec2
+    pub has_reached: bool
+}
+
+/// Reaches from a shoulder to `goal` with two bones of a fixed length. The elbow points to the side on which
+/// `towards` is, a place such as one in front of a knee.
+pub fn reach(
+    from: math.Vec3,
+    goal: math.Vec3,
+    upper: f32,
+    lower: f32,
+    towards: math.Vec3,
+) -> Arm requires upper > 0.0 && lower > 0.0 {
+    let aside = towards.sub(from)
+    let way = goal.sub(from).try_normalize() ?? some_way_across(aside)
+    let bent = aside.sub(way.scale(aside.dot(way))).try_normalize() ?? some_way_across(way)
+    let (far, along, out) = elbow_of(goal.distance(from), upper, lower)
+    Arm {
+        from
+        middle: from.add(way.scale(along)).add(bent.scale(out))
+        end: from.add(way.scale(far))
+        hinge: way.cross(bent)
+        has_reached: goal.distance(from) <= upper + lower && goal.distance(from) >= std.f32.abs(upper - lower)
+    }
+}
+
+/// How far the hand gets, and how far along that way and out to the side the elbow is.
+priv fn elbow_of(distance: f32, upper: f32, lower: f32) -> (f32, f32, f32) {
+    let far = std.f32.clamp(distance, std.f32.abs(upper - lower), upper + lower)
+    let (d, u, l) = (std.num.max(far.to_f64(), NO_DISTANCE), upper.to_f64(), lower.to_f64())
+    // The law of cosines, with twice as many digits as an arm that is nearly straight needs them.
+    let along = std.num.clamp((u * u + d * d - l * l) / (2.0 * d), -u, u)
+    let out = std.f64.sqrt(std.num.max(u * u - along * along, 0.0))
+    (far, along.to_f32(), out.to_f32())
+}
+
+/// Reaches in 2D. The elbow is on the left as seen from the shoulder towards the goal, or on the right.
+pub fn reach_flat(
+    from: math.Vec2,
+    goal: math.Vec2,
+    upper: f32,
+    lower: f32,
+    is_left: bool = true,
+) -> FlatArm requires upper > 0.0 && lower > 0.0 {
+    let way = goal.sub(from).try_normalize() ?? math.Vec2.X
+    let left = math.Vec2.new(-way.y, way.x)
+    let (far, along, out) = elbow_of(goal.distance(from), upper, lower)
+    FlatArm {
+        from
+        middle: from.add(way.scale(along)).add(left.scale(if is_left { out } else { -out }))
+        end: from.add(way.scale(far))
+        has_reached: goal.distance(from) <= upper + lower && goal.distance(from) >= std.f32.abs(upper - lower)
+    }
+}
+
+/// How the two bones of an arm are turned, when a bone that is not turned points along Y and bends about X.
+pub fn Arm.turns(arm: Arm) -> (math.Quat, math.Quat) {
+    let upper = turn_along(arm.middle.sub(arm.from), arm.hinge)
+    (upper, turn_along(arm.end.sub(arm.middle), arm.hinge))
+}
+
+/// The turn that brings Y to point along `way`, and X as near to `side` as it gets.
+pub fn turn_along(way: math.Vec3, side: math.Vec3) -> math.Quat {
+    let .Some(y) = way.try_normalize() else { return math.Quat.IDENTITY }
+    let x = side.sub(y.scale(side.dot(y))).try_normalize() ?? some_way_across(y)
+    turn_of(math.Mat3.from_cols(x, y, x.cross(y)))
+}
+
+/// Places something that is 1 metre long along Y, and begins at its own middle of the world, so that it goes
+/// from one point to another. That is enough to show a bone.
+pub fn between_points(
+    from: math.Vec3,
+    to: math.Vec3,
+    side: math.Vec3 = math.Vec3.X,
+    thickness: f32 = 1.0,
+) -> rubra.core.Placing {
+    rubra.core.Placing {
+        position: from
+        rotation: turn_along(to.sub(from), side)
+        scale: math.Vec3.new(thickness, from.distance(to), thickness)
+    }
+}
+
+/// How well a chain reached.
+@derive(Copy)
+pub struct Reached {
+    /// How often it was gone through.
+    pub tries: u64
+    /// How far the end still is from the goal.
+    pub gap: f32
+    pub has_reached: bool
+}
+
+/// Lets a chain of any number of joints reach for `goal`, such as a tail or a crane. The first joint stays,
+/// and all distances between neighbours stay as they are. It begins where the chain is, so it moves little
+/// from one frame to the next.
+///
+/// The method is known as FABRIK: from the end to the beginning each joint is pulled to its neighbour, and
+/// then back the other way, until the end is near enough.
+pub fn reach_along(
+    mut joints: [math.Vec3],
+    goal: math.Vec3,
+    near_enough: f32 = NEAR_ENOUGH,
+    most_tries: u64 = MOST_TRIES,
+) -> Reached requires joints.len() >= 2 && joints.len() <= MOST_JOINTS {
+    let last = joints.len() - 1
+    let lengths: [f32; 128] = [0.0; 128]
+    let whole: f32 = 0.0
+    for i in 0..last {
+        lengths[i] = joints[i].distance(joints[i + 1])
+        whole += lengths[i]
+    }
+    let from = joints[0]
+    if goal.distance(from) >= whole {
+        // As far as it gets is straight.
+        let way = goal.sub(from).try_normalize() ?? math.Vec3.Y
+        for i in 0..last { joints[i + 1] = joints[i].add(way.scale(lengths[i])) }
+        return reached_after(1, joints[last].distance(goal), near_enough)
+    }
+    if last == 2 && lengths[0] > 0.0 && lengths[1] > 0.0 {
+        let arm = reach(from, goal, lengths[0], lengths[1], joints[1])
+        joints[1] = arm.middle
+        joints[2] = arm.end
+        return reached_after(1, arm.end.distance(goal), near_enough)
+    }
+    bend_a_little(mut joints, goal, whole)
+    // Pulled at its goal, a chain that is nearly straight comes nearer very slowly. So it is pulled at a
+    // place beyond, further by what it missed so far. That takes 50 tries at most where it took 800.
+    let pulled = goal
+    for tries in 0..most_tries {
+        let gap = joints[last].distance(goal)
+        if gap <= near_enough { return reached_after(tries, gap, near_enough) }
+        if tries > 0 { pulled = pulled.add(goal.sub(joints[last])) }
+        joints[last] = pulled
+        for i in 0..last {
+            let at = last - 1 - i
+            joints[at] = at_distance(joints[at + 1], joints[at], lengths[at])
+        }
+        joints[0] = from
+        for i in 0..last { joints[i + 1] = at_distance(joints[i], joints[i + 1], lengths[i]) }
+    }
+    reached_after(most_tries, joints[last].distance(goal), near_enough)
+}
+
+priv fn reached_after(tries: u64, gap: f32, near_enough: f32) -> Reached {
+    Reached { tries, gap, has_reached: gap <= near_enough }
+}
+
+/// The point at `distance` from `from`, on the way to `to`.
+priv fn at_distance(from: math.Vec3, to: math.Vec3, distance: f32) -> math.Vec3 {
+    from.add((to.sub(from).try_normalize() ?? math.Vec3.Y).scale(distance))
+}
+
+/// A chain that is straight and points at its goal would only be pushed along itself, and never fold.
+priv fn bend_a_little(mut joints: [math.Vec3], goal: math.Vec3, whole: f32) {
+    let last = joints.len() - 1
+    let way = goal.sub(joints[0]).try_normalize() ?? joints[last].sub(joints[0]).normalize_or_zero()
+    for i in 1..=last {
+        let aside = joints[i].sub(joints[0])
+        if aside.cross(way).length() > NUDGE * NUDGE * whole { return }
+    }
+    let out = some_way_across(way).scale(NUDGE * whole)
+    for i in 1..last { joints[i] = joints[i].add(out) }
+}
+
+/// The turn that brings `forward` to point along `way`, or as far towards it as `most` allows, in radians.
+/// When it has to turn right round, it does so about `up`.
+pub fn turn_towards(
+    forward: math.Vec3,
+    way: math.Vec3,
+    most: f32 = std.f32.PI,
+    up: math.Vec3 = math.Vec3.Y,
+) -> math.Quat {
+    let .Some(from) = forward.try_normalize() else { return math.Quat.IDENTITY }
+    let .Some(to) = way.try_normalize() else { return math.Quat.IDENTITY }
+    let across = from.cross(to)
+    let angle = std.f32.atan2(across.length(), from.dot(to))
+    if !(most > 0.0) || angle == 0.0 { return math.Quat.IDENTITY }
+    let upright = up.sub(from.scale(up.dot(from))).try_normalize() ?? some_way_across(from)
+    let axis = if across.length_sq() > NOTHING_ACROSS { across.normalize_or_zero() } else { upright }
+    math.Quat.from_axis_angle(axis, std.f32.min(angle, most))
+}
+
+/// Two directions whose cross product is shorter than this, squared, lie on one line.
+priv const NOTHING_ACROSS: f32 = 1.0e-12

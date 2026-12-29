@@ -1,0 +1,175 @@
+namespace rubra.model
+
+/// How far a point may be from where it belongs, in metres: ten times what 32 bits lose over a few metres.
+priv const CLOSE: f32 = 0.00001
+
+priv fn random_place(mut chance: rubra.core.Random, most: f32) -> math.Vec3 {
+    math.Vec3.new(chance.between(-most, most), chance.between(-most, most), chance.between(-most, most))
+}
+
+test "model.reaching: an arm gets where it can, keeps its length and bends to the side asked for" {
+    let chance = rubra.core.Random.new(1)
+    let reached: u64 = 0
+    for _ in 0..500 {
+        let (from, goal) = (random_place(mut chance, 1.0), random_place(mut chance, 3.0))
+        let (upper, lower) = (chance.between(0.5, 2.0), chance.between(0.5, 2.0))
+        let towards = random_place(mut chance, 5.0)
+        let arm = reach(from, goal, upper, lower, towards)
+        assert std.f32.abs(arm.from.distance(arm.middle) - upper) < CLOSE
+        assert std.f32.abs(arm.middle.distance(arm.end) - lower) < CLOSE
+        // It can get to all places between the difference of both halves and their sum.
+        let far = from.distance(goal)
+        let can_reach = far <= upper + lower && far >= std.f32.abs(upper - lower)
+        assert arm.has_reached == can_reach
+        if can_reach { assert arm.end.distance(goal) < CLOSE }
+        // Otherwise it stands on the line to it, at the nearest distance.
+        let along = arm.end.sub(from).normalize_or_zero().dot(goal.sub(from).normalize_or_zero())
+        assert along > 0.9999
+        if can_reach { reached += 1 }
+
+        // The elbow is on the side of `towards`, and in one plane with it: across the hinge there is nothing.
+        let way = goal.sub(from).normalize_or_zero()
+        let elbow = arm.middle.sub(from)
+        let bent = elbow.sub(way.scale(elbow.dot(way)))
+        assert bent.dot(towards.sub(from)) >= -CLOSE
+        assert std.f32.abs(elbow.dot(arm.hinge)) < CLOSE
+    }
+    assert reached > 100 && reached < 400
+}
+
+test "model.reaching: a right-angled arm of 3 and 4 metres reaches 5 metres" {
+    // The oldest of all right triangles: the elbow is 9/5 along and 12/5 out.
+    let arm = reach(math.Vec3.ZERO, math.Vec3.new(5.0, 0.0, 0.0), 3.0, 4.0, math.Vec3.Y)
+    assert arm.middle.distance(math.Vec3.new(1.8, 2.4, 0.0)) < CLOSE && arm.hinge == math.Vec3.Z
+    let left = reach_flat(math.Vec2.ZERO, math.Vec2.new(5.0, 0.0), 3.0, 4.0)
+    let right = reach_flat(math.Vec2.ZERO, math.Vec2.new(5.0, 0.0), 3.0, 4.0, false)
+    assert left.middle.distance(math.Vec2.new(1.8, 2.4)) < CLOSE && left.has_reached
+    assert right.middle.distance(math.Vec2.new(1.8, -2.4)) < CLOSE && right.end.x == 5.0
+    let short = reach_flat(math.Vec2.ZERO, math.Vec2.new(0.0, 9.0), 3.0, 4.0)
+    assert !short.has_reached && short.end.distance(math.Vec2.new(0.0, 7.0)) < CLOSE
+
+    // Turned bones point where the arm goes, and bend about their own X.
+    let (upper, lower) = arm.turns()
+    assert upper.mul_vec3(math.Vec3.Y).scale(3.0).distance(arm.middle) < CLOSE
+    assert arm.middle.add(lower.mul_vec3(math.Vec3.Y).scale(4.0)).distance(arm.end) < CLOSE
+    assert upper.mul_vec3(math.Vec3.X).distance(arm.hinge) < CLOSE
+
+    let bone = between_points(math.Vec3.X, math.Vec3.new(1.0, 2.0, 2.0), math.Vec3.X, 0.25).to_mat4()
+    assert bone.transform_point3(math.Vec3.ZERO).distance(math.Vec3.X) < CLOSE
+    assert bone.transform_point3(math.Vec3.Y).distance(math.Vec3.new(1.0, 2.0, 2.0)) < CLOSE
+}
+
+test "model.reaching: goals that make no sense still leave an arm of the right length" {
+    for goal in [math.Vec3.ZERO, math.Vec3.new(0.0, 1.0e-30, 0.0), math.Vec3.new(1.0e18, 0.0, 0.0)] {
+        for (upper, lower) in [(1.0f32, 1.0f32), (1.0, 3.0), (3.0, 1.0)] {
+            // `towards` lies on the way, so it does not say to which side.
+            let arm = reach(math.Vec3.ZERO, goal, upper, lower, goal)
+            assert std.f32.abs(arm.middle.length() - upper) < CLOSE
+            assert std.f32.abs(arm.middle.distance(arm.end) - lower) < CLOSE
+        }
+    }
+}
+
+test "model.reaching: a chain reaches its goal, stays whole and stays where it begins" {
+    let chance = rubra.core.Random.new(2)
+    for count in [2u64, 3, 5, 12, 40, 128] {
+        for turn in 0..10 {
+            let joints = [ math.Vec3.new(0.0, i.to_f32() * 0.25, 0.0) for i in 0..count ]
+            let whole = (count - 1).to_f32() * 0.25
+            // With one bone only what is exactly as far away can be reached.
+            let far = if count == 2 { whole } else { whole * chance.between(0.3, 0.95) }
+            let goal = random_place(mut chance, 1.0).normalize_or_zero().scale(far)
+            let reached = reach_along(mut joints.view_of_mut(), goal)
+            assert reached.has_reached && joints[count - 1].distance(goal) <= 0.0011
+            assert joints[0] == math.Vec3.ZERO
+            for i in 1..count { assert std.f32.abs(joints[i].distance(joints[i - 1]) - 0.25) < CLOSE }
+        }
+    }
+    // Straight towards a goal that is nearer than its end: it has to fold.
+    let straight = [math.Vec3.ZERO, math.Vec3.X, math.Vec3.new(2.0, 0.0, 0.0), math.Vec3.new(3.0, 0.0, 0.0)]
+    for far in [1.3f32, 1.5, 2.2, 2.9] {
+        let folded = straight
+        assert reach_along(mut folded, math.Vec3.new(far, 0.0, 0.0)).has_reached
+    }
+    let far = straight
+    let missed = reach_along(mut far, math.Vec3.new(0.0, 10.0, 0.0))
+    assert !missed.has_reached && missed.gap == 7.0 && far[3] == math.Vec3.new(0.0, 3.0, 0.0)
+}
+
+test "model.reaching: looking at something stops where the neck does" {
+    let quarter = std.f32.PI / 2.0
+    let turned = turn_towards(math.Vec3.Z, math.Vec3.X)
+    assert turned.mul_vec3(math.Vec3.Z).distance(math.Vec3.X) < CLOSE
+    let stiff = turn_towards(math.Vec3.Z, math.Vec3.X, quarter / 3.0)
+    let expected = math.Quat.from_rotation_y(quarter / 3.0).mul_vec3(math.Vec3.Z)
+    assert stiff.mul_vec3(math.Vec3.Z).distance(expected) < CLOSE
+    // Right behind it there are many ways, and it takes the one that keeps the head upright.
+    let behind = turn_towards(math.Vec3.Z, math.Vec3.NEG_Z)
+    assert behind.mul_vec3(math.Vec3.Z).distance(math.Vec3.NEG_Z) < CLOSE
+    assert behind.mul_vec3(math.Vec3.Y).distance(math.Vec3.Y) < CLOSE
+    for most in [0.0f32, -1.0, std.f32.NAN] {
+        assert turn_towards(math.Vec3.Z, math.Vec3.X, most) == math.Quat.IDENTITY
+    }
+}
+
+/// A body that is turned and twice as large, with a chain of 4 bones of half a metre on it, each turned a
+/// bit.
+priv fn body_with_chain() -> Figure {
+    let body = rubra.core.Placing {
+        position: math.Vec3.new(1.0, 2.0, 3.0)
+        rotation: math.Quat.from_axis_angle(math.Vec3.new(1.0, 1.0, 0.0), 1.0)
+        scale: math.Vec3.splat(2.0)
+    }
+    let figure = Figure { nodes: [Node { name: "body", rest: body }] }
+    for i in 0..5 {
+        let rest = rubra.core.Placing {
+            position: math.Vec3.new(0.0, if i == 0 { 0.0 } else { 0.25 }, 0.0)
+            rotation: math.Quat.from_rotation_x(0.3)
+        }
+        figure.nodes.push(Node { name: "bone $i", parent: .Some(i), rest })
+    }
+    figure
+}
+
+test "model.reaching: the hand of a figure is at its goal, whatever the figure hangs on" {
+    let figure = body_with_chain()
+    let pose = figure.rest()
+    let from = place_in_pose(pose, 1)
+    let goal = from.add(math.Vec3.new(0.3, -0.5, 0.4))
+    assert figure.reach(mut pose, 3, goal, from.add(math.Vec3.X))
+    assert place_in_pose(pose, 3).distance(goal) < 0.0001 && place_in_pose(pose, 1).distance(from) < CLOSE
+    // Settling again changes nothing, so the pose agrees with itself.
+    let before = place_in_pose(pose, 5)
+    figure.settle(mut pose)
+    assert place_in_pose(pose, 5).distance(before) < CLOSE
+    assert !figure.reach(mut pose, 3, from.add(math.Vec3.new(9.0, 0.0, 0.0)), from.add(math.Vec3.Y))
+
+    let tail = figure.rest()
+    let far = from.add(math.Vec3.new(-0.7, 0.2, 0.6))
+    assert figure.reach_along(mut tail, 5, 4, far).has_reached
+    assert place_in_pose(tail, 5).distance(far) < 0.0015
+    for i in 1..5 {
+        let length = place_in_pose(tail, i).distance(place_in_pose(tail, i + 1))
+        assert std.f32.abs(length - 0.5) < 0.0001
+    }
+
+    let head = figure.rest()
+    let thing = math.Vec3.new(-4.0, 1.0, 2.0)
+    figure.look_at(mut head, 3, thing)
+    let sees = head.in_model[3].transform_vector3(math.Vec3.Z).normalize_or_zero()
+    assert sees.distance(thing.sub(place_in_pose(head, 3)).normalize_or_zero()) < 0.0001
+}
+
+@budget(max_heap_allocs: 0)
+priv fn reach_again(figure: Figure, mut pose: Pose, goal: math.Vec3) {
+    let _ = figure.reach(mut pose, 3, goal, math.Vec3.ZERO)
+    let _ = figure.reach_along(mut pose, 5, 4, goal)
+    figure.look_at(mut pose, 2, goal)
+}
+
+test "better.no-alloc: reaching and looking ask for no memory" {
+    let figure = body_with_chain()
+    let pose = figure.rest()
+    reach_again(figure, mut pose, math.Vec3.new(1.0, 2.5, 3.0))
+    assert pose.in_model[5].is_finite()
+}

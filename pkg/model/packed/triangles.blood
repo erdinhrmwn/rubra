@@ -1,0 +1,365 @@
+/// Packing and unpacking the corners of triangles. Most triangles share an edge with one that was just there,
+/// and their third corner is mostly a new one. So most of them take a single byte.
+namespace rubra.model
+
+/// How the packed bytes begin. The lower half is the version.
+priv const TRIANGLES_HEAD: u8 = 0xE0
+priv const NUMBERS_HEAD: u8 = 0xD0
+priv const NEWER: u8 = 1
+/// How many edges and how many corners are remembered.
+priv const REMEMBERED: u64 = 16
+/// The end is a table with 16 entries, of which the last two are not used.
+priv const TABLE: u64 = 16
+priv const USED_OF_TABLE: u64 = 14
+/// What the parts of a code mean. A corner that is new is 0, and one that is written out is 15.
+priv const WRITTEN_OUT: u64 = 15
+/// Codes from this on are for triangles without a known edge.
+priv const NO_EDGE: u8 = 0xF0
+/// Such a triangle whose first corner is new, and one whose first corner is not, with the rest in one more
+/// byte.
+priv const FIRST_IS_NEW: u8 = 0xFE
+priv const FIRST_IS_OLD: u8 = 0xFF
+/// In the newer version, 13 and 14 stand for the corner before and after the one that was written out last.
+priv const ONE_BEFORE: u64 = 13
+/// At the end of packed numbers there are 4 bytes of nothing.
+priv const NUMBERS_END: u64 = 4
+
+/// What both sides remember while they go through the triangles.
+priv struct Memory {
+    edges: [(u32, u32); 16]
+    corners: [u32; 16]
+    /// How many edges and corners were remembered so far. Only the last 16 count.
+    edge_count: u64
+    corner_count: u64
+    /// The corner that is new next, and the one that was written out last.
+    next: u32
+    last: u32
+}
+
+priv fn new_memory() -> Memory {
+    Memory { edges: [(0, 0); 16], corners: [0; 16], edge_count: 0, corner_count: 0, next: 0, last: 0 }
+}
+
+priv fn remember_edge(mut memory: Memory, a: u32, b: u32) {
+    memory.edges[memory.edge_count % REMEMBERED] = (a, b)
+    memory.edge_count += 1
+}
+
+priv fn remember_corner(mut memory: Memory, corner: u32) {
+    memory.corners[memory.corner_count % REMEMBERED] = corner
+    memory.corner_count += 1
+}
+
+/// The edge that was remembered `back` edges before the last one.
+priv fn edge_before(memory: Memory, back: u64) -> (u32, u32) {
+    memory.edges[(memory.edge_count + REMEMBERED * 2 - 1 - back) % REMEMBERED]
+}
+
+priv fn corner_before(memory: Memory, back: u64) -> u32 {
+    memory.corners[(memory.corner_count + REMEMBERED * 2 - 1 - back) % REMEMBERED]
+}
+
+/// The next corner that nothing had yet. Broken files can count beyond all numbers, and begin again then.
+priv fn new_corner(mut memory: Memory) -> u32 {
+    let corner = memory.next
+    memory.next = memory.next.wrapping_add(1)
+    corner
+}
+
+priv fn written_corner(bytes: [u8], mut reading: Reading, mut memory: Memory) -> u32 fails { Refused } {
+    memory.last = memory.last.wrapping_add(unfold(next_number(bytes, mut reading)?))
+    memory.last
+}
+
+/// The version of packed bytes that begin as `head` says.
+priv fn version_of(bytes: [u8], head: u8, end: u64, what: str) -> u8 fails { Refused } {
+    if bytes.len() < 1 + end { fail .Damaged("the packed bytes end too early") }
+    if bytes[0] & 0xF0 != head { fail .Damaged("these are no packed $what") }
+    if bytes[0] & 0x0F > NEWER { fail .Unknown("a later version of packed $what") }
+    bytes[0] & 0x0F
+}
+
+/// Unpacks the corners of triangles, of which `count` have to be there.
+priv fn unpack_triangles(bytes: [u8], count: u64) -> Vec<u32> fails { Refused } {
+    if count % THREE != 0 { fail .Damaged("$count corners do not make whole triangles") }
+    let version = version_of(bytes, TRIANGLES_HEAD, TABLE, "triangles")?
+    let triangles = count / THREE
+    let reading = Reading { at: 1, end: bytes.len() - TABLE }
+    let codes = next_bytes(mut reading, triangles)?
+    let table = bytes[bytes.len() - TABLE..]
+    let memory = new_memory()
+    let corners: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..triangles {
+        let code = bytes[codes + i]
+        let triangle = if code < NO_EDGE {
+            triangle_at_edge(bytes, code, version, mut reading, mut memory)?
+        } else {
+            triangle_alone(bytes, code, table, mut reading, mut memory)?
+        }
+        for corner in triangle { corners.push(corner) }
+    }
+    if reading.at != reading.end { fail .Damaged("there are more packed bytes than belong there") }
+    corners
+}
+
+/// A triangle at an edge that is remembered. The upper half of the code says which, and the lower half is
+/// about the third corner.
+priv fn triangle_at_edge(
+    bytes: [u8],
+    code: u8,
+    version: u8,
+    mut reading: Reading,
+    mut memory: Memory,
+) -> [u32; 3] fails { Refused } {
+    let (a, b) = edge_before(memory, (code >> 4).to_u64())
+    let third = (code & 15).to_u64()
+    let has_near_ones = version >= NEWER
+    let c = if third == 0 {
+        new_corner(mut memory)
+    } else if third < ONE_BEFORE || third < WRITTEN_OUT && !has_near_ones {
+        corner_before(memory, third)
+    } else if third == WRITTEN_OUT {
+        written_corner(bytes, mut reading, mut memory)?
+    } else {
+        let step: u32 = if third == ONE_BEFORE { std.u32.MAX } else { 1 }
+        memory.last = memory.last.wrapping_add(step)
+        memory.last
+    }
+    let was_remembered = third > 0 && (third < ONE_BEFORE || third < WRITTEN_OUT && !has_near_ones)
+    if !was_remembered { remember_corner(mut memory, c) }
+    remember_edge(mut memory, c, b)
+    remember_edge(mut memory, a, c)
+    [a, b, c]
+}
+
+/// A triangle without an edge that is remembered.
+priv fn triangle_alone(
+    bytes: [u8],
+    code: u8,
+    table: [u8],
+    mut reading: Reading,
+    mut memory: Memory,
+) -> [u32; 3] fails { Refused } {
+    let is_listed = code < FIRST_IS_NEW
+    let rest = if is_listed { table[(code & 15).to_u64()] } else { next_byte(bytes, mut reading)? }
+    // Nothing but new corners, and not from the table, means that counting begins again.
+    if !is_listed && rest == 0 { memory.next = 0 }
+    let first = if code == FIRST_IS_OLD { WRITTEN_OUT } else { 0 }
+    let kinds = [first, (rest >> 4).to_u64(), (rest & 15).to_u64()]
+    if is_listed && (kinds[1] == WRITTEN_OUT || kinds[2] == WRITTEN_OUT) {
+        fail .Damaged("the table of packed triangles names a corner that is written out")
+    }
+    // New ones and remembered ones come first, and those that are written out after them.
+    let corners: [u32; 3] = [0; 3]
+    for i in 0..THREE {
+        if kinds[i] == 0 { corners[i] = new_corner(mut memory) }
+        if kinds[i] > 0 && kinds[i] < WRITTEN_OUT { corners[i] = corner_before(memory, kinds[i] - 1) }
+    }
+    for i in 0..THREE {
+        if kinds[i] == WRITTEN_OUT { corners[i] = written_corner(bytes, mut reading, mut memory)? }
+    }
+    remember_alone(mut memory, corners, kinds)
+    corners
+}
+
+priv fn remember_alone(mut memory: Memory, corners: [u32; 3], kinds: [u64; 3]) {
+    for i in 0..THREE {
+        if kinds[i] == 0 || kinds[i] == WRITTEN_OUT { remember_corner(mut memory, corners[i]) }
+    }
+    remember_edge(mut memory, corners[1], corners[0])
+    remember_edge(mut memory, corners[2], corners[1])
+    remember_edge(mut memory, corners[0], corners[2])
+}
+
+/// Packs the corners of triangles. It works best when neighbours in the list are neighbours in the mesh, and
+/// corners are numbered in the order in which they are first used, which `Mesh.compact` does. A triangle may
+/// begin with another one of its corners afterwards.
+pub fn pack_triangles(corners: [u32]) -> Vec<u8> requires corners.len() % 3 == 0 {
+    // The first time through only counts what is needed most, which is then in the table.
+    let counts: [u32; 256] = [0; 256]
+    let none: [u8; 16] = [0; 16]
+    let unused = std.bytes.Bytes.new()
+    pack_with(corners, none, 0, mut counts, mut unused)
+    let (table, used) = table_of(counts)
+    let out = std.bytes.Bytes.new()
+    pack_with(corners, table, used, mut counts, mut out)
+    out.push_bytes(table)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The kinds of triangles that came most often, and how many of those are in the table. The first is always
+/// the one with three new corners, as counting would begin again if that was written out.
+priv fn table_of(counts: [u32; 256]) -> ([u8; 16], u64) {
+    let left = counts
+    left[0] = 0
+    let table: [u8; 16] = [0; 16]
+    let used: u64 = 1
+    while used < USED_OF_TABLE {
+        let most: u64 = 0
+        for i in 0..left.len() {
+            if left[i] > left[most] { most = i }
+        }
+        if left[most] == 0 { break }
+        table[used] = most.to_u8()
+        left[most] = 0
+        used += 1
+    }
+    (table, used)
+}
+
+priv fn pack_with(
+    corners: [u32],
+    table: [u8; 16],
+    used: u64,
+    mut counts: [u32; 256],
+    mut out: std.bytes.Bytes,
+) {
+    let memory = new_memory()
+    let (codes, rest) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for i in 0..corners.len() / THREE {
+        let triangle = [corners[i * THREE], corners[i * THREE + 1], corners[i * THREE + 2]]
+        if known_edge(memory, triangle) is .Some((back, turned)) {
+            codes.push_byte((back << 4).to_u8() | pack_third(turned, mut memory, mut rest))
+        } else {
+            codes.push_byte(pack_alone(triangle, table, used, mut counts, mut memory, mut rest))
+        }
+    }
+    out.push_byte(TRIANGLES_HEAD | NEWER)
+    out.push_bytes(codes)
+    out.push_bytes(rest)
+}
+
+/// An edge of the triangle that is remembered, and the triangle turned so that it begins with that edge. The
+/// last of the 16 cannot be named.
+priv fn known_edge(memory: Memory, triangle: [u32; 3]) -> Option<(u64, [u32; 3])> {
+    for back in 0..std.num.min(memory.edge_count, REMEMBERED - 1) {
+        let (a, b) = edge_before(memory, back)
+        for i in 0..THREE {
+            if triangle[i] != a || triangle[(i + 1) % THREE] != b { continue }
+            return .Some((back, [a, b, triangle[(i + 2) % THREE]]))
+        }
+    }
+    .None
+}
+
+/// Where a corner is among those that are remembered, if it is one of the last `most`.
+priv fn known_corner(memory: Memory, corner: u32, most: u64) -> Option<u64> {
+    for back in 0..std.num.min(memory.corner_count, most) {
+        if corner_before(memory, back) == corner { return .Some(back) }
+    }
+    .None
+}
+
+/// Writes the third corner of a triangle at an edge, and returns the lower half of its code.
+priv fn pack_third(triangle: [u32; 3], mut memory: Memory, mut rest: std.bytes.Bytes) -> u8 {
+    let c = triangle[2]
+    // The last one that was remembered would be 0, which stands for a new corner.
+    let known = known_corner(memory, c, ONE_BEFORE)
+    let kind: u64 = if c == memory.next {
+        let _ = new_corner(mut memory)
+        0
+    } else if known is .Some(back) && back > 0 {
+        back
+    } else if c.wrapping_add(1) == memory.last {
+        ONE_BEFORE
+    } else if c == memory.last.wrapping_add(1) {
+        ONE_BEFORE + 1
+    } else {
+        push_number(mut rest, fold(c.wrapping_sub(memory.last)))
+        WRITTEN_OUT
+    }
+    if kind >= ONE_BEFORE { memory.last = c }
+    if kind == 0 || kind >= ONE_BEFORE { remember_corner(mut memory, c) }
+    remember_edge(mut memory, c, triangle[1])
+    remember_edge(mut memory, triangle[0], c)
+    kind.to_u8()
+}
+
+/// Writes a triangle without a known edge, and returns its code.
+priv fn pack_alone(
+    triangle: [u32; 3],
+    table: [u8; 16],
+    used: u64,
+    mut counts: [u32; 256],
+    mut memory: Memory,
+    mut rest: std.bytes.Bytes,
+) -> u8 {
+    // Turned so that a new corner comes first when there is one.
+    let first: u64 = if triangle[1] == memory.next { 1 } else if triangle[2] == memory.next { 2 } else { 0 }
+    let corners = [triangle[first], triangle[(first + 1) % THREE], triangle[(first + 2) % THREE]]
+    let kinds: [u64; 3] = [WRITTEN_OUT; 3]
+    for i in 0..THREE {
+        if corners[i] == memory.next {
+            kinds[i] = 0
+            let _ = new_corner(mut memory)
+        } else if i > 0 {
+            let known = known_corner(memory, corners[i], WRITTEN_OUT - 1)
+            if known is .Some(back) { kinds[i] = back + 1 }
+        }
+    }
+    let both = (kinds[1] << 4 | kinds[2]).to_u8()
+    let is_short = kinds[0] == 0 && kinds[1] < WRITTEN_OUT && kinds[2] < WRITTEN_OUT
+    if is_short { counts[both.to_u64()] += 1 }
+    let code = code_alone(both, kinds[0] == 0, is_short, table[0..used], mut rest)
+    for i in 0..THREE {
+        if kinds[i] != WRITTEN_OUT { continue }
+        push_number(mut rest, fold(corners[i].wrapping_sub(memory.last)))
+        memory.last = corners[i]
+    }
+    remember_alone(mut memory, corners, kinds)
+    code
+}
+
+priv fn code_alone(
+    both: u8,
+    is_first_new: bool,
+    is_short: bool,
+    table: [u8],
+    mut rest: std.bytes.Bytes,
+) -> u8 {
+    for i in 0..table.len() {
+        if is_short && table[i] == both { return NO_EDGE | i.to_u8() }
+    }
+    rest.push_byte(both)
+    if is_first_new { FIRST_IS_NEW } else { FIRST_IS_OLD }
+}
+
+/// Unpacks whole numbers, of which `count` have to be there.
+priv fn unpack_numbers(bytes: [u8], count: u64) -> Vec<u32> fails { Refused } {
+    let _ = version_of(bytes, NUMBERS_HEAD, NUMBERS_END, "numbers")?
+    let reading = Reading { at: 1, end: bytes.len() - NUMBERS_END }
+    // Each takes a byte at least, so this is known before any memory is asked for.
+    if count > reading.end - reading.at { fail .Damaged("the packed bytes end too early") }
+    let last: [u32; 2] = [0, 0]
+    let numbers: Vec<u32> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let word = next_number(bytes, mut reading)?
+        let row = (word & 1).to_u64()
+        last[row] = last[row].wrapping_add(unfold(word >> 1))
+        numbers.push(last[row])
+    }
+    if reading.at != reading.end { fail .Damaged("there are more packed bytes than belong there") }
+    numbers
+}
+
+/// How far apart two numbers may be: the difference has to fit into 30 bits and its sign into one more.
+priv const FURTHEST: u32 = 0x3FFF_FFFF
+
+/// Packs whole numbers in any order, such as the corners of lines or strips. Two rows of numbers that take
+/// turns, each near the one before in its own row, take a byte each. Refuses numbers of 2^30 and more.
+pub fn pack_numbers(numbers: [u32]) -> Vec<u8> fails { Refused } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(NUMBERS_HEAD | NEWER)
+    let last: [u32; 2] = [0, 0]
+    for number in numbers {
+        if number > FURTHEST {
+            fail .TooLarge("$number is too large to be packed, and $FURTHEST is the most")
+        }
+        let (one, two) = (fold(number.wrapping_sub(last[0])), fold(number.wrapping_sub(last[1])))
+        let row: u64 = if two < one { 1 } else { 0 }
+        push_number(mut out, std.num.min(one, two) << 1 | row.to_u32())
+        last[row] = number
+    }
+    for _ in 0..NUMBERS_END { out.push_byte(0) }
+    std.bytes.Bytes.into_vec(move out)
+}

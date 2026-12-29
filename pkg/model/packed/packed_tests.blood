@@ -1,0 +1,258 @@
+namespace rubra.model
+
+/// One line of testdata/packed.txt: what another program packed, and what it unpacks that to.
+priv struct Sample {
+    name: str
+    packed_as: PackedAs
+    filter: PackedFilter
+    count: u64
+    size: u64
+    packed: Vec<u8>
+    content: Vec<u8>
+}
+
+priv fn samples(text: [u8]) -> Vec<Sample> fails { std.Malformed, std.Overflow } {
+    let all: Vec<Sample> = []
+    for line in std.text.from_utf8_slice(text)?.lines() {
+        let words = line.split(" ")
+        if words.len() < 7 { continue }
+        all.push(Sample {
+            name: words[0].clone()
+            packed_as: match words[1] {
+                "ATTRIBUTES" => .Corners
+                "TRIANGLES" => .Triangles
+                _ => .Numbers
+            }
+            filter: match words[2] {
+                "OCTAHEDRAL" => .Directions
+                "QUATERNION" => .Turns
+                "EXPONENTIAL" => .Exponents
+                "COLOR" => .Colours
+                _ => .Plain
+            }
+            count: std.num.parse_u64(words[3])?
+            size: std.num.parse_u64(words[4])?
+            packed: std.enc.hex_decode_vec(words[5])?
+            content: std.enc.hex_decode_vec(words[6])?
+        })
+    }
+    all
+}
+
+/// The largest difference between two lists of numbers of `width` bytes with a sign.
+priv fn largest_step(a: Vec<u8>, b: Vec<u8>, width: u64) -> i32 {
+    let largest: i32 = 0
+    for i in 0..a.len() / width {
+        let step = signed_at(a, i * width, width) - signed_at(b, i * width, width)
+        largest = std.num.max(largest, if step < 0 { -step } else { step })
+    }
+    largest
+}
+
+test "model.packed-meshes: what another program packed is unpacked to the same bytes" {
+    let all = samples(provide { std.sys.Host } { test_file("packed.txt")? })?
+    assert all.len() == 13
+    let ways = Set.new<u8>()
+    let is_turned = false
+    for sample in all {
+        let content = unpack(sample.packed, sample.count, sample.size, sample.packed_as, sample.filter)?
+        assert content.len() == sample.content.len()
+        // Filters round, and may do so differently in the last digit. Everything else is exact.
+        let is_rounded = sample.filter != .Plain && sample.filter != .Exponents
+        let width: u64 = if sample.size == 4 { 1 } else { 2 }
+        let step = if is_rounded { largest_step(content, sample.content, width) } else { 0 }
+        assert step <= 1 && (is_rounded || content == sample.content)
+        if sample.packed[0] == NEWER_CORNERS_HEAD {
+            for way in sample.packed[sample.packed.len() - sample.size / 4..] {
+                let _ = ways.insert(way & 3)
+                is_turned = is_turned || way & 3 == 2 && way >> 4 > 0
+            }
+        }
+    }
+    // The samples have all three ways in which the newer version writes a row.
+    assert ways.len() == 3 && is_turned
+}
+
+test "model.packed-meshes: a model that another program packed is the same as the plain one" {
+    let (plain_bytes, bent) = provide { std.sys.Host } {
+        (test_file("arm.glb")?, test_file("arm_at_10.txt")?)
+    }
+    let plain = read(plain_bytes)?
+    for name in ["arm_packed.glb", "arm_packed_new.glb"] {
+        let packed = read(provide { std.sys.Host } { test_file(name)? })?
+        assert packed.meshes.len() == 2 && packed.left_out.is_empty()
+        assert packed.meshes[0].triangle_count() == plain.meshes[0].triangle_count()
+        // That program wrote places as multiples of 1 / 1024 of a metre, so each is off by half of that at
+        // most along each axis.
+        let gap = largest_gap(plain.meshes[0].positions, packed.meshes[0].positions)
+        assert gap <= std.f32.sqrt(3.0) / 2048.0 + 0.00001
+        // And turns with numbers that are off by up to 1 / 360, which is twice that as an angle. At the end
+        // of an arm of 2 metres that makes 11 millimetres.
+        assert gap_at(packed, 10.0, bent)? < 0.011
+        assert packed.meshes[1].bones == plain.meshes[1].bones
+    }
+}
+
+test "model.packed-meshes: corners come back as they were, and take less room when they are alike" {
+    let chance = rubra.core.Random.new(3)
+    for size in [4u64, 12, 32, 256] {
+        for count in [0u64, 1, 15, 16, 17, 255, 256, 257, 700] {
+            let content: Vec<u8> = []
+            for i in 0..count * size {
+                // Rows of each kind: always the same, small steps, larger steps, and anything.
+                content.push(match i % 4 {
+                    0 => 7
+                    1 => (i / size).to_u8()
+                    2 => (i / size * 6).to_u8()
+                    _ => chance.below(256).to_u8()
+                })
+            }
+            let packed = pack_corners(content, size)
+            assert unpack(packed, count, size, .Corners)? == content
+            if count == 700 { assert packed.len() < content.len() * 6 / 10 }
+        }
+    }
+}
+
+/// The same triangles, each turned so that its smallest corner comes first.
+priv fn turned(corners: Vec<u32>) -> Vec<(u32, u32, u32)> {
+    let all: Vec<(u32, u32, u32)> = []
+    for i in 0..corners.len() / THREE {
+        let (a, b, c) = (corners[i * THREE], corners[i * THREE + 1], corners[i * THREE + 2])
+        let least = std.num.min(a, std.num.min(b, c))
+        all.push(if a == least && !(c == least && b != least) {
+            (a, b, c)
+        } else if b == least {
+            (b, c, a)
+        } else {
+            (c, a, b)
+        })
+    }
+    all
+}
+
+priv fn u32s(content: Vec<u8>) -> Vec<u32> {
+    [ std.bytes.load_u32_le(content, i * 4) for i in 0..content.len() / 4 ]
+}
+
+test "model.packed-meshes: triangles come back in order, and take about a byte each in a good mesh" {
+    let round = ball(24).compact()
+    let packed = pack_triangles(round.triangles)
+    let back = u32s(unpack(packed, round.triangles.len(), 4, .Triangles)?)
+    assert turned(back) == turned(round.triangles)
+    // Each would take 12 bytes otherwise, or 6 with short numbers.
+    assert packed.len() < round.triangle_count() * 3 / 2
+
+    let chance = rubra.core.Random.new(4)
+    for most in [3u64, 20, 1000, 4_000_000_000] {
+        // Corners may be the same within a triangle here, which a broken mesh has.
+        let corners = [ chance.below(most).to_u32() for _ in 0..600 ]
+        let content = u32s(unpack(pack_triangles(corners), 600, 4, .Triangles)?)
+        for i in 0..200 {
+            let (a, b) = (corners[i * 3..i * 3 + 3].to_vec(), content[i * 3..i * 3 + 3].to_vec())
+            let turns = [[a[0], a[1], a[2]], [a[1], a[2], a[0]], [a[2], a[0], a[1]]]
+            assert turns.any({ turn => turn[0] == b[0] && turn[1] == b[1] && turn[2] == b[2] })
+        }
+    }
+    let none: Vec<u32> = []
+    assert unpack(pack_triangles(none), 0, 4, .Triangles)?.is_empty()
+}
+
+test "model.packed-meshes: whole numbers come back, and those that are too large are refused" {
+    let chance = rubra.core.Random.new(5)
+    // Two rows of lines that take turns, then anything.
+    let numbers = [ (if i % 2 == 0 { i } else { 90_000 + i }).to_u32() for i in 0..400 ]
+    let packed = pack_numbers(numbers)?
+    assert u32s(unpack(packed, 400, 4, .Numbers)?) == numbers && packed.len() < 420
+    let any = [ chance.below(1 << 30).to_u32() for _ in 0..400 ]
+    assert u32s(unpack(pack_numbers(any)?, 400, 4, .Numbers)?) == any
+    assert (try pack_numbers([1u32 << 30].to_vec())).is_err()
+    // Numbers of 2 bytes are only given out when all of them fit.
+    assert (try unpack(packed, 400, 2, .Numbers)).is_err()
+}
+
+test "model.packed-meshes: directions, turns and broken numbers are as exact as asked for" {
+    let chance = rubra.core.Random.new(6)
+    let directions = [ random_place(mut chance, 1.0).normalize_or_zero().extend(-1.0) for _ in 0..500 ]
+    let turns: Vec<math.Quat> = []
+    for _ in 0..500 {
+        turns.push(math.Quat.from_axis_angle(random_place(mut chance, 1.0), chance.between(-6.0, 6.0)))
+    }
+    for bits in [8u32, 12, 16] {
+        // One step is 1 of 2^(bits - 1). Where the octahedron is nearest to the middle, at 1 / sqrt(3), half
+        // a step along both sides moves a point by sqrt(6) / 2 steps, which is 2.13 steps on the ball.
+        let step = 1.0 / (1u32 << (bits - 1)).to_f32()
+        let packed = pack_corners(pack_directions(directions, bits), 8)
+        let content = unpack(packed, 500, 8, .Corners, .Directions)?
+        for i in 0..500 {
+            let found = math.Vec3.new(
+                signed_at(content, i * 8, 2).to_f32() / FULL_SHORT,
+                signed_at(content, i * 8 + 2, 2).to_f32() / FULL_SHORT,
+                signed_at(content, i * 8 + 4, 2).to_f32() / FULL_SHORT,
+            )
+            assert found.distance(directions[i].truncate()) < 2.13 * step + 2.0 / FULL_SHORT
+            assert signed_at(content, i * 8 + 6, 2) == -32_767
+        }
+        let packed_turns = pack_corners(pack_turns(turns, bits), 8)
+        let numbers = unpack(packed_turns, 500, 8, .Corners, .Turns)?
+        for i in 0..500 {
+            let found = math.Quat.from_xyzw(
+                signed_at(numbers, i * 8, 2).to_f32() / FULL_SHORT,
+                signed_at(numbers, i * 8 + 2, 2).to_f32() / FULL_SHORT,
+                signed_at(numbers, i * 8 + 4, 2).to_f32() / FULL_SHORT,
+                signed_at(numbers, i * 8 + 6, 2).to_f32() / FULL_SHORT,
+            )
+            // Three numbers are off by at most half a step of 0.707, and the one that is worked out from them
+            // by three times that. Together those are 1.22 steps, and the cosine of half the angle falls
+            // short of 1 by half the square.
+            let off = 1.22 * step + 2.0 / FULL_SHORT
+            let cosine = std.f32.abs(found.normalize_or_identity().dot(turns[i].normalize_or_identity()))
+            assert cosine > 1.0 - off * off / 2.0 - 2.0 * std.f32.EPSILON
+        }
+    }
+
+    let numbers = [ chance.between(-50.0, 50.0) for _ in 0..500 ]
+    numbers.append_copy([0.0, 1.0e9, -3.0e30])
+    let packed = pack_corners(pack_exponents(numbers, 0.001), 4)
+    let content = unpack(packed, numbers.len(), 4, .Corners, .Exponents)?
+    for i in 0..numbers.len() {
+        let found = std.f32.from_bits(std.bytes.load_u32_le(content, i * 4))
+        // Half a step, or half of the last of 23 digits for those that are too large for it.
+        let room = std.f32.max(0.0005, std.f32.abs(numbers[i]) / 8_388_608.0)
+        assert std.f32.abs(found - numbers[i]) <= room
+    }
+}
+
+test "better.files: thousands of broken packed meshes do no harm" {
+    let all = samples(provide { std.sys.Host } { test_file("packed.txt")? })?
+    let chance = rubra.core.Random.new(7)
+    let count: u64 = 0
+    for i in 0..BROKEN {
+        let sample = all.view_of()[i % all.len()]
+        let broken = break_some(sample.packed, mut chance)
+        // The number of entries is broken as well now and then.
+        let entries = if i % 5 == 0 { chance.below(2000) } else { sample.count }
+        let done = try unpack(broken, entries, sample.size, sample.packed_as, sample.filter)
+        if done is .Ok(content) {
+            count += 1
+            assert content.len() == entries * sample.size
+        }
+        if done is .Err(why) { assert !why.why().is_empty() }
+    }
+    assert count > BROKEN / 20 && count < BROKEN * 19 / 20
+}
+
+test "model.packed-meshes: what does not fit is refused with a reason" {
+    let packed = pack_corners(Vec.filled<u8>(64, 1), 4)
+    assert (try unpack(packed, 16, 5, .Corners)) is .Err(size) && size.why().contains("5 bytes")
+    assert (try unpack(packed, 400, 4, .Corners)) is .Err(few) && few is .Damaged(_)
+    assert (try unpack(packed, 16, 4, .Triangles)).is_err() && (try unpack([], 0, 4, .Corners)).is_err()
+    assert (try unpack(packed, 16, 4, .Corners, .Turns)).is_err()
+    assert (try unpack(packed, std.u64.MAX, 4, .Corners)) is .Err(many) && many is .TooLarge(_)
+    let longer = packed.clone()
+    longer.push(0)
+    assert (try unpack(longer, 16, 4, .Corners)).is_err()
+    let later = packed.clone()
+    later[0] = 0xA2
+    assert (try unpack(later, 16, 4, .Corners)) is .Err(unknown) && unknown is .Unknown(_)
+}

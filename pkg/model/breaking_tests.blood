@@ -1,0 +1,98 @@
+/// Damaging good files at random, with the same damage in every run.
+namespace rubra.model
+
+/// How many broken files each reader has to get through, as `better.files` in PARITY.md says.
+priv const BROKEN: u64 = 10_000
+/// Little enough that a file which asks for more is noticed at once.
+priv const SMALL: Limits = Limits { unpacked: 1_000_000, nodes: 200, bones: 200, tracks: 200, morphs: 50 }
+
+/// Damages up to three places. Whole numbers of 4 bytes, digits and single bits are all hit often enough.
+priv fn break_some(bytes: [u8], mut chance: rubra.core.Random) -> Vec<u8> {
+    let broken = bytes.to_vec()
+    for _ in 0..=chance.below(3) {
+        if broken.is_empty() { return broken }
+        let at = chance.below(broken.len())
+        match chance.below(8) {
+            0 => broken[at] ^= 1u8 << chance.below(8).to_u8()
+            1 => broken[at] = 255
+            2 => broken[at] = 0
+            3 => broken.truncate(at)
+            4 => for i in at..std.num.min(at + 4, broken.len()) { broken[i] = 255 }
+            5 => {
+                // The end moves to the front, so that something is missing in the middle.
+                let gap = std.num.min(chance.below(12), broken.len() - at)
+                for i in at..broken.len() - gap { broken[i] = broken[i + gap] }
+                broken.truncate(broken.len() - gap)
+            }
+            _ => break_digit(mut broken, at, mut chance)
+        }
+    }
+    broken
+}
+
+/// Changes the next digit after `at`, which in a text is the number of something.
+priv fn break_digit(mut bytes: Vec<u8>, at: u64, mut chance: rubra.core.Random) {
+    for i in at..bytes.len() {
+        if bytes[i] < '0' || bytes[i] > '9' { continue }
+        bytes[i] = "0123456789-e"[chance.below(12)..].byte(0)
+        return
+    }
+}
+
+/// Uses everything that a model has, as a game would. Broken numbers must not make that stop the game either.
+priv fn use_model(model: Model) {
+    let pose = model.figure.rest()
+    for movement in 0..model.figure.movements.len() {
+        model.figure.sample(movement, 0.4, mut pose)
+        model.figure.settle(mut pose)
+    }
+    let _ = model.extent_in(pose)
+    for mesh in model.meshes { let _ = mesh.edges() }
+}
+
+/// How many of `BROKEN` damaged copies of a GLB are read all the same. The lengths in it are put right, so
+/// that the damage gets past the outside of the file.
+priv fn survivors(glb: [u8], count: u64) -> u64 fails { Refused } {
+    let chunks = chunks_of(glb)?
+    let json = glb[chunks.json_from..chunks.json_from + chunks.json_length]
+    let bin = glb[chunks.bin_from..chunks.bin_from + chunks.bin_length]
+    let chance = rubra.core.Random.new(count)
+    let read_all_the_same: u64 = 0
+    for i in 0..count {
+        let broken = if i % 4 == 0 {
+            glb_of(json, break_some(bin, mut chance))
+        } else {
+            glb_of(break_some(json, mut chance), bin)
+        }
+        let done = try read(broken, SMALL)
+        if done is .Ok(model) {
+            read_all_the_same += 1
+            use_model(model)
+        }
+        if done is .Err(why) { assert !why.why().is_empty() }
+    }
+    read_all_the_same
+}
+
+test "better.files: thousands of broken models do no harm" {
+    let arm = provide { std.sys.Host } { test_file("arm.glb")? }
+    let read_all_the_same = survivors(arm, BROKEN)?
+    // Damage to a corner or a colour is still a model, and damage to the description mostly is none.
+    assert read_all_the_same > BROKEN / 20 && read_all_the_same < BROKEN * 19 / 20
+}
+
+test "better.files: a model that is broken on the outside is refused with a reason" {
+    let (making, lists) = square_making()
+    let good = one_node(making, "{$lists}")
+    assert (try read(good)).is_ok()
+    for length in 0..good.len() {
+        let refused = try read(good[0..length])
+        assert refused is .Err(why) && !why.why().is_empty()
+    }
+    // Each byte of the outside in turn: magic, version, length, and the head of the first chunk.
+    for at in 0..GLB_HEAD + CHUNK_HEAD {
+        let broken = good.clone()
+        broken[at] ^= 0x90
+        assert (try read(broken)).is_err()
+    }
+}

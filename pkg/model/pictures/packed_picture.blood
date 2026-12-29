@@ -1,0 +1,166 @@
+/// Pictures in a form that a graphics card reads without unpacking them, with smaller versions for far away.
+namespace rubra.model
+
+/// The largest side of a picture, which is as much as cards take. That has 15 versions, down to a single dot.
+pub const LARGEST_PICTURE: u32 = 16_384
+/// How many dots a block is wide and high, and how many it has.
+priv const BLOCK_SIDE: u32 = 4
+priv const BLOCK_DOTS: u64 = 16
+/// How many bytes a block has, and a dot that is not in a block.
+priv const PICTURE_BLOCK: u64 = 16
+priv const DOT_BYTES: u64 = 4
+
+/// How the dots of a picture are written.
+@derive(Copy, Eq, Show)
+pub enum PictureForm {
+    /// Red, green, blue and how solid it is, a byte for each. Every card takes this.
+    Plain
+    /// Blocks of 4 by 4 dots in 16 bytes, for cards in desktop computers.
+    Bc3
+    /// The same size and closer to the original, for all but the oldest of those.
+    Bc7
+    /// The same size, for telephones and computers of Apple.
+    Astc
+}
+
+/// A picture as it is given to a card.
+pub struct PackedPicture {
+    pub form: PictureForm
+    /// Whether its numbers are spaced for the eye, as in photographs, and not amounts, as in bumps.
+    pub is_for_eyes: bool
+    /// Whether its first row is the lowest one. Usually it is the highest.
+    pub is_upside_down: bool = false
+    /// The picture itself, and then versions of half the size each.
+    pub levels: Vec<PictureLevel>
+}
+
+/// One version of a picture.
+pub struct PictureLevel {
+    pub width: u32
+    pub height: u32
+    /// Row after row, of dots or of blocks.
+    pub bytes: Vec<u8>
+}
+
+/// The number that Vulkan and KTX2 have for a form.
+pub fn PictureForm.number(form: PictureForm, is_for_eyes: bool) -> u32 {
+    let plain: u32 = match form {
+        .Plain => 37
+        .Bc3 => 137
+        .Bc7 => 145
+        .Astc => 157
+    }
+    // Between both of `Plain` there are others, and the rest are neighbours.
+    let step: u32 = if form == .Plain { 6 } else { 1 }
+    if is_for_eyes { plain + step } else { plain }
+}
+
+/// The form with that number, and whether it is for eyes.
+pub fn PictureForm.of_number(number: u32) -> Option<(PictureForm, bool)> {
+    for form in [PictureForm.Plain, PictureForm.Bc3, PictureForm.Bc7, PictureForm.Astc] {
+        for is_for_eyes in [false, true] {
+            if form.number(is_for_eyes) == number { return .Some((form, is_for_eyes)) }
+        }
+    }
+    .None
+}
+
+/// Whether it is made of blocks.
+pub fn PictureForm.is_blocks(form: PictureForm) -> bool { form != .Plain }
+
+/// How many bytes one row takes, of dots or of blocks. Cards ask for that.
+pub fn PictureForm.row_bytes(form: PictureForm, width: u32) -> u64 {
+    if form == .Plain { return width.to_u64() * DOT_BYTES }
+    (width.to_u64() + 3) / BLOCK_SIDE.to_u64() * PICTURE_BLOCK
+}
+
+/// How many bytes a version of this size takes.
+pub fn PictureForm.level_bytes(form: PictureForm, width: u32, height: u32) -> u64 {
+    let rows = if form == .Plain { height.to_u64() } else { (height.to_u64() + 3) / BLOCK_SIDE.to_u64() }
+    form.row_bytes(width) * rows
+}
+
+/// Turns the picture upside down, as some cards and files begin with the lowest row. Returns false and
+/// changes nothing when that cannot be done without unpacking it, which is so for BC7 and ASTC.
+pub fn PackedPicture.flip(mut picture: PackedPicture) -> bool {
+    if picture.form == .Bc7 || picture.form == .Astc { return false }
+    // Blocks that are only partly filled would leave a gap at the wrong end.
+    let is_whole = picture.levels.all({
+        level => level.height % BLOCK_SIDE == 0 || level.height < BLOCK_SIDE
+    })
+    if picture.form == .Bc3 && !is_whole { return false }
+    for i in 0..picture.levels.len() {
+        let (width, height) = (picture.levels[i].width, picture.levels[i].height)
+        flip_rows(mut picture.levels[i].bytes, picture.form.row_bytes(width))
+        if picture.form == .Bc3 { flip_blocks(mut picture.levels[i].bytes, height) }
+    }
+    picture.is_upside_down = !picture.is_upside_down
+    true
+}
+
+priv fn flip_rows(mut bytes: Vec<u8>, row: u64) {
+    let count = bytes.len() / row
+    for i in 0..count / 2 {
+        for at in 0..row { bytes.swap(i * row + at, (count - 1 - i) * row + at) }
+    }
+}
+
+/// Turns the rows within each block of BC3 round. Only as many as the picture has count.
+priv fn flip_blocks(mut bytes: Vec<u8>, height: u32) {
+    let rows = std.num.min(height, BLOCK_SIDE).to_u64()
+    for block in 0..bytes.len() / PICTURE_BLOCK {
+        let at = block * PICTURE_BLOCK
+        // Three bits for each dot say how solid it is, so 12 for each row, after two bytes.
+        let solid = std.bytes.load_u64_le(bytes, at) >> 16
+        let turned: u64 = 0
+        for row in 0..rows { turned |= (solid >> (row * 12) & 0xFFF) << ((rows - 1 - row) * 12) }
+        for i in 0..6u64 { bytes[at + 2 + i] = (turned >> (i * 8)).to_u8() }
+        // A byte for each row says which colours its dots have, after two colours.
+        for row in 0..rows / 2 { bytes.swap(at + 12 + row, at + 12 + rows - 1 - row) }
+    }
+}
+
+/// Unpacks one version into dots of 4 bytes: red, green, blue and how solid it is, row after row. This is for
+/// cards that do not take the form, and for looking at single dots.
+pub fn PackedPicture.unpack(
+    picture: PackedPicture,
+    level: u64 = 0,
+) -> Vec<u8> requires level < picture.levels.len() {
+    let from = picture.levels.view_of()[level]
+    let size = picture.form.level_bytes(from.width, from.height)
+    assert from.bytes.len() == size
+    if picture.form == .Plain { return from.bytes.clone() }
+    let (width, height) = (from.width.to_u64(), from.height.to_u64())
+    let out = Vec.filled<u8>(width * height * DOT_BYTES, 0)
+    let across = picture.form.row_bytes(from.width) / PICTURE_BLOCK
+    for block in 0..size / PICTURE_BLOCK {
+        let bits = BlockBits {
+            low: std.bytes.load_u64_le(from.bytes, block * PICTURE_BLOCK)
+            high: std.bytes.load_u64_le(from.bytes, block * PICTURE_BLOCK + 8)
+        }
+        let dots = match picture.form {
+            .Bc3 => unpack_bc3(bits)
+            .Bc7 => unpack_bc7(bits)
+            .Astc | .Plain => unpack_astc(bits, picture.is_for_eyes)
+        }
+        for i in 0..BLOCK_DOTS {
+            let (x, y) = (block % across * 4 + i % 4, block / across * 4 + i / 4)
+            if x >= width || y >= height { continue }
+            for k in 0..DOT_BYTES { out[(y * width + x) * DOT_BYTES + k] = dots[i * DOT_BYTES + k] }
+        }
+    }
+    out
+}
+
+/// The 128 bits of a block, the first of which is the lowest.
+@derive(Copy)
+priv struct BlockBits { low: u64, high: u64 }
+
+/// Takes the next `count` bits out, at most 32.
+priv fn take_bits(mut bits: BlockBits, count: u64) -> u32 {
+    if count == 0 { return 0 }
+    let taken = (bits.low & (1u64 << count) - 1).to_u32()
+    bits.low = bits.low >> count | bits.high << (64 - count)
+    bits.high = bits.high >> count
+    taken
+}

@@ -1,0 +1,125 @@
+/// Reading KTX2, the format of files for pictures that a card reads as they are. Version 2.0 of its
+/// specification is meant wherever a number has no other reason.
+namespace rubra.model
+
+/// The head: the first 12 bytes, 9 numbers, and where the other parts are.
+priv const KTX2_HEAD: u64 = 80
+/// Where the list of all versions of the picture begins, and how many bytes each has there.
+priv const LEVEL_ENTRY: u64 = 24
+/// How the versions may be packed once more.
+priv const NOT_PACKED: u32 = 0
+priv const WITH_BASIS: u32 = 1
+priv const WITH_ZSTD: u32 = 2
+priv const WITH_ZLIB: u32 = 3
+/// The entry that says where up is, with `d` for down in its second letter when the highest row comes first.
+priv const ORIENTATION: str = "KTXorientation"
+
+/// The numbers at the beginning of a file.
+@derive(Copy)
+priv struct Ktx2Head {
+    form: PictureForm
+    is_for_eyes: bool
+    width: u32
+    height: u32
+    levels: u64
+    packed_with: u32
+}
+
+/// Reads a picture from the bytes of a KTX2 file, with all of its smaller versions. It can be made of plain
+/// dots, BC3, BC7 or ASTC with blocks of 4 by 4, and be packed with Zstandard or zlib.
+pub fn read_packed_picture(bytes: [u8], limits: Limits = Limits {}) -> PackedPicture fails { Refused } {
+    if bytes.len() > limits.file {
+        fail .TooLarge("the picture has ${bytes.len()} bytes, and ${limits.file} is the most")
+    }
+    if !bytes.starts_with(KTX2_MAGIC) { fail .Damaged("this is no KTX2 file") }
+    let _ = cut(bytes, 0, KTX2_HEAD, "the head of the picture")?
+    let head = head_of(bytes)?
+    let purse = Purse { left: limits.unpacked }
+    let picture = PackedPicture { form: head.form, is_for_eyes: head.is_for_eyes, levels: [] }
+    picture.is_upside_down = is_upside_down(bytes)?
+    let _ = cut(bytes, KTX2_HEAD, head.levels * LEVEL_ENTRY, "the list of versions")?
+    for i in 0..head.levels {
+        let (width, height) = (half_size(head.width, i), half_size(head.height, i))
+        let size = head.form.level_bytes(width, height)
+        take(mut purse, size, 1, "version $i of the picture")?
+        let entry = KTX2_HEAD + i * LEVEL_ENTRY
+        let content = level_content(bytes, entry, size, head.packed_with, "version $i of the picture")?
+        picture.levels.push(PictureLevel { width, height, bytes: content })
+    }
+    picture
+}
+
+/// The side of a version, which is half that of the one before, and never less than a dot.
+priv fn half_size(side: u32, level: u64) -> u32 { std.num.max(side >> level.to_u32(), 1) }
+
+priv fn head_of(bytes: [u8]) -> Ktx2Head fails { Refused } {
+    let numbers: [u32; 9] = [0; 9]
+    for i in 0..numbers.len() { numbers[i] = std.bytes.load_u32_le(bytes, KTX2_MAGIC.len() + i * 4) }
+    // The second one says how many bytes a number has, which is 1 for all forms here.
+    let (number, width, height) = (numbers[0], numbers[2], numbers[3])
+    let (depth, layers, faces) = (numbers[4], numbers[5], numbers[6])
+    let (levels, packed_with) = (numbers[7], numbers[8])
+    let .Some((form, is_for_eyes)) = PictureForm.of_number(number) else {
+        fail .Unknown("the picture has the form $number, and only plain, BC3, BC7 and ASTC 4x4 can be read")
+    }
+    if width == 0 || height == 0 { fail .Damaged("the picture has no size") }
+    if width > LARGEST_PICTURE || height > LARGEST_PICTURE {
+        fail .TooLarge("the picture has $width by $height dots, and $LARGEST_PICTURE is the most")
+    }
+    if depth > 0 || layers > 1 || faces != 1 { fail .Unknown("the file has more than one flat picture") }
+    // Without any the reader is asked to make the smaller ones, and there is one.
+    let count = std.num.max(levels, 1).to_u64()
+    let most = 32 - std.num.max(width, height).leading_zeros().to_u64()
+    if count > most { fail .Damaged("there are $count versions, and $most is the most") }
+    if packed_with == WITH_BASIS { fail .Unknown("the picture is packed with Basis Universal") }
+    if packed_with > WITH_ZLIB { fail .Unknown("the picture is packed in an unknown way, $packed_with") }
+    Ktx2Head { form, is_for_eyes, width, height, levels: count, packed_with }
+}
+
+/// The bytes of one version, unpacked when they are packed. They have to be exactly `size`.
+priv fn level_content(
+    bytes: [u8],
+    entry: u64,
+    size: u64,
+    packed_with: u32,
+    what: str,
+) -> Vec<u8> fails { Refused } {
+    let (from, length) = (std.bytes.load_u64_le(bytes, entry), std.bytes.load_u64_le(bytes, entry + 8))
+    let content = cut(bytes, from, length, what)?
+    let unpacked = match packed_with {
+        WITH_ZSTD => std.compress.zstd.decompress(content, size) catch {
+            _ => fail .Damaged("$what cannot be unpacked")
+        }
+        WITH_ZLIB => {
+            let options = std.compress.deflate.Options { max_out: size }
+            std.compress.deflate.inflate_zlib(content, options) catch {
+                _ => fail .Damaged("$what cannot be unpacked")
+            }
+        }
+        _ => {
+            if length != size { fail .Damaged("$what has $length bytes, and needs $size") }
+            content.to_vec()
+        }
+    }
+    if unpacked.len() != size { fail .Damaged("$what has ${unpacked.len()} bytes, and needs $size") }
+    unpacked
+}
+
+/// Looks for the entry about where up is, among those that say something about the picture in words.
+priv fn is_upside_down(bytes: [u8]) -> bool fails { Refused } {
+    let from = std.bytes.load_u32_le(bytes, 56).to_u64()
+    let length = std.bytes.load_u32_le(bytes, 60).to_u64()
+    let words = cut(bytes, from, length, "the words about the picture")?
+    let at: u64 = 0
+    while at + 4 <= words.len() {
+        let size = std.bytes.load_u32_le(words, at).to_u64()
+        let entry = cut(words, at + 4, size, "an entry about the picture")?
+        let name = std.bytes.of_str(ORIENTATION)
+        // Name, a zero, and then `rd` or `ru`.
+        if entry.starts_with(name) && size >= name.len() + 3 && entry[name.len()] == 0 {
+            return entry[name.len() + 2] == 'u'
+        }
+        at += 4 + (size + 3) / 4 * 4
+    }
+    false
+}

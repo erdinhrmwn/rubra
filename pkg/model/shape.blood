@@ -1,0 +1,120 @@
+/// Bending meshes with bones and changing their shape, without the card. And the same bones packed for a
+/// card.
+namespace rubra.model
+
+/// Room for the corners of a part as they are now, to be used again in every frame.
+pub struct Shape {
+    pub positions: Vec<math.Vec3>
+    pub normals: Vec<math.Vec3>
+    pub tangents: Vec<math.Vec4>
+    /// Where each bone of the skin takes the corners that follow it.
+    pub matrices: Vec<math.Mat4>
+}
+
+/// Room that is large enough for `part` of `model`.
+pub fn Shape.of(model: Model, part: u64) -> Shape {
+    let mesh = model.parts[part].mesh
+    let count = match model.parts[part].skin {
+        .Some(skin) => model.figure.skins[skin].bones.len()
+        .None => 0
+    }
+    Shape {
+        positions: model.meshes[mesh].positions.clone()
+        normals: model.meshes[mesh].normals.clone()
+        tangents: model.meshes[mesh].tangents.clone()
+        matrices: Vec.filled(count, math.Mat4.IDENTITY)
+    }
+}
+
+/// Works out where the corners of a part are in this pose: first its morphs, and then its bones. What has a
+/// skin is then placed in the model, and what has none is placed by `Model.place_of`.
+pub fn Model.shape_into(model: Model, pose: Pose, part: u64, mut shape: Shape) {
+    let used = model.parts[part]
+    let mesh = model.meshes.view_of()[used.mesh]
+    copy_corners(mesh, mut shape)
+    if !mesh.morphs.is_empty() {
+        morph(mesh.morphs, model.figure.shapes_at(pose, used.node), mut shape)
+    }
+    let .Some(skin) = used.skin else { return }
+    model.figure.bone_matrices(pose, skin, mut shape.matrices.items.slice_mut(0, shape.matrices.len()))
+    bend(mesh.bones, mesh.weights, mut shape)
+}
+
+priv fn copy_corners(mesh: Mesh, mut shape: Shape) {
+    for i in 0..mesh.positions.len() { shape.positions[i] = mesh.positions[i] }
+    for i in 0..mesh.normals.len() { shape.normals[i] = mesh.normals[i] }
+    for i in 0..mesh.tangents.len() { shape.tangents[i] = mesh.tangents[i] }
+}
+
+/// Moves the corners some of the way to each shape. A strength of 1 is all of it, and more or less than
+/// nothing is allowed as well.
+priv fn morph(morphs: Vec<Morph>, strengths: [f32], mut shape: Shape) {
+    for i in 0..std.num.min(morphs.len(), strengths.len()) {
+        let strength = strengths[i]
+        if strength == 0.0 { continue }
+        for at in 0..morphs[i].positions.len() {
+            shape.positions[at] = shape.positions[at].add(morphs[i].positions[at].scale(strength))
+        }
+        for at in 0..std.num.min(morphs[i].normals.len(), shape.normals.len()) {
+            shape.normals[at] = shape.normals[at].add(morphs[i].normals[at].scale(strength))
+        }
+        for at in 0..std.num.min(morphs[i].tangents.len(), shape.tangents.len()) {
+            let changed = shape.tangents[at].truncate().add(morphs[i].tangents[at].scale(strength))
+            shape.tangents[at] = changed.extend(shape.tangents[at].w)
+        }
+    }
+    for at in 0..shape.normals.len() { shape.normals[at] = shape.normals[at].normalize_or_zero() }
+    for at in 0..shape.tangents.len() { shape.tangents[at] = with_length_one(shape.tangents[at]) }
+}
+
+priv fn with_length_one(tangent: math.Vec4) -> math.Vec4 {
+    tangent.truncate().normalize_or_zero().extend(tangent.w)
+}
+
+/// Takes every corner along with the bones that hold it, each as much as its weight says.
+priv fn bend(bones: Vec<[u16; 4]>, weights: Vec<math.Vec4>, mut shape: Shape) {
+    let (has_normals, has_tangents) = (!shape.normals.is_empty(), !shape.tangents.is_empty())
+    for at in 0..shape.positions.len() {
+        let matrix = matrix_at(shape.matrices, bones[at], weights[at])
+        shape.positions[at] = matrix.transform_point3(shape.positions[at])
+        if has_normals { shape.normals[at] = turn_normal(matrix, shape.normals[at]) }
+        if !has_tangents { continue }
+        let tangent = shape.tangents[at]
+        let along = matrix.transform_vector3(tangent.truncate()).normalize_or_zero()
+        shape.tangents[at] = along.extend(tangent.w)
+    }
+}
+
+/// The matrices of the bones of a corner, added up by weight.
+priv fn matrix_at(matrices: Vec<math.Mat4>, bones: [u16; 4], weights: math.Vec4) -> math.Mat4 {
+    let first = scaled(matrices[bones[0].to_u64()], weights.x)
+    // Most corners of most figures hang on one or two bones.
+    if weights.y == 0.0 && weights.z == 0.0 && weights.w == 0.0 { return first }
+    let two = added(first, scaled(matrices[bones[1].to_u64()], weights.y))
+    if weights.z == 0.0 && weights.w == 0.0 { return two }
+    let three = added(two, scaled(matrices[bones[2].to_u64()], weights.z))
+    added(three, scaled(matrices[bones[3].to_u64()], weights.w))
+}
+
+priv fn scaled(m: math.Mat4, by: f32) -> math.Mat4 {
+    math.Mat4.from_cols(m.x_axis.scale(by), m.y_axis.scale(by), m.z_axis.scale(by), m.w_axis.scale(by))
+}
+
+priv fn added(a: math.Mat4, b: math.Mat4) -> math.Mat4 {
+    math.Mat4.from_cols(
+        a.x_axis.add(b.x_axis),
+        a.y_axis.add(b.y_axis),
+        a.z_axis.add(b.z_axis),
+        a.w_axis.add(b.w_axis),
+    )
+}
+
+/// Turns a normal so that it still stands upright on a surface that is stretched unevenly or mirrored. The
+/// cofactors of the matrix do that, and unlike its inverse they are always there.
+priv fn turn_normal(m: math.Mat4, normal: math.Vec3) -> math.Vec3 {
+    let (x, y, z) = (m.x_axis.truncate(), m.y_axis.truncate(), m.z_axis.truncate())
+    let (for_x, for_y, for_z) = (y.cross(z), z.cross(x), x.cross(y))
+    let side: f32 = if x.dot(for_x) < 0.0 { -1.0 } else { 1.0 }
+    let turned = for_x.scale(normal.x).add(for_y.scale(normal.y)).add(for_z.scale(normal.z))
+    turned.scale(side).normalize_or_zero()
+}

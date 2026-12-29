@@ -1,0 +1,93 @@
+/// How far each dot of a block of ASTC is from one colour to the other, and to which part of the block it
+/// belongs.
+namespace rubra.model
+
+/// The steps for all 16 dots, for one or two layers. The bits for them run backwards from the end of the
+/// block.
+priv fn steps_of_dots(block: BlockBits, grid: StepGrid, count: u64, layers: u64) -> [[u32; 16]; 2] {
+    let backwards = BlockBits { low: block.high.reverse_bits(), high: block.low.reverse_bits() }
+    let numbers = read_scaled(backwards, grid.scale, count)
+    let steps: [u32; 64] = [0; 64]
+    for i in 0..count { steps[i] = to_step(numbers[i], grid.scale) }
+    let dots: [[u32; 16]; 2] = [[0; 16]; 2]
+    for layer in 0..layers {
+        for i in 0..BLOCK_DOTS {
+            dots[layer][i] = step_at(steps, grid, layer, layers, i % 4, i / 4)
+        }
+    }
+    dots
+}
+
+/// The step at a dot, between up to four of a grid that is coarser than the dots. All sums are those of the
+/// specification, so that every card and program gets the same.
+priv fn step_at(steps: [u32; 64], grid: StepGrid, layer: u64, layers: u64, x: u64, y: u64) -> u32 {
+    // 1024 stands for the whole way over the block, and the grid has 16 places between two steps.
+    let across = (WHOLE_WAY + 2) / 3
+    let (far_x, far_y) = (
+        (across * x * (grid.width - 1) + 32) >> 6,
+        (across * y * (grid.height - 1) + 32) >> 6,
+    )
+    let (at, part_x, part_y) = ((far_y >> 4) * grid.width + (far_x >> 4), far_x & 15, far_y & 15)
+    let both = (part_x * part_y + 8) >> 4
+    let shares = [16 + both - part_x - part_y, part_x - both, part_y - both, both]
+    let sum: u64 = 8
+    for (i, place) in [(0u64, at), (1, at + 1), (2, at + grid.width), (3, at + grid.width + 1)] {
+        // Beyond the edge of the grid nothing has a share.
+        if shares[i] > 0 { sum += shares[i] * steps[place * layers + layer].to_u64() }
+    }
+    (sum >> 4).to_u32()
+}
+
+priv const WHOLE_WAY: u64 = 1024
+
+/// The part that a dot belongs to. Nobody drew these 1024 divisions: they come out of a sum with numbers that
+/// are mixed from the number of the division.
+priv fn astc_part(division: u32, x: u32, y: u32, parts: u64) -> u64 {
+    if parts == 1 { return 0 }
+    let seed = division + (parts.to_u32() - 1) * 1024
+    let mix = mixed_up(seed)
+    let numbers: [u32; 12] = [0; 12]
+    for (i, shift) in [
+        (0u64, 0u32), (1, 4), (2, 8), (3, 12), (4, 16), (5, 20), (6, 24), (7, 28), (8, 18), (9, 22), (10, 26)
+    ] {
+        numbers[i] = mix >> shift & 15
+    }
+    numbers[11] = mix.rotate_left(2) & 15
+    let one: u32 = if seed & 2 != 0 { 4 } else { 5 }
+    let two: u32 = if parts == 3 { 6 } else { 5 }
+    let (first, second) = if seed & 1 != 0 { (one, two) } else { (two, one) }
+    let third = if seed & 0x10 != 0 { first } else { second }
+    for i in 0..numbers.len() {
+        let shift = if i >= 8 { third } else if i % 2 == 0 { first } else { second }
+        numbers[i] = numbers[i] * numbers[i] >> shift
+    }
+    // Blocks as small as these are looked at with twice their size.
+    let (far_x, far_y) = (x * 2, y * 2)
+    let sums = [
+        numbers[0] * far_x + numbers[1] * far_y + (mix >> 14) & 63,
+        numbers[2] * far_x + numbers[3] * far_y + (mix >> 10) & 63,
+        if parts < 3 { 0 } else { numbers[4] * far_x + numbers[5] * far_y + (mix >> 6) & 63 },
+        if parts < 4 { 0 } else { numbers[6] * far_x + numbers[7] * far_y + (mix >> 2) & 63 },
+    ]
+    // The largest one wins, and the first of those that are equal.
+    let largest: u64 = 0
+    for i in 1..4 {
+        if sums[i] > sums[largest] { largest = i }
+    }
+    largest
+}
+
+/// Spreads the few bits of a number over 32. The steps are those of the specification.
+priv fn mixed_up(seed: u32) -> u32 {
+    let p = seed
+    p ^= p >> 15
+    p = p.wrapping_sub(p << 17)
+    p = p.wrapping_add(p << 7)
+    p = p.wrapping_add(p << 4)
+    p ^= p >> 5
+    p = p.wrapping_add(p << 16)
+    p ^= p >> 7
+    p ^= p >> 3
+    p ^= p << 6
+    p ^ p >> 17
+}

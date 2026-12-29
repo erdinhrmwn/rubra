@@ -1,0 +1,119 @@
+/// Unpacking BC7, also known as BPTC. A block has one of eight layouts, and up to three parts with two
+/// colours each. Its dots lie on the lines between those.
+namespace rubra.model
+
+/// What a layout has: parts, bits for which division it is, bits that say how the parts of a colour are
+/// swapped, one for which of two lists of steps is for colours, bits of each part of a colour and of how
+/// solid it is, one more bit for each colour or for each two of them, and the bits of a step in the first and
+/// the second list.
+@derive(Copy)
+priv struct Layout {
+    parts: u64
+    division: u64
+    swap: u64 = 0
+    choice: u64 = 0
+    colour: u64
+    solid: u64 = 0
+    own_bit: bool = false
+    shared_bit: bool = false
+    steps: u64
+    more_steps: u64 = 0
+}
+
+priv const LAYOUTS: [Layout; 8] = [
+    Layout { parts: 3, division: 4, colour: 4, own_bit: true, steps: 3 },
+    Layout { parts: 2, division: 6, colour: 6, shared_bit: true, steps: 3 },
+    Layout { parts: 3, division: 6, colour: 5, steps: 2 },
+    Layout { parts: 2, division: 6, colour: 7, own_bit: true, steps: 2 },
+    Layout { parts: 1, division: 0, swap: 2, choice: 1, colour: 5, solid: 6, steps: 2, more_steps: 3 },
+    Layout { parts: 1, division: 0, swap: 2, colour: 7, solid: 8, steps: 2, more_steps: 2 },
+    Layout { parts: 1, division: 0, colour: 7, solid: 7, own_bit: true, steps: 4 },
+    Layout { parts: 2, division: 6, colour: 5, solid: 5, own_bit: true, steps: 2 },
+]
+
+/// How far each step is on the way from one colour to the other, in parts of 64.
+priv const FOUR_STEPS: [u32; 4] = [0, 21, 43, 64]
+priv const EIGHT_STEPS: [u32; 8] = [0, 9, 18, 27, 37, 46, 55, 64]
+priv const SIXTEEN_STEPS: [u32; 16] = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64]
+
+/// The two ends of the line of each part: red, green, blue and how solid it is.
+priv struct Lines { ends: [[u32; 4]; 6] }
+
+/// The 16 dots of a block, 4 bytes for each. One without a known layout is black and see-through.
+priv fn unpack_bc7(block: BlockBits) -> [u8; 64] {
+    let dots: [u8; 64] = [0; 64]
+    let bits = block
+    let number: u64 = 0
+    while number < LAYOUTS.len() && take_bits(mut bits, 1) == 0 { number += 1 }
+    if number == LAYOUTS.len() { return dots }
+    let layout = LAYOUTS[number]
+    let division = take_bits(mut bits, layout.division).to_u64()
+    let swap = take_bits(mut bits, layout.swap).to_u64()
+    let is_other_way = take_bits(mut bits, layout.choice) == 1
+    let lines = read_lines(mut bits, layout)
+    let first = read_steps(mut bits, layout.parts, division, layout.steps)
+    let second = if layout.more_steps > 0 {
+        read_steps(mut bits, layout.parts, division, layout.more_steps)
+    } else {
+        first
+    }
+    let (for_colour, for_solid) = if is_other_way { (second, first) } else { (first, second) }
+    for i in 0..BLOCK_DOTS {
+        let part = part_of_dot(layout.parts, division, i)
+        for k in 0..4u64 {
+            let far = if k == 3 { for_solid[i] } else { for_colour[i] }
+            let (a, b) = (lines.ends[part * 2][k], lines.ends[part * 2 + 1][k])
+            dots[i * 4 + k] = ((a * (64 - far) + b * far + 32) >> 6).to_u8()
+        }
+        if swap > 0 {
+            let solid = dots[i * 4 + 3]
+            dots[i * 4 + 3] = dots[i * 4 + swap - 1]
+            dots[i * 4 + swap - 1] = solid
+        }
+    }
+    dots
+}
+
+priv fn read_lines(mut bits: BlockBits, layout: Layout) -> Lines {
+    let ends: [[u32; 4]; 6] = [[255; 4]; 6]
+    let count = layout.parts * 2
+    let widths = [layout.colour, layout.colour, layout.colour, layout.solid]
+    for k in 0..4u64 {
+        if widths[k] == 0 { continue }
+        for i in 0..count { ends[i][k] = take_bits(mut bits, widths[k]) }
+    }
+    let has_bit = layout.own_bit || layout.shared_bit
+    let last: u32 = 0
+    for i in 0..count {
+        if layout.own_bit || layout.shared_bit && i % 2 == 0 { last = take_bits(mut bits, 1) }
+        for k in 0..4u64 {
+            if widths[k] == 0 { continue }
+            let number = if has_bit { ends[i][k] << 1 | last } else { ends[i][k] }
+            ends[i][k] = to_eight_bits(number, if has_bit { widths[k] + 1 } else { widths[k] })
+        }
+    }
+    Lines { ends }
+}
+
+/// A number with 4 to 8 bits as one with 8, so that all ones stay all ones: its highest bits come again
+/// below.
+priv fn to_eight_bits(number: u32, width: u64) -> u32 {
+    let high = number << (8 - width).to_u32()
+    high | high >> width.to_u32()
+}
+
+/// How far each dot is along its line, in parts of 64. One dot of each part has a bit less, as its highest is
+/// always 0.
+priv fn read_steps(mut bits: BlockBits, parts: u64, division: u64, width: u64) -> [u32; 16] {
+    let steps: [u32; 16] = [0; 16]
+    for i in 0..BLOCK_DOTS {
+        let bits_here = if is_short_dot(parts, division, i) { width - 1 } else { width }
+        let step = take_bits(mut bits, bits_here).to_u64()
+        steps[i] = match width {
+            2 => FOUR_STEPS[step]
+            3 => EIGHT_STEPS[step]
+            _ => SIXTEEN_STEPS[step]
+        }
+    }
+    steps
+}

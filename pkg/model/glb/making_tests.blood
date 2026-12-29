@@ -1,0 +1,122 @@
+/// Making small glTF files inside of tests.
+namespace rubra.model
+
+/// A GLB that is being put together: its second chunk, and the lists that say what is in there.
+priv struct Making { bin: std.bytes.Bytes, views: Vec<str>, accessors: Vec<str> }
+
+priv fn new_making() -> Making { Making { bin: std.bytes.Bytes.new(), views: [], accessors: [] } }
+
+/// Adds bytes as a view of their own, and returns its number.
+priv fn add_view(mut making: Making, bytes: [u8], more: str = "") -> u64 {
+    while making.bin.len() % 4 != 0 { making.bin.push_byte(0) }
+    making.views.push("""
+    {"buffer":0,"byteOffset":${making.bin.len()},"byteLength":${bytes.len()}$more}
+    """)
+    making.bin.push_bytes(bytes)
+    making.views.len() - 1
+}
+
+/// Adds a list of `count` entries that lies in a view, and returns its number.
+priv fn add_accessor(mut making: Making, view: u64, form: u64, kind: str, count: u64, more: str = "") -> u64 {
+    making.accessors.push("""
+    {"bufferView":$view,"componentType":$form,"type":"$kind","count":$count$more}
+    """)
+    making.accessors.len() - 1
+}
+
+priv fn bytes_of_floats(numbers: [f32]) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    for number in numbers { bytes.push_u32_le(number.to_bits()) }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn bytes_of_shorts(numbers: [u16]) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    for number in numbers { bytes.push_u16_le(number) }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+/// Adds a list of numbers of 4 bytes, and returns its number.
+priv fn add_floats(mut making: Making, kind: str, numbers: [f32]) -> u64 {
+    let view = add_view(mut making, bytes_of_floats(numbers))
+    add_accessor(mut making, view, 5126, kind, numbers.len() / (width_of(kind) ?? 1))
+}
+
+/// Adds a list of corners of triangles, and returns its number.
+priv fn add_corners(mut making: Making, corners: [u16]) -> u64 {
+    let view = add_view(mut making, bytes_of_shorts(corners))
+    add_accessor(mut making, view, 5123, "SCALAR", corners.len())
+}
+
+/// The whole file. `rest` is everything of the description but the lists of `making`.
+priv fn finish(making: Making, rest: str) -> Vec<u8> {
+    let (views, accessors) = (std.text.join(making.views, ","), std.text.join(making.accessors, ","))
+    let json = """
+    {"asset":{"version":"2.0"},"buffers":[{"byteLength":${making.bin.len()}}],
+    "bufferViews":[$views],"accessors":[$accessors],$rest}
+    """
+    glb_of(std.bytes.of_str(json), making.bin)
+}
+
+/// A GLB around a description and a second chunk, with all lengths as they have to be.
+priv fn glb_of(json: [u8], bin: [u8]) -> Vec<u8> {
+    let (json_room, bin_room) = ((json.len() + 3) / 4 * 4, (bin.len() + 3) / 4 * 4)
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(GLB_MAGIC)
+    out.push_u32_le(GLB_VERSION)
+    out.push_u32_le((GLB_HEAD + CHUNK_HEAD * 2 + json_room + bin_room).to_u32())
+    out.push_u32_le(json_room.to_u32())
+    out.push_u32_le(JSON_CHUNK)
+    out.push_bytes(json)
+    for _ in json.len()..json_room { out.push_byte(' ') }
+    out.push_u32_le(bin_room.to_u32())
+    out.push_u32_le(BIN_CHUNK)
+    out.push_bytes(bin)
+    for _ in bin.len()..bin_room { out.push_byte(0) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A square of one metre that looks along Z, with its pictures upright, as the only mesh of a making.
+priv fn square_making() -> (Making, str) {
+    let making = new_making()
+    let places = add_floats(mut making, "VEC3", [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0])
+    let normals = add_floats(mut making, "VEC3", [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0])
+    let uvs = add_floats(mut making, "VEC2", [0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0])
+    let corners = add_corners(mut making, [0, 1, 2, 0, 2, 3])
+    let lists = """
+    "attributes":{"POSITION":$places,"NORMAL":$normals,"TEXCOORD_0":$uvs},"indices":$corners
+    """
+    (making, lists)
+}
+
+/// A file beside the tests. They run in the folder of the workspace.
+priv fn test_file(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("pkg/model/testdata/$name")?
+}
+
+/// The triples of numbers in a text, one in each line.
+priv fn places_in(text: [u8]) -> Vec<math.Vec3> fails { Refused } {
+    let places: Vec<math.Vec3> = []
+    let words = Words { from: [], to: [], line: 0 }
+    let at: u64 = 0
+    while at < text.len() {
+        at = read_line(text, at, mut words)
+        if words.from.is_empty() { continue }
+        let (x, y) = (number_word(text, words, 0, .None)?, number_word(text, words, 1, .None)?)
+        places.push(math.Vec3.new(x, y, number_word(text, words, 2, .None)?))
+    }
+    places
+}
+
+/// How far the furthest of `places` is from the nearest of `corners`, and the other way round.
+priv fn largest_gap(places: Vec<math.Vec3>, corners: Vec<math.Vec3>) -> f32 {
+    let largest: f32 = 0.0
+    for (from, to) in [(places.clone(), corners.clone()), (corners.clone(), places.clone())] {
+        for one in from {
+            let nearest = std.f32.INFINITY
+            for other in to { nearest = std.f32.min(nearest, one.distance(other)) }
+            largest = std.f32.max(largest, nearest)
+        }
+    }
+    largest
+}

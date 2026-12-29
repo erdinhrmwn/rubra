@@ -1,0 +1,173 @@
+/// Whether a point of a surface may be moved onto a neighbour.
+namespace rubra.model
+
+/// A triangle may not turn further than this when one of its corners moves: the cosine of 45 degrees.
+priv const MOST_TURN: f32 = 0.7
+/// Two numbers that say where in a picture a corner is are the same when they are this near.
+priv const SAME_UV: f32 = 1.0e-5
+
+/// Room for looking around a point, to be used again.
+priv struct Around {
+    /// The neighbours, and how many triangles each shares with the point in the middle.
+    points: Vec<u32> = []
+    shared: Vec<u32> = []
+    others: Vec<u32> = []
+    others_shared: Vec<u32> = []
+    /// Which corner each corner of the point becomes.
+    old_corners: Vec<u32> = []
+    new_corners: Vec<u32> = []
+}
+
+priv fn look_around(surface: Surface, point: u32, mut points: Vec<u32>, mut shared: Vec<u32>) {
+    points.clear()
+    shared.clear()
+    let slot = surface.first_slot[point.to_u64()]
+    while slot != NOWHERE {
+        for other in points_of(surface, slot.to_u64() / THREE) {
+            if other == point { continue }
+            let known = points.index_of(other) ?? points.len()
+            if known == points.len() {
+                points.push(other)
+                shared.push(0)
+            }
+            shared[known] += 1
+        }
+        slot = surface.next[slot.to_u64()]
+    }
+}
+
+/// What it costs to move `from` onto `to` beside the change in shape, as a squared distance, or nothing when
+/// that would tear, fold or smear something.
+priv fn price_of(surface: Surface, meshes: [Mesh], from: u32, to: u32, mut around: Around) -> Option<f64> {
+    if surface.slots[from.to_u64()] > MOST_AROUND || surface.slots[to.to_u64()] > MOST_AROUND { return .None }
+    if !keeps_together(surface, from, to, mut around) || turns_over(surface, from, to) { return .None }
+    around.old_corners.clear()
+    around.new_corners.clear()
+    if !match_corners(surface, from, to, mut around) { return .None }
+    if !match_others(surface, meshes, from, to, mut around) { return .None }
+
+    let most: f32 = 0.0
+    for i in 0..around.old_corners.len() {
+        let (old, new) = (around.old_corners[i], around.new_corners[i])
+        let .Some(spot) = spot_of(surface, from, to, old, new) else { continue }
+        most = std.f32.max(most, change_at(surface, meshes, old, spot))
+    }
+    .Some(most.to_f64() * most.to_f64())
+}
+
+/// Whether the surface has no more holes and no more folds afterwards.
+priv fn keeps_together(surface: Surface, from: u32, to: u32, mut around: Around) -> bool {
+    look_around(surface, from, mut around.points, mut around.shared)
+    look_around(surface, to, mut around.others, mut around.others_shared)
+    let at = around.points.index_of(to) ?? around.points.len()
+    if at == around.points.len() { return false }
+    let shared = around.shared[at]
+    // An edge of three triangles or more belongs to something that is not a plain surface.
+    if around.shared.any({ count => count > 2 }) { return false }
+    // A border may only move along itself.
+    if shared == 2 && around.shared.any({ count => count == 1 }) { return false }
+    let both: u32 = 0
+    for point in around.points {
+        if around.others.contains(point) { both += 1 }
+    }
+    // A neighbour of both that is in no triangle with both would become an edge that is there twice.
+    both == shared
+}
+
+/// Whether a triangle would turn over, or lose its area.
+priv fn turns_over(surface: Surface, from: u32, to: u32) -> bool {
+    let slot = surface.first_slot[from.to_u64()]
+    while slot != NOWHERE {
+        let points = points_of(surface, slot.to_u64() / THREE)
+        slot = surface.next[slot.to_u64()]
+        if has_point(points, to) { continue }
+        let before = normal_between(surface, points)
+        let moved = points
+        for i in 0..THREE {
+            if moved[i] == from { moved[i] = to }
+        }
+        let after = normal_between(surface, moved)
+        if !(before.dot(after) > MOST_TURN * before.length() * after.length()) { return true }
+    }
+    false
+}
+
+/// Finds out from the triangles that have both points which corner becomes which. Returns false when they do
+/// not agree on it.
+priv fn match_corners(surface: Surface, from: u32, to: u32, mut around: Around) -> bool {
+    let slot = surface.first_slot[from.to_u64()]
+    while slot != NOWHERE {
+        let first = slot.to_u64() / THREE * THREE
+        let corner = surface.corners[slot.to_u64()]
+        slot = surface.next[slot.to_u64()]
+        for i in first..first + THREE {
+            if point_at_slot(surface, i) != to { continue }
+            let known = around.old_corners.index_of(corner) ?? around.old_corners.len()
+            if known == around.old_corners.len() {
+                around.old_corners.push(corner)
+                around.new_corners.push(surface.corners[i])
+            }
+            if around.new_corners[known] != surface.corners[i] { return false }
+        }
+    }
+    true
+}
+
+/// Finds a new corner for all that are in no triangle with both points. That is only possible when one that
+/// is known already lies at the same place of the pictures, such as on both sides of a sharp edge.
+priv fn match_others(surface: Surface, meshes: [Mesh], from: u32, to: u32, mut around: Around) -> bool {
+    let matched = around.old_corners.len()
+    let slot = surface.first_slot[from.to_u64()]
+    while slot != NOWHERE {
+        let corner = surface.corners[slot.to_u64()]
+        slot = surface.next[slot.to_u64()]
+        if around.old_corners.contains(corner) { continue }
+        let best: Option<u32> = .None
+        for i in 0..matched {
+            if !is_same_but_normal(surface, meshes, corner, around.old_corners[i]) { continue }
+            best = most_alike(surface, meshes, to, corner, around.new_corners[i])
+            break
+        }
+        let .Some(found) = best else { return false }
+        around.old_corners.push(corner)
+        around.new_corners.push(found)
+    }
+    true
+}
+
+/// Of the corners at `point` that differ from `like` in nothing but the normal, the one whose normal is
+/// nearest to that of `corner`.
+priv fn most_alike(surface: Surface, meshes: [Mesh], point: u32, corner: u32, like: u32) -> Option<u32> {
+    let best = like
+    let slot = surface.first_slot[point.to_u64()]
+    while slot != NOWHERE {
+        let other = surface.corners[slot.to_u64()]
+        slot = surface.next[slot.to_u64()]
+        if !is_same_but_normal(surface, meshes, other, like) { continue }
+        if alike(surface, meshes, corner, other) > alike(surface, meshes, corner, best) { best = other }
+    }
+    .Some(best)
+}
+
+/// The cosine between the normals of two corners of the same mesh.
+priv fn alike(surface: Surface, meshes: [Mesh], a: u32, b: u32) -> f32 {
+    let mesh = surface.mesh_of[a.to_u64()].to_u64()
+    if meshes[mesh].normals.is_empty() { return 1.0 }
+    let first = surface.first_corner[mesh]
+    meshes[mesh].normals[a.to_u64() - first].dot(meshes[mesh].normals[b.to_u64() - first])
+}
+
+priv fn is_same_but_normal(surface: Surface, meshes: [Mesh], a: u32, b: u32) -> bool {
+    if a == b { return true }
+    let mesh = surface.mesh_of[a.to_u64()].to_u64()
+    if mesh != surface.mesh_of[b.to_u64()].to_u64() { return false }
+    let first = surface.first_corner[mesh]
+    let (one, two) = (a.to_u64() - first, b.to_u64() - first)
+    let is_uv_same = distance_in(meshes[mesh].uvs, one, two) <= SAME_UV
+        && distance_in(meshes[mesh].second_uvs, one, two) <= SAME_UV
+    is_uv_same && (meshes[mesh].colours.is_empty() || meshes[mesh].colours[one] == meshes[mesh].colours[two])
+}
+
+priv fn distance_in(uvs: Vec<math.Vec2>, a: u64, b: u64) -> f32 {
+    if uvs.is_empty() { 0.0 } else { uvs[a].distance(uvs[b]) }
+}

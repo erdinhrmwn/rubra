@@ -1,0 +1,283 @@
+/// The numbers of a glTF file: lists of corners, triangles and moments, which lie in the file in many forms.
+namespace rubra.model
+
+/// Bytes in `Sources.stores`, some of the way into one of them.
+@derive(Copy)
+priv struct View { store: u64, start: u64, length: u64, stride: u64 }
+
+/// How one number is written.
+@derive(Copy, Eq)
+priv enum Form { Signed8, Unsigned8, Signed16, Unsigned16, Unsigned32, Float32 }
+
+/// A list of numbers, or of several at once such as places.
+@derive(Copy)
+priv struct Accessor {
+    view: Option<u64>
+    start: u64
+    count: u64
+    form: Form
+    /// How many numbers belong together.
+    width: u64
+    /// Whether the largest number that fits stands for 1.
+    is_part_of_one: bool
+    changes: Option<Changes>
+}
+
+/// Single entries that are different from what the list says otherwise, which glTF calls sparse.
+@derive(Copy)
+priv struct Changes {
+    count: u64
+    which: u64
+    which_start: u64
+    which_form: Form
+    values: u64
+    values_start: u64
+}
+
+/// All bytes of a file, and what is known about them.
+priv struct Sources {
+    stores: Vec<Vec<u8>>
+    views: Vec<View> = []
+    accessors: Vec<Accessor> = []
+    purse: Purse
+}
+
+priv fn form_of(node: std.json.DocNode, what: str) -> Form fails { Refused } {
+    match whole_in(node, "componentType", what)? ?? 0 {
+        5120 => .Signed8
+        5121 => .Unsigned8
+        5122 => .Signed16
+        5123 => .Unsigned16
+        5125 => .Unsigned32
+        5126 => .Float32
+        other => fail .Damaged("$what has numbers of an unknown form, $other")
+    }
+}
+
+priv fn size_of(form: Form) -> u64 {
+    match form {
+        .Signed8 | .Unsigned8 => 1
+        .Signed16 | .Unsigned16 => 2
+        .Unsigned32 | .Float32 => 4
+    }
+}
+
+priv fn width_of(name: str) -> Option<u64> {
+    match name {
+        "SCALAR" => .Some(1)
+        "VEC2" => .Some(2)
+        "VEC3" => .Some(3)
+        "VEC4" | "MAT2" => .Some(4)
+        "MAT3" => .Some(9)
+        "MAT4" => .Some(16)
+        _ => .None
+    }
+}
+
+/// Reads the list of all lists. Their numbers are only looked at once somebody asks for them.
+priv fn read_accessors(root: std.json.DocNode, mut sources: Sources) fails { Refused } {
+    let .Some(list) = list_in(root, "accessors", "the file")? else { return }
+    take(mut sources.purse, list.len(), std.mem.size_of<Accessor>(), "the list of accessors")?
+    let each = list.elems()
+    while each.next(list) is .Some(node) {
+        let what = "accessor ${sources.accessors.len()}"
+        let .Some(width) = width_of(text_in(node, "type")) else { fail wrong(what, "type", "a known one") }
+        sources.accessors.push(Accessor {
+            view: number_of(node, "bufferView", sources.views.len(), what)?
+            start: whole_in(node, "byteOffset", what)? ?? 0
+            count: whole_in(node, "count", what)? ?? 0
+            form: form_of(node, what)?
+            width
+            is_part_of_one: flag_in(node, "normalized", what)?
+            changes: changes_of(node, sources.views.len(), what)?
+        })
+    }
+}
+
+priv fn changes_of(node: std.json.DocNode, views: u64, what: str) -> Option<Changes> fails { Refused } {
+    let .Some(sparse) = node.get("sparse") else { return .None }
+    let (indices, values) = (sparse.get("indices"), sparse.get("values"))
+    let .Some(which) = indices else { fail wrong(what, "sparse", "complete") }
+    let .Some(value) = values else { fail wrong(what, "sparse", "complete") }
+    let first = number_of(which, "bufferView", views, what)?
+    let second = number_of(value, "bufferView", views, what)?
+    let .Some(which_view) = first else { fail wrong(what, "sparse", "complete") }
+    let .Some(value_view) = second else { fail wrong(what, "sparse", "complete") }
+    .Some(Changes {
+        count: whole_in(sparse, "count", what)? ?? 0
+        which: which_view
+        which_start: whole_in(which, "byteOffset", what)? ?? 0
+        which_form: form_of(which, what)?
+        values: value_view
+        values_start: whole_in(value, "byteOffset", what)? ?? 0
+    })
+}
+
+/// The bytes of a view, from `start` on.
+priv fn bytes_of(
+    sources: Sources,
+    view: View,
+    start: u64,
+    what: str,
+) -> [u8] from { sources } fails { Refused } {
+    let store = sources.stores[view.store].view_of()
+    let all = cut(store, view.start, view.length, what)?
+    if start > all.len() { fail .Damaged("$what begins at byte $start of only ${all.len()}") }
+    all[start..]
+}
+
+/// The bytes in which `count` entries of `size` bytes lie `stride` apart, once it is sure that all are there.
+priv fn entries_of(
+    sources: Sources,
+    view: u64,
+    start: u64,
+    count: u64,
+    size: u64,
+    what: str,
+) -> [u8] from { sources } fails { Refused } {
+    let bytes = bytes_of(sources, sources.views[view], start, what)?
+    let stride = stride_of(sources.views[view], size)
+    if stride < size { fail .Damaged("$what has entries of $size bytes that are only $stride apart") }
+    let is_there = count == 0 || size <= bytes.len() && count - 1 <= (bytes.len() - size) / stride
+    if !is_there { fail .Damaged("$what has $count entries, and only ${bytes.len()} bytes for them") }
+    bytes
+}
+
+priv fn stride_of(view: View, size: u64) -> u64 { if view.stride == 0 { size } else { view.stride } }
+
+/// Who asks for numbers, and which ones it can take.
+@derive(Copy)
+priv struct Wish { accessor: u64, width: u64 }
+
+/// All numbers of a list, `width` for each entry. Every one of them is an ordinary number.
+priv fn floats_of(mut sources: Sources, wish: Wish, what: str) -> Vec<f32> fails { Refused } {
+    let accessor = sources.accessors[wish.accessor]
+    if accessor.width != wish.width {
+        fail .Damaged("$what has ${accessor.width} numbers for each entry, and needs ${wish.width}")
+    }
+    take(mut sources.purse, accessor.count, accessor.width * 4, what)?
+    let numbers: Vec<f32> = Vec.with_capacity(accessor.count * accessor.width)
+    let size = size_of(accessor.form) * accessor.width
+    if accessor.view is .Some(view) {
+        let bytes = entries_of(sources, view, accessor.start, accessor.count, size, what)?
+        let stride = stride_of(sources.views[view], size)
+        for i in 0..accessor.count { push_entry(mut numbers, bytes, i * stride, accessor) }
+    } else {
+        for _ in 0..accessor.count * accessor.width { numbers.push(0.0) }
+    }
+    change_floats(sources, accessor, mut numbers, what)?
+    for i in 0..numbers.len() {
+        if !std.f32.is_finite(numbers[i]) {
+            fail .Damaged("$what has something at entry ${i / accessor.width} that is no number")
+        }
+    }
+    numbers
+}
+
+priv fn push_entry(mut numbers: Vec<f32>, bytes: [u8], at: u64, accessor: Accessor) {
+    let size = size_of(accessor.form)
+    for i in 0..accessor.width {
+        numbers.push(float_at(bytes, at + i * size, accessor.form, accessor.is_part_of_one))
+    }
+}
+
+priv fn float_at(bytes: [u8], at: u64, form: Form, is_part_of_one: bool) -> f32 {
+    let (number, largest) = match form {
+        .Signed8 => (bytes[at].to_i8().to_f32(), 127.0f32)
+        .Unsigned8 => (bytes[at].to_f32(), 255.0f32)
+        .Signed16 => (std.bytes.load_i16_le(bytes, at).to_f32(), 32_767.0f32)
+        .Unsigned16 => (std.bytes.load_u16_le(bytes, at).to_f32(), 65_535.0f32)
+        .Unsigned32 => (std.bytes.load_u32_le(bytes, at).to_f32(), 4_294_967_295.0f32)
+        .Float32 => return std.f32.from_bits(std.bytes.load_u32_le(bytes, at))
+    }
+    // The smallest signed number is one further from 0 than the largest, and stands for -1 as well.
+    if is_part_of_one { std.f32.max(number / largest, -1.0) } else { number }
+}
+
+priv fn change_floats(
+    sources: Sources,
+    accessor: Accessor,
+    mut numbers: Vec<f32>,
+    what: str,
+) fails { Refused } {
+    let .Some(changes) = accessor.changes else { return }
+    let size = size_of(accessor.form)
+    let entry = size * accessor.width
+    let values = entries_of(sources, changes.values, changes.values_start, changes.count, entry, what)?
+    let stride = stride_of(sources.views[changes.values], entry)
+    let which = changed_entries(sources, accessor, changes, what)?
+    for i in 0..which.len() {
+        for k in 0..accessor.width {
+            let value = float_at(values, i * stride + k * size, accessor.form, accessor.is_part_of_one)
+            numbers[which[i] * accessor.width + k] = value
+        }
+    }
+}
+
+priv fn changed_entries(
+    sources: Sources,
+    accessor: Accessor,
+    changes: Changes,
+    what: str,
+) -> Vec<u64> fails { Refused } {
+    if changes.count > accessor.count { fail .Damaged("$what changes more entries than it has") }
+    let size = size_of(changes.which_form)
+    let bytes = entries_of(sources, changes.which, changes.which_start, changes.count, size, what)?
+    let stride = stride_of(sources.views[changes.which], size)
+    let entries: Vec<u64> = Vec.with_capacity(changes.count)
+    for i in 0..changes.count {
+        let entry = whole_at(bytes, i * stride, changes.which_form)
+        if entry >= accessor.count { fail .Damaged("$what changes entry $entry of ${accessor.count}") }
+        entries.push(entry)
+    }
+    entries
+}
+
+/// A number without a sign. What is of another form becomes one that no list is long enough for.
+priv fn whole_at(bytes: [u8], at: u64, form: Form) -> u64 {
+    match form {
+        .Unsigned8 => bytes[at].to_u64()
+        .Unsigned16 => std.bytes.load_u16_le(bytes, at).to_u64()
+        .Unsigned32 => std.bytes.load_u32_le(bytes, at).to_u64()
+        .Signed8 | .Signed16 | .Float32 => std.u64.MAX
+    }
+}
+
+/// All numbers of a list that has to have whole ones, such as the corners of triangles.
+priv fn wholes_of(mut sources: Sources, wish: Wish, what: str) -> Vec<u32> fails { Refused } {
+    let accessor = sources.accessors[wish.accessor]
+    if accessor.width != wish.width || accessor.form == .Float32 || accessor.changes.is_some() {
+        fail .Damaged("$what is no plain list of whole numbers")
+    }
+    take(mut sources.purse, accessor.count, accessor.width * 4, what)?
+    let .Some(view) = accessor.view else { fail .Damaged("$what lies nowhere") }
+    let size = size_of(accessor.form)
+    let bytes = entries_of(sources, view, accessor.start, accessor.count, size * accessor.width, what)?
+    let stride = stride_of(sources.views[view], size * accessor.width)
+    let numbers: Vec<u32> = Vec.with_capacity(accessor.count * accessor.width)
+    for i in 0..accessor.count {
+        for k in 0..accessor.width {
+            let number = whole_at(bytes, i * stride + k * size, accessor.form)
+            if number > std.u32.MAX_U64 { fail .Damaged("$what has a number with a sign") }
+            numbers.push(number.to_u32())
+        }
+    }
+    numbers
+}
+
+priv fn vectors2(numbers: Vec<f32>) -> Vec<math.Vec2> {
+    [ math.Vec2.new(numbers[i * 2], numbers[i * 2 + 1]) for i in 0..numbers.len() / 2 ]
+}
+
+priv fn vectors3(numbers: Vec<f32>) -> Vec<math.Vec3> {
+    [ math.Vec3.new(numbers[i * 3], numbers[i * 3 + 1], numbers[i * 3 + 2]) for i in 0..numbers.len() / 3 ]
+}
+
+priv fn vectors4(numbers: Vec<f32>) -> Vec<math.Vec4> {
+    let vectors: Vec<math.Vec4> = Vec.with_capacity(numbers.len() / 4)
+    for i in 0..numbers.len() / 4 {
+        let at = i * 4
+        vectors.push(math.Vec4.new(numbers[at], numbers[at + 1], numbers[at + 2], numbers[at + 3]))
+    }
+    vectors
+}

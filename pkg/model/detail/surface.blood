@@ -1,0 +1,215 @@
+/// The triangles of one or more meshes, tied together at every place where corners meet, so that points can
+/// be moved without tearing anything apart.
+namespace rubra.model
+
+priv const NOWHERE: u32 = 0xFFFF_FFFF
+/// A point with more triangles around it is left where it is, as every step looks at all of them.
+priv const MOST_AROUND: u32 = 256
+
+/// All triangles of some meshes. Corners are numbered through all meshes, and all that lie at one place are
+/// one point. A slot is one of the three corners of a triangle: the slots of triangle t are 3t, 3t + 1 and 3t
+/// + 2.
+priv struct Surface {
+    /// By corner: its mesh, and its point.
+    mesh_of: Vec<u32>
+    point_of: Vec<u32>
+    /// The number of the first corner of each mesh.
+    first_corner: Vec<u64>
+    /// By slot: its corner, and the next slot of the same point.
+    corners: Vec<u32>
+    next: Vec<u32>
+    /// By triangle.
+    is_gone: Vec<bool>
+    /// By point.
+    places: Vec<math.Vec3> = []
+    first_slot: Vec<u32> = []
+    last_slot: Vec<u32> = []
+    slots: Vec<u32> = []
+    quadrics: Vec<Quadric> = []
+    /// Changes whenever a point takes in another one.
+    versions: Vec<u32> = []
+    /// How many triangles are left.
+    left: u64
+}
+
+priv fn surface_of(meshes: [Mesh]) -> Surface {
+    let (mesh_of, corners): (Vec<u32>, Vec<u32>) = ([], [])
+    let first_corner: Vec<u64> = []
+    for i in 0..meshes.len() {
+        let first = mesh_of.len()
+        first_corner.push(first)
+        for _ in 0..meshes[i].positions.len() { mesh_of.push(i.to_u32()) }
+        for corner in meshes[i].triangles { corners.push(first.to_u32() + corner) }
+    }
+    let count = corners.len() / THREE
+    let surface = Surface {
+        mesh_of: move mesh_of
+        point_of: []
+        first_corner: move first_corner
+        next: Vec.filled(corners.len(), NOWHERE)
+        corners: move corners
+        is_gone: Vec.filled(count, false)
+        left: count
+    }
+    tie_corners(meshes, mut surface)
+    for triangle in 0..count { add_triangle(mut surface, triangle) }
+    for triangle in 0..count {
+        if !surface.is_gone[triangle] { add_borders(mut surface, triangle) }
+    }
+    surface
+}
+
+/// Makes one point of all corners at the same place. They are sorted for that, which takes the same time
+/// whatever the places are.
+priv fn tie_corners(meshes: [Mesh], mut surface: Surface) {
+    let all: Vec<math.Vec3> = []
+    for mesh in meshes { all.append_copy(mesh.positions) }
+    let sorted = [ i.to_u32() for i in 0..all.len() ]
+    sorted.sort_by { a, b => compare_places(all[a.to_u64()], all[b.to_u64()]) }
+    surface.point_of = Vec.filled(all.len(), 0)
+    for i in 0..sorted.len() {
+        let place = all[sorted[i].to_u64()]
+        if i == 0 || place != all[sorted[i - 1].to_u64()] {
+            surface.places.push(place)
+            surface.first_slot.push(NOWHERE)
+            surface.last_slot.push(NOWHERE)
+            surface.slots.push(0)
+            surface.quadrics.push(Quadric {})
+            surface.versions.push(0)
+        }
+        surface.point_of[sorted[i].to_u64()] = (surface.places.len() - 1).to_u32()
+    }
+}
+
+priv fn compare_places(a: math.Vec3, b: math.Vec3) -> Ordering {
+    for (one, two) in [(a.x, b.x), (a.y, b.y), (a.z, b.z)] {
+        if one < two { return .Less }
+        if one > two { return .Greater }
+    }
+    .Equal
+}
+
+/// The point of a slot.
+priv fn point_at_slot(surface: Surface, slot: u64) -> u32 { surface.point_of[surface.corners[slot].to_u64()] }
+
+priv fn points_of(surface: Surface, triangle: u64) -> [u32; 3] {
+    let first = triangle * THREE
+    [point_at_slot(surface, first), point_at_slot(surface, first + 1), point_at_slot(surface, first + 2)]
+}
+
+priv fn has_point(points: [u32; 3], point: u32) -> bool {
+    points[0] == point || points[1] == point || points[2] == point
+}
+
+/// Which way the triangle between three points looks. Its length is twice the area.
+priv fn normal_between(surface: Surface, points: [u32; 3]) -> math.Vec3 {
+    let from = surface.places[points[0].to_u64()]
+    surface.places[points[1].to_u64()].sub(from).cross(surface.places[points[2].to_u64()].sub(from))
+}
+
+/// Ties a triangle to its points and adds its plane to them. One without an area is taken out at once.
+priv fn add_triangle(mut surface: Surface, triangle: u64) {
+    let points = points_of(surface, triangle)
+    if points[0] == points[1] || points[1] == points[2] || points[2] == points[0] {
+        surface.is_gone[triangle] = true
+        surface.left -= 1
+        return
+    }
+    let normal = normal_between(surface, points)
+    let plane = quadric_of(
+        normal.normalize_or_zero(),
+        surface.places[points[0].to_u64()],
+        normal.length().to_f64() / 2.0,
+    )
+    for i in 0..THREE {
+        let point = points[i].to_u64()
+        surface.quadrics[point] = joined(surface.quadrics[point], plane)
+        tie_slot(mut surface, point, (triangle * THREE + i).to_u32())
+    }
+}
+
+priv fn tie_slot(mut surface: Surface, point: u64, slot: u32) {
+    if surface.first_slot[point] == NOWHERE {
+        surface.first_slot[point] = slot
+    } else {
+        surface.next[surface.last_slot[point].to_u64()] = slot
+    }
+    surface.last_slot[point] = slot
+    surface.slots[point] += 1
+}
+
+/// Where a surface ends, its planes do not say so. A wall across it at its border does.
+priv fn add_borders(mut surface: Surface, triangle: u64) {
+    let points = points_of(surface, triangle)
+    let normal = normal_between(surface, points).normalize_or_zero()
+    for i in 0..THREE {
+        let (from, to) = (points[i], points[(i + 1) % THREE])
+        if surface.slots[from.to_u64()] > MOST_AROUND { continue }
+        if triangles_between(surface, from, to) != 1 { continue }
+        let along = surface.places[to.to_u64()].sub(surface.places[from.to_u64()])
+        let across = along.cross(normal).normalize_or_zero()
+        let wall = quadric_of(across, surface.places[from.to_u64()], along.length_sq().to_f64())
+        for point in [from.to_u64(), to.to_u64()] {
+            surface.quadrics[point] = joined(surface.quadrics[point], wall)
+        }
+    }
+}
+
+/// How many triangles have both points.
+priv fn triangles_between(surface: Surface, a: u32, b: u32) -> u64 {
+    let count: u64 = 0
+    let slot = surface.first_slot[a.to_u64()]
+    while slot != NOWHERE {
+        let triangle = slot.to_u64() / THREE
+        if !surface.is_gone[triangle] && has_point(points_of(surface, triangle), b) { count += 1 }
+        slot = surface.next[slot.to_u64()]
+    }
+    count
+}
+
+/// Moves everything at the point `from` to the point `to`. Each corner there becomes the one that
+/// `new_corner` says, and triangles that had both points are gone.
+priv fn take_in(mut surface: Surface, from: u32, to: u32, old_corners: Vec<u32>, new_corners: Vec<u32>) {
+    let slot = surface.first_slot[from.to_u64()]
+    while slot != NOWHERE {
+        let (at, next) = (slot.to_u64(), surface.next[slot.to_u64()])
+        let triangle = at / THREE
+        surface.next[at] = NOWHERE
+        if !surface.is_gone[triangle] {
+            let points = points_of(surface, triangle)
+            if has_point(points, to) {
+                surface.is_gone[triangle] = true
+                surface.left -= 1
+                for point in points {
+                    if point != from && point != to { drop_gone(mut surface, point.to_u64()) }
+                }
+            } else {
+                let known = old_corners.index_of(surface.corners[at]) ?? 0
+                surface.corners[at] = new_corners[known]
+                tie_slot(mut surface, to.to_u64(), slot)
+            }
+        }
+        slot = next
+    }
+    surface.first_slot[from.to_u64()] = NOWHERE
+    surface.last_slot[from.to_u64()] = NOWHERE
+    surface.slots[from.to_u64()] = 0
+    drop_gone(mut surface, to.to_u64())
+    surface.quadrics[to.to_u64()] = joined(surface.quadrics[to.to_u64()], surface.quadrics[from.to_u64()])
+    surface.versions[from.to_u64()] += 1
+    surface.versions[to.to_u64()] += 1
+}
+
+/// Takes the slots of triangles that are gone out of the chain of a point.
+priv fn drop_gone(mut surface: Surface, point: u64) {
+    let slot = surface.first_slot[point]
+    surface.first_slot[point] = NOWHERE
+    surface.last_slot[point] = NOWHERE
+    surface.slots[point] = 0
+    while slot != NOWHERE {
+        let next = surface.next[slot.to_u64()]
+        surface.next[slot.to_u64()] = NOWHERE
+        if !surface.is_gone[slot.to_u64() / THREE] { tie_slot(mut surface, point, slot) }
+        slot = next
+    }
+}

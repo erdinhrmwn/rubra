@@ -1,0 +1,186 @@
+namespace rubra.model
+
+/// A model with one mesh of one triangle at one node, and nothing else.
+priv fn one_triangle() -> Model {
+    let mesh = Mesh {
+        positions: [math.Vec3.ZERO, math.Vec3.X, math.Vec3.Y]
+        normals: [math.Vec3.Z, math.Vec3.Z, math.Vec3.Z]
+        tangents: [math.Vec4.X, math.Vec4.X, math.Vec4.X]
+        triangles: [0, 1, 2]
+    }
+    Model { meshes: [mesh], parts: [Part { mesh: 0, node: 0 }], figure: Figure { nodes: [Node {}] } }
+}
+
+test "model.morphs: a mesh goes as far towards each shape as asked for, with its normals" {
+    let model = one_triangle()
+    let up = Morph { positions: [math.Vec3.Y, math.Vec3.ZERO, math.Vec3.ZERO] }
+    let side = Morph {
+        positions: [math.Vec3.X, math.Vec3.ZERO, math.Vec3.ZERO]
+        normals: [math.Vec3.X, math.Vec3.ZERO, math.Vec3.ZERO]
+        tangents: [math.Vec3.Y, math.Vec3.ZERO, math.Vec3.ZERO]
+    }
+    model.meshes[0].morphs = [up, side]
+    model.figure.shapes = [0.0, 0.0]
+    model.figure.nodes[0].shape_count = 2
+    let pose = model.figure.rest()
+    assert model.shaped(pose, 0).positions[0] == math.Vec3.ZERO
+    pose.shapes[0] = 0.5
+    pose.shapes[1] = 1.0
+    let shaped = model.shaped(pose, 0)
+    assert shaped.positions[0] == math.Vec3.new(1.0, 0.5, 0.0) && shaped.positions[1] == math.Vec3.X
+    // Z and as much of X, which is half way between both.
+    let half = std.f32.sqrt(0.5)
+    assert shaped.normals[0].distance(math.Vec3.new(half, 0.0, half)) < 0.0001
+    assert shaped.tangents[0].distance(math.Vec4.new(half, half, 0.0, 0.0)) < 0.0001
+    assert shaped.normals[1] == math.Vec3.Z
+}
+
+test "model.morphs: a face with more shapes than a card takes at once shows all of them" {
+    // PARITY.md asks for 16. Faces for actors often have 52.
+    let model = one_triangle()
+    let count: u64 = 52
+    for i in 0..count {
+        let far = math.Vec3.new(1.0, i.to_f32(), 0.0)
+        model.meshes[0].morphs.push(Morph { positions: [far, far, far] })
+        model.figure.shapes.push(1.0)
+    }
+    model.figure.nodes[0].shape_count = count
+    // The sum of 0 to 51 is 51 * 52 / 2.
+    let expected = math.Vec3.new(52.0, 1326.0, 0.0)
+    assert model.shaped(model.figure.rest(), 0).positions[0].distance(expected) < 0.01
+}
+
+test "model.morphs: movements change shapes too, and a file says how they show at rest" {
+    let (making, lists) = square_making()
+    let far = add_floats(mut making, "VEC3", [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0])
+    let times = add_floats(mut making, "SCALAR", [0.0, 2.0])
+    let strengths = add_floats(mut making, "SCALAR", [0.0, 1.0, 1.0, 0.0])
+    let bytes = finish(making, """
+    "meshes":[{"weights":[0.25,0],"extras":{"targetNames":["smile","frown"]},
+    "primitives":[{$lists,"targets":[{"POSITION":$far},{"NORMAL":$far}]}]}],
+    "nodes":[{"mesh":0},{"mesh":0,"weights":[0.75,0]}],
+    "animations":[{"channels":[{"sampler":0,"target":{"node":1,"path":"weights"}}],
+    "samplers":[{"input":$times,"output":$strengths}]}]
+    """)
+    let model = read(bytes)?
+    assert model.meshes[0].morphs.len() == 2 && model.meshes[0].morphs[1].name == "frown"
+    let pose = model.figure.rest()
+    assert model.shaped(pose, 0).positions[0].z == 0.25 && model.shaped(pose, 1).positions[0].z == 0.75
+    model.figure.sample(0, 0.5, mut pose)
+    assert model.figure.shapes_at(pose, 1) == [0.25f32, 0.75].to_vec().view_of()
+    // The other one, at the first node, is left alone.
+    assert model.shaped(pose, 0).positions[0].z == 0.25 && model.shaped(pose, 1).positions[0].z == 0.25
+}
+
+/// A triangle that hangs on two bones: one stays, and `moved` is where the other one goes.
+priv fn on_two_bones(moved: rubra.core.Placing, weights: math.Vec4) -> Mesh {
+    let model = one_triangle()
+    model.figure.nodes.push(Node {})
+    model.figure.skins = [Skin { bones: [Bone { node: 0 }, Bone { node: 1 }] }]
+    model.meshes[0].bones = [[0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0]]
+    model.meshes[0].weights = [weights, weights, weights]
+    model.parts[0].skin = .Some(0)
+    let pose = model.figure.rest()
+    pose.placings[1] = moved
+    model.figure.settle(mut pose)
+    model.shaped(pose, 0)
+}
+
+test "model.bones: a corner between two bones goes as far with each as its weights say" {
+    let moved = rubra.core.Placing.at(math.Vec3.new(0.0, 0.0, 4.0))
+    let between = on_two_bones(moved, math.Vec4.new(0.25, 0.75, 0.0, 0.0))
+    assert between.positions[1] == math.Vec3.new(1.0, 0.0, 3.0)
+    assert on_two_bones(moved, math.Vec4.X).positions[1] == math.Vec3.X
+}
+
+test "model.bones: normals stay upright on what is stretched or mirrored, and tangents go along" {
+    // A surface that leans by 45 degrees, stretched to twice its length along X: its normal leans the other
+    // way.
+    let lean = math.Quat.from_rotation_y(std.f32.PI / 4.0)
+    for scale in [math.Vec3.new(2.0, 1.0, 1.0), math.Vec3.new(-2.0, 1.0, 1.0)] {
+        let matrix = math.Mat4.from_scale(scale)
+        let (along, across) = (lean.mul_vec3(math.Vec3.X), lean.mul_vec3(math.Vec3.Y))
+        let normal = turn_normal(matrix, lean.mul_vec3(math.Vec3.Z))
+        assert std.f32.abs(normal.dot(matrix.transform_vector3(along))) < 0.0001
+        assert std.f32.abs(normal.dot(matrix.transform_vector3(across))) < 0.0001
+        // It still looks to the outside, which Z is before and after.
+        assert normal.z > 0.0
+    }
+    let turned = rubra.core.Placing { rotation: math.Quat.from_rotation_z(std.f32.PI / 2.0) }
+    let mesh = on_two_bones(turned, math.Vec4.new(0.0, 1.0, 0.0, 0.0))
+    assert mesh.tangents[0].distance(math.Vec4.new(0.0, 1.0, 0.0, 0.0)) < 0.0001
+    let tipped = rubra.core.Placing { rotation: math.Quat.from_rotation_x(std.f32.PI / 2.0) }
+    let leaning = on_two_bones(tipped, math.Vec4.new(0.0, 1.0, 0.0, 0.0))
+    // A quarter turn about X takes Z to -Y.
+    assert leaning.normals[0].distance(math.Vec3.NEG_Y) < 0.0001
+}
+
+test "model.bones: bones are packed for a card, and too many are refused" {
+    let mesh = Mesh {
+        positions: [math.Vec3.ZERO]
+        triangles: []
+        // The last bone holds nothing, so its number does not count.
+        bones: [[7, 63, 2, 999]]
+        weights: [math.Vec4.new(0.5, 0.25, 0.25, 0.0)]
+    }
+    assert mesh.bones_needed() == 64
+    let bytes = std.bytes.Bytes.new()
+    mesh.pack_bones(mut bytes)?
+    assert bytes.len() == 20 && bytes.view_of()[0..4] == b"\x07\x3f\x02\x00".to_vec().view_of()
+    assert std.f32.from_bits(std.bytes.load_u32_le(bytes, 8)) == 0.25
+    assert (try mesh.pack_bones(mut bytes, 63)) is .Err(why) && why.why().contains("64 bones")
+
+    let numbers: Vec<f32> = []
+    pack_matrices([math.Mat4.from_translation(math.Vec3.new(7.0, 8.0, 9.0))], mut numbers)?
+    assert numbers.len() == 16 && numbers[0] == 1.0
+    assert numbers[12] == 7.0 && numbers[13] == 8.0 && numbers[14] == 9.0
+    let many = Vec.filled<math.Mat4>(BONES_ON_CARD + 1, math.Mat4.IDENTITY)
+    assert (try pack_matrices(many, mut numbers)).is_err()
+}
+
+test "model.bones: of 8 bones the 4 strongest hold a corner, and bones that a skin lacks are refused" {
+    let making = new_making()
+    let places = add_floats(mut making, "VEC3", [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+    let first = add_view(mut making, b"\x01\x02\x03\x04\x01\x02\x03\x04\x01\x02\x03\x04")
+    let bones = add_accessor(mut making, first, 5121, "VEC4", 3)
+    let second = add_view(mut making, b"\x05\x06\x07\x08\x05\x06\x07\x08\x05\x06\x07\x08")
+    let more = add_accessor(mut making, second, 5121, "VEC4", 3)
+    let (some, others) = ([0.05f32, 0.2, 0.0, 0.1], [0.3f32, 0.0, 0.2, 0.15])
+    let (all_some, all_others): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..12 {
+        all_some.push(some[i % 4])
+        all_others.push(others[i % 4])
+    }
+    let weights = add_floats(mut making, "VEC4", all_some)
+    let rest = add_floats(mut making, "VEC4", all_others)
+    let mesh = """
+    "meshes":[{"primitives":[{"attributes":{"POSITION":$places,"JOINTS_0":$bones,"WEIGHTS_0":$weights,
+    "JOINTS_1":$more,"WEIGHTS_1":$rest}}]}]
+    """
+    let nodes = std.text.join([ "{}" for _ in 0..8 ], ",")
+    let good = finish(making, """
+    $mesh,"nodes":[{"mesh":0,"skin":0},$nodes],"skins":[{"joints":[0,1,2,3,4,5,6,7,8]}]
+    """)
+    let read_mesh = read(good)?.meshes[0].clone()
+    let held = [ (read_mesh.bones[0][i], parts_of(read_mesh.weights[0])[i]) for i in 0..4 ]
+    // 0.3, 0.2, 0.2 and 0.15 are left, which is 0.85 together.
+    for (bone, weight) in [(5u16, 0.3f32), (2, 0.2), (7, 0.2), (8, 0.15)] {
+        assert held.any({ one => one.0 == bone && std.f32.abs(one.1 - weight / 0.85) < 0.0001 })
+    }
+    let short = finish(making, "$mesh,\"nodes\":[{\"mesh\":0,\"skin\":0}],\"skins\":[{\"joints\":[0]}]")
+    assert why_not(short).contains("bone 8")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn shape_again(model: Model, pose: Pose, mut shape: Shape) { model.shape_into(pose, 0, mut shape) }
+
+test "better.no-alloc: bending a mesh again asks for no memory" {
+    let bytes = provide { std.sys.Host } { test_file("arm.glb")? }
+    let arm = read(bytes)?
+    let pose = arm.figure.rest()
+    arm.figure.sample(0, 0.5, mut pose)
+    arm.figure.settle(mut pose)
+    let shape = Shape.of(arm, 0)
+    for _ in 0..3 { shape_again(arm, pose, mut shape) }
+    assert shape.positions == arm.shaped(pose, 0).positions
+}

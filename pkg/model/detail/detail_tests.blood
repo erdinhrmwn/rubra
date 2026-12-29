@@ -1,0 +1,275 @@
+namespace rubra.model
+
+/// A square of 2 metres made of `count` times `count` smaller ones, which `height` bends. `pick_material`
+/// says which of two meshes each of the small ones belongs to.
+priv fn field(count: u64, height: (f32, f32) -> f32, is_second: (u64, u64) -> bool) -> Vec<Mesh> {
+    let meshes: Vec<Mesh> = []
+    for number in 0..2 {
+        let mesh = Mesh { positions: [], triangles: [], material: number }
+        for row in 0..=count {
+            for column in 0..=count {
+                let (u, v) = (column.to_f32() / count.to_f32(), row.to_f32() / count.to_f32())
+                mesh.positions.push(math.Vec3.new(u * 2.0 - 1.0, height(u, v), v * 2.0 - 1.0))
+                mesh.uvs.push(math.Vec2.new(u, v))
+            }
+        }
+        for row in 0..count {
+            for column in 0..count {
+                if is_second(column, row) != (number == 1) { continue }
+                let at = (row * (count + 1) + column).to_u32()
+                let below = at + count.to_u32() + 1
+                for corner in [at, below, below + 1, at, below + 1, at + 1] { mesh.triangles.push(corner) }
+            }
+        }
+        meshes.push(mesh.compact())
+    }
+    meshes
+}
+
+/// A ball with a radius of 1, with a seam in its pictures from pole to pole.
+priv fn ball(rows: u64) -> Mesh {
+    let mesh = Mesh { positions: [], triangles: [] }
+    let columns = rows * 2
+    for row in 0..=rows {
+        for column in 0..=columns {
+            // The last column lies exactly on the first, and each pole in one place.
+            let around = (column % columns).to_f32() / columns.to_f32() * std.f32.TAU
+            let down = row.to_f32() / rows.to_f32() * std.f32.PI
+            let wide = if row == 0 || row == rows { 0.0 } else { std.f32.sin(down) }
+            let (sin, cos) = std.f32.sin_cos(around)
+            let place = math.Vec3.new(wide * cos, std.f32.cos(down), wide * sin)
+            mesh.positions.push(place)
+            mesh.normals.push(place)
+            let uv = math.Vec2.new(column.to_f32() / columns.to_f32(), row.to_f32() / rows.to_f32())
+            mesh.uvs.push(uv)
+        }
+    }
+    for row in 0..rows {
+        for column in 0..columns {
+            let at = (row * (columns + 1) + column).to_u32()
+            let below = at + columns.to_u32() + 1
+            if row > 0 { for corner in [at, at + 1, below] { mesh.triangles.push(corner) } }
+            if row + 1 < rows { for corner in [at + 1, below + 1, below] { mesh.triangles.push(corner) } }
+        }
+    }
+    mesh
+}
+
+/// How many edges have only one triangle, going by where corners are and not by their numbers. A closed
+/// surface has none, and every crack makes some.
+priv fn open_edges(meshes: Vec<Mesh>, simpler: Simpler) -> u64 {
+    let sides: Map<str, i64> = Map.new()
+    for i in 0..meshes.len() {
+        for slot in 0..simpler.triangles[i].len() {
+            let from = meshes[i].positions[simpler.triangles[i][slot].to_u64()]
+            let to = meshes[i].positions[simpler.triangles[i][next_around(slot)].to_u64()]
+            let is_ahead = compare_places(from, to) == .Less
+            let (a, b) = if is_ahead { (from, to) } else { (to, from) }
+            // Adding 0 makes one of the two zeros of the other.
+            let key = "${a.x + 0.0} ${a.y + 0.0} ${a.z + 0.0} ${b.x + 0.0} ${b.y + 0.0} ${b.z + 0.0}"
+            // Neighbours run along their common edge in opposite directions.
+            let known = sides.lookup(key) ?? 0
+            sides.insert(key, if is_ahead { known + 1 } else { known - 1 })
+        }
+    }
+    let count: u64 = 0
+    for side in sides.values_view() {
+        if side != 0 { count += 1 }
+    }
+    count
+}
+
+test "model.detail: a flat square needs only two triangles, and keeps its outline and pictures" {
+    let square = field(10, { _, _ => 0.0 }, { _, _ => false })[0].clone()
+    let simple = square.simplify(0, 0.0001)
+    assert simple.triangle_count() == 2 && simple.corner_count() == 4
+    assert std.f32.abs(area_along(simple, math.Vec3.Y) - 4.0) < 0.0001
+    for i in 0..4 {
+        let place = simple.positions[i]
+        assert simple.uvs[i].distance(math.Vec2.new(place.x / 2.0 + 0.5, place.z / 2.0 + 0.5)) < 0.0001
+    }
+}
+
+/// How far the surface of a ball with a radius of 1 has come inside at most: at the middle of each triangle
+/// and of its sides.
+priv fn deepest_in(mesh: Mesh) -> f32 {
+    let deepest: f32 = 0.0
+    for i in 0..mesh.triangle_count() {
+        let corners = corners_of(mesh, i)
+        let (a, b, c) = (mesh.positions[corners[0]], mesh.positions[corners[1]], mesh.positions[corners[2]])
+        for spot in [a.lerp(b, 0.5), b.lerp(c, 0.5), c.lerp(a, 0.5), a.add(b).add(c).scale(1.0 / 3.0)] {
+            deepest = std.f32.max(deepest, 1.0 - spot.length())
+        }
+    }
+    deepest
+}
+
+test "model.detail: a ball stays closed over the seam of its pictures, and stays round" {
+    let round = ball(24)
+    let full = round.triangle_count()
+    assert open_edges([round.clone()], simplify([round.clone()], full)) == 0
+    // A ball that is made with r rows from the beginning has 4r(r - 1) triangles. These are the largest ones
+    // that have no more than is allowed.
+    for (most, rows) in [(1000u64, 16u64), (500, 11), (200, 7), (80, 5)] {
+        let made = ball(rows)
+        assert made.triangle_count() <= most
+        let simpler = simplify([round.clone()], most)
+        let mesh = round.clone()
+        mesh.triangles = simpler.triangles[0].clone()
+        let count = mesh.triangle_count()
+        assert count <= most && count + 2 >= most && open_edges([round.clone()], simpler) == 0
+        // It is no more than twice as far from a real ball as the one that was made that way, and nowhere
+        // more than three times as far as it says itself, which is a mean.
+        let deepest = deepest_in(mesh)
+        assert deepest < 2.0 * deepest_in(made) && deepest < 3.0 * simpler.error
+        for i in 0..count {
+            let corners = corners_of(mesh, i)
+            assert normal_of(mesh, corners).dot(mesh.normals[corners[0]]) > 0.0
+        }
+    }
+}
+
+test "model.detail: two materials that meet in a wavy line get no gap between them" {
+    let wavy = field(24, { u, v => std.f32.sin(u * 9.0) * std.f32.cos(v * 7.0) * 0.2 }, {
+        column, row => column + (row % 5) > 13
+    })
+    // The outline of the square is open from the beginning: 4 sides of 24 edges.
+    assert open_edges(wavy, simplify(wavy, std.u64.MAX)) == 96
+    for most in [600u64, 300, 100] {
+        let simpler = simplify(wavy, most)
+        assert triangles_in(simpler.triangles) <= most
+        let outline: u64 = 0
+        for i in 0..2 {
+            let mesh = wavy[i].clone()
+            mesh.triangles = simpler.triangles[i].clone()
+            for edge in mesh.edges() { outline += is_on_outline(mesh, edge) }
+        }
+        // Whatever is open is the outline, so nothing is between both materials.
+        assert open_edges(wavy, simpler) == outline
+    }
+}
+
+/// 1 when both ends lie on the same side of the square of 2 metres, and 0 otherwise.
+priv fn is_on_outline(mesh: Mesh, edge: (u32, u32)) -> u64 {
+    let (a, b) = (mesh.positions[edge.0.to_u64()], mesh.positions[edge.1.to_u64()])
+    for side in [-1.0f32, 1.0] {
+        if a.x == side && b.x == side || a.z == side && b.z == side { return 1 }
+    }
+    0
+}
+
+test "model.detail: it stops where the mistake would be larger than allowed" {
+    let round = ball(24)
+    let (rough, fine) = (simplify([round.clone()], 0, 0.1), simplify([round.clone()], 0, 0.001))
+    assert rough.error <= 0.1 && fine.error <= 0.001
+    assert rough.triangles[0].len() * 4 < fine.triangles[0].len()
+    assert fine.triangles[0].len() / 3 < round.triangle_count()
+}
+
+test "model.detail: bones, faces, colours and sharp edges are given up last" {
+    // A flat strip whose right half another bone holds: without the bones it would be two triangles.
+    let strip = field(8, { _, _ => 0.0 }, { _, _ => false })[0].clone()
+    strip.bones = [ if place.x > 0.1 { [1, 0, 0, 0] } else { [0, 0, 0, 0] } for place in strip.positions ]
+    strip.weights = Vec.filled(strip.positions.len(), math.Vec4.X)
+    let held = strip.simplify(0, 0.01)
+    // All corners at the two columns where the bones change are at their place on the outline.
+    for x in [0.0f32, 0.25] {
+        assert held.positions.any({ place => place.x == x && place.z == 1.0 })
+        assert held.positions.any({ place => place.x == x && place.z == -1.0 })
+    }
+    let shaped = field(8, { _, _ => 0.0 }, { _, _ => false })[0].clone()
+    let is_middle = [ place == math.Vec3.ZERO for place in shaped.positions ]
+    let up = [ if is_there { math.Vec3.Y } else { math.Vec3.ZERO } for is_there in is_middle ]
+    shaped.morphs = [Morph { positions: up }]
+    let kept = shaped.simplify(0, 0.01)
+    assert kept.morphs[0].positions.any({ far => far == math.Vec3.Y })
+
+    // A box whose sides all have corners of their own stays a box.
+    let bent = Mesh {
+        positions: [
+            math.Vec3.ZERO, math.Vec3.X, math.Vec3.new(1.0, 1.0, 0.0), math.Vec3.Y,
+            math.Vec3.Z, math.Vec3.new(1.0, 0.0, 1.0), math.Vec3.ONE, math.Vec3.new(0.0, 1.0, 1.0)
+        ]
+        triangles: [
+            0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4,
+            3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5
+        ]
+    }
+    assert bent.with_flat_normals().simplify(0, 0.05).triangle_count() == 12
+}
+
+test "model.detail: a border moves only along itself" {
+    // Nine points in three rows: a corner, the middle of a side, and the middle of all.
+    let square = field(2, { _, _ => 0.0 }, { _, _ => false })[0].clone()
+    let surface = surface_of([square.clone()])
+    let point_at = [ surface.places.find_index({ place => place == wanted }) ?? 0 for wanted in [
+        math.Vec3.new(-1.0, 0.0, -1.0), math.Vec3.new(-1.0, 0.0, 0.0), math.Vec3.ZERO
+    ] ]
+    let (corner, side, middle) = (point_at[0].to_u32(), point_at[1].to_u32(), point_at[2].to_u32())
+    let around = Around {}
+    assert price_of(surface, [square.clone()], side, corner, mut around).is_some()
+    assert price_of(surface, [square.clone()], side, middle, mut around) is .None
+    assert price_of(surface, [square.clone()], middle, side, mut around).is_some()
+}
+
+test "model.detail: a strange surface does no harm" {
+    let chance = rubra.core.Random.new(6)
+    for _ in 0..200 {
+        // Any triangles between a few places: many share an edge, some have no area, and some come twice.
+        let mesh = Mesh { positions: [], triangles: [] }
+        for _ in 0..12 { mesh.positions.push(random_place(mut chance, 1.0)) }
+        mesh.positions.push(mesh.positions[0])
+        for _ in 0..chance.below(40) * 3 { mesh.triangles.push(chance.below(13).to_u32()) }
+        let simple = mesh.simplify(chance.below(5), 0.5)
+        assert simple.triangle_count() <= mesh.triangle_count()
+        assert simple.triangles.all({ corner => corner < simple.corner_count() })
+    }
+    let none = Mesh { positions: [], triangles: [] }
+    assert none.simplify(0).triangle_count() == 0
+}
+
+test "model.detail: far things are shown simpler, and nothing flickers at a limit" {
+    let round = ball(24)
+    let levels = make_levels([round.clone()], [0.1, 0.5, 0.25, 0.0, 7.0])
+    assert levels.all.len() == 4 && levels.all[0].error == 0.0
+    for i in 1..4 {
+        assert levels.all[i].error > levels.all[i - 1].error
+        assert levels.all[i].triangles[0].len() < levels.all[i - 1].triangles[0].len()
+    }
+    assert levels.choose(Look { distance: 0.5 }) == 0 && levels.choose(Look { distance: 100_000.0 }) == 3
+    // A picture that spans 90 degrees is twice as high as it is far away, so 1 metre at 10 metres is 1 / 20.
+    let look = Look { distance: 10.0, fov: std.f32.PI / 2.0, height: 1000.0 }
+    assert std.f32.abs(look.dots(1.0) - 50.0) < 0.001 && std.f32.abs(look.part_of_screen(1.0) - 0.1) < 0.0001
+
+    // Walking away, each version comes in turn. Then swaying to and fro at the limit changes nothing.
+    let (shown, changes) = (0u64, 0u64)
+    let limit: f32 = 0.0
+    for step in 1..4000 {
+        let distance = step.to_f32() * 0.1
+        let next = levels.choose(Look { distance }, .Some(shown))
+        if next != shown {
+            assert next == shown + 1
+            changes += 1
+            limit = distance
+        }
+        shown = next
+    }
+    assert changes == 3
+    let sway: u64 = 0
+    for step in 0..100 {
+        let distance = limit * (1.0 + std.f32.sin(step.to_f32()) * 0.05)
+        let next = levels.choose(Look { distance }, .Some(shown))
+        if next != shown { sway += 1 }
+        shown = next
+    }
+    assert sway == 0
+}
+
+test "model.detail: versions made by hand are chosen by how large they look" {
+    let sizes: Vec<f32> = [0.5, 0.2, 0.05]
+    assert choose_by_size(sizes, 0.9) == 0 && choose_by_size(sizes, 0.3) == 1
+    assert choose_by_size(sizes, 0.06) == 2 && choose_by_size(sizes, 0.001) == 2
+    // 0.52 is more than 0.5, but not 15 of 100 more.
+    assert choose_by_size(sizes, 0.52, .Some(1)) == 1 && choose_by_size(sizes, 0.52, .Some(0)) == 0
+    assert choose_by_size(sizes, 0.58, .Some(1)) == 0
+}
