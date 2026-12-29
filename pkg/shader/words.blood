@@ -1,0 +1,99 @@
+/// Goes through the words of a shader one after the other.
+namespace rubra.shader
+
+/// A shader of a game is some thousand lines at most. What is longer is a mistake or an attack.
+priv const MOST_BYTES: u64 = 1_048_576
+/// Brackets and blocks within each other. More than this would use up the stack.
+priv const MOST_DEPTH: u64 = 64
+
+priv struct Reader {
+    source: str
+    words: Vec<shader.Tok>
+    at: u64
+    /// The first half of a `>>` was already read, as in `array<vec3<f32>>`.
+    is_half: bool
+    depth: u64
+    out: Shader
+    /// Names of structs, so that they can be used before they are declared.
+    names: Vec<str>
+}
+
+priv fn reader_of(source: str) -> Reader fails { Mistake } {
+    if source.len() > MOST_BYTES { fail Mistake { line: 1, why: "a shader has at most $MOST_BYTES bytes" } }
+    let words = shader.lex(source) catch {
+        wrong => fail Mistake { line: wrong.line, why: wrong.msg.clone() }
+    }
+    let out = Shader { nodes: [], elements: [], structs: [], functions: [], resources: [], constants: [] }
+    let names: Vec<str> = []
+    let r = Reader { source: source.clone(), words, at: 0, is_half: false, depth: 0, out, names }
+    for i in 0..r.words.len() - 1 {
+        if text_of(r, i) == "struct" { r.names.push(text_of(r, i + 1)) }
+    }
+    r
+}
+
+priv fn text_of(r: Reader, i: u64) -> str {
+    let word = r.words[std.num.min(i, r.words.len() - 1)]
+    r.source[word.a..word.b].clone()
+}
+
+priv fn now(r: Reader) -> str { if r.is_half { ">" } else { text_of(r, r.at) } }
+
+priv fn line_of(r: Reader) -> u64 { r.words[r.at].line }
+
+priv fn is_at_end(r: Reader) -> bool { r.words[r.at].kind == shader.T_EOF }
+
+priv fn go_on(mut r: Reader) {
+    r.is_half = false
+    if r.at + 1 < r.words.len() { r.at += 1 }
+}
+
+/// Goes on when the next word is this one, and says whether it was.
+priv fn takes(mut r: Reader, word: str) -> bool {
+    if word == ">" && !r.is_half && text_of(r, r.at) == ">>" {
+        r.is_half = true
+        return true
+    }
+    if now(r) != word { return false }
+    go_on(mut r)
+    true
+}
+
+priv fn need(mut r: Reader, word: str) fails { Mistake } {
+    if takes(mut r, word) { return () }
+    fail wrong_word(r, "`$word`")
+}
+
+priv fn wrong_word(r: Reader, wanted: str) -> Mistake {
+    let found = if is_at_end(r) { "the end" } else { "`${now(r)}`" }
+    Mistake { line: line_of(r), why: "expected $wanted, and found $found" }
+}
+
+priv fn need_name(mut r: Reader) -> str fails { Mistake } {
+    if r.words[r.at].kind != shader.T_IDENT { fail wrong_word(r, "a name") }
+    let name = now(r)
+    go_on(mut r)
+    name
+}
+
+priv fn need_whole(mut r: Reader) -> u64 fails { Mistake } {
+    let word = r.words[r.at]
+    if word.kind != shader.T_INT { fail wrong_word(r, "a whole number") }
+    go_on(mut r)
+    word.iv
+}
+
+/// Goes one level deeper into brackets or blocks. `leave` comes back.
+priv fn enter(mut r: Reader) fails { Mistake } {
+    r.depth += 1
+    if r.depth > MOST_DEPTH {
+        fail Mistake { line: line_of(r), why: "more than $MOST_DEPTH brackets or blocks within each other" }
+    }
+}
+
+priv fn leave(mut r: Reader) { r.depth -= 1 }
+
+priv fn add_node(mut r: Reader, move what: Expression, line: u64, type: Type = .Nothing) -> At {
+    r.out.nodes.push(Node { what, line, type })
+    At { index: (r.out.nodes.len() - 1).to_u32() }
+}

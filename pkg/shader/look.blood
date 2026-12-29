@@ -1,0 +1,344 @@
+/// Goes through a whole shader, finds out the type of each value, and tells what is wrong.
+namespace rubra.shader
+
+priv struct Local { name: str, type: Type, changes: bool }
+
+/// What a function takes and gives, for those that call it.
+priv struct Signature { name: str, stage: Stage, takes: Vec<Type>, gives: Type }
+
+/// What is known at one place in a function.
+priv struct Scope {
+    locals: Vec<Local>
+    signatures: Vec<Signature>
+    /// Which function calls which, to find those that call themselves.
+    calls: Vec<(u64, u64)>
+    function: u64
+    stage: Stage
+    gives: Type
+    loops: u64
+}
+
+priv fn wrong(line: u64, move why: str) -> Mistake { Mistake { line, why } }
+
+priv fn name_in(shader: Shader, t: Type) -> str { name_of(t, shader.structs, shader.elements) }
+
+priv fn look_through(mut shader: Shader) fails { Mistake } {
+    look_at_names(shader)?
+    for i in 0..shader.structs.len() { look_at_struct(shader, i)? }
+    for resource in shader.resources { look_at_resource(shader, resource)? }
+
+    let functions = std.mem.take(mut shader.functions)
+    let signatures = [
+        Signature { name: f.name.clone(), stage: f.stage, takes: [ t.type for t in f.takes ], gives: f.gives }
+        for f in functions
+    ]
+    let scope = Scope {
+        locals: []
+        signatures
+        calls: []
+        function: 0
+        stage: .Neither
+        gives: .Nothing
+        loops: 0
+    }
+    for i in 0..shader.constants.len() { look_at_constant(mut shader, mut scope, i)? }
+    for i in 0..functions.len() {
+        scope.function = i
+        look_at_function(mut shader, mut scope, functions[i])?
+    }
+    for i in 0..functions.len() {
+        if calls_itself(scope.calls, i, i, functions.len()) {
+            let name = functions[i].name.clone()
+            fail wrong(functions[i].line, "`$name` calls itself, which no graphics card can do")
+        }
+    }
+    shader.functions = move functions
+}
+
+/// Two things with one name would be mixed up.
+priv fn look_at_names(shader: Shader) fails { Mistake } {
+    let known: Set<str> = Set.new()
+    let all: Vec<(str, u64)> = [ (s.name.clone(), s.line) for s in shader.structs ]
+    for r in shader.resources { all.push((r.name.clone(), r.line)) }
+    for c in shader.constants { all.push((c.name.clone(), c.line)) }
+    for f in shader.functions { all.push((f.name.clone(), f.line)) }
+    for (name, line) in all {
+        if !known.insert(name.clone()) { fail wrong(line, "`$name` is declared twice") }
+    }
+    for i in 0..shader.resources.len() {
+        for k in 0..i {
+            let (one, other): (view Resource, view Resource) = (shader.resources[i], shader.resources[k])
+            if one.number != other.number { continue }
+            fail wrong(one.line, "`${one.name}` and `${other.name}` have the same `@binding(${one.number})`")
+        }
+    }
+}
+
+priv fn look_at_struct(shader: Shader, at: u64) fails { Mistake } {
+    let one: view Struct = shader.structs[at]
+    for i in 0..one.fields.len() {
+        let field: view Field = one.fields[i]
+        if is_on_card(field.type) { fail wrong(field.line, "a struct cannot hold a texture or a sampler") }
+        // Only the one before may be used, so that none can hold itself.
+        if struct_within(shader, field.type) is .Some(inner) && inner >= at {
+            fail wrong(field.line, "`${shader.structs[inner].name}` has to be declared before `${one.name}`")
+        }
+        if field.type is .List { count, .. } && count == 0 {
+            fail wrong(field.line, "a list in a struct needs a length")
+        }
+        for k in 0..i {
+            if one.fields[k].name == field.name {
+                fail wrong(field.line, "`${one.name}` has `${field.name}` twice")
+            }
+        }
+    }
+}
+
+priv fn is_on_card(t: Type) -> bool { t is .Texture(_) || t is .Sampler { .. } }
+
+/// The struct that a type is or has in its list.
+priv fn struct_within(shader: Shader, t: Type) -> Option<u64> {
+    match t {
+        .Struct(at) => .Some(at.to_u64())
+        .List { element, .. } => struct_within(shader, shader.elements[element.to_u64()])
+        _ => .None
+    }
+}
+
+priv fn look_at_resource(shader: Shader, r: Resource) fails { Mistake } {
+    let is_texture = is_on_card(r.type)
+    if r.memory is .Card && !is_texture {
+        fail wrong(r.line, "`${r.name}` needs `var<uniform>` or `var<storage>`")
+    }
+    if !(r.memory is .Card) && is_texture {
+        fail wrong(r.line, "`${r.name}` is written as `var ${r.name}: ...`")
+    }
+    if r.memory is .Uniform && r.type is .List { count, .. } && count == 0 {
+        fail wrong(r.line, "a list in `uniform` needs a length")
+    }
+    if number_in(r.type) is .Some(n) && n is .Truth {
+        fail wrong(r.line, "`bool` cannot be handed to a shader, use `u32`")
+    }
+}
+
+priv fn look_at_constant(mut shader: Shader, mut scope: Scope, at: u64) fails { Mistake } {
+    let (value, line) = (shader.constants[at].value, shader.constants[at].line)
+    let wanted = shader.constants[at].type
+    let type = look_at(mut shader, mut scope, value)?
+    if wanted is .Some(t) {
+        expect(mut shader, value, t)?
+        type = t
+    }
+    if width_of(type) == 0 && !(type is .Matrix { .. }) && !(type is .List { .. }) {
+        fail wrong(line, "a constant is a number, a vector, a matrix or a list")
+    }
+    shader.constants[at].type = .Some(type)
+}
+
+priv fn look_at_function(mut shader: Shader, mut scope: Scope, f: Function) fails { Mistake } {
+    if !(f.stage is .Neither) { look_at_stage(shader, f)? }
+    scope.locals.clear()
+    scope.stage = f.stage
+    scope.gives = f.gives
+    scope.loops = 0
+    for given in f.takes {
+        if given.type is .List { count, .. } && count == 0 {
+            fail wrong(given.line, "this list needs a length")
+        }
+        scope.locals.push(Local { name: given.name.clone(), type: given.type, changes: false })
+    }
+    look_at_all(mut shader, mut scope, f.body)?
+    if !(f.gives is .Nothing) && !always_returns(f.body) {
+        fail wrong(f.line, "`${f.name}` does not return a value on every way through it")
+    }
+}
+
+/// What goes into a stage and comes out of it needs a place.
+priv fn look_at_stage(shader: Shader, f: Function) fails { Mistake } {
+    for given in f.takes { look_at_way(shader, given)? }
+    if f.gives is .Nothing { fail wrong(f.line, "`${f.name}` gives nothing to the picture") }
+    let out = Field { name: "what it gives", type: f.gives, role: f.gives_role, line: f.line }
+    look_at_way(shader, out)?
+    if !(f.stage is .Corners) { return () }
+    let has_position = f.gives_role is .Position || match f.gives {
+        .Struct(at) => shader.structs[at.to_u64()].fields.any({ field => field.role is .Position })
+        _ => false
+    }
+    if !has_position { fail wrong(f.line, "`${f.name}` has to give a `@builtin(position)`") }
+}
+
+priv fn look_at_way(shader: Shader, field: Field) fails { Mistake } {
+    if field.type is .Struct(at) {
+        for inner in shader.structs[at.to_u64()].fields { look_at_way(shader, inner)? }
+        return ()
+    }
+    if field.role is .Usual { fail wrong(field.line, "`${field.name}` needs `@location` or `@builtin`") }
+    if field.role is .Place { number, .. } && number >= MOST_PLACES {
+        fail wrong(field.line, "`@location($number)` is too high, ${MOST_PLACES - 1} is the last")
+    }
+    if width_of(field.type) == 0 { fail wrong(field.line, "`${field.name}` has to be a number or a vector") }
+}
+
+priv fn look_at_all(mut shader: Shader, mut scope: Scope, all: Vec<Statement>) fails { Mistake } {
+    let before = scope.locals.len()
+    for one in all { look_at_statement(mut shader, mut scope, one)? }
+    scope.locals.truncate(before)
+}
+
+priv fn look_at_statement(mut shader: Shader, mut scope: Scope, one: Statement) fails { Mistake } {
+    match one {
+        .Local { name, changes, type, value, line } => {
+            let found: Type = .Nothing
+            if value is .Some(v) {
+                found = look_at(mut shader, mut scope, v)?
+                let wanted = type ?? settled_type(found)
+                expect(mut shader, v, wanted)?
+                found = wanted
+            } else if type is .Some(t) {
+                found = t
+            }
+            if found is .Nothing { fail wrong(line, "`$name` has neither a type nor a value") }
+            if is_on_card(found) { fail wrong(line, "a texture or a sampler cannot be kept in `$name`") }
+            scope.locals.push(Local { name: name.clone(), type: found, changes })
+        }
+        .Set { target, sign, value, line } => look_at_set(mut shader, mut scope, target, sign, value, line)?
+        .Do { call, .. } => { let _ = look_at(mut shader, mut scope, call)? }
+        .If { condition, then, other, .. } => {
+            look_at_condition(mut shader, mut scope, condition)?
+            look_at_all(mut shader, mut scope, then)?
+            look_at_all(mut shader, mut scope, other)?
+        }
+        .Loop { before, condition, after, body, .. } => {
+            let known = scope.locals.len()
+            for first in before { look_at_statement(mut shader, mut scope, first)? }
+            if condition is .Some(c) { look_at_condition(mut shader, mut scope, c)? }
+            scope.loops += 1
+            look_at_all(mut shader, mut scope, body)?
+            scope.loops -= 1
+            for last in after { look_at_statement(mut shader, mut scope, last)? }
+            scope.locals.truncate(known)
+        }
+        .Block(inner) => look_at_all(mut shader, mut scope, inner)?
+        .Return { value, line } => look_at_return(mut shader, mut scope, value, line)?
+        .Break(line) => { if scope.loops == 0 { fail wrong(line, "`break` stands in no loop") } }
+        .Continue(line) => { if scope.loops == 0 { fail wrong(line, "`continue` stands in no loop") } }
+        .Discard(line) => {
+            if scope.stage is .Corners { fail wrong(line, "only a dot can be left out with `discard`") }
+        }
+    }
+}
+
+priv fn look_at_condition(mut shader: Shader, mut scope: Scope, at: At) fails { Mistake } {
+    let _ = look_at(mut shader, mut scope, at)?
+    expect(mut shader, at, .One(.Truth))?
+}
+
+priv fn look_at_return(mut shader: Shader, mut scope: Scope, value: Option<At>, line: u64) fails { Mistake } {
+    let .Some(v) = value else {
+        if !(scope.gives is .Nothing) { fail wrong(line, "a value is missing behind `return`") }
+        return ()
+    }
+    let _ = look_at(mut shader, mut scope, v)?
+    if scope.gives is .Nothing { fail wrong(line, "this function gives nothing back") }
+    expect(mut shader, v, scope.gives)?
+}
+
+priv fn look_at_set(
+    mut shader: Shader,
+    mut scope: Scope,
+    target: At,
+    sign: str,
+    value: At,
+    line: u64,
+) fails { Mistake } {
+    let to = look_at(mut shader, mut scope, target)?
+    look_at_target(shader, scope, target)?
+    let from = look_at(mut shader, mut scope, value)?
+    if sign.is_empty() {
+        expect(mut shader, value, to)?
+        return ()
+    }
+    let made = type_between(mut shader, sign, target, value, to, from, line)?
+    if made != to {
+        fail wrong(line, "`$sign=` makes ${name_in(shader, made)} of ${name_in(shader, to)}")
+    }
+}
+
+/// Only what was made with `var` may change.
+priv fn look_at_target(shader: Shader, scope: Scope, target: At) fails { Mistake } {
+    let node: view Node = node_at(shader, target)
+    match node.what {
+        .Name(name) => {
+            for i in 0..scope.locals.len() {
+                let local: view Local = scope.locals[scope.locals.len() - 1 - i]
+                if local.name != name { continue }
+                if local.changes { return () }
+                break
+            }
+            fail wrong(node.line, "`$name` cannot change, as it was not made with `var`")
+        }
+        .Member { of, name } => {
+            if width_of(node_at(shader, of).type) > 0 && name.len() > 1 {
+                fail wrong(node.line, "only one part of a vector can be set at a time, and not `$name`")
+            }
+            look_at_target(shader, scope, of)?
+        }
+        .Item { of, .. } => look_at_target(shader, scope, of)?
+        .Resource(_) | .Constant(_) => fail wrong(node.line, "what a shader is given cannot change")
+        _ => fail wrong(node.line, "this is no place for a value")
+    }
+}
+
+priv fn always_returns(all: Vec<Statement>) -> bool {
+    all.any({ one =>
+        match one {
+            .Return { .. } => true
+            .If { then, other, .. } => always_returns(then) && always_returns(other)
+            .Block(inner) => always_returns(inner)
+            _ => false
+        }
+    })
+}
+
+/// Whether there is a way from `from` back to `goal`. No way is longer than there are functions.
+priv fn calls_itself(calls: Vec<(u64, u64)>, from: u64, goal: u64, left: u64) -> bool {
+    if left == 0 { return false }
+    calls.any({ call => call.0 == from && (call.1 == goal || calls_itself(calls, call.1, goal, left - 1)) })
+}
+
+priv fn settled_type(t: Type) -> Type {
+    let .Some(n) = number_in(t) else { return t }
+    with_number(t, settled(n))
+}
+
+/// Sees that a value has a type, and makes literals into it.
+priv fn expect(mut shader: Shader, at: At, wanted: Type) fails { Mistake } {
+    let found = node_at(shader, at).type
+    if found == wanted { return () }
+    if is_open_type(found) && number_in(found) is .Some(from) && number_in(wanted) is .Some(to) {
+        if with_number(found, to) == wanted && fits(from, to) { return settle(mut shader, at, to)? }
+    }
+    let line = node_at(shader, at).line
+    fail wrong(line, "expected ${name_in(shader, wanted)}, and found ${name_in(shader, found)}")
+}
+
+/// Makes a value of literals into one of a certain number.
+priv fn settle(mut shader: Shader, at: At, to: Number) fails { Mistake } {
+    let i = at.index.to_u64()
+    let was = shader.nodes[i].type
+    if !is_open_type(was) { return () }
+    shader.nodes[i].type = with_number(was, to)
+    let line = shader.nodes[i].line
+    let inner: Vec<At> = match shader.nodes[i].what {
+        .Before { of, .. } | .Member { of, .. } | .Item { of, .. } => [of]
+        .Between { sign, left, right } => {
+            if (sign == "/" || sign == "%") && to is .Float && number_in(was) is .Some(n) && n is .AnyWhole {
+                fail wrong(line, "whole numbers leave no fraction here, write them as `1.0`")
+            }
+            [left, right]
+        }
+        .Make { given } | .Call { given, .. } => given.clone()
+        _ => []
+    }
+    for one in inner { settle(mut shader, one, to)? }
+}

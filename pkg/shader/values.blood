@@ -1,0 +1,282 @@
+/// Finds out the type of a value from what it is made of.
+namespace rubra.shader
+
+/// The type of a value, which is kept in its node as well.
+priv fn look_at(mut shader: Shader, mut scope: Scope, at: At) -> Type fails { Mistake } {
+    let i = at.index.to_u64()
+    let line = shader.nodes[i].line
+    let what = shader.nodes[i].what.clone()
+    let type = match what {
+        .Literal { .. } | .Truth(_) | .Resource(_) | .Constant(_) => shader.nodes[i].type
+        .Name(name) => {
+            let (type, meant) = meaning_of(shader, scope, name, line)?
+            shader.nodes[i].what = move meant
+            type
+        }
+        .Before { sign, of } => type_before(mut shader, mut scope, sign, of, line)?
+        .Between { sign, left, right } => {
+            let one = look_at(mut shader, mut scope, left)?
+            let other = look_at(mut shader, mut scope, right)?
+            type_between(mut shader, sign, left, right, one, other, line)?
+        }
+        .Call { name, given } => {
+            for one in given { let _ = look_at(mut shader, mut scope, one)? }
+            type_of_call(mut shader, mut scope, name, given, line)?
+        }
+        .Make { given } => {
+            for one in given { let _ = look_at(mut shader, mut scope, one)? }
+            type_made(mut shader, shader.nodes[i].type, given, line)?
+        }
+        .Bits(of) => {
+            let from = look_at(mut shader, mut scope, of)?
+            let to = shader.nodes[i].type
+            expect(mut shader, of, settled_type(from))?
+            if width_of(from) == 0 || width_of(from) != width_of(to) {
+                fail wrong(line, "`bitcast` cannot make ${name_in(shader, to)} of ${name_in(shader, from)}")
+            }
+            to
+        }
+        .Member { of, name } => {
+            let whole = look_at(mut shader, mut scope, of)?
+            type_of_member(shader, whole, name, line)?
+        }
+        .Item { of, index } => {
+            let whole = look_at(mut shader, mut scope, of)?
+            let _ = look_at(mut shader, mut scope, index)?
+            type_of_item(mut shader, whole, index, line)?
+        }
+    }
+    shader.nodes[i].type = type
+    type
+}
+
+/// The type of what a name stands for, and what that is.
+priv fn meaning_of(
+    shader: Shader,
+    scope: Scope,
+    name: str,
+    line: u64,
+) -> (Type, Expression) fails { Mistake } {
+    for i in 0..scope.locals.len() {
+        let local: view Local = scope.locals[scope.locals.len() - 1 - i]
+        if local.name == name { return (local.type, .Name(name.clone())) }
+    }
+    for i in 0..shader.resources.len() {
+        if shader.resources[i].name == name { return (shader.resources[i].type, .Resource(i)) }
+    }
+    for i in 0..shader.constants.len() {
+        if shader.constants[i].name != name { continue }
+        let .Some(type) = shader.constants[i].type else {
+            fail wrong(line, "`$name` has to be declared before it is used")
+        }
+        return (type, .Constant(i))
+    }
+    fail wrong(line, "`$name` is not known here")
+}
+
+priv fn type_before(
+    mut shader: Shader,
+    mut scope: Scope,
+    sign: str,
+    of: At,
+    line: u64,
+) -> Type fails { Mistake } {
+    let type = look_at(mut shader, mut scope, of)?
+    let is_right = match number_in(type) {
+        .Some(n) => match sign {
+            "!" => n is .Truth
+            "~" => is_whole(n)
+            _ => !(n is .Truth) && !(n is .Uint)
+        }
+        .None => false
+    }
+    if !is_right { fail wrong(line, "`$sign` does not go with ${name_in(shader, type)}") }
+    type
+}
+
+priv fn type_between(
+    mut shader: Shader,
+    sign: str,
+    left: At,
+    right: At,
+    one: Type,
+    other: Type,
+    line: u64,
+) -> Type fails { Mistake } {
+    let (from, to) = (number_in(one), number_in(other))
+    let refused = "`$sign` does not go between ${name_in(shader, one)} and ${name_in(shader, other)}"
+    let .Some(a) = from else { fail wrong(line, refused) }
+    let .Some(b) = to else { fail wrong(line, refused) }
+    if sign == "<<" || sign == ">>" {
+        if !is_whole(a) || !is_whole(b) || width_of(one) != width_of(other) { fail wrong(line, refused) }
+        expect(mut shader, right, with_number(other, .Uint))?
+        return one
+    }
+
+    // A literal becomes what stands on the other side.
+    let number = if is_open(a) && (!is_open(b) || a is .AnyWhole) { b } else { a }
+    if !fits(a, number) || !fits(b, number) { fail wrong(line, refused) }
+    if !is_open(number) {
+        settle(mut shader, left, number)?
+        settle(mut shader, right, number)?
+    }
+    let (p, q) = (with_number(one, number), with_number(other, number))
+    let is_known = match sign {
+        "&&" | "||" => number is .Truth && p == .One(.Truth) && p == q
+        "&" | "|" | "^" => !is_float_only(number) && p == q
+        "==" | "!=" => p == q && !(p is .Matrix { .. })
+        "<" | ">" | "<=" | ">=" => p == q && !(number is .Truth) && !(p is .Matrix { .. })
+        _ => !(number is .Truth)
+    }
+    if !is_known { fail wrong(line, refused) }
+    match sign {
+        "&&" | "||" | "&" | "|" | "^" => p
+        "==" | "!=" | "<" | ">" | "<=" | ">=" => {
+            // Nothing else will ask what these literals are.
+            if is_open(number) {
+                settle(mut shader, left, settled(number))?
+                settle(mut shader, right, settled(number))?
+            }
+            with_number(p, .Truth)
+        }
+        _ => {
+            let .Some(made) = type_worked_out(sign, p, q) else { fail wrong(line, refused) }
+            made
+        }
+    }
+}
+
+priv fn is_float_only(n: Number) -> bool { n is .Float || n is .AnyBroken }
+
+/// What `+`, `-`, `*`, `/` and `%` make of two types with the same number in them.
+priv fn type_worked_out(sign: str, p: Type, q: Type) -> Option<Type> {
+    let is_times = sign == "*"
+    match (p, q) {
+        (.Matrix { columns, rows }, .Matrix { columns: other, rows: inner }) => {
+            if (sign == "+" || sign == "-") && p == q { return .Some(p) }
+            if is_times && columns == inner { .Some(.Matrix { columns: other, rows }) } else { .None }
+        }
+        (.Matrix { columns, rows }, .Vector { count, .. }) => {
+            if is_times && columns == count { .Some(vector_or_none(rows)) } else { .None }
+        }
+        (.Vector { count, .. }, .Matrix { columns, rows }) => {
+            if is_times && rows == count { .Some(vector_or_none(columns)) } else { .None }
+        }
+        (.Matrix { .. }, .One(_)) => if is_times { .Some(p) } else { .None }
+        (.One(_), .Matrix { .. }) => if is_times { .Some(q) } else { .None }
+        (.Vector { .. }, .One(_)) => .Some(p)
+        (.One(_), .Vector { .. }) => .Some(q)
+        _ => if p == q { .Some(p) } else { .None }
+    }
+}
+
+priv fn vector_or_none(count: u64) -> Type { .Vector { count, of: .Float } }
+
+priv fn type_of_member(shader: Shader, whole: Type, name: str, line: u64) -> Type fails { Mistake } {
+    if whole is .Struct(at) {
+        for field in shader.structs[at.to_u64()].fields {
+            if field.name == name { return field.type }
+        }
+    }
+    if whole is .Vector { count, of } && is_parts(name, count) {
+        return if name.len() == 1 { .One(of) } else { .Vector { count: name.len(), of } }
+    }
+    fail wrong(line, "${name_in(shader, whole)} has no `$name`")
+}
+
+/// `x`, `yz` or `rgb`, for a vector with so many numbers.
+priv fn is_parts(name: str, count: u64) -> bool {
+    if name.is_empty() || name.len() > 4 { return false }
+    for letters in ["xyzw", "rgba"] {
+        let fitting: u64 = 0
+        for i in 0..name.len() {
+            if letters[0..count].contains(name[i..i + 1]) { fitting += 1 }
+        }
+        if fitting == name.len() { return true }
+    }
+    false
+}
+
+priv fn type_of_item(mut shader: Shader, whole: Type, index: At, line: u64) -> Type fails { Mistake } {
+    let place = node_at(shader, index).type
+    if place != .One(.Uint) { expect(mut shader, index, .One(.Int))? }
+    let (made, count): (Type, u64) = match whole {
+        .Vector { count, of } => (.One(of), count)
+        .Matrix { columns, rows } => (vector_or_none(rows), columns)
+        .List { element, count } => (shader.elements[element.to_u64()], count)
+        _ => fail wrong(line, "${name_in(shader, whole)} has no parts with numbers")
+    }
+    if count > 0 && node_at(shader, index).what is .Literal { whole: number, .. } {
+        if number.to_u64() >= count { fail wrong(line, "there is no [$number] in ${name_in(shader, whole)}") }
+    }
+    made
+}
+
+/// The type of `vec3f(...)`, `Light(...)` and the like, if what is given goes into it.
+priv fn type_made(mut shader: Shader, type: Type, given: Vec<At>, line: u64) -> Type fails { Mistake } {
+    let types = [ node_at(shader, one).type for one in given ]
+    // Without anything it is all zeros.
+    if given.is_empty() { return settled_type(type) }
+    let count = "${name_in(shader, type)} cannot be made of ${given.len()} values like these"
+    match type {
+        .One(_) => {
+            if given.len() != 1 || width_of(types[0]) != 1 { fail wrong(line, count) }
+            expect(mut shader, given[0], settled_for(types[0], type))?
+            type
+        }
+        .Vector { count: wide, of } => {
+            let number = if of is .AnyWhole { number_of_all(types) } else { of }
+            let made: Type = .Vector { count: wide, of: number }
+            if given.len() == 1 && types[0] is .Vector { count: other, .. } && other == wide {
+                expect(mut shader, given[0], settled_for(types[0], made))?
+                return made
+            }
+            let total: u64 = 0
+            for i in 0..given.len() {
+                if width_of(types[i]) == 0 { fail wrong(line, count) }
+                total += width_of(types[i])
+                if !is_open(number) { expect(mut shader, given[i], with_number(types[i], number))? }
+            }
+            if total != wide && !(given.len() == 1 && total == 1) { fail wrong(line, count) }
+            made
+        }
+        .Matrix { columns, rows } => {
+            let is_columns = given.len() == columns
+            if !is_columns && given.len() != columns * rows { fail wrong(line, count) }
+            for one in given {
+                expect(mut shader, one, if is_columns { vector_or_none(rows) } else { FLOAT })?
+            }
+            type
+        }
+        .List { element, count: long } => {
+            if given.len() != long { fail wrong(line, count) }
+            let inner = shader.elements[element.to_u64()]
+            for one in given { expect(mut shader, one, inner)? }
+            type
+        }
+        .Struct(at) => {
+            let wanted = [ field.type for field in shader.structs[at.to_u64()].fields ]
+            if given.len() != wanted.len() { fail wrong(line, count) }
+            for i in 0..given.len() { expect(mut shader, given[i], wanted[i])? }
+            type
+        }
+        _ => fail wrong(line, "${name_in(shader, type)} cannot be made in a shader")
+    }
+}
+
+/// What a value becomes before it is turned into `to`: literals go there at once.
+priv fn settled_for(from: Type, to: Type) -> Type {
+    let (.Some(a), .Some(b)) = (number_in(from), number_in(to)) else { return from }
+    if is_open(a) && fits(a, b) { with_number(from, b) } else { settled_type(from) }
+}
+
+/// The number that several types have in common: the first that is no literal, or else the broken one.
+priv fn number_of_all(types: Vec<Type>) -> Number {
+    let common: Number = .AnyWhole
+    for type in types {
+        let .Some(n) = number_in(type) else { continue }
+        if !is_open(n) { return n }
+        if n is .AnyBroken { common = n }
+    }
+    common
+}

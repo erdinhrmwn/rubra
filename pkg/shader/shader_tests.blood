@@ -1,0 +1,189 @@
+/// What is taken, what is refused and why, and what becomes of it in Metal.
+namespace rubra.shader
+
+/// The mistake in a shader, as its line and what is said about it.
+priv fn mistake_in(source: str) -> (u64, str) {
+    let _ = read(source) catch { wrong => return (wrong.line, wrong.why) }
+    (0, "")
+}
+
+/// A shader whose dots do what is given.
+priv fn dots(body: str) -> str { "@fragment fn paint() -> @location(0) vec4f {\n$body\nreturn vec4f();\n}" }
+
+/// How a value is written for Metal.
+priv fn in_metal(value: str) -> str fails { Mistake } {
+    let text = read(dots("let made = $value;"))?.to_metal()
+    let begin = (text.find("made_ = ") ?? 0) + 8
+    let end = text.find_from(";", begin) ?? begin
+    text[begin..end].clone()
+}
+
+test "draw.shaders: a mistake is told with its line and in words" {
+    let cases: Vec<(str, u64, str)> = [
+        ("let x = 1.0 + true;", 2, "`+` does not go between a number and bool")
+        ("let x: i32 = 1.5;", 2, "expected i32, and found a number")
+        ("\n\nlet x = y;", 4, "`y` is not known here")
+        ("let x = vec3f(1.0, 2.0);", 2, "vec3<f32> cannot be made of 2 values like these")
+        ("let x = vec2f(1.0).z;", 2, "vec2<f32> has no `z`")
+        ("let x = vec2f(1.0)[2];", 2, "there is no [2] in vec2<f32>")
+        ("let x = 1.0; x = 2.0;", 2, "`x` cannot change, as it was not made with `var`")
+        (
+            "var x = vec3f(); x.xy = vec2f();",
+            2,
+            "only one part of a vector can be set at a time, and not `xy`",
+        )
+        ("break;", 2, "`break` stands in no loop")
+        ("if 1 { }", 2, "expected bool, and found a whole number")
+        ("let x = sinus(1.0);", 2, "there is no function `sinus`")
+        ("let x = max(1.0);", 2, "`max` takes 2 values, and not 1")
+        ("let x = cross(vec2f(), vec2f());", 2, "`cross` takes two vectors of three")
+        ("let x: f32 = 1 / 2;", 2, "whole numbers leave no fraction here, write them as `1.0`")
+        ("let x = mat4x4f() * vec3f();", 2, "`*` does not go between mat4x4<f32> and vec3<f32>")
+        ("let x = 1u + 1i;", 2, "`+` does not go between u32 and i32")
+        ("let x = &y;", 2, "pointers are not known here")
+        ("1.0 + 2.0;", 2, "this does nothing: a value is worked out and not used")
+        ("let x = (1.0;", 2, "expected `)`, and found `;`")
+        ("switch 1 { }", 2, "`switch` is not known here, use `if`")
+    ]
+    for (body, line, why) in cases {
+        let (found_line, found_why) = mistake_in(dots(body))
+        assert found_why == why && found_line == line
+    }
+}
+
+test "draw.shaders: what a whole shader declares has to fit together" {
+    let cases: Vec<(str, str)> = [
+        ("struct A { b: B, } struct B { a: f32, }", "`B` has to be declared before `A`")
+        ("struct A { a: A, }", "`A` has to be declared before `A`")
+        ("struct A { a: f32, a: f32, }", "`A` has `a` twice")
+        ("const X = 1; const X = 2;", "`X` is declared twice")
+        ("const X = Y; const Y = 2;", "`Y` has to be declared before it is used")
+        (
+            "fn f() -> f32 { return g(); } fn g() -> f32 { return f(); }",
+            "`f` calls itself, which no graphics card can do",
+        )
+        (
+            "fn f(x: f32) -> f32 { if x > 0.0 { return 1.0; } }",
+            "`f` does not return a value on every way through it",
+        )
+        ("fn f() { return 1.0; }", "this function gives nothing back")
+        (
+            "@vertex fn see() -> @location(0) vec4f { return vec4f(); }",
+            "`see` has to give a `@builtin(position)`",
+        )
+        (
+            "@vertex fn see(x: f32) -> @builtin(position) vec4f { return vec4f(); }",
+            "`x` needs `@location` or `@builtin`",
+        )
+        ("@vertex fn see() -> @builtin(position) vec4f { return dpdx(vec4f()); }", "`dpdx` is only for dots")
+        ("var<uniform> a: vec4f;", "`a` has no `@binding`")
+        ("@group(1) @binding(0) var<uniform> a: vec4f;", "`a` has to be in `@group(0)`")
+        ("@group(0) @binding(16) var<uniform> a: vec4f;", "`@binding(16)` is too high, 15 is the last")
+        ("@group(0) @binding(0) var<uniform> a: array<vec4f>;", "a list in `uniform` needs a length")
+        ("@group(0) @binding(0) var a: vec4f;", "`a` needs `var<uniform>` or `var<storage>`")
+        (
+            "@group(0) @binding(1) var<uniform> a: vec4f; @group(0) @binding(1) var<uniform> b: vec4f;",
+            "`b` and `a` have the same `@binding(1)`",
+        )
+        ("@compute fn f() {}", "`@compute` is not known here")
+        ("fn f() { }}", "expected `struct`, `fn`, `var` or `const`, and found `}`")
+        ("fn f( {", "expected a name, and found `{`")
+    ]
+    for (source, why) in cases {
+        let (_, found) = mistake_in(source)
+        assert found == why
+    }
+}
+
+test "draw.shaders: a value means in Metal what it means here" {
+    // What is worked out first, and literals that become what stands beside them.
+    assert in_metal("1.0 + 2.0 * 3.0")? == "(1.0f + (2.0f * 3.0f))"
+    assert in_metal("(1.0 + 2.0) * 3.0")? == "((1.0f + 2.0f) * 3.0f)"
+    assert in_metal("8 - 4 - 2")? == "((8 - 4) - 2)"
+    assert in_metal("-1.0 * 2")? == "((-1.0f) * 2.0f)"
+    assert in_metal("1 < 2 && 3 < 4 || false")? == "(((1 < 2) && (3 < 4)) || false)"
+    assert in_metal("vec2f(1, 2) * 2")? == "(float2(1.0f, 2.0f) * 2.0f)"
+    assert in_metal("max(1, 2.5)")? == "max(1.0f, 2.5f)"
+    assert in_metal("5u >> 1")? == "(5u >> 1u)"
+    // Where Metal has another name or none.
+    assert in_metal("7.5 % 2.0")? == "fmod(7.5f, 2.0f)"
+    assert in_metal("7 % 2")? == "(7 % 2)"
+    assert in_metal("inverseSqrt(4.0)")? == "rsqrt(4.0f)"
+    assert in_metal("bitcast<u32>(1.0)")? == "as_type<uint>(1.0f)"
+    assert in_metal("length(-2.0)")? == "abs((-2.0f))"
+    assert in_metal("vec3(1, 2, 3)")? == "int3(1, 2, 3)"
+    assert in_metal("vec3(1, 2.5, 3)")? == "float3(1.0f, 2.5f, 3.0f)"
+    assert in_metal("array<vec2<f32>, 1>(vec2f())")? == "array<float2, 1>{float2{}}"
+}
+
+test "draw.shaders: numbers lie where WGSL says, and gaps are spelled out" {
+    // From the table in the WGSL specification: a vector of three takes 12 bytes and begins at 16.
+    let shader = read("""
+struct Inner { a: vec3f, b: f32, c: vec3f, }
+struct Outer { a: f32, b: vec2f, c: vec3f, d: Inner, e: array<vec3f, 2>, f: mat3x3f, g: u32, }
+""")?
+    assert shader.size_of("Inner") == .Some(32)
+    // 0, 8, 16 to 28, 32 to 64, 64 to 96, 96 to 144, 144 to 148, and up to 160.
+    assert shader.size_of("Outer") == .Some(160) && shader.size_of("Nobody") == .None
+    let text = shader.to_metal()
+    assert text.contains("    packed_float3 a_;\n    float b_;\n    packed_float3 c_;\n    char gap0[4];\n")
+    assert text.contains("    float a_;\n    char gap0[4];\n    float2 b_;\n")
+    assert text.contains("    float2 b_;\n    packed_float3 c_;\n    char gap1[4];\n")
+}
+
+test "draw.shaders: a stage asks only for what it uses, also through what it calls" {
+    let text = read("""
+@group(0) @binding(0) var<uniform> near: vec4f;
+@group(0) @binding(1) var<uniform> far: vec4f;
+@group(0) @binding(2) var<uniform> nowhere: vec4f;
+fn inner() -> vec4f { return far; }
+fn outer() -> vec4f { return inner(); }
+@vertex fn see() -> @builtin(position) vec4f { return near; }
+@fragment fn paint() -> @location(0) vec4f { return outer(); }
+""")?.to_metal()
+    assert text.contains("vertex see_out see_stage(constant float4* near_given [[buffer(0)]])")
+    assert text.contains("fragment paint_out paint_stage(constant float4* far_given [[buffer(1)]])")
+}
+
+test "draw.shaders: thousands of broken shaders do no harm" {
+    let whole = """
+struct Light { place: vec3f, reach: f32, }
+@group(0) @binding(0) var<uniform> lights: array<Light, 4>;
+const N = 4;
+fn f(x: f32) -> f32 { var y = x; for (var i = 0; i < N; i++) { y += lights[i].reach * 0.5; } return y; }
+@fragment fn paint(@location(0) at: vec3f) -> @location(0) vec4f {
+    if at.x > 0.5 && !(at.y < 0.1) { discard; }
+    return vec4f(normalize(at) * f(at.z), select(0.0, 1.0, at.x == at.y));
+}
+"""
+    let pieces: [str; 16] = [
+        "{", "}", "(", ")", "<", ">", ">>", ";", "@", "1e99", "vec3", "array<", "-", ".", "0x", "f32"
+    ]
+    let state: u64 = 7
+    let refused: u64 = 0
+    for _ in 0..4000 {
+        state = state * 48271 % 2147483647
+        let at = state % whole.len()
+        state = state * 48271 % 2147483647
+        let piece = pieces[state % 16]
+        let skip = std.num.min(state / 16 % 9, whole.len() - at)
+        let broken = "${whole[0..at]}$piece${whole[at + skip..]}"
+        match try read(broken) {
+            .Ok(shader) => assert !shader.to_metal().is_empty()
+            .Err(wrong) => {
+                refused += 1
+                assert wrong.line > 0 && !wrong.why.is_empty()
+            }
+        }
+    }
+    assert refused > 3000
+}
+
+test "draw.shaders: brackets without an end cannot use up the stack" {
+    let deep = ""
+    for _ in 0..100000 { deep.push("(") }
+    assert mistake_in(dots("let x = $deep;")).1.contains("more than $MOST_DEPTH brackets")
+    let minus = ""
+    for _ in 0..100000 { minus.push("- ") }
+    assert mistake_in(dots("let x = ${minus}1.0;")).1.contains("within each other")
+}

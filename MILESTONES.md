@@ -2,17 +2,18 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stages 0 and 1 are done, and stage 2 is next.
+**Now:** stages 0 and 1 are done, and stage 2 is begun.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; `rubra measure`, which plays for hours and looks where
   things end up.
 - **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The numbers are on the pages of the packages.
-- **Next:** stage 2. `rubra.audio` (stage 5) and `rubra.model` (stage 3) are built and tested already, as they need nothing of it, but not measured.
+- **Next:** stage 2, whose first part is built: `rubra.shader` turns WGSL into what Metal wants, `rubra.draw` puts shapes, an eye and a sun into a picture, and `rubra.metal` draws that without a
+  window. `rubra.audio` (stage 5) and `rubra.model` (stage 3) are built and tested already, as they need nothing of it, but not measured.
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
 | 1. It stands | 0, 1 | The towers and pyramids of `bench` stay up, in less time than in the fastest rival there, on one thread | done |
-| 2. A game on the Mac | 2 to 6 | The game "Collect the Balls", in few lines | not begun |
+| 2. A game on the Mac | 2 to 6 | The game "Collect the Balls", in few lines | begun |
 | 3. The same game in a browser | 7 | It plays there without a change to the game | not begun |
 | 4. All that a game needs | 8, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 12 | not begun |
 | 5. For everyone to see | 12 | The website, with games that run in it. It can come right after milestone 3 | not begun |

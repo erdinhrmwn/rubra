@@ -1,0 +1,258 @@
+/// What is seen in a frame. A game empties it, puts in what there is to see, and hands it to the package
+/// for its system. Nothing here knows of a graphics card.
+namespace rubra.draw
+
+/// How many numbers lie on the card for a corner: its place, its normal, and where in a picture it is.
+pub const NUMBERS_OF_CORNER: u64 = 8
+/// The same for a thing: three rows that take a corner to its place in the world, and its colour.
+pub const NUMBERS_OF_THING: u64 = 16
+
+/// A mesh that was given to a picture with `keep`, and stays there until `drop`.
+@derive(Copy, Eq)
+pub struct MeshId { index: u32, generation: u32 }
+
+/// A mesh as it lies on the card.
+pub struct KeptMesh {
+    /// `NUMBERS_OF_CORNER` for each corner.
+    pub corners: Vec<f32>
+    pub triangles: Vec<u32>
+    /// Two with the same number look the same, so a card needs only one of them.
+    pub mark: u64
+    /// What is to be drawn with it in this frame, `NUMBERS_OF_THING` for each.
+    pub things: Vec<f32>
+    priv generation: u32
+    priv is_there: bool
+}
+
+/// Light from very far away, such as that of the sun.
+@derive(Copy)
+pub struct Sun {
+    /// The way that the light goes, of any length.
+    pub way: math.Vec3 = math.Vec3 { x: -0.4, y: -1.0, z: -0.6 }
+    pub colour: rubra.core.Colour = rubra.core.Colour { r: 255, g: 246, b: 230 }
+    /// 0 is night.
+    pub strength: f32 = 1.0
+}
+
+/// Everything that is seen in a frame.
+pub struct Picture {
+    pub eye: Eye
+    pub sunlight: Sun
+    /// What is seen where nothing is.
+    pub background: rubra.core.Colour
+    /// The light that comes from everywhere: from above, and thrown back by the ground.
+    pub light_above: rubra.core.Colour
+    pub light_below: rubra.core.Colour
+    priv meshes: Vec<KeptMesh>
+    priv free: Vec<u32>
+    priv cube: MeshId
+    priv plane: MeshId
+    priv ball: MeshId
+    priv pillar: MeshId
+}
+
+/// An empty picture. Keep it from frame to frame, as it holds the meshes.
+pub fn Picture.new() -> Picture {
+    let nobody = MeshId { index: 0, generation: 0 }
+    let picture = Picture {
+        eye: Eye {}
+        sunlight: Sun {}
+        background: rubra.core.Colour.SKY_BLUE
+        light_above: rubra.core.Colour { r: 150, g: 170, b: 200 }
+        light_below: rubra.core.Colour { r: 90, g: 84, b: 76 }
+        meshes: []
+        free: []
+        cube: nobody
+        plane: nobody
+        ball: nobody
+        pillar: nobody
+    }
+    picture.cube = picture.keep(cube_mesh())
+    picture.plane = picture.keep(plane_mesh())
+    picture.ball = picture.keep(ball_mesh())
+    picture.pillar = picture.keep(cylinder_mesh())
+    picture
+}
+
+/// Takes everything out that was put in for the last frame. Meshes, the eye and the light stay.
+pub fn Picture.clear(mut picture: Picture) {
+    for i in 0..picture.meshes.len() { picture.meshes[i].things.clear() }
+}
+
+/// Looks from `place` at `goal`.
+pub fn Picture.look(mut picture: Picture, place: math.Vec3, goal: math.Vec3) {
+    picture.eye.place = place
+    picture.eye.goal = goal
+}
+
+/// Lets the sun shine this way.
+pub fn Picture.sun(
+    mut picture: Picture,
+    way: math.Vec3,
+    colour: rubra.core.Colour = rubra.core.Colour { r: 255, g: 246, b: 230 },
+    strength: f32 = 1.0,
+) requires strength >= 0.0 {
+    picture.sunlight = Sun { way, colour, strength }
+}
+
+/// Keeps a mesh, so that it can be drawn in every frame without being handed over again.
+///
+///     let rock = picture.keep(model.meshes[0])
+///     picture.mesh(rock, rubra.core.Placing.at(place))
+pub fn Picture.keep(mut picture: Picture, mesh: rubra.model.Mesh) -> MeshId {
+    let (corners, triangles) = laid_out(mesh)
+    let kept = KeptMesh {
+        mark: mark_of(corners, triangles)
+        corners
+        triangles
+        things: []
+        generation: 0
+        is_there: true
+    }
+    if picture.free.try_pop() is .Some(index) {
+        kept.generation = picture.meshes[index.to_u64()].generation
+        picture.meshes[index.to_u64()] = move kept
+        return MeshId { index, generation: picture.meshes[index.to_u64()].generation }
+    }
+    picture.meshes.push(move kept)
+    MeshId { index: (picture.meshes.len() - 1).to_u32(), generation: 0 }
+}
+
+/// Puts another mesh in the place of one that is kept, such as water that moves. Returns whether it was
+/// there.
+pub fn Picture.change(mut picture: Picture, id: MeshId, mesh: rubra.model.Mesh) -> bool {
+    if !picture.has(id) { return false }
+    let at = id.index.to_u64()
+    let (corners, triangles) = laid_out(mesh)
+    picture.meshes[at].mark = mark_of(corners, triangles)
+    picture.meshes[at].corners = move corners
+    picture.meshes[at].triangles = move triangles
+    true
+}
+
+/// Forgets a mesh. Its number is of no use from then on. Returns whether it was there.
+pub fn Picture.drop(mut picture: Picture, id: MeshId) -> bool {
+    if !picture.has(id) { return false }
+    let at = id.index.to_u64()
+    let generation = picture.meshes[at].generation.wrapping_add(1)
+    picture.meshes[at] = KeptMesh {
+        corners: []
+        triangles: []
+        mark: 0
+        things: []
+        generation
+        is_there: false
+    }
+    picture.free.push(id.index)
+    true
+}
+
+/// Whether a mesh is still kept.
+pub fn Picture.has(picture: Picture, id: MeshId) -> bool {
+    let .Some(kept) = picture.meshes.get_view(id.index.to_u64()) else { return false }
+    kept.is_there && kept.generation == id.generation
+}
+
+/// Draws a kept mesh in this frame, as often as it is called. Those with the same mesh are drawn at once by
+/// themselves. Returns whether the mesh is there.
+pub fn Picture.mesh(
+    mut picture: Picture,
+    id: MeshId,
+    placing: rubra.core.Placing,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+) -> bool {
+    if !picture.has(id) { return false }
+    let turn = placing.rotation.to_mat3()
+    let (x, y, z) = (
+        turn.x_axis.scale(placing.scale.x),
+        turn.y_axis.scale(placing.scale.y),
+        turn.z_axis.scale(placing.scale.z),
+    )
+    let (at, light) = (placing.position, colour.to_light())
+    let numbers: [f32; 16] = [
+        x.x, y.x, z.x, at.x
+        x.y, y.y, z.y, at.y
+        x.z, y.z, z.z, at.z
+        light.x, light.y, light.z, light.w
+    ]
+    push_all(mut picture.meshes[id.index.to_u64()].things, numbers)
+    true
+}
+
+/// A cube with sides of `size` metres.
+pub fn Picture.cube(mut picture: Picture, at: math.Vec3, size: f32, colour: rubra.core.Colour) {
+    let placing = rubra.core.Placing { position: at, scale: math.Vec3.splat(size) }
+    let _ = picture.mesh(picture.cube, placing, colour)
+}
+
+/// Level ground with sides of `size` metres.
+pub fn Picture.plane(mut picture: Picture, at: math.Vec3, size: f32, colour: rubra.core.Colour) {
+    let placing = rubra.core.Placing { position: at, scale: vec(size, 1.0, size) }
+    let _ = picture.mesh(picture.plane, placing, colour)
+}
+
+/// A ball.
+pub fn Picture.ball(mut picture: Picture, at: math.Vec3, radius: f32, colour: rubra.core.Colour) {
+    let placing = rubra.core.Placing { position: at, scale: math.Vec3.splat(radius * 2.0) }
+    let _ = picture.mesh(picture.ball, placing, colour)
+}
+
+/// An upright pillar.
+pub fn Picture.pillar(
+    mut picture: Picture,
+    at: math.Vec3,
+    radius: f32,
+    height: f32,
+    colour: rubra.core.Colour,
+) {
+    let placing = rubra.core.Placing { position: at, scale: vec(radius * 2.0, height, radius * 2.0) }
+    let _ = picture.mesh(picture.pillar, placing, colour)
+}
+
+/// All meshes, with what is to be drawn of each, for the package that does it.
+pub fn Picture.kept(picture: Picture) -> [KeptMesh] from { picture } { picture.meshes.view_of() }
+
+/// The numbers for `Globals` in the shader, for the package that draws.
+pub fn Picture.globals(picture: Picture, wide: u64, high: u64) -> Vec<f32> {
+    let numbers: Vec<f32> = []
+    let view = picture.eye.to_screen(wide.to_f32() / high.to_f32())
+    for column in [view.x_axis, view.y_axis, view.z_axis, view.w_axis] { push_four(mut numbers, column) }
+    push_four(mut numbers, picture.eye.place.extend(1.0))
+    push_four(mut numbers, picture.sunlight.way.normalize_or_zero().neg().extend(0.0))
+    let sun = picture.sunlight.colour.to_light().truncate().scale(picture.sunlight.strength)
+    push_four(mut numbers, sun.extend(0.0))
+    push_four(mut numbers, picture.light_above.to_light())
+    push_four(mut numbers, picture.light_below.to_light())
+    numbers
+}
+
+priv fn push_four(mut numbers: Vec<f32>, v: math.Vec4) { push_all(mut numbers, [v.x, v.y, v.z, v.w]) }
+
+priv fn push_all(mut numbers: Vec<f32>, more: [f32]) {
+    for number in more { numbers.push(number) }
+}
+
+/// The corners and triangles of a mesh as they lie on the card. One without normals gets flat ones.
+priv fn laid_out(mesh: rubra.model.Mesh) -> (Vec<f32>, Vec<u32>) {
+    if mesh.normals.len() == mesh.positions.len() { return (numbers_of(mesh), mesh.triangles.clone()) }
+    let flat = mesh.with_flat_normals()
+    (numbers_of(flat), flat.triangles.clone())
+}
+
+priv fn numbers_of(mesh: rubra.model.Mesh) -> Vec<f32> {
+    let numbers: Vec<f32> = Vec.with_capacity(mesh.positions.len() * NUMBERS_OF_CORNER)
+    for i in 0..mesh.positions.len() {
+        let place = mesh.positions[i]
+        let normal = mesh.normals[i]
+        let uv = if i < mesh.uvs.len() { mesh.uvs[i] } else { math.Vec2.ZERO }
+        push_all(mut numbers, [place.x, place.y, place.z, normal.x, normal.y, normal.z, uv.x, uv.y])
+    }
+    numbers
+}
+
+priv fn mark_of(corners: Vec<f32>, triangles: Vec<u32>) -> u64 {
+    let bytes = std.bytes.Bytes.with_capacity((corners.len() + triangles.len()) * 4)
+    for number in corners { bytes.push_u32_le(number.to_bits()) }
+    for corner in triangles { bytes.push_u32_le(corner) }
+    std.hash.xxh64(bytes.view_of(), corners.len())
+}

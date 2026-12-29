@@ -1,0 +1,343 @@
+/// Writes a shader in the language of Metal.
+///
+/// Everything that a game named gets a `_` behind it, so that no name is one of Metal's own words. The
+/// functions sit in a struct together with what the shader is given, as Metal has nothing that all functions
+/// can see.
+namespace rubra.shader
+
+/// The part of a shader that is being written.
+priv struct Writer { out: str, level: u64 }
+
+priv fn line(mut w: Writer, text: str) {
+    for _ in 0..w.level { w.out.push("    ") }
+    w.out.push(text)
+    w.out.push("\n")
+}
+
+/// The whole shader for Metal. Its functions for corners and dots have the names that `metal_name` gives.
+pub fn Shader.to_metal(shader: Shader) -> str {
+    let w = Writer { out: "#include <metal_stdlib>\nusing namespace metal;\n\n", level: 0 }
+    for i in 0..shader.structs.len() { write_struct(mut w, shader, i) }
+    for one in shader.constants {
+        let type = metal_type(shader, settled_type(one.type ?? .Nothing))
+        line(mut w, "static inline $type ${one.name}_() { return ${text_at(shader, one.value)}; }")
+    }
+    line(mut w, "struct Everything {")
+    w.level = 1
+    for one in shader.resources { line(mut w, "${resource_type(shader, one)} ${one.name}_;") }
+    for f in shader.functions { write_function(mut w, shader, f) }
+    w.level = 0
+    line(mut w, "};\n")
+    for f in shader.functions {
+        if !(f.stage is .Neither) { write_stage(mut w, shader, f) }
+    }
+    w.out
+}
+
+/// The name that a function of a shader has in Metal.
+pub fn metal_name(name: str) -> str { "${name}_stage" }
+
+priv fn metal_type(shader: Shader, t: Type) -> str {
+    match t {
+        .Nothing => "void"
+        .One(n) => metal_number(n)
+        .Vector { count, of } => "${metal_number(of)}$count"
+        .Matrix { columns, rows } => "float${columns}x$rows"
+        .List { element, count } => "array<${metal_type(shader, shader.elements[element.to_u64()])}, $count>"
+        .Struct(at) => "${shader.structs[at.to_u64()].name}_"
+        .Texture(kind) => match kind {
+            .Flat => "texture2d<float>"
+            .Layers => "texture2d_array<float>"
+            .Cube => "texturecube<float>"
+            .Depth => "depth2d<float>"
+            .DepthLayers => "depth2d_array<float>"
+        }
+        .Sampler { .. } => "sampler"
+    }
+}
+
+priv fn metal_number(n: Number) -> str {
+    match settled(n) {
+        .Truth => "bool"
+        .Uint => "uint"
+        .Float => "float"
+        _ => "int"
+    }
+}
+
+/// How large a type is, and to what its place in memory is rounded up, by the rules of WGSL.
+priv struct Room { size: u64, step: u64 }
+
+priv fn rounded(size: u64, step: u64) -> u64 { (size + step - 1) / step * step }
+
+priv fn room_of(shader: Shader, t: Type) -> Room {
+    match t {
+        .One(_) => Room { size: 4, step: 4 }
+        .Vector { count, .. } => Room { size: 4 * count, step: if count == 2 { 8 } else { 16 } }
+        .Matrix { columns, rows } => {
+            let column = if rows == 2 { 8u64 } else { 16 }
+            Room { size: columns * column, step: column }
+        }
+        .List { element, count } => {
+            let inner = room_of(shader, shader.elements[element.to_u64()])
+            Room { size: rounded(inner.size, inner.step) * count, step: inner.step }
+        }
+        .Struct(at) => {
+            let (end, step) = (0u64, 4u64)
+            for field in shader.structs[at.to_u64()].fields {
+                let inner = room_of(shader, field.type)
+                end = rounded(end, inner.step) + inner.size
+                step = std.num.max(step, inner.step)
+            }
+            Room { size: rounded(end, step), step }
+        }
+        _ => Room { size: 0, step: 1 }
+    }
+}
+
+/// How many bytes the struct `name` of a shader takes, so that a game can see whether it hands over as many.
+pub fn Shader.size_of(shader: Shader, name: str) -> Option<u64> {
+    for i in 0..shader.structs.len() {
+        if shader.structs[i].name == name { return .Some(room_of(shader, .Struct(i.to_u32())).size) }
+    }
+    .None
+}
+
+/// Vectors of three are followed by the next number at once in WGSL, and not in Metal. So they are written as
+/// packed ones, with the gaps between fields spelled out.
+priv fn write_struct(mut w: Writer, shader: Shader, at: u64) {
+    let one: view Struct = shader.structs[at]
+    line(mut w, "struct ${one.name}_ {")
+    w.level = 1
+    let (end, gaps) = (0u64, 0u64)
+    for field in one.fields {
+        let room = room_of(shader, field.type)
+        let begin = rounded(end, room.step)
+        write_gap(mut w, begin - end, mut gaps)
+        let packed = if is_three(field.type) { "packed_" } else { "" }
+        line(mut w, "$packed${metal_type(shader, field.type)} ${field.name}_;")
+        end = begin + room.size
+    }
+    write_gap(mut w, room_of(shader, .Struct(at.to_u32())).size - end, mut gaps)
+    let given = [ "${metal_type(shader, field.type)} ${field.name}" for field in one.fields ]
+    line(mut w, "static ${one.name}_ made_of(${std.text.join(given, ", ")}) {")
+    line(mut w, "    ${one.name}_ made = {};")
+    for field in one.fields { line(mut w, "    made.${field.name}_ = ${field.name};") }
+    line(mut w, "    return made;")
+    line(mut w, "}")
+    w.level = 0
+    line(mut w, "};\n")
+}
+
+priv fn write_gap(mut w: Writer, bytes: u64, mut gaps: u64) {
+    if bytes == 0 { return }
+    line(mut w, "char gap$gaps[$bytes];")
+    gaps += 1
+}
+
+priv fn is_three(t: Type) -> bool { t is .Vector { count, .. } && count == 3 }
+
+priv fn resource_type(shader: Shader, r: Resource) -> str {
+    let space = match r.memory {
+        .Uniform => "constant "
+        .Storage => "const device "
+        .Card => return metal_type(shader, r.type)
+    }
+    // A list without a length is only where it begins.
+    if r.type is .List { element, count } && count == 0 {
+        return "$space${metal_type(shader, shader.elements[element.to_u64()])}*"
+    }
+    "$space${metal_type(shader, r.type)}*"
+}
+
+priv fn write_function(mut w: Writer, shader: Shader, f: Function) {
+    let given = [ "${metal_type(shader, t.type)} ${t.name}_" for t in f.takes ]
+    line(mut w, "${metal_type(shader, f.gives)} ${f.name}_(${std.text.join(given, ", ")}) const {")
+    write_all(mut w, shader, f.body)
+    line(mut w, "}")
+}
+
+priv fn write_all(mut w: Writer, shader: Shader, all: Vec<Statement>) {
+    w.level += 1
+    for one in all { write_statement(mut w, shader, one) }
+    w.level -= 1
+}
+
+priv fn write_statement(mut w: Writer, shader: Shader, one: Statement) {
+    match one {
+        .If { condition, then, other, .. } => {
+            line(mut w, "if (${text_at(shader, condition)}) {")
+            write_all(mut w, shader, then)
+            if !other.is_empty() {
+                line(mut w, "} else {")
+                write_all(mut w, shader, other)
+            }
+            line(mut w, "}")
+        }
+        .Loop { before, condition, after, body, .. } => {
+            line(mut w, "{")
+            w.level += 1
+            for first in before { write_statement(mut w, shader, first) }
+            let goes_on = if condition is .Some(c) { text_at(shader, c) } else { "true" }
+            let last = std.text.join([ simple_text(shader, step) for step in after ], ", ")
+            line(mut w, "for (; $goes_on; $last) {")
+            write_all(mut w, shader, body)
+            line(mut w, "}")
+            w.level -= 1
+            line(mut w, "}")
+        }
+        .Block(inner) => {
+            line(mut w, "{")
+            write_all(mut w, shader, inner)
+            line(mut w, "}")
+        }
+        .Return { value, .. } => {
+            line(mut w, if value is .Some(v) { "return ${text_at(shader, v)};" } else { "return;" })
+        }
+        .Break(_) => line(mut w, "break;")
+        .Continue(_) => line(mut w, "continue;")
+        .Discard(_) => line(mut w, "discard_fragment();")
+        _ => line(mut w, "${simple_text(shader, one)};")
+    }
+}
+
+/// What may also stand in the head of a loop, without a `;` behind it.
+priv fn simple_text(shader: Shader, one: Statement) -> str {
+    match one {
+        .Local { name, type, value, .. } => {
+            let found = if value is .Some(v) { node_at(shader, v).type } else { type ?? .Nothing }
+            let begin = if value is .Some(v) { text_at(shader, v) } else { "{}" }
+            "${metal_type(shader, found)} ${name}_ = $begin"
+        }
+        .Set { target, sign, value, .. } => {
+            let place = place_text(shader, target)
+            if sign.is_empty() { return "$place = ${text_at(shader, value)}" }
+            let (one, other) = (text_at(shader, target), text_at(shader, value))
+            "$place = ${between_text(sign, one, other, node_at(shader, target).type)}"
+        }
+        .Do { call, .. } => text_at(shader, call)
+        _ => ""
+    }
+}
+
+/// Something that a value is put into. A packed vector takes one, but cannot be read as a usual one.
+priv fn place_text(shader: Shader, at: At) -> str {
+    match node_at(shader, at).what {
+        .Member { of, name } => {
+            let whole = node_at(shader, of).type
+            if whole is .Struct(_) { return "${place_text(shader, of)}.${name}_" }
+            "${place_text(shader, of)}[${part_number(name)}]"
+        }
+        .Item { of, index } => "${place_text(shader, of)}[${text_at(shader, index)}]"
+        _ => text_at(shader, at)
+    }
+}
+
+priv fn part_number(name: str) -> u64 {
+    match name {
+        "x" | "r" => 0
+        "y" | "g" => 1
+        "z" | "b" => 2
+        _ => 3
+    }
+}
+
+/// A value in the language of Metal.
+priv fn text_at(shader: Shader, at: At) -> str {
+    let node: view Node = node_at(shader, at)
+    match node.what {
+        .Literal { value, whole } => literal_text(value, whole, node.type)
+        .Truth(yes) => if yes { "true" } else { "false" }
+        .Name(name) => "${name}_"
+        .Resource(i) => {
+            let r: view Resource = shader.resources[i]
+            let is_open_list = r.type is .List { count, .. } && count == 0
+            if r.memory is .Card || is_open_list { "${r.name}_" } else { "(*${r.name}_)" }
+        }
+        .Constant(i) => {
+            let c: view Constant = shader.constants[i]
+            if settled_type(c.type ?? .Nothing) == settled_type(node.type) { return "${c.name}_()" }
+            "${metal_type(shader, node.type)}(${c.name}_())"
+        }
+        .Before { sign, of } => "($sign${text_at(shader, of)})"
+        .Between { sign, left, right } => {
+            between_text(sign, text_at(shader, left), text_at(shader, right), node.type)
+        }
+        .Call { name, given } => call_text(shader, name, given)
+        .Make { given } => {
+            let type = metal_type(shader, settled_type(node.type))
+            if given.is_empty() { return "$type{}" }
+            let inner = std.text.join([ text_at(shader, one) for one in given ], ", ")
+            match node.type {
+                .Struct(_) => "$type::made_of($inner)"
+                .List { .. } => "$type{$inner}"
+                _ => "$type($inner)"
+            }
+        }
+        .Bits(of) => "as_type<${metal_type(shader, node.type)}>(${text_at(shader, of)})"
+        .Member { of, name } => {
+            let whole = node_at(shader, of).type
+            if !(whole is .Struct(_)) { return "${text_at(shader, of)}.$name" }
+            let field = "${text_at(shader, of)}.${name}_"
+            if is_three(node.type) { "${metal_type(shader, node.type)}($field)" } else { field }
+        }
+        .Item { of, index } => "${text_at(shader, of)}[${text_at(shader, index)}]"
+    }
+}
+
+priv fn literal_text(value: f64, whole: i64, type: Type) -> str {
+    match settled(number_in(type) ?? .Float) {
+        .Int => "$whole"
+        .Uint => "${whole}u"
+        _ => {
+            let text = "$value"
+            let is_broken = text.contains(".") || text.contains("e")
+            if is_broken { "${text}f" } else { "$text.0f" }
+        }
+    }
+}
+
+priv fn between_text(sign: str, one: str, other: str, type: Type) -> str {
+    // `%` in Metal is only for whole numbers.
+    if sign == "%" && number_in(type) is .Some(n) && settled(n) is .Float { return "fmod($one, $other)" }
+    "($one $sign $other)"
+}
+
+priv fn call_text(shader: Shader, name: str, given: Vec<At>) -> str {
+    let texts = [ text_at(shader, one) for one in given ]
+    let inner = std.text.join(texts, ", ")
+    if shader.functions.any({ f => f.name == name }) { return "${name}_($inner)" }
+    if name.starts_with("texture") { return texture_text(shader, name, given, texts) }
+    let is_single = !given.is_empty() && width_of(node_at(shader, given[0]).type) == 1
+    match name {
+        "inverseSqrt" => "rsqrt($inner)"
+        "round" => "rint($inner)"
+        "dpdx" => "dfdx($inner)"
+        "dpdy" => "dfdy($inner)"
+        "faceForward" => "faceforward($inner)"
+        "radians" => "($inner * ${std.f64.PI / 180.0}f)"
+        "degrees" => "($inner * ${180.0 / std.f64.PI}f)"
+        "length" => if is_single { "abs($inner)" } else { "length($inner)" }
+        "distance" => if is_single { "abs(${texts[0]} - ${texts[1]})" } else { "distance($inner)" }
+        _ => "$name($inner)"
+    }
+}
+
+priv fn texture_text(shader: Shader, name: str, given: Vec<At>, texts: Vec<str>) -> str {
+    let texture = texts[0].clone()
+    let has_layers = node_at(shader, given[0]).type is .Texture(t) && (t is .Layers || t is .DepthLayers)
+    let last = texts[texts.len() - 1].clone()
+    if name == "textureDimensions" { return "uint2($texture.get_width(), $texture.get_height())" }
+    if name == "textureLoad" {
+        let layer = if has_layers { ", uint(${texts[2]})" } else { "" }
+        return "$texture.read(uint2(${texts[1]})$layer, uint($last))"
+    }
+    let layer = if has_layers { ", uint(${texts[3]})" } else { "" }
+    let place = "${texts[1]}, ${texts[2]}$layer"
+    match name {
+        "textureSampleLevel" => "$texture.sample($place, level(float($last)))"
+        "textureSampleCompare" => "$texture.sample_compare($place, $last)"
+        "textureSampleCompareLevel" => "$texture.sample_compare($place, $last, level(0))"
+        _ => "$texture.sample($place)"
+    }
+}

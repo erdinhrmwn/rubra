@@ -1,0 +1,248 @@
+/// The functions that every shader has, such as `mix` and `textureSample`.
+namespace rubra.shader
+
+/// Functions of one number or vector, which give the same back.
+priv const OF_ONE: [str; 24] = [
+    "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "exp", "exp2", "log"
+    "log2", "sqrt", "inverseSqrt", "floor", "ceil", "round", "trunc", "fract", "saturate", "radians"
+    "degrees", "sign"
+]
+/// How fast a value changes from dot to dot. Only a dot has neighbours.
+priv const OF_NEIGHBOURS: [str; 3] = ["dpdx", "dpdy", "fwidth"]
+priv const OF_TWO: [str; 3] = ["pow", "atan2", "step"]
+priv const OF_THREE: [str; 2] = ["smoothstep", "fma"]
+
+priv fn type_of_call(
+    mut shader: Shader,
+    mut scope: Scope,
+    name: str,
+    given: Vec<At>,
+    line: u64,
+) -> Type fails { Mistake } {
+    for i in 0..scope.signatures.len() {
+        if scope.signatures[i].name != name { continue }
+        scope.calls.push((scope.function, i))
+        let (wanted, gives) = (scope.signatures[i].takes.clone(), scope.signatures[i].gives)
+        if !(scope.signatures[i].stage is .Neither) { fail wrong(line, "`$name` is only called by the card") }
+        need_count(name, given, wanted.len(), line)?
+        for k in 0..given.len() { expect(mut shader, given[k], wanted[k])? }
+        return gives
+    }
+    if name.starts_with("texture") { return type_of_texture_call(mut shader, scope, name, given, line)? }
+    if OF_NEIGHBOURS.any({ one => one == name }) {
+        if scope.stage is .Corners { fail wrong(line, "`$name` is only for dots") }
+        need_count(name, given, 1, line)?
+        return same_floats(mut shader, name, given, line)?
+    }
+    if OF_ONE.any({ one => one == name }) {
+        need_count(name, given, 1, line)?
+        return same_floats(mut shader, name, given, line)?
+    }
+    if OF_TWO.any({ one => one == name }) {
+        need_count(name, given, 2, line)?
+        return same_floats(mut shader, name, given, line)?
+    }
+    if OF_THREE.any({ one => one == name }) {
+        need_count(name, given, 3, line)?
+        return same_floats(mut shader, name, given, line)?
+    }
+    type_of_other_call(mut shader, name, given, line)?
+}
+
+priv fn type_of_other_call(
+    mut shader: Shader,
+    name: str,
+    given: Vec<At>,
+    line: u64,
+) -> Type fails { Mistake } {
+    match name {
+        "abs" | "min" | "max" | "clamp" => {
+            let count: u64 = match name {
+                "abs" => 1
+                "clamp" => 3
+                _ => 2
+            }
+            need_count(name, given, count, line)?
+            same_numbers(mut shader, name, given, line)?
+        }
+        "length" => {
+            need_count(name, given, 1, line)?
+            let _ = settled_floats(mut shader, name, given, line)?
+            FLOAT
+        }
+        "distance" => {
+            need_count(name, given, 2, line)?
+            let _ = settled_floats(mut shader, name, given, line)?
+            FLOAT
+        }
+        "dot" => {
+            need_count(name, given, 2, line)?
+            let _ = settled_vectors(mut shader, name, given, line)?
+            FLOAT
+        }
+        "normalize" => {
+            need_count(name, given, 1, line)?
+            settled_vectors(mut shader, name, given, line)?
+        }
+        "reflect" => {
+            need_count(name, given, 2, line)?
+            settled_vectors(mut shader, name, given, line)?
+        }
+        "faceForward" => {
+            need_count(name, given, 3, line)?
+            settled_vectors(mut shader, name, given, line)?
+        }
+        "cross" => {
+            need_count(name, given, 2, line)?
+            let type = same_floats(mut shader, name, given, line)?
+            if width_of(type) != 3 { fail wrong(line, "`cross` takes two vectors of three") }
+            type
+        }
+        "mix" => {
+            need_count(name, given, 3, line)?
+            let type = settled_floats(mut shader, name, [given[0], given[1]], line)?
+            let part = node_at(shader, given[2]).type
+            expect(mut shader, given[2], if width_of(part) == 1 { FLOAT } else { type })?
+            type
+        }
+        "refract" => {
+            need_count(name, given, 3, line)?
+            let type = settled_vectors(mut shader, name, [given[0], given[1]], line)?
+            expect(mut shader, given[2], FLOAT)?
+            type
+        }
+        "select" => {
+            need_count(name, given, 3, line)?
+            let type = same_types(mut shader, name, [given[0], given[1]], line)?
+            let choice = node_at(shader, given[2]).type
+            if choice != .One(.Truth) && choice != with_number(type, .Truth) {
+                fail wrong(line, "`select` takes a `bool` at the end")
+            }
+            type
+        }
+        "any" | "all" => {
+            need_count(name, given, 1, line)?
+            let type = node_at(shader, given[0]).type
+            if !(number_in(type) is .Some(.Truth)) { fail wrong(line, "`$name` takes a vector of `bool`") }
+            .One(.Truth)
+        }
+        "transpose" => {
+            need_count(name, given, 1, line)?
+            let .Matrix { columns, rows } = node_at(shader, given[0]).type else {
+                fail wrong(line, "`transpose` takes a matrix")
+            }
+            .Matrix { columns: rows, rows: columns }
+        }
+        "determinant" => {
+            need_count(name, given, 1, line)?
+            let .Matrix { columns, rows } = node_at(shader, given[0]).type else {
+                fail wrong(line, "`determinant` takes a matrix")
+            }
+            if columns != rows {
+                fail wrong(line, "`determinant` takes a matrix with as many rows as columns")
+            }
+            FLOAT
+        }
+        _ => fail wrong(line, "there is no function `$name`")
+    }
+}
+
+priv fn need_count(name: str, given: Vec<At>, wanted: u64, line: u64) fails { Mistake } {
+    if given.len() == wanted { return () }
+    let word = if wanted == 1 { "value" } else { "values" }
+    fail wrong(line, "`$name` takes $wanted $word, and not ${given.len()}")
+}
+
+/// All of one type, which is given back. Literals become what the others are.
+priv fn same_types(mut shader: Shader, name: str, given: [At], line: u64) -> Type fails { Mistake } {
+    let types = [ node_at(shader, one).type for one in given ]
+    let number = number_of_all(types)
+    let type = with_number(types[0], number)
+    for i in 0..given.len() {
+        if with_number(types[i], number) != type { fail wrong(line, "`$name` takes values of one type") }
+        if !is_open(number) && number_in(types[i]).is_some() { expect(mut shader, given[i], type)? }
+    }
+    type
+}
+
+priv fn same_numbers(mut shader: Shader, name: str, given: [At], line: u64) -> Type fails { Mistake } {
+    let type = same_types(mut shader, name, given, line)?
+    let is_number = width_of(type) > 0 && number_in(type) is .Some(n) && !(n is .Truth)
+    if !is_number { fail wrong(line, "`$name` takes numbers or vectors, and not ${name_in(shader, type)}") }
+    type
+}
+
+/// Whole literals become broken ones, as in `sin(1)`.
+priv fn same_floats(mut shader: Shader, name: str, given: [At], line: u64) -> Type fails { Mistake } {
+    let type = same_numbers(mut shader, name, given, line)?
+    let .Some(n) = number_in(type) else { return type }
+    if !is_float(n) { fail wrong(line, "`$name` takes `f32`, and not ${name_in(shader, type)}") }
+    if n is .AnyWhole { with_number(type, .AnyBroken) } else { type }
+}
+
+/// The same where nothing that follows says what literals are.
+priv fn settled_floats(mut shader: Shader, name: str, given: [At], line: u64) -> Type fails { Mistake } {
+    let type = with_number(same_floats(mut shader, name, given, line)?, .Float)
+    for one in given { expect(mut shader, one, type)? }
+    type
+}
+
+priv fn settled_vectors(mut shader: Shader, name: str, given: [At], line: u64) -> Type fails { Mistake } {
+    let type = settled_floats(mut shader, name, given, line)?
+    if width_of(type) < 2 { fail wrong(line, "`$name` takes vectors, and not ${name_in(shader, type)}") }
+    type
+}
+
+/// What a function that looks into a texture takes behind the texture.
+priv fn type_of_texture_call(
+    mut shader: Shader,
+    scope: Scope,
+    name: str,
+    given: Vec<At>,
+    line: u64,
+) -> Type fails { Mistake } {
+    let kind: Texture = .Flat
+    if given.is_empty() { fail wrong(line, "`$name` takes a texture first") }
+    if node_at(shader, given[0]).type is .Texture(t) {
+        kind = t
+    } else {
+        fail wrong(line, "`$name` takes a texture first")
+    }
+    let is_depth = kind is .Depth || kind is .DepthLayers
+    let dot: Type = if is_depth { FLOAT } else { .Vector { count: 4, of: .Float } }
+    let place: Type = .Vector { count: if kind is .Cube { 3 } else { 2 }, of: .Float }
+    let layer: Vec<Type> = if kind is .Layers || kind is .DepthLayers { [.One(.Int)] } else { [] }
+
+    let wanted: Vec<Type> = []
+    let gives = dot
+    match name {
+        "textureSample" | "textureSampleLevel" => {
+            wanted.push(.Sampler { compares: false })
+            wanted.push(place)
+            wanted.append_move(layer)
+            if name == "textureSampleLevel" { wanted.push(if is_depth { .One(.Int) } else { FLOAT }) }
+        }
+        "textureSampleCompare" | "textureSampleCompareLevel" => {
+            if !is_depth { fail wrong(line, "`$name` takes a `texture_depth_2d`") }
+            wanted.push(.Sampler { compares: true })
+            wanted.push(place)
+            wanted.append_move(layer)
+            wanted.push(FLOAT)
+        }
+        "textureLoad" => {
+            if kind is .Cube { fail wrong(line, "`textureLoad` cannot look into a cube") }
+            wanted.push(.Vector { count: 2, of: .Int })
+            wanted.append_move(layer)
+            wanted.push(.One(.Int))
+        }
+        "textureDimensions" => { gives = .Vector { count: 2, of: .Uint } }
+        _ => fail wrong(line, "there is no function `$name`")
+    }
+    let only_dots = name == "textureSample" || name == "textureSampleCompare"
+    if only_dots && scope.stage is .Corners {
+        fail wrong(line, "`$name` is only for dots, corners use `${name}Level`")
+    }
+    need_count(name, given, wanted.len() + 1, line)?
+    for i in 0..wanted.len() { expect(mut shader, given[i + 1], wanted[i])? }
+    gives
+}

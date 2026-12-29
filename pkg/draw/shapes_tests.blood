@@ -1,0 +1,147 @@
+/// Shapes that a ball would roll around on: closed, seen from outside, and as large as the formula says.
+namespace rubra.draw
+
+/// How much room is within a closed mesh. It is below 0 when the mesh is turned inside out.
+priv fn volume_of(mesh: rubra.model.Mesh) -> f32 {
+    let sum: f32 = 0.0
+    for t in 0..mesh.triangle_count() {
+        let (a, b, c) = corners_at(mesh, t)
+        sum += a.dot(b.cross(c)) / 6.0
+    }
+    sum
+}
+
+priv fn corners_at(mesh: rubra.model.Mesh, t: u64) -> (math.Vec3, math.Vec3, math.Vec3) {
+    let (a, b, c) = (mesh.triangles[t * 3], mesh.triangles[t * 3 + 1], mesh.triangles[t * 3 + 2])
+    (mesh.positions[a.to_u64()], mesh.positions[b.to_u64()], mesh.positions[c.to_u64()])
+}
+
+/// The same for places that are the same to a tenth of a millimetre.
+priv fn place_name(p: math.Vec3) -> str {
+    let near = p.scale(10000.0)
+    "${std.f32.round(near.x).to_i32()} ${std.f32.round(near.y).to_i32()} ${std.f32.round(near.z).to_i32()}"
+}
+
+/// Whether each edge has a triangle on both sides, which go over it in opposite directions.
+priv fn is_closed(mesh: rubra.model.Mesh) -> bool {
+    let edges: Map<(str, str), u64> = Map.new()
+    for t in 0..mesh.triangle_count() {
+        let (a, b, c) = corners_at(mesh, t)
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            let edge = (place_name(p), place_name(q))
+            edges.insert(edge.clone(), (edges.lookup(edge) ?? 0) + 1)
+        }
+    }
+    let is_good = true
+    edges.for_each({ edge, count =>
+        if edges.lookup((edge.1.clone(), edge.0.clone())) != .Some(count) { is_good = false }
+    })
+    is_good
+}
+
+/// Whether normals look to the side from which the triangles are seen, and are as long as 1.
+priv fn normals_fit(mesh: rubra.model.Mesh) -> bool {
+    for t in 0..mesh.triangle_count() {
+        let (a, b, c) = corners_at(mesh, t)
+        let out = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+        for k in 0..3 {
+            let normal = mesh.normals[mesh.triangles[t * 3 + k].to_u64()]
+            if normal.dot(out) < 0.8 || std.f32.abs(normal.length() - 1.0) > 0.0001 { return false }
+        }
+    }
+    true
+}
+
+test "draw.mesh-making: solid shapes are closed, seen from outside, and as large as the formula says" {
+    let pi = std.f32.PI
+    // Something round made of flat sides is a little smaller.
+    let cases: Vec<(rubra.model.Mesh, f32, f32)> = [
+        (cube_mesh(vec(1.0, 2.0, 3.0)), 6.0, 0.0001)
+        (ball_mesh(1.0, 128), 4.0 / 3.0 * pi, 0.01)
+        (cylinder_mesh(1.0, 2.0, 128), 2.0 * pi, 0.01)
+        (cone_mesh(1.0, 3.0, 128), pi, 0.01)
+        (ring_mesh(2.0, 1.0, 128, 128), 2.0 * pi * 2.0 * pi * 0.25, 0.02)
+    ]
+    for (mesh, volume, apart) in cases {
+        assert is_closed(mesh) && normals_fit(mesh)
+        assert std.f32.abs(volume_of(mesh) - volume) <= volume * apart
+    }
+}
+
+test "draw.mesh-making: a plane looks up, and a dome looks inwards" {
+    let plane = plane_mesh(4.0, 2.0, 3)
+    assert plane.triangle_count() == 18 && normals_fit(plane)
+    assert plane.normals.all({ n => n == math.Vec3.Y })
+    let extent = plane.extent()
+    assert extent.low == vec(-2.0, 0.0, -1.0) && extent.high == vec(2.0, 0.0, 1.0)
+    let dome = dome_mesh(5.0, 32)
+    assert normals_fit(dome)
+    for i in 0..dome.positions.len() {
+        assert dome.positions[i].dot(dome.normals[i]) < 0.0 && dome.positions[i].y > -0.001
+    }
+}
+
+test "draw.mesh-making: land is as high as it was told, and as steep as its neighbours make it" {
+    // A slope that rises by 1 for each step along x.
+    let heights = [ (i % 5).to_f32() for i in 0..20 ]
+    let land = land_mesh(heights, 5, vec(2.0, 3.0, 1.0))
+    assert land.corner_count() == 20 && land.triangle_count() == 24 && normals_fit(land)
+    assert land.positions[0] == vec(-4.0, 0.0, -1.5) && land.positions[19] == vec(4.0, 12.0, 1.5)
+    // Up by 3 for 2 along.
+    let expected = vec(-1.5, 1.0, 0.0).normalize_or_zero()
+    assert land.normals.all({ n => n.distance(expected) < 0.0001 })
+}
+
+test "draw.cameras: the ray through a dot meets the place that is seen there" {
+    let eye = Eye { place: vec(3.0, 4.0, 5.0), goal: vec(0.0, 1.0, 0.0) }
+    let flat = Eye { lens: .Flat { high: 12.0 }, ..eye }
+    for one in [eye, flat] {
+        for place in [vec(0.0, 1.0, 0.0), vec(1.0, 0.0, -2.0), vec(-2.0, 3.0, 1.0)] {
+            let .Some(dot) = one.dot_of(place, 640, 360) else { assert false }
+            let (from, along) = one.ray_through(dot, 640, 360)
+            let beside = place.sub(from).cross(along).length()
+            assert beside < 0.001 && place.sub(from).dot(along) > 0.0
+        }
+    }
+    // The goal is in the middle, what is higher is further up, and what is behind is not seen.
+    let middle = eye.dot_of(eye.goal, 640, 360) ?? math.Vec2.ZERO
+    assert middle.distance(math.Vec2.new(320.0, 180.0)) < 0.01
+    assert eye.dot_of(vec(0.0, 2.0, 0.0), 640, 360) is .Some(higher) && higher.y < 170.0
+    assert eye.dot_of(vec(6.0, 7.0, 10.0), 640, 360) == .None
+}
+
+test "draw.cameras: straight down is a direction like any other" {
+    let eye = Eye { place: vec(0.0, 10.0, 0.0), goal: math.Vec3.ZERO }
+    let .Some(east) = eye.dot_of(vec(1.0, 0.0, 0.0), 100, 100) else { assert false }
+    let .Some(north) = eye.dot_of(vec(0.0, 0.0, -1.0), 100, 100) else { assert false }
+    assert east.x > 55.0 && std.f32.abs(east.y - 50.0) < 0.01 && north.y < 45.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fill(mut picture: Picture, crate: MeshId) {
+    picture.clear()
+    for i in 0..200 {
+        picture.cube(vec(i.to_f32(), 0.0, 0.0), 1.0, rubra.core.Colour.RED)
+        let _ = picture.mesh(crate, rubra.core.Placing.SAME)
+    }
+}
+
+test "better.no-alloc: a frame that shows as much as the one before asks for no memory" {
+    let picture = Picture.new()
+    let crate = picture.keep(cube_mesh())
+    for i in 0..200 {
+        picture.cube(vec(i.to_f32(), 0.0, 0.0), 1.0, rubra.core.Colour.RED)
+        let _ = picture.mesh(crate, rubra.core.Placing.SAME)
+    }
+    fill(mut picture, crate)
+    assert picture.kept()[picture.cube.index.to_u64()].things.len() == 200 * NUMBERS_OF_THING
+}
+
+test "draw.meshes: the number of a mesh that was dropped does not fit the next one" {
+    let picture = Picture.new()
+    let old = picture.keep(cube_mesh())
+    assert picture.drop(old) && !picture.drop(old)
+    let new = picture.keep(ball_mesh())
+    assert old != new && picture.has(new) && !picture.has(old)
+    assert !picture.change(old, cube_mesh()) && !picture.mesh(old, rubra.core.Placing.SAME)
+}

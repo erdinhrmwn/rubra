@@ -1,0 +1,267 @@
+/// Reads what a shader declares: structs, resources, constants and functions.
+namespace rubra.shader
+
+/// Resources have numbers below this, as Metal has room for 31 lists of numbers and for 16 samplers.
+priv const MOST_RESOURCES: u64 = 16
+/// The first lists of numbers in Metal are for resources, and those behind for corners and things.
+priv const MOST_PLACES: u64 = 31
+
+/// What stands in front of a declaration, such as `@location(0)`.
+priv struct Marks {
+    role: Role = .Usual
+    stage: Stage = .Neither
+    group: Option<u64> = .None
+    binding: Option<u64> = .None
+}
+
+/// Reads a shader and looks for mistakes, which are told with their line.
+///
+///     let water = rubra.shader.read(SOURCE)?
+///
+/// It knows the part of WGSL that pictures need: functions for corners and for dots, structs, lists, vectors,
+/// matrices, textures and samplers. What it does not know, such as pointers or shaders that only compute, it
+/// says so.
+pub fn read(source: str) -> Shader fails { Mistake } {
+    let r = reader_of(source)?
+    while !is_at_end(r) { read_declaration(mut r)? }
+    let shader = move r.out
+    look_through(mut shader)?
+    shader
+}
+
+priv fn read_declaration(mut r: Reader) fails { Mistake } {
+    if takes(mut r, ";") { return () }
+    let marks = read_marks(mut r)?
+    let line = line_of(r)
+    match now(r) {
+        "struct" => read_struct(mut r)?
+        "fn" => read_function(mut r, marks)?
+        "var" => read_resource(mut r, marks)?
+        "const" => read_constant(mut r)?
+        "alias" | "override" | "enable" | "requires" | "diagnostic" => {
+            fail Mistake { line, why: "`${now(r)}` is not known here" }
+        }
+        _ => fail wrong_word(r, "`struct`, `fn`, `var` or `const`")
+    }
+}
+
+priv fn read_marks(mut r: Reader) -> Marks fails { Mistake } {
+    let marks = Marks {}
+    let is_flat = false
+    while takes(mut r, "@") {
+        let line = line_of(r)
+        let name = need_name(mut r)?
+        match name {
+            "vertex" => { marks.stage = .Corners }
+            "fragment" => { marks.stage = .Dots }
+            "location" => { marks.role = .Place { number: number_in_brackets(mut r)?, is_flat: false } }
+            "group" => { marks.group = .Some(number_in_brackets(mut r)?) }
+            "binding" => { marks.binding = .Some(number_in_brackets(mut r)?) }
+            "builtin" => { marks.role = read_builtin(mut r)? }
+            "interpolate" => { is_flat = read_interpolation(mut r)? }
+            _ => fail Mistake { line, why: "`@$name` is not known here" }
+        }
+    }
+    if is_flat && marks.role is .Place { number, .. } { marks.role = .Place { number, is_flat: true } }
+    marks
+}
+
+priv fn number_in_brackets(mut r: Reader) -> u64 fails { Mistake } {
+    need(mut r, "(")?
+    let number = need_whole(mut r)?
+    need(mut r, ")")?
+    number
+}
+
+priv fn read_builtin(mut r: Reader) -> Role fails { Mistake } {
+    need(mut r, "(")?
+    let line = line_of(r)
+    let name = need_name(mut r)?
+    let role: Role = match name {
+        "position" => .Position
+        "vertex_index" => .CornerNumber
+        "instance_index" => .ThingNumber
+        "front_facing" => .IsFront
+        "frag_depth" => .Depth
+        _ => fail Mistake { line, why: "`@builtin($name)` is not known here" }
+    }
+    need(mut r, ")")?
+    role
+}
+
+/// Whether a value stays the same all over a triangle.
+priv fn read_interpolation(mut r: Reader) -> bool fails { Mistake } {
+    need(mut r, "(")?
+    let line = line_of(r)
+    let way = need_name(mut r)?
+    if way != "flat" && way != "perspective" {
+        fail Mistake { line, why: "`@interpolate($way)` is not known here, only `flat` and `perspective`" }
+    }
+    need(mut r, ")")?
+    way == "flat"
+}
+
+priv fn read_struct(mut r: Reader) fails { Mistake } {
+    need(mut r, "struct")?
+    let line = line_of(r)
+    let name = need_name(mut r)?
+    need(mut r, "{")?
+    let fields: Vec<Field> = []
+    while !takes(mut r, "}") {
+        fields.push(read_field(mut r)?)
+        if !takes(mut r, ",") {
+            need(mut r, "}")?
+            break
+        }
+    }
+    if fields.is_empty() { fail Mistake { line, why: "the struct `$name` has nothing in it" } }
+    r.out.structs.push(Struct { name, fields, line })
+}
+
+/// `@location(0) place: vec3f`, in a struct or between the brackets of a function.
+priv fn read_field(mut r: Reader) -> Field fails { Mistake } {
+    let marks = read_marks(mut r)?
+    let line = line_of(r)
+    let name = need_name(mut r)?
+    need(mut r, ":")?
+    Field { name, type: read_type(mut r)?, role: marks.role, line }
+}
+
+priv fn read_function(mut r: Reader, marks: Marks) fails { Mistake } {
+    need(mut r, "fn")?
+    let line = line_of(r)
+    let name = need_name(mut r)?
+    need(mut r, "(")?
+    let given: Vec<Field> = []
+    while !takes(mut r, ")") {
+        given.push(read_field(mut r)?)
+        if !takes(mut r, ",") {
+            need(mut r, ")")?
+            break
+        }
+    }
+    let gives: Type = .Nothing
+    let gives_role: Role = .Usual
+    if takes(mut r, "->") {
+        gives_role = read_marks(mut r)?.role
+        gives = read_type(mut r)?
+    }
+    let body = read_block(mut r)?
+    let stage = marks.stage
+    r.out.functions.push(Function { name, stage, takes: given, gives, gives_role, body, line })
+}
+
+priv fn read_resource(mut r: Reader, marks: Marks) fails { Mistake } {
+    need(mut r, "var")?
+    let line = line_of(r)
+    let memory: Memory = .Card
+    if takes(mut r, "<") {
+        let place = need_name(mut r)?
+        match place {
+            "uniform" => { memory = .Uniform }
+            "storage" => { memory = .Storage }
+            _ => fail Mistake { line, why: "`var<$place>` is not known here, only `uniform` and `storage`" }
+        }
+        if takes(mut r, ",") {
+            if !takes(mut r, "read") { fail wrong_word(r, "`read`, as shaders for pictures only read") }
+        }
+        need(mut r, ">")?
+    }
+    let name = need_name(mut r)?
+    need(mut r, ":")?
+    let type = read_type(mut r)?
+    need(mut r, ";")?
+    let .Some(number) = marks.binding else { fail Mistake { line, why: "`$name` has no `@binding`" } }
+    if marks.group != .Some(0) { fail Mistake { line, why: "`$name` has to be in `@group(0)`" } }
+    if number >= MOST_RESOURCES {
+        fail Mistake { line, why: "`@binding($number)` is too high, ${MOST_RESOURCES - 1} is the last" }
+    }
+    r.out.resources.push(Resource { name, number, memory, type, line })
+}
+
+priv fn read_constant(mut r: Reader) fails { Mistake } {
+    need(mut r, "const")?
+    let line = line_of(r)
+    let name = need_name(mut r)?
+    let type: Option<Type> = if takes(mut r, ":") { .Some(read_type(mut r)?) } else { .None }
+    need(mut r, "=")?
+    let value = read_expression(mut r)?
+    need(mut r, ";")?
+    r.out.constants.push(Constant { name, type, value, line })
+}
+
+priv fn read_type(mut r: Reader) -> Type fails { Mistake } {
+    let line = line_of(r)
+    let name = need_name(mut r)?
+    let .Some(type) = type_named(mut r, name)? else {
+        fail Mistake { line, why: "`$name` is no type that is known here" }
+    }
+    type
+}
+
+/// The type with this name, whose word was just read, together with what follows between `<` and `>`.
+priv fn type_named(mut r: Reader, name: str) -> Option<Type> fails { Mistake } {
+    if plain_type(name) is .Some(type) { return .Some(type) }
+    for i in 0..r.names.len() {
+        if r.names[i] == name { return .Some(.Struct(i.to_u32())) }
+    }
+    if now(r) != "<" { return .None }
+    match name {
+        "vec2" | "vec3" | "vec4" => {
+            let count = (name.byte(3) - '0').to_u64()
+            .Some(.Vector { count, of: read_number_type(mut r)? })
+        }
+        "array" => .Some(read_list_type(mut r)?)
+        "texture_2d" => read_texture(mut r, .Flat)?
+        "texture_2d_array" => read_texture(mut r, .Layers)?
+        "texture_cube" => read_texture(mut r, .Cube)?
+        _ => {
+            let .Some(matrix) = matrix_named(name) else { return .None }
+            let line = line_of(r)
+            if !(read_number_type(mut r)? is .Float) {
+                fail Mistake { line, why: "a matrix is made of `f32`" }
+            }
+            .Some(matrix)
+        }
+    }
+}
+
+priv fn read_number_type(mut r: Reader) -> Number fails { Mistake } {
+    need(mut r, "<")?
+    let line = line_of(r)
+    let .One(number) = read_type(mut r)? else {
+        fail Mistake { line, why: "a vector is made of `f32`, `i32`, `u32` or `bool`" }
+    }
+    need(mut r, ">")?
+    number
+}
+
+priv fn read_texture(mut r: Reader, texture: Texture) -> Option<Type> fails { Mistake } {
+    let line = line_of(r)
+    if !(read_number_type(mut r)? is .Float) { fail Mistake { line, why: "a texture is made of `f32`" } }
+    .Some(.Texture(texture))
+}
+
+priv fn read_list_type(mut r: Reader) -> Type fails { Mistake } {
+    need(mut r, "<")?
+    enter(mut r)?
+    let inner = read_type(mut r)?
+    leave(mut r)
+    let count: u64 = 0
+    if takes(mut r, ",") {
+        let line = line_of(r)
+        count = need_whole(mut r)?
+        if count == 0 { fail Mistake { line, why: "a list has room for one at least" } }
+    }
+    need(mut r, ">")?
+    .List { element: element_of(mut r.out, inner), count }
+}
+
+/// Where a type lies in the list of elements, once for each.
+priv fn element_of(mut shader: Shader, type: Type) -> u32 {
+    for i in 0..shader.elements.len() {
+        if shader.elements[i] == type { return i.to_u32() }
+    }
+    shader.elements.push(type)
+    (shader.elements.len() - 1).to_u32()
+}

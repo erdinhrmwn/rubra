@@ -1,0 +1,260 @@
+/// What the graphics card really makes of shaders and pictures.
+namespace rubra.metal
+
+priv fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+/// Looks straight down on the ground from 10 metres, with light that is easy to work out.
+priv fn plan() -> rubra.draw.Picture {
+    let picture = rubra.draw.Picture.new()
+    picture.look(vec(0.0, 10.0, 0.0), math.Vec3.ZERO)
+    picture.eye.lens = .Flat { high: 10.0 }
+    picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, 0.5)
+    picture.background = rubra.core.Colour.BLACK
+    picture.light_above = rubra.core.Colour.BLACK
+    picture.light_below = rubra.core.Colour.BLACK
+    picture
+}
+
+priv fn is_near(a: rubra.core.Colour, b: rubra.core.Colour) -> bool {
+    apart(a.r, b.r) <= 1 && apart(a.g, b.g) <= 1 && apart(a.b, b.b) <= 1
+}
+
+priv fn apart(p: u8, q: u8) -> u8 { if p > q { p - q } else { q - p } }
+
+/// What a colour looks like under so much light.
+priv fn lit(colour: rubra.core.Colour, light: f32) -> rubra.core.Colour {
+    let all = colour.to_light()
+    rubra.core.Colour.from_light(math.Vec4.new(all.x * light, all.y * light, all.z * light, 1.0))
+}
+
+test "draw.shaders: the card takes a shader with nearly everything that is known" {
+    provide { std.sys.Host, Metal } {
+        let shader = rubra.shader.read(EVERYTHING)?
+        let device = Metal.device() ?? fail Problem { why: "no card" }
+        let library = library_of(device, shader)?
+        let _ = function_of(library, "see")?
+        let _ = function_of(library, "paint")?
+        assert (try function_of(library, "nobody")) is .Err(_)
+    }
+}
+
+test "draw.meshes: light falls on level ground as the formula says, and is encoded for the eye" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        picture.plane(math.Vec3.ZERO, 6.0, rubra.core.Colour.GOLD)
+        let shot = card.shoot(picture, 100, 100)?
+        assert is_near(shot.at(50, 50), lit(rubra.core.Colour.GOLD, 0.5))
+        // The ground covers 6 of 10 metres, so 20 of 100 dots are left on each side.
+        assert shot.at(21, 21) == shot.at(50, 50) && shot.at(18, 50) == rubra.core.Colour.BLACK
+        // At an angle of 60 degrees half of the light is left.
+        picture.sun(vec(std.f32.sqrt(3.0), -1.0, 0.0), rubra.core.Colour.WHITE, 0.5)
+        assert is_near(card.shoot(picture, 100, 100)?.at(50, 50), lit(rubra.core.Colour.GOLD, 0.25))
+        card.close()
+    }
+}
+
+test "draw.meshes: what is closer hides what is behind it, whichever comes first" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        for is_first in [true, false] {
+            let picture = plan()
+            if is_first { picture.cube(vec(0.0, 3.0, 0.0), 1.0, rubra.core.Colour.RED) }
+            picture.ball(math.Vec3.ZERO, 2.0, rubra.core.Colour.BLUE)
+            if !is_first { picture.cube(vec(0.0, 3.0, 0.0), 1.0, rubra.core.Colour.RED) }
+            let shot = card.shoot(picture, 100, 100)?
+            assert is_near(shot.at(50, 50), lit(rubra.core.Colour.RED, 0.5))
+            assert shot.at(62, 50).b > shot.at(62, 50).r
+        }
+        card.close()
+    }
+}
+
+test "draw.meshes: a kept mesh can be changed and dropped, and the card follows" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        let id = picture.keep(rubra.draw.plane_mesh(2.0, 2.0))
+        for (wide, is_seen) in [(2.0f32, false), (8.0, true)] {
+            assert picture.change(id, rubra.draw.plane_mesh(wide, wide))
+            picture.clear()
+            assert picture.mesh(id, rubra.core.Placing.SAME, rubra.core.Colour.WHITE)
+            assert (card.shoot(picture, 100, 100)?.at(75, 50).r > 0) == is_seen
+        }
+        assert picture.drop(id)
+        picture.clear()
+        assert !picture.mesh(id, rubra.core.Placing.SAME, rubra.core.Colour.WHITE)
+        assert card.shoot(picture, 100, 100)?.at(50, 50) == rubra.core.Colour.BLACK
+        // What is no longer drawn does not stay on the card for ever.
+        for _ in 0..PICTURES_KEPT + 1 { let _ = card.shoot(picture, 4, 4)? }
+        assert card.meshes.len() == 0
+        card.close()
+    }
+}
+
+test "draw.instances: each of many has its own place, turn, size and colour" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        let tile = picture.keep(rubra.draw.plane_mesh())
+        let turned = math.Quat.from_rotation_y(std.f32.PI / 4.0)
+        for z in 0..10 {
+            for x in 0..10 {
+                let colour = rubra.core.Colour.new((x * 25).to_u8(), (z * 25).to_u8(), 200)
+                let placing = rubra.core.Placing {
+                    position: vec(x.to_f32() - 4.5, 0.0, z.to_f32() - 4.5)
+                    rotation: if x == 9 { turned } else { math.Quat.IDENTITY }
+                    scale: if z == 9 { math.Vec3.splat(0.5) } else { math.Vec3.ONE }
+                }
+                assert picture.mesh(tile, placing, colour)
+            }
+        }
+        let shot = card.shoot(picture, 200, 200)?
+        for z in 0..10 {
+            for x in 0..10 {
+                let colour = rubra.core.Colour.new((x * 25).to_u8(), (z * 25).to_u8(), 200)
+                assert is_near(shot.at(x * 20 + 10, z * 20 + 10), lit(colour, 0.5))
+            }
+        }
+        // A small one leaves its rim free, and a turned one its corners.
+        assert shot.at(42, 182) == rubra.core.Colour.BLACK && shot.at(181, 41) == rubra.core.Colour.BLACK
+        card.close()
+    }
+}
+
+test "draw.instances: a slope that is stretched is lit as steep as it then is" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        // Up by one for each one along, and then twice as high: the angle is that of 2 to 1.
+        let slope = rubra.model.Mesh {
+            positions: [vec(-1.0, -1.0, 1.0), vec(1.0, 1.0, 1.0), vec(1.0, 1.0, -1.0), vec(-1.0, -1.0, -1.0)]
+            triangles: [0, 1, 2, 0, 2, 3]
+        }
+        let picture = plan()
+        let id = picture.keep(slope)
+        let placing = rubra.core.Placing { scale: vec(1.0, 2.0, 1.0) }
+        assert picture.mesh(id, placing, rubra.core.Colour.WHITE)
+        let expected = lit(rubra.core.Colour.WHITE, 0.5 / std.f32.sqrt(5.0))
+        assert is_near(card.shoot(picture, 100, 100)?.at(50, 50), expected)
+        card.close()
+    }
+}
+
+test "draw.cameras: a place in the world is seen where the eye says" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        picture.eye = rubra.draw.Eye {}
+        picture.look(vec(4.0, 3.0, 7.0), vec(0.5, 0.0, 0.0))
+        picture.sun(vec(-4.0, -3.0, -7.0), rubra.core.Colour.WHITE)
+        for place in [vec(0.0, 0.0, 0.0), vec(-2.0, 1.0, 1.0), vec(3.0, -1.0, -4.0)] {
+            picture.clear()
+            picture.ball(place, 0.1, rubra.core.Colour.WHITE)
+            let shot = card.shoot(picture, 320, 200)?
+            let .Some(dot) = picture.eye.dot_of(place, 320, 200) else { fail Problem { why: "not in sight" } }
+            assert shot.at(dot.x.to_u64(), dot.y.to_u64()).r > 200
+            assert shot.at(dot.x.to_u64() + 12, dot.y.to_u64()).r == 0
+        }
+        card.close()
+    }
+}
+
+test "sys.offscreen: a picture has its size, becomes a PNG file, and impossible sizes are refused" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = plan()
+        picture.plane(math.Vec3.ZERO, 6.0, rubra.core.Colour.GOLD)
+        let shot = card.shoot(picture, 33, 20)?
+        assert shot.dots.len() == 33 * 20 * 4 && card.seconds() > 0.0
+        let caps = image.Caps {}
+        let back = image.decode(shot.to_png()?, caps)?
+        assert back.w == 33 && back.h == 20 && back.pixels == shot.dots
+        assert (try card.shoot(picture, 0, 20)) is .Err(_)
+        assert (try card.shoot(picture, 20, MOST_DOTS + 1)) is .Err(_)
+        card.close()
+    }
+}
+
+priv const EVERYTHING: str = """
+struct Light { place: vec3f, reach: f32, colour: vec3<f32>, kind: u32, }
+struct Globals {
+    view: mat4x4f, eye: vec3f, time: f32, sun: vec3f, lights: array<Light, 4>, turn: mat3x3<f32>,
+    size: vec2f, count: u32
+}
+struct Corner { @location(0) place: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f }
+struct Thing { @location(4) x: vec4f, @location(5) y: vec4f, @location(6) z: vec4f, @location(7) tint: vec4f }
+struct Seen {
+    @builtin(position) at: vec4f, @location(0) world: vec3f, @location(1) normal: vec3f,
+    @location(2) @interpolate(flat) kind: u32, @location(3) uv: vec2f
+}
+
+@group(0) @binding(0) var<uniform> globals: Globals;
+@group(0) @binding(1) var<storage, read> more: array<Light>;
+@group(0) @binding(2) var skin: texture_2d<f32>;
+@group(0) @binding(3) var smooth_one: sampler;
+@group(0) @binding(4) var shade: texture_depth_2d_array;
+@group(0) @binding(5) var compares: sampler_comparison;
+@group(0) @binding(6) var around: texture_cube<f32>;
+
+const PI = 3.14159265;
+const COUNT = 4;
+const WEIGHTS = array<f32, 3>(0.25, 0.5, 0.25);
+const UP: vec3f = vec3f(0, 1, 0);
+
+fn squared(x: f32) -> f32 { return x * x; }
+
+/* The usual one,
+   /* by Trowbridge */ and Reitz. */
+fn spread(n_h: f32, rough: f32) -> f32 {
+    let a = squared(rough * rough);
+    return a / (PI * squared(n_h * n_h * (a - 1.0) + 1.0) + 1e-5);
+}
+
+fn light_from(light: Light, at: vec3f, normal: vec3f) -> vec3f {
+    let way = light.place - at;
+    let away = length(way);
+    if away > light.reach || light.kind == 0u { return vec3f(); }
+    let fall = squared(saturate(1.0 - pow(away / light.reach, 4)));
+    return light.colour * fall * max(dot(normal, way / away), 0) / (1.0 + away * away);
+}
+
+@vertex
+fn see(corner: Corner, thing: Thing, @builtin(instance_index) n: u32, @builtin(vertex_index) i: u32) -> Seen {
+    var out: Seen;
+    let p = vec4f(corner.place, 1.0);
+    out.world = vec3f(dot(thing.x, p), dot(thing.y, p), dot(thing.z, p));
+    out.at = globals.view * vec4f(out.world, 1.0);
+    out.normal = globals.turn * corner.normal;
+    out.uv = corner.uv * 2 - 1;
+    out.kind = (n + i) % 3u;
+    return out;
+}
+
+@fragment
+fn paint(seen: Seen, @builtin(front_facing) is_front: bool) -> @location(0) vec4f {
+    var normal = normalize(seen.normal);
+    if !is_front { normal = -normal; }
+    var sum = vec3f(0.02);
+    for (var i = 0u; i < COUNT; i++) {
+        if i >= globals.count { break; }
+        sum += light_from(globals.lights[i], seen.world, normal);
+    }
+    var k: i32 = 0;
+    while k < COUNT {
+        k += 1;
+        if k == 2 { continue; }
+        sum += light_from(more[k], seen.world, normal) * WEIGHTS[k % 3];
+    }
+    loop { sum.x *= 0.5; if sum.x < 1.0 { break; } }
+    let bits = bitcast<u32>(globals.time) >> 3;
+    let lit = textureSampleCompareLevel(shade, compares, seen.uv, k, 0.5);
+    let colour = textureSample(skin, smooth_one, seen.uv) * textureLoad(skin, vec2i(seen.at.xy), 0);
+    let sky = textureSampleLevel(around, smooth_one, reflect(-UP, normal), 2.0).rgb;
+    let wide = vec2f(textureDimensions(skin));
+    if colour.a < 0.1 { discard; }
+    let rough = select(0.2, 0.8, (bits & 1u) == 1u && wide.x > 4.0);
+    let changes = abs(dpdx(seen.world)) * f32(bits % 7u);
+    let mixed = mix(sum, sky, vec3(0.1, 0.2, rough)) + changes + globals.sun.zyx;
+    return vec4f(mixed * lit * spread(normal.y, rough) * colour.rgb, 1.0 % 0.7);
+}
+"""

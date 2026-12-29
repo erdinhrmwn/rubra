@@ -56,7 +56,7 @@ complete, and "first" the stage that begins it.
 | [`rubra.character`](pkg/character/README.md) | figures that walk, climb, jump and swim | core, physics | 1 |
 | [`rubra.physics2d`](pkg/physics2d/README.md) | bodies in 2D, joints, tiles, rays, characters | core | 4 |
 | [`rubra.shader`](pkg/shader/README.md) | one language for shaders, for every graphics system and the CPU | nothing | 2 |
-| [`rubra.draw`](pkg/draw/README.md) | the picture in 3D: lights, shadows, materials, sky, fog, particles, trails, decals, terrain | core, shader | 2 |
+| [`rubra.draw`](pkg/draw/README.md) | the picture in 3D: lights, shadows, materials, sky, fog, particles, trails, decals, terrain | core, shader, model | 2 |
 | [`rubra.draw2d`](pkg/draw2d/README.md) | shapes, paths, sprites, tiles, text and fonts, masks, effects over the picture | core, shader | 4 |
 | [`rubra.camera`](pkg/camera/README.md) | cameras that follow, look around, aim and keep out of walls | core, input, physics | 2 |
 | [`rubra.model`](pkg/model/README.md) | glTF and OBJ, bones, movements, faces, levels of detail, compressed meshes and pictures | core | 3 |

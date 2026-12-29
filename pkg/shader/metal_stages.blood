@@ -1,0 +1,178 @@
+/// Writes the functions that the graphics card calls itself, and hands them what a shader is given.
+namespace rubra.shader
+
+/// A value on its way into or out of a stage: how the shader calls it, and what the card needs to know.
+priv struct Way { path: str, type: Type, role: Role }
+
+priv fn write_stage(mut w: Writer, shader: Shader, f: Function) {
+    let ins: Vec<Way> = []
+    for given in f.takes { add_ways(mut ins, shader, "${given.name}_", given.type, given.role) }
+    let outs: Vec<Way> = []
+    add_ways(mut outs, shader, "made", f.gives, f.gives_role)
+
+    let into = [ way.type for way in ins if is_carried(f.stage, way.role) ]
+    if !into.is_empty() { write_carrier(mut w, shader, f, "${f.name}_in", ins, true) }
+    write_carrier(mut w, shader, f, "${f.name}_out", outs, false)
+
+    let given: Vec<str> = []
+    if !into.is_empty() { given.push("${f.name}_in in [[stage_in]]") }
+    for way in ins {
+        match way.role {
+            .CornerNumber => given.push("uint corner_number [[vertex_id]]")
+            .ThingNumber => given.push("uint thing_number [[instance_id]]")
+            .IsFront => given.push("bool is_front [[front_facing]]")
+            _ => ()
+        }
+    }
+    let used = resources_of(shader, f)
+    for i in used { given.push(resource_given(shader, shader.resources[i])) }
+
+    let kind = if f.stage is .Corners { "vertex" } else { "fragment" }
+    line(mut w, "$kind ${f.name}_out ${metal_name(f.name)}(${std.text.join(given, ", ")}) {")
+    w.level = 1
+    line(mut w, "Everything all = {};")
+    for i in used { line(mut w, "all.${shader.resources[i].name}_ = ${shader.resources[i].name}_given;") }
+    for one in f.takes { line(mut w, "${metal_type(shader, one.type)} ${one.name}_ = {};") }
+    for way in ins { line(mut w, "${way.path} = ${source_of(way, f.stage)};") }
+    let names = [ "${one.name}_" for one in f.takes ]
+    line(mut w, "${metal_type(shader, f.gives)} made = all.${f.name}_(${std.text.join(names, ", ")});")
+    line(mut w, "${f.name}_out out;")
+    for way in outs { line(mut w, "out.${carried_name(way.role)} = ${way.path};") }
+    line(mut w, "return out;")
+    w.level = 0
+    line(mut w, "}\n")
+}
+
+/// A value, or each field of a struct.
+priv fn add_ways(mut all: Vec<Way>, shader: Shader, path: str, type: Type, role: Role) {
+    if type is .Struct(at) {
+        for field in shader.structs[at.to_u64()].fields {
+            add_ways(mut all, shader, "$path.${field.name}_", field.type, field.role)
+        }
+        return
+    }
+    all.push(Way { path: path.clone(), type, role })
+}
+
+/// Whether something comes from the stage before, and not from the card itself.
+priv fn is_carried(stage: Stage, role: Role) -> bool {
+    role is .Place { .. } || role is .Position && stage is .Dots
+}
+
+priv fn carried_name(role: Role) -> str {
+    match role {
+        .Place { number, .. } => "place$number"
+        .Position => "position"
+        .Depth => "depth"
+        _ => "other"
+    }
+}
+
+priv fn source_of(way: Way, stage: Stage) -> str {
+    match way.role {
+        .CornerNumber => "corner_number"
+        .ThingNumber => "thing_number"
+        .IsFront => "is_front"
+        _ => "in.${carried_name(way.role)}"
+    }
+}
+
+/// The struct in which Metal takes values from one stage to the next.
+priv fn write_carrier(mut w: Writer, shader: Shader, f: Function, name: str, ways: Vec<Way>, comes_in: bool) {
+    let from_lists = f.stage is .Corners && comes_in
+    let into_picture = f.stage is .Dots && !comes_in
+    line(mut w, "struct $name {")
+    for way in ways {
+        if comes_in && !is_carried(f.stage, way.role) { continue }
+        let mark = match way.role {
+            .Position => "[[position]]"
+            .Depth => "[[depth(any)]]"
+            .Place { number, is_flat } => {
+                if from_lists {
+                    "[[attribute($number)]]"
+                } else if into_picture {
+                    "[[color($number)]]"
+                } else {
+                    "[[user(place$number)${if is_flat { ", flat" } else { "" }}]]"
+                }
+            }
+            _ => ""
+        }
+        line(mut w, "    ${metal_type(shader, way.type)} ${carried_name(way.role)} $mark;")
+    }
+    line(mut w, "};\n")
+}
+
+priv fn resource_given(shader: Shader, r: Resource) -> str {
+    let place = match r.type {
+        .Texture(_) => "texture"
+        .Sampler { .. } => "sampler"
+        _ => "buffer"
+    }
+    "${resource_type(shader, r)} ${r.name}_given [[$place(${r.number})]]"
+}
+
+/// Which resources a function needs, also through those that it calls. Metal wants each that is named to be
+/// there, so no other is.
+priv fn resources_of(shader: Shader, f: Function) -> Vec<u64> {
+    let seen: Vec<str> = [f.name.clone()]
+    let used: Set<u64> = Set.new()
+    let next: u64 = 0
+    while next < seen.len() {
+        for g in shader.functions {
+            if g.name == seen[next] { find_all(shader, g.body, mut used, mut seen) }
+        }
+        next += 1
+    }
+    [ i for i in 0..shader.resources.len() if used.contains(i) ]
+}
+
+priv fn find_all(shader: Shader, all: Vec<Statement>, mut used: Set<u64>, mut seen: Vec<str>) {
+    for one in all {
+        match one {
+            .Local { value, .. } | .Return { value, .. } => {
+                if value is .Some(v) { find_in(shader, v, mut used, mut seen) }
+            }
+            .Set { target, value, .. } => {
+                find_in(shader, target, mut used, mut seen)
+                find_in(shader, value, mut used, mut seen)
+            }
+            .Do { call, .. } => find_in(shader, call, mut used, mut seen)
+            .If { condition, then, other, .. } => {
+                find_in(shader, condition, mut used, mut seen)
+                find_all(shader, then, mut used, mut seen)
+                find_all(shader, other, mut used, mut seen)
+            }
+            .Loop { before, condition, after, body, .. } => {
+                if condition is .Some(c) { find_in(shader, c, mut used, mut seen) }
+                find_all(shader, before, mut used, mut seen)
+                find_all(shader, after, mut used, mut seen)
+                find_all(shader, body, mut used, mut seen)
+            }
+            .Block(inner) => find_all(shader, inner, mut used, mut seen)
+            _ => ()
+        }
+    }
+}
+
+priv fn find_in(shader: Shader, at: At, mut used: Set<u64>, mut seen: Vec<str>) {
+    match node_at(shader, at).what {
+        .Resource(i) => { let _ = used.insert(i) }
+        .Before { of, .. } | .Member { of, .. } => find_in(shader, of, mut used, mut seen)
+        .Bits(of) => find_in(shader, of, mut used, mut seen)
+        .Between { left, right, .. } => {
+            find_in(shader, left, mut used, mut seen)
+            find_in(shader, right, mut used, mut seen)
+        }
+        .Item { of, index } => {
+            find_in(shader, of, mut used, mut seen)
+            find_in(shader, index, mut used, mut seen)
+        }
+        .Call { name, given } => {
+            if !seen.contains(name) { seen.push(name.clone()) }
+            for one in given { find_in(shader, one, mut used, mut seen) }
+        }
+        .Make { given } => { for one in given { find_in(shader, one, mut used, mut seen) } }
+        _ => ()
+    }
+}

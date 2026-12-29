@@ -1,0 +1,281 @@
+/// Draws pictures on the graphics card.
+namespace rubra.metal
+
+/// Samples for each dot, which make edges smooth.
+priv const SAMPLES: u64 = 4
+/// A texture may have at most so many dots along a side.
+priv const MOST_DOTS: u64 = 16384
+/// A mesh that was not drawn in so many pictures is taken off the card, such as an old shape of the sea.
+priv const PICTURES_KEPT: u64 = 60
+priv const BYTES_OF_FLOAT: u64 = 4
+priv const BYTES_OF_DOT: u64 = 4
+/// Where the numbers for the shader lie, and behind them corners and things. Resources come first.
+priv const GLOBALS: u64 = 0
+priv const CORNERS: u64 = 16
+priv const THINGS: u64 = 17
+
+/// A mesh on the card, and the number of the picture that it was last drawn in.
+@derive(Copy)
+priv struct Loaded { corners: Obj, triangles: Obj, count: u64, used: u64 }
+
+/// The graphics card, ready to draw. Open it once and keep it.
+pub struct Card {
+    priv device: Obj
+    priv queue: Obj
+    priv solid: Obj
+    priv depth: Obj
+    /// By the mark of a mesh, so that each is handed over only once.
+    priv meshes: Map<u64, Loaded>
+    priv shots: u64
+    /// Seconds that the card worked on the last picture.
+    priv seconds: f64
+}
+
+/// Opens the graphics card of this computer.
+pub fn open() -> Card needs { Metal } fails { Problem } {
+    let pool = Metal.begin_pool()
+    defer Metal.end_pool(pool)
+    let .Some(device) = Metal.device() else { fail Problem { why: "this computer has no card for Metal" } }
+    let .Some(queue) = Metal.queue(device) else { fail Problem { why: "the card takes no orders" } }
+    let solid = pipeline_of(device, rubra.draw.SOLID, "see", "paint")?
+    let how = Metal.new(Metal.depth_class())
+    // What is closer has the larger depth.
+    Metal.set_compare(how, GREATER)
+    Metal.set_writes(how, true)
+    let made = Metal.depth_state(device, how)
+    Metal.release(how)
+    let .Some(depth) = made else { fail Problem { why: "the card cannot compare depths" } }
+    Card { device, queue, solid, depth, meshes: Map.new(), shots: 0, seconds: 0.0 }
+}
+
+/// Lets go of the card and of everything on it.
+pub fn Card.close(move card: Card) needs { Metal } {
+    for mark in card.meshes.keys_view() {
+        if card.meshes.get_view(mark) is .Some(mesh) {
+            Metal.release(mesh.corners)
+            Metal.release(mesh.triangles)
+        }
+    }
+    for one in [card.solid, card.depth, card.queue, card.device] { Metal.release(one) }
+}
+
+/// Seconds that the card itself worked on the last picture.
+pub fn Card.seconds(card: Card) -> f64 { card.seconds }
+
+/// Makes a pipeline of a shader in WGSL.
+priv fn pipeline_of(
+    device: Obj,
+    source: str,
+    corners: str,
+    dots: str,
+) -> Obj needs { Metal } fails { Problem } {
+    let shader = rubra.shader.read(source) catch {
+        wrong => fail Problem { why: "line ${wrong.line} of a shader: ${wrong.why}" }
+    }
+    let library = library_of(device, shader)?
+    defer Metal.release(library)
+    let how = Metal.new(Metal.pipeline_class())
+    defer Metal.release(how)
+    let see = function_of(library, corners)?
+    defer Metal.release(see)
+    let paint = function_of(library, dots)?
+    defer Metal.release(paint)
+    let layout = layout_of_corners()
+    defer Metal.release(layout)
+
+    Metal.set_corners(how, see)
+    Metal.set_dots(how, paint)
+    Metal.set_layout(how, layout)
+    Metal.set_samples_drawn(how, SAMPLES)
+    Metal.set_depth_format(how, DEPTH_FLOAT)
+    Metal.set_dot_format(Metal.at(Metal.colours(how), 0), RGBA_FOR_EYES)
+    let error: u64 = 0
+    let made = Metal.pipeline(device, how, mut error)
+    let .Some(pipeline) = made else { fail Problem { why: "the card refused a shader: ${said(error)}" } }
+    pipeline
+}
+
+priv fn library_of(device: Obj, shader: rubra.shader.Shader) -> Obj needs { Metal } fails { Problem } {
+    let text = string(shader.to_metal())?
+    defer Metal.release(text)
+    let error: u64 = 0
+    let made = Metal.library(device, text, .None, mut error)
+    let .Some(library) = made else { fail Problem { why: "Metal refused a shader: ${said(error)}" } }
+    library
+}
+
+priv fn function_of(library: Obj, name: str) -> Obj needs { Metal } fails { Problem } {
+    let text = string(rubra.shader.metal_name(name))?
+    defer Metal.release(text)
+    let .Some(function) = Metal.function(library, text) else {
+        fail Problem { why: "the shader has no function `$name` for a picture" }
+    }
+    function
+}
+
+/// How corners and things lie in memory, in the order of the places in the shader.
+priv fn layout_of_corners() -> Obj needs { Metal } {
+    let layout = Metal.new(Metal.layout_class())
+    let places = [
+        (THREE_FLOATS, 0u64, CORNERS)
+        (THREE_FLOATS, 3, CORNERS)
+        (TWO_FLOATS, 6, CORNERS)
+        (FOUR_FLOATS, 0, THINGS)
+        (FOUR_FLOATS, 4, THINGS)
+        (FOUR_FLOATS, 8, THINGS)
+        (FOUR_FLOATS, 12, THINGS)
+    ]
+    for i in 0..places.len() {
+        let (format, numbers_before, buffer) = places[i]
+        let place = Metal.at(Metal.attributes(layout), i)
+        Metal.set_format(place, format)
+        Metal.set_offset(place, numbers_before * BYTES_OF_FLOAT)
+        Metal.set_buffer(place, buffer)
+    }
+    Metal.set_stride(Metal.at(Metal.layouts(layout), CORNERS), rubra.draw.NUMBERS_OF_CORNER * BYTES_OF_FLOAT)
+    let things = Metal.at(Metal.layouts(layout), THINGS)
+    Metal.set_stride(things, rubra.draw.NUMBERS_OF_THING * BYTES_OF_FLOAT)
+    Metal.set_step(things, FOR_EACH_THING)
+    layout
+}
+
+priv fn texture_of(
+    device: Obj,
+    format: u64,
+    wide: u64,
+    high: u64,
+    samples: u64,
+) -> Obj needs { Metal } fails { Problem } {
+    let how = Metal.new(Metal.texture_class())
+    defer Metal.release(how)
+    let has_samples = samples > 1
+    Metal.set_type(how, if has_samples { FLAT_WITH_SAMPLES } else { FLAT })
+    Metal.set_dot_format(how, format)
+    Metal.set_width(how, wide)
+    Metal.set_height(how, high)
+    Metal.set_samples(how, samples)
+    Metal.set_storage(how, if has_samples { FLEETING } else { SHARED })
+    Metal.set_usage(how, if has_samples { TO_DRAW_ON } else { TO_DRAW_ON | TO_READ })
+    let .Some(texture) = Metal.texture(device, how) else {
+        fail Problem { why: "the card has no room for a picture of $wide by $high dots" }
+    }
+    texture
+}
+
+/// Draws a picture without a window, and waits until it is there.
+pub fn Card.shoot(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    wide: u64,
+    high: u64,
+) -> Shot needs { Metal } fails { Problem } {
+    if wide == 0 || high == 0 || wide > MOST_DOTS || high > MOST_DOTS {
+        fail Problem { why: "a picture has 1 to $MOST_DOTS dots along each side, and not $wide by $high" }
+    }
+    let pool = Metal.begin_pool()
+    defer Metal.end_pool(pool)
+    let joined = texture_of(card.device, RGBA_FOR_EYES, wide, high, 1)?
+    defer Metal.release(joined)
+    let samples = texture_of(card.device, RGBA_FOR_EYES, wide, high, SAMPLES)?
+    defer Metal.release(samples)
+    let depths = texture_of(card.device, DEPTH_FLOAT, wide, high, SAMPLES)?
+    defer Metal.release(depths)
+
+    let pass = Metal.new(Metal.pass_class())
+    defer Metal.release(pass)
+    let light = picture.background.to_light()
+    let colours = Metal.at(Metal.colours(pass), 0)
+    let (red, green, blue) = (light.x.to_f64(), light.y.to_f64(), light.z.to_f64())
+    Metal.set_texture(colours, samples)
+    Metal.set_joined(colours, joined)
+    Metal.set_before(colours, CLEAR)
+    Metal.set_after(colours, JOIN_SAMPLES)
+    Metal.set_clear(colours, Clear { red, green, blue, alpha: 1.0 })
+    let depth = Metal.depth(pass)
+    Metal.set_texture(depth, depths)
+    Metal.set_before(depth, CLEAR)
+    Metal.set_after(depth, FORGET)
+    Metal.set_clear_depth(depth, 0.0)
+
+    let orders = Metal.orders(card.queue)
+    let painter = Metal.painter(orders, pass)
+    card.draw_all(painter, picture, wide, high)?
+    Metal.end(painter)
+    Metal.commit(orders)
+    Metal.wait(orders)
+    if Metal.status(orders) != DONE { fail Problem { why: "the card broke off while it was drawing" } }
+    card.seconds = Metal.ended(orders) - Metal.began(orders)
+    let dots: Vec<u8> = Vec.filled(wide * high * BYTES_OF_DOT, 0)
+    Metal.read(joined, mut dots, wide * BYTES_OF_DOT, Region { width: wide, height: high }, 0)
+    Shot { wide, high, dots }
+}
+
+/// Orders everything in a picture.
+priv fn Card.draw_all(
+    mut card: Card,
+    painter: Obj,
+    picture: rubra.draw.Picture,
+    wide: u64,
+    high: u64,
+) needs { Metal } fails { Problem } {
+    card.shots += 1
+    let globals = picture.globals(wide, high)
+    let bytes = globals.len() * BYTES_OF_FLOAT
+    Metal.use_pipeline(painter, card.solid)
+    Metal.use_depth(painter, card.depth)
+    Metal.hide(painter, BACK)
+    Metal.set_front(painter, AGAINST_THE_CLOCK)
+    Metal.give_corners(painter, globals, bytes, GLOBALS)
+    Metal.give_dots(painter, globals, bytes, GLOBALS)
+    for kept in picture.kept() {
+        if kept.things.is_empty() || kept.triangles.is_empty() { continue }
+        let mesh = card.loaded(kept)?
+        let long = kept.things.len() * BYTES_OF_FLOAT
+        let .Some(things) = Metal.buffer(card.device, kept.things, long, SHARED) else {
+            fail Problem { why: "the card has no room for ${kept.things.len()} numbers" }
+        }
+        Metal.give_buffer(painter, mesh.corners, 0, CORNERS)
+        Metal.give_buffer(painter, things, 0, THINGS)
+        let count = kept.things.len() / rubra.draw.NUMBERS_OF_THING
+        Metal.draw(painter, TRIANGLES, mesh.count, NUMBERS_OF_32_BITS, mesh.triangles, 0, count)
+        // The orders hold on to it until they are done.
+        Metal.release(things)
+    }
+    card.forget_old()
+}
+
+priv fn Card.forget_old(mut card: Card) needs { Metal } {
+    let old = [
+        mark for mark in card.meshes.keys_view() if is_old(card.meshes.lookup(mark), card.shots)
+    ]
+    for mark in old {
+        let .Some(mesh) = card.meshes.remove(mark) else { continue }
+        Metal.release(mesh.corners)
+        Metal.release(mesh.triangles)
+    }
+}
+
+priv fn is_old(mesh: Option<Loaded>, shots: u64) -> bool {
+    mesh is .Some(m) && m.used + PICTURES_KEPT < shots
+}
+
+/// A mesh on the card, which is handed over when it is new.
+priv fn Card.loaded(mut card: Card, kept: rubra.draw.KeptMesh) -> Loaded needs { Metal } fails { Problem } {
+    if card.meshes.lookup(kept.mark) is .Some(known) {
+        let again = Loaded { used: card.shots, ..known }
+        card.meshes.insert(kept.mark, again)
+        return again
+    }
+    let long = kept.corners.len() * BYTES_OF_FLOAT
+    let count = kept.triangles.len()
+    let made = Metal.buffer(card.device, kept.corners, long, SHARED)
+    let .Some(corners) = made else { fail Problem { why: "the card has no room for a mesh" } }
+    let more = Metal.buffer_of_corners(card.device, kept.triangles, count * BYTES_OF_FLOAT, SHARED)
+    let .Some(triangles) = more else {
+        Metal.release(corners)
+        fail Problem { why: "the card has no room for a mesh" }
+    }
+    let mesh = Loaded { corners, triangles, count, used: card.shots }
+    card.meshes.insert(kept.mark, mesh)
+    mesh
+}

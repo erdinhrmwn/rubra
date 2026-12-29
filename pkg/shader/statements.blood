@@ -1,0 +1,254 @@
+/// Reads what a function does.
+namespace rubra.shader
+
+/// Signs between two values, the ones that hold together the loosest first.
+priv const LEVELS: [[str; 6]; 9] = [
+    ["||", "", "", "", "", ""]
+    ["&&", "", "", "", "", ""]
+    ["|", "", "", "", "", ""]
+    ["^", "", "", "", "", ""]
+    ["&", "", "", "", "", ""]
+    ["==", "!=", "<", ">", "<=", ">="]
+    ["<<", ">>", "", "", "", ""]
+    ["+", "-", "", "", "", ""]
+    ["*", "/", "%", "", "", ""]
+]
+priv const SIGNS_WITH_SET: [str; 10] = ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]
+
+priv fn read_block(mut r: Reader) -> Vec<Statement> fails { Mistake } {
+    need(mut r, "{")?
+    enter(mut r)?
+    let all: Vec<Statement> = []
+    while !takes(mut r, "}") {
+        if is_at_end(r) { fail wrong_word(r, "`}`") }
+        if takes(mut r, ";") { continue }
+        all.push(read_statement(mut r)?)
+    }
+    leave(mut r)
+    all
+}
+
+priv fn read_statement(mut r: Reader) -> Statement fails { Mistake } {
+    let line = line_of(r)
+    match now(r) {
+        "{" => .Block(read_block(mut r)?)
+        "if" => read_if(mut r)?
+        "for" => read_for(mut r)?
+        "while" => {
+            go_on(mut r)
+            let condition = read_expression(mut r)?
+            .Loop { before: [], condition: .Some(condition), after: [], body: read_block(mut r)?, line }
+        }
+        "loop" => {
+            go_on(mut r)
+            .Loop { before: [], condition: .None, after: [], body: read_block(mut r)?, line }
+        }
+        "return" => {
+            go_on(mut r)
+            let value: Option<At> = if now(r) == ";" { .None } else { .Some(read_expression(mut r)?) }
+            need(mut r, ";")?
+            .Return { value, line }
+        }
+        "break" => {
+            read_word_alone(mut r)?
+            .Break(line)
+        }
+        "continue" => {
+            read_word_alone(mut r)?
+            .Continue(line)
+        }
+        "discard" => {
+            read_word_alone(mut r)?
+            .Discard(line)
+        }
+        "switch" => fail Mistake { line, why: "`switch` is not known here, use `if`" }
+        _ => {
+            let simple = read_simple(mut r)?
+            need(mut r, ";")?
+            simple
+        }
+    }
+}
+
+priv fn read_word_alone(mut r: Reader) fails { Mistake } {
+    go_on(mut r)
+    need(mut r, ";")?
+}
+
+priv fn read_if(mut r: Reader) -> Statement fails { Mistake } {
+    let line = line_of(r)
+    need(mut r, "if")?
+    enter(mut r)?
+    let condition = read_expression(mut r)?
+    let then = read_block(mut r)?
+    let other: Vec<Statement> = []
+    if takes(mut r, "else") {
+        if now(r) == "if" { other.push(read_if(mut r)?) } else { other = read_block(mut r)? }
+    }
+    leave(mut r)
+    .If { condition, then, other, line }
+}
+
+priv fn read_for(mut r: Reader) -> Statement fails { Mistake } {
+    let line = line_of(r)
+    need(mut r, "for")?
+    need(mut r, "(")?
+    let before: Vec<Statement> = []
+    if now(r) != ";" { before.push(read_simple(mut r)?) }
+    need(mut r, ";")?
+    let condition: Option<At> = if now(r) == ";" { .None } else { .Some(read_expression(mut r)?) }
+    need(mut r, ";")?
+    let after: Vec<Statement> = []
+    if now(r) != ")" { after.push(read_simple(mut r)?) }
+    need(mut r, ")")?
+    .Loop { before, condition, after, body: read_block(mut r)?, line }
+}
+
+/// What may also stand in the head of a `for`: a new name, a change or a call.
+priv fn read_simple(mut r: Reader) -> Statement fails { Mistake } {
+    let line = line_of(r)
+    let word = now(r)
+    if word == "let" || word == "var" || word == "const" {
+        go_on(mut r)
+        let name = need_name(mut r)?
+        let type: Option<Type> = if takes(mut r, ":") { .Some(read_type(mut r)?) } else { .None }
+        let value: Option<At> = if takes(mut r, "=") { .Some(read_expression(mut r)?) } else { .None }
+        if word != "var" && value.is_none() { fail Mistake { line, why: "`$name` has no value" } }
+        return .Local { name, changes: word == "var", type, value, line }
+    }
+    let target = read_expression(mut r)?
+    if takes(mut r, "=") { return .Set { target, sign: "", value: read_expression(mut r)?, line } }
+    for sign in SIGNS_WITH_SET {
+        if !takes(mut r, sign) { continue }
+        let value = read_expression(mut r)?
+        return .Set { target, sign: sign[0..sign.len() - 1].clone(), value, line }
+    }
+    for (sign, one) in [("++", "+"), ("--", "-")] {
+        if !takes(mut r, sign) { continue }
+        let value = add_node(mut r, .Literal { value: 1.0, whole: 1 }, line, .One(.AnyWhole))
+        return .Set { target, sign: one.clone(), value, line }
+    }
+    if !(node_at(r.out, target).what is .Call { .. }) {
+        fail Mistake { line, why: "this does nothing: a value is worked out and not used" }
+    }
+    .Do { call: target, line }
+}
+
+priv fn read_expression(mut r: Reader) -> At fails { Mistake } {
+    enter(mut r)?
+    let value = read_level(mut r, 0)?
+    leave(mut r)
+    value
+}
+
+priv fn read_level(mut r: Reader, level: u64) -> At fails { Mistake } {
+    if level == LEVELS.len() { return read_before(mut r)? }
+    let left = read_level(mut r, level + 1)?
+    loop {
+        let line = line_of(r)
+        let sign = now(r)
+        if !LEVELS[level].any({ one => !one.is_empty() && one == sign }) { return left }
+        go_on(mut r)
+        let right = read_level(mut r, level + 1)?
+        left = add_node(mut r, .Between { sign, left, right }, line)
+    }
+}
+
+/// `-x`, `!x` and `~x`.
+priv fn read_before(mut r: Reader) -> At fails { Mistake } {
+    let line = line_of(r)
+    let sign = now(r)
+    if sign == "&" || sign == "*" { fail Mistake { line, why: "pointers are not known here" } }
+    if sign != "-" && sign != "!" && sign != "~" { return read_behind(mut r)? }
+    go_on(mut r)
+    enter(mut r)?
+    let of = read_before(mut r)?
+    leave(mut r)
+    add_node(mut r, .Before { sign, of }, line)
+}
+
+/// A value, with `.name` and `[index]` behind it.
+priv fn read_behind(mut r: Reader) -> At fails { Mistake } {
+    let value = read_value(mut r)?
+    loop {
+        let line = line_of(r)
+        if takes(mut r, ".") {
+            let name = need_name(mut r)?
+            value = add_node(mut r, .Member { of: value, name }, line)
+            continue
+        }
+        if !takes(mut r, "[") { return value }
+        let index = read_expression(mut r)?
+        need(mut r, "]")?
+        value = add_node(mut r, .Item { of: value, index }, line)
+    }
+}
+
+priv fn read_value(mut r: Reader) -> At fails { Mistake } {
+    let line = line_of(r)
+    let word = r.words[r.at]
+    if takes(mut r, "(") {
+        let value = read_expression(mut r)?
+        need(mut r, ")")?
+        return value
+    }
+    if word.kind == shader.T_INT {
+        go_on(mut r)
+        let number: Number = match word.ik {
+            shader.K_I => .Int
+            shader.K_U => .Uint
+            _ => .AnyWhole
+        }
+        let whole = word.iv.to_i64()
+        return add_node(mut r, .Literal { value: whole.to_f64(), whole }, line, .One(number))
+    }
+    if word.kind == shader.T_FLOAT {
+        go_on(mut r)
+        let number: Number = if word.ik == shader.K_F { .Float } else { .AnyBroken }
+        return add_node(mut r, .Literal { value: word.fv, whole: 0 }, line, .One(number))
+    }
+    if word.kind != shader.T_IDENT { fail wrong_word(r, "a value") }
+    let name = now(r)
+    go_on(mut r)
+    if name == "true" || name == "false" {
+        return add_node(mut r, .Truth(name == "true"), line, .One(.Truth))
+    }
+    if name == "bitcast" {
+        need(mut r, "<")?
+        let type = read_type(mut r)?
+        need(mut r, ">")?
+        let given = read_given(mut r)?
+        if given.len() != 1 { fail Mistake { line, why: "`bitcast` takes one value" } }
+        return add_node(mut r, .Bits(given[0]), line, type)
+    }
+    if now(r) == "(" && (name == "vec2" || name == "vec3" || name == "vec4") {
+        // What it is made of follows from what is given.
+        let given = read_given(mut r)?
+        let count = (name.byte(3) - '0').to_u64()
+        return add_node(mut r, .Make { given }, line, .Vector { count, of: .AnyWhole })
+    }
+    if type_named(mut r, name)? is .Some(type) {
+        if now(r) != "(" { fail wrong_word(r, "`(`, as `$name` is a type") }
+        let given = read_given(mut r)?
+        return add_node(mut r, .Make { given }, line, type)
+    }
+    if now(r) == "(" {
+        let given = read_given(mut r)?
+        return add_node(mut r, .Call { name, given }, line)
+    }
+    add_node(mut r, .Name(name), line)
+}
+
+/// The values between the brackets of a call.
+priv fn read_given(mut r: Reader) -> Vec<At> fails { Mistake } {
+    need(mut r, "(")?
+    let given: Vec<At> = []
+    while !takes(mut r, ")") {
+        given.push(read_expression(mut r)?)
+        if !takes(mut r, ",") {
+            need(mut r, ")")?
+            break
+        }
+    }
+    given
+}
