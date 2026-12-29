@@ -155,6 +155,7 @@ goes along with its head.
 
 - Shapes are balls, boxes and capsules. Each side is at least a millimetre long.
 - Contacts are a little soft, as those of the rivals are: a tower of 20 boxes sinks by 11 cm in all, and one of 40 by 43 cm.
+- Small things at 200 m/s that roll and hit each other may be knocked into a floor of a few centimetres: 12 of 5,800 balls were, in a test with 200 at a time.
 - What spins freely keeps its spin, and not its turning. A long thing in space does not tumble as a real one does.
 - Beyond some kilometres from the middle the numbers get coarse: 1 mm at 8 km.
 - What is no number any more is taken out before the next step, and `world.lost` names it.
@@ -162,21 +163,21 @@ goes along with its head.
 
 ## How fast it is
 
-Milliseconds for a step with nothing asleep, on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26 and one thread. Each is the middle of three runs of `rubra bench physics`,
+Milliseconds for a step with nothing asleep, on 30 December 2026 on a MacBook with an M5, with Blood 0.0.26 and one thread. Each is the middle of three runs of `rubra bench physics`,
 which measures it again. The delta is how much longer the rival takes; below 10% it is close to a draw.
 
 | Scene | Rubra | Rapier 0.36.1 | Delta | Jolt 5.7.0 | Delta |
 |---|---:|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.075 | 0.117 | +56% | 0.178 | +137% |
-| Pyramid of 465 boxes | 0.179 | 0.271 | +51% | 0.477, falls | +166% |
-| Block of 512 boxes | 0.096 | 0.216 | +125% | 0.273 | +184% |
-| Tower of 20 boxes | 0.004 | 0.008 | +113% | 0.011, falls | +177% |
-| Tower of 40 boxes | 0.007 | 0.014 | +92% | 0.022, falls | +205% |
-| Heap of 1,000 boxes | 0.208 | 0.355 | +71% | 0.777 | +274% |
-| 1,000 balls in a pit | 0.456 | 0.535 | +17% | 1.051 | +130% |
-| 1,000 capsules in a pit | 0.589 | 0.679 | +15% | 1.384 | +135% |
-| 1,000 of all three in a pit | 0.615 | 0.775 | +26% | 1.321 | +115% |
-| A ray at that heap, in nanoseconds | 183 | 202 | +11% | 258 | +41% |
+| Pyramid of 210 boxes | 0.077 | 0.117 | +52% | 0.176 | +129% |
+| Pyramid of 465 boxes | 0.174 | 0.270 | +55% | 0.474, falls | +172% |
+| Block of 512 boxes | 0.104 | 0.214 | +106% | 0.271 | +161% |
+| Tower of 20 boxes | 0.004 | 0.008 | +100% | 0.011, falls | +175% |
+| Tower of 40 boxes | 0.008 | 0.014 | +75% | 0.022, falls | +175% |
+| Heap of 1,000 boxes | 0.222 | 0.353 | +59% | 0.777 | +250% |
+| 1,000 balls in a pit | 0.477 | 0.532 | +12% | 1.041 | +118% |
+| 1,000 capsules in a pit | 0.608 | 0.670 | +10% | 1.371 | +125% |
+| 1,000 of all three in a pit | 0.632 | 0.770 | +22% | 1.310 | +107% |
+| A ray at that heap, in nanoseconds | 185 | 203 | +10% | 286 | +55% |
 
 What was not compared: many threads, which Rubra does not use yet.
 

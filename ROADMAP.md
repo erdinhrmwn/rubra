@@ -6,19 +6,19 @@ A complete game engine of modular packages in pure Blood. A game takes only the 
 
 ## What it has to beat
 
-Measured on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26, one thread and nothing asleep. Milliseconds for a step:
+Measured on 30 December 2026 on a MacBook with an M5, with Blood 0.0.26, one thread and nothing asleep. Milliseconds for a step:
 
 | Scene | Rubra | Rapier 0.36.1 | Jolt 5.7.0 | Jolt, 2 parts |
 |---|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.075 | 0.118 | 0.179 | 0.335 |
-| Pyramid of 465 boxes | 0.179 | 0.273 | 0.488, falls | 0.856 |
-| Block of 512 boxes | 0.096 | 0.216 | 0.276 | 0.540 |
-| Tower of 20 boxes | 0.004 | 0.008 | 0.011, falls | 0.018 |
-| Tower of 40 boxes | 0.007 | 0.014 | 0.022, falls | 0.035, falls |
-| Heap of 1,000 boxes | 0.208 | 0.358 | 0.802 | 1.211 |
-| 1,000 balls in a pit | 0.456 | 0.535 | 1.051 | 1.984 |
-| 1,000 capsules in a pit | 0.589 | 0.679 | 1.384 | 2.393 |
-| 1,000 of all three in a pit | 0.615 | 0.775 | 1.321 | 2.246 |
+| Pyramid of 210 boxes | 0.077 | 0.117 | 0.176 | 0.332 |
+| Pyramid of 465 boxes | 0.174 | 0.270 | 0.474, falls | 0.833 |
+| Block of 512 boxes | 0.104 | 0.214 | 0.271 | 0.528 |
+| Tower of 20 boxes | 0.004 | 0.008 | 0.011, falls | 0.017 |
+| Tower of 40 boxes | 0.008 | 0.014 | 0.022, falls | 0.034, falls |
+| Heap of 1,000 boxes | 0.222 | 0.353 | 0.777 | 1.168 |
+| 1,000 balls in a pit | 0.477 | 0.532 | 1.041 | 1.962 |
+| 1,000 capsules in a pit | 0.608 | 0.670 | 1.371 | 2.379 |
+| 1,000 of all three in a pit | 0.632 | 0.770 | 1.310 | 2.243 |
 
 "Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
 about large scenes on all cores.
