@@ -69,7 +69,7 @@ enough, and on a Mac this makes it:
 sips -Z 2048 -s format jpeg -s formatOptions 85 sky_large.jpg --out sky.jpg
 ```
 
-Those with `puresky` in their name have no houses or hills in them. Before the loop, with a file in `games/first/looks/`:
+Those with `puresky` in their name have no houses or hills in them. Before the loop, with a file in `games/first/looks/`, and in `main` with [`return 1`](wrong.md#return-in-main) for `return`:
 
 <!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
 ```blood

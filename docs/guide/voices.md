@@ -57,7 +57,7 @@ languages go wrong first, and often come right when they are written as they sou
 - The voices are the model Supertonic 3. [Its licence](https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE) claims no rights in what you make, also when you sell it, but it has rules. One is that people are told that **a machine speaks**: say so in the credits. Another is that nobody is imitated without their consent.
 - Look at the licence of any other voice too. The only Indonesian one of [Piper](https://huggingface.co/rhasspy/piper-voices) was made from recordings that are not for games that are sold.
 
-Play it like any other sound. With these lines the music steps back while somebody speaks:
+Play it like any other sound. With these lines the music steps back while somebody speaks. In `main`, write [`return 1`](wrong.md#return-in-main) for `return`:
 
 <!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
 ```blood

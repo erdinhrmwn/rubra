@@ -63,7 +63,7 @@ A name with `_` in front is a helper and does not land in the file. It stands on
 
 `crate.tcraft` can be opened in the app, to go on by hand.
 
-**3. Into the game.** Put `crate_wood.glb` into `games/first/models/`. `rubra play` runs in the folder of Rubra, so the name begins there. Before the loop:
+**3. Into the game.** Put `crate_wood.glb` into `games/first/models/`. `rubra play` runs in the folder of Rubra, so the name begins there. Before the loop, and in `main` with [`return 1`](wrong.md#return-in-main) for `return`:
 
 <!-- at hand: mut window: rubra.macos.Window, place: math.Vec3; needs: rubra.macos.Host -->
 ```blood

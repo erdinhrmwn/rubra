@@ -14,7 +14,7 @@ Mix them with care. A simple tree beside a real one makes both look wrong.
 
 ## A small wood
 
-Put `tree_oak.glb` from the folder `Models/GLTF format` of the kit into `games/first/models/`. Before the loop:
+Put `tree_oak.glb` from the folder `Models/GLTF format` of the kit into `games/first/models/`. Before the loop, and in `main` with [`return 1`](wrong.md#return-in-main) for `return`:
 
 <!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
 ```blood

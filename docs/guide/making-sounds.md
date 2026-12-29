@@ -22,7 +22,7 @@ window.mixer.play(coin, rubra.audio.Play { volume: 0.5 })
 
 ## From others
 
-The [interface sounds of Kenney](https://kenney.nl/assets/interface-sounds) are 100 short files under CC0, so nobody has to be named. Put `click_001.ogg` into `games/first/sounds/`:
+The [interface sounds of Kenney](https://kenney.nl/assets/interface-sounds) are 100 short files under CC0, so nobody has to be named. Put `click_001.ogg` into `games/first/sounds/`. In `main`, write [`return 1`](wrong.md#return-in-main) for `return`:
 
 <!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
 ```blood

@@ -8,6 +8,7 @@ Pages without a link are not written yet. They come with the stage behind them.
 |---|---|---:|
 | [Begin](begin.md) | open a window, and change what is in it | 2 |
 | [Vectors and turns](vectors.md) | say where something is, and where it goes | 1 |
+| [When something is wrong](wrong.md) | look up a message, or what is seen on the screen | 3 |
 | [Making assets](assets.md) | make a crate with its wood, and know the tool for everything else | 3 |
 | [Trees, rocks and plants](plants.md) | plant a small wood | 3 |
 | [Surfaces and skies](surfaces.md) | have grass, bricks and clouds, and pack them for the card | 3 |
@@ -24,7 +25,6 @@ Pages without a link are not written yet. They come with the stage behind them.
 | A flat game | make one in 2D, with tiles, sprites and sharp text | 6a |
 | Playing in a test | let the computer win the game each time something was changed | 6a |
 | Faster | find out what takes the time, and move thousands of things | 6a |
-| When something is wrong | look up a message, or what is seen on the screen | 6a |
 | Large levels | use prefabs, and split a level into files | 6b |
 | In first person | hold something, aim and shoot | 6c |
 | In a browser | put the same game on a page | 7 |

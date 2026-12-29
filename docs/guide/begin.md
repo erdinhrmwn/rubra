@@ -88,6 +88,7 @@ window.picture.look(place.add(math.Vec3.new(0.0, 4.0, 6.0)), place)
 | The program stops with `untyped_literal` | Blood wants to know what kind of number it is: `let points: u64 = 0` |
 | `invalid_operator`, for places | They have no `+`. Write `a.add(b)`: see [vectors](vectors.md) |
 | Nothing but the sky | The eye looks somewhere else. Begin again with the line above |
+| Anything else | Look it up in [When something is wrong](wrong.md) |
 
 ## Try this
 
