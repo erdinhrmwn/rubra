@@ -187,21 +187,24 @@ let light = teal.to_light()
 
 ## How fast it is
 
-Nanoseconds for each entity, on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26. `rubra bench entities` measures it again. The delta is how much longer Bevy takes than the
-faster of `Store` and `Vec3Store`; below 10% it is close to a draw.
+Nanoseconds for each entity, on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26, the middle of three runs of `rubra bench entities`, which measures it again. "At its fastest" is
+Bevy without a system around a loop, without noting what was changed, with all that are alike made at once, and with components kept so that they change quickly. A delta is how much longer
+that takes than the way of Rubra beside it, and below 0 it is shorter. Below 10% it is close to a draw.
 
-| Entities | Work | `Store` | `Vec3Store` | Bevy 0.20.1 | Delta |
-|---:|---|---:|---:|---:|---:|
-| 10,000 | move those that have a speed | 0.31 | 0.18 | 0.24 | +30% |
-| 10,000 | the same with `add_scaled` | 0.13 | | 0.18 | +42% |
-| 10,000 | make one with its components | 7.57 | 9.47 | 12.74 | +68% |
-| 10,000 | find one by its entity | 1.59 | 1.30 | 2.33 | +79% |
-| 10,000 | take a component away and give it back | 4.37 | 7.67 | 41.40 | +848% |
-| 100,000 | move those that have a speed | 0.31 | 0.25 | 0.28 | +10% |
-| 100,000 | the same with `add_scaled` | 0.22 | | 0.26 | +14% |
-| 100,000 | make one with its components | 6.57 | 8.00 | 11.09 | +69% |
-| 100,000 | find one by its entity | 2.35 | 2.11 | 3.54 | +67% |
-| 100,000 | take a component away and give it back | 4.76 | 7.88 | 41.79 | +778% |
+| Entities | Work | Bevy 0.20.1 | At its fastest | `Store` | Delta | `Vec3Store` | Delta |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 10,000 | move those that have a speed | 0.24 | 0.13 | 0.31 | -58% | 0.19 | -30% |
+| 10,000 | the same in bulk, here with `add_scaled` | 0.18 | 0.13 | 0.13 | 0% | | |
+| 10,000 | make one with its components | 13.20 | 9.21 | 7.57 | +22% | 9.40 | -2% |
+| 10,000 | find one by its entity | 2.49 | 2.49 | 1.47 | +69% | 1.38 | +80% |
+| 10,000 | take a component away and give it back | 41.27 | 25.52 | 4.67 | +446% | 8.01 | +219% |
+| 100,000 | move those that have a speed | 0.28 | 0.23 | 0.31 | -26% | 0.25 | -8% |
+| 100,000 | the same in bulk, here with `add_scaled` | 0.26 | 0.23 | 0.23 | 0% | | |
+| 100,000 | make one with its components | 11.49 | 8.51 | 6.50 | +31% | 8.40 | +1% |
+| 100,000 | find one by its entity | 3.94 | 3.94 | 2.34 | +68% | 2.09 | +89% |
+| 100,000 | take a component away and give it back | 42.72 | 25.93 | 4.72 | +449% | 8.14 | +219% |
+
+A plain loop is where Rubra is slower: over a `Store` also than Bevy as its guides show it. What Bevy keeps so that it changes quickly takes it 1.02 to go through, in place of 0.13.
 
 ## What it needs
 

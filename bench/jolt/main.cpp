@@ -1,4 +1,4 @@
-// Steps a scene of boxes in Jolt: `jolt-rival SCENE WARM STEPS RUNS PARTS`.
+// Steps a scene in Jolt: `jolt-rival SCENE WARM STEPS RUNS PARTS`.
 //
 // The same as `rapier/src/main.rs`. Whatever is not set here is as Jolt comes: 10 rounds for speeds and 2 for
 // places, and boxes with an edge rounded by 5 cm. PARTS is how many smaller steps each step is made of.
@@ -15,6 +15,8 @@
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
@@ -68,14 +70,30 @@ public:
 	}
 };
 
-static void add(BodyInterface &bodies, std::vector<BodyID> *loose, Vec3 half, Vec3 at)
+// A line of the scene: its kind, its middle and its size, as `bench/scenes.blood` says.
+struct Thing {
+	int kind;
+	Vec3 at, size;
+	bool IsWall() const { return kind == 0; }
+};
+
+static Ref<ConvexShapeSettings> shape_of(const Thing &thing)
 {
-	BoxShapeSettings shape(half);
-	shape.SetEmbedded();
-	shape.SetDensity(DENSITY);
+	Vec3 size = thing.size;
+	switch (thing.kind) {
+	case 2: return new SphereShapeSettings(size.GetX());
+	case 3: return new CapsuleShapeSettings(size.GetX(), size.GetY());
+	default: return new BoxShapeSettings(size);
+	}
+}
+
+static void add(BodyInterface &bodies, std::vector<BodyID> *loose, const Thing &thing)
+{
+	Ref<ConvexShapeSettings> shape = shape_of(thing);
+	shape->SetDensity(DENSITY);
 	EMotionType kind = loose ? EMotionType::Dynamic : EMotionType::Static;
 	ObjectLayer layer = loose ? Layers::LOOSE : Layers::FIXED;
-	BodyCreationSettings body(shape.Create().Get(), at, Quat::sIdentity(), kind, layer);
+	BodyCreationSettings body(shape->Create().Get(), thing.at, Quat::sIdentity(), kind, layer);
 	body.mFriction = FRICTION;
 	body.mRestitution = 0.0f;
 	body.mLinearDamping = 0.0f;
@@ -120,10 +138,17 @@ int main(int count, char **words)
 	}
 	bool only_rays = std::strcmp(words[1], "rays") == 0;
 	std::ifstream scene(words[only_rays ? 2 : 1]);
-	std::vector<Vec3> boxes;
-	for (float x, y, z; scene >> x >> y >> z;) boxes.push_back(Vec3(x, y, z));
-	if (boxes.empty()) {
-		std::fprintf(stderr, "no boxes in %s\n", words[only_rays ? 2 : 1]);
+	std::vector<Thing> things;
+	int kind;
+	for (float x, y, z, a, b, c; scene >> kind >> x >> y >> z >> a >> b >> c;) {
+		if (kind < 0 || kind > 3) {
+			std::fprintf(stderr, "%d is a kind that is not known\n", kind);
+			return 1;
+		}
+		things.push_back({kind, Vec3(x, y, z), Vec3(a, b, c)});
+	}
+	if (things.empty()) {
+		std::fprintf(stderr, "nothing in %s\n", words[only_rays ? 2 : 1]);
 		return 1;
 	}
 	int warm = only_rays ? 1 : std::atoi(words[2]);
@@ -147,8 +172,12 @@ int main(int count, char **words)
 		world.SetGravity(Vec3(0.0f, -9.81f, 0.0f));
 		BodyInterface &bodies = world.GetBodyInterfaceNoLock();
 		std::vector<BodyID> loose;
-		add(bodies, nullptr, Vec3(50.0f, 1.0f, 50.0f), Vec3(0.0f, -1.0f, 0.0f));
-		for (Vec3 at : boxes) add(bodies, &loose, Vec3::sReplicate(0.5f), at);
+		std::vector<Vec3> begins;
+		add(bodies, nullptr, {0, Vec3(0.0f, -1.0f, 0.0f), Vec3(50.0f, 1.0f, 50.0f)});
+		for (const Thing &thing : things) {
+			add(bodies, thing.IsWall() ? nullptr : &loose, thing);
+			if (!thing.IsWall()) begins.push_back(thing.at);
+		}
 		world.OptimizeBroadPhase();
 
 		EPhysicsUpdateError failed = EPhysicsUpdateError::None;
@@ -166,10 +195,10 @@ int main(int count, char **words)
 			return 1;
 		}
 		best = std::min(best, took.count() / steps);
-		for (size_t i = 0; i < boxes.size(); i++) {
+		for (size_t i = 0; i < begins.size(); i++) {
 			Vec3 to = Vec3(bodies.GetCenterOfMassPosition(loose[i]));
-			sank = std::max(sank, boxes[i].GetY() - to.GetY());
-			strayed = std::max(strayed, std::hypot(to.GetX() - boxes[i].GetX(), to.GetZ() - boxes[i].GetZ()));
+			sank = std::max(sank, begins[i].GetY() - to.GetY());
+			strayed = std::max(strayed, std::hypot(to.GetX() - begins[i].GetX(), to.GetZ() - begins[i].GetZ()));
 		}
 	}
 	std::printf("%.9g %.9g %.9g\n", best, sank, strayed);

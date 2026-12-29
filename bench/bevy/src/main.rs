@@ -1,15 +1,10 @@
-//! The work of `bench/entities.blood`, with Bevy's entities and systems, each in the fastest way it offers.
+//! The work of `bench/entities.blood`, with Bevy's entities and systems, as its guides show them. The fastest ways that
+//! it offers are in `bin/fastest.rs`, a program of its own, as more code in one changes how fast the other is.
 use bevy_ecs::prelude::*;
 use std::hint::black_box;
-use std::time::Instant;
+use work::{Place, STEP, Speed, count_told, show};
 
-#[derive(Component)]
-struct Place([f32; 3]);
-#[derive(Component)]
-struct Speed([f32; 3]);
-
-const STEP: f32 = 0.016;
-const REPEATS: usize = 5;
+mod work;
 
 fn move_by_loop(mut crowd: Query<(&mut Place, &Speed)>) {
     // Faster than a `for` loop, as Bevy's own documentation says.
@@ -30,18 +25,6 @@ fn move_in_bulk(mut crowd: Query<(&mut Place, &Speed)>) {
     }
 }
 
-fn show(name: &str, count: usize, mut work: impl FnMut()) {
-    let best = (0..REPEATS)
-        .map(|_| {
-            let from = Instant::now();
-            work();
-            from.elapsed().as_nanos()
-        })
-        .min()
-        .expect("some repeats");
-    println!("{name} {}", best as f64 / count as f64);
-}
-
 fn crowd_of(count: usize) -> (World, Vec<Entity>) {
     let mut world = World::new();
     let all = (0..count)
@@ -58,11 +41,7 @@ fn crowd_of(count: usize) -> (World, Vec<Entity>) {
 }
 
 fn main() {
-    let count: usize = std::env::args()
-        .nth(1)
-        .expect("count")
-        .parse()
-        .expect("count");
+    let count = count_told();
     let (mut world, all) = crowd_of(count);
     let rounds = 100_000_000 / count;
     let half = count / 2;

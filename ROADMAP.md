@@ -16,6 +16,9 @@ Measured on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26, one thr
 | Tower of 20 boxes | 0.005 | 0.008 | 0.011, falls | 0.018 |
 | Tower of 40 boxes | 0.009 | 0.014 | 0.022, falls | 0.035, falls |
 | Heap of 1,000 boxes | 0.259 | 0.358 | 0.802 | 1.211 |
+| 1,000 balls in a pit | 0.612 | 0.537 | 1.048 | 1.981 |
+| 1,000 capsules in a pit | 0.770 | 0.677 | 1.388 | 2.402 |
+| 1,000 of all three in a pit | 0.768 | 0.776 | 1.324 | 2.276 |
 
 "Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
 about large scenes on all cores.

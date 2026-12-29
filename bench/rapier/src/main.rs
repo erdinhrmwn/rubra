@@ -1,8 +1,8 @@
-//! Steps a scene of boxes in Rapier: `rapier-rival SCENE WARM STEPS RUNS`.
+//! Steps a scene in Rapier: `rapier-rival SCENE WARM STEPS RUNS`.
 //!
-//! The scene is what `bench/scenes.blood` writes, a line `x y z` for the middle of each box. Prints the
-//! milliseconds of a step, the best of all runs, then how far any box sank and how far any strayed. Below that
-//! is where each box ended up.
+//! The scene is what `bench/scenes.blood` writes, a line `KIND X Y Z A B C` for each thing: its kind, its middle
+//! and its size. Prints the milliseconds of a step, the best of all runs, then how far anything sank and how far
+//! anything strayed. Below that is where each thing ended up, but for the walls.
 //!
 //! `rapier-rival rays SCENE RAYS RUNS` steps the scene once and follows rays, a line for each with where it
 //! begins and its direction. Prints the nanoseconds of a ray, how many hit, and how long all of those are.
@@ -11,7 +11,24 @@ use std::time::Instant;
 
 const DENSITY: f32 = 500.0;
 
-fn build(boxes: &[[f32; 3]]) -> (PhysicsWorld, Vec<RigidBodyHandle>) {
+/// Its kind, its middle and its size, as `bench/scenes.blood` says.
+type Thing = [f32; 7];
+
+fn is_wall(thing: &Thing) -> bool {
+    thing[0] == 0.0
+}
+
+fn shape_of(thing: &Thing) -> ColliderBuilder {
+    let [kind, _, _, _, a, b, c] = *thing;
+    match kind as u32 {
+        0 | 1 => ColliderBuilder::cuboid(a, b, c),
+        2 => ColliderBuilder::ball(a),
+        3 => ColliderBuilder::capsule_y(a, b),
+        _ => panic!("a kind that is not known"),
+    }
+}
+
+fn build(things: &[Thing]) -> (PhysicsWorld, Vec<RigidBodyHandle>) {
     let mut world = PhysicsWorld::new();
     world.gravity = Vector::new(0.0, -9.81, 0.0);
     world.integration_parameters.dt = 1.0 / 60.0;
@@ -19,23 +36,34 @@ fn build(boxes: &[[f32; 3]]) -> (PhysicsWorld, Vec<RigidBodyHandle>) {
         .bodies
         .insert(RigidBodyBuilder::fixed().translation(Vector::new(0.0, -1.0, 0.0)));
     world.colliders.insert_with_parent(
-        ColliderBuilder::cuboid(50.0, 1.0, 50.0).friction(0.5).restitution(0.0),
+        ColliderBuilder::cuboid(50.0, 1.0, 50.0)
+            .friction(0.5)
+            .restitution(0.0),
         ground,
         &mut world.bodies,
     );
-    let loose = boxes
+    for wall in things.iter().filter(|t| is_wall(t)) {
+        let body = world
+            .bodies
+            .insert(RigidBodyBuilder::fixed().translation(Vector::new(wall[1], wall[2], wall[3])));
+        let shape = shape_of(wall).friction(0.5).restitution(0.0);
+        world
+            .colliders
+            .insert_with_parent(shape, body, &mut world.bodies);
+    }
+    let loose = things
         .iter()
+        .filter(|t| !is_wall(t))
         .map(|p| {
             let body = world.bodies.insert(
                 RigidBodyBuilder::dynamic()
-                    .translation(Vector::new(p[0], p[1], p[2]))
+                    .translation(Vector::new(p[1], p[2], p[3]))
                     .can_sleep(false),
             );
-            let shape = ColliderBuilder::cuboid(0.5, 0.5, 0.5)
-                .density(DENSITY)
-                .friction(0.5)
-                .restitution(0.0);
-            world.colliders.insert_with_parent(shape, body, &mut world.bodies);
+            let shape = shape_of(p).density(DENSITY).friction(0.5).restitution(0.0);
+            world
+                .colliders
+                .insert_with_parent(shape, body, &mut world.bodies);
             body
         })
         .collect();
@@ -82,12 +110,12 @@ fn main() {
     if args[1] == "rays" {
         return follow_rays(&args[2], &args[3], count(4));
     }
-    let boxes: Vec<[f32; 3]> = read(&args[1]);
+    let things: Vec<Thing> = read(&args[1]);
 
     let (mut best, mut sank, mut strayed) = (f64::MAX, 0.0f32, 0.0f32);
     let mut ends = Vec::new();
     for _ in 0..count(4) {
-        let (mut world, loose) = build(&boxes);
+        let (mut world, loose) = build(&things);
         for _ in 0..count(2) {
             world.step();
         }
@@ -97,10 +125,10 @@ fn main() {
         }
         best = best.min(start.elapsed().as_secs_f64() * 1000.0 / count(3) as f64);
         ends.clear();
-        for (from, body) in boxes.iter().zip(&loose) {
+        for (from, body) in things.iter().filter(|t| !is_wall(t)).zip(&loose) {
             let to = world.bodies[*body].translation();
-            sank = sank.max(from[1] - to.y);
-            strayed = strayed.max((to.x - from[0]).hypot(to.z - from[2]));
+            sank = sank.max(from[2] - to.y);
+            strayed = strayed.max((to.x - from[1]).hypot(to.z - from[3]));
             ends.push(format!("{} {} {}", to.x, to.y, to.z));
         }
     }

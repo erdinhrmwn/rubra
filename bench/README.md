@@ -8,7 +8,7 @@ rubra bench build
 rubra bench
 ```
 
-`rubra bench build` builds the rivals in other languages, once. `rubra bench` takes about 40 seconds. After it can come `physics`, `rays`, `entities` or `sound` for one part.
+`rubra bench build` builds the rivals in other languages, once. `rubra bench` takes about a minute. After it can come `physics`, `rays`, `entities` or `sound` for one part.
 Let nothing else run beside it.
 
 `rubra measure` does what is too long for a test, and takes about two minutes. It compares where each box ends up with the steadiest rival, looks how far large stacks went aside
@@ -23,7 +23,7 @@ grows in the second half. How far apart a box is in both is shown and does not c
 | Kira 0.12.6 | mixing 64 sounds | `kira/`, a program in Rust |
 | Jolt 5.7.0 | physics, as it comes and with two parts to a step, and rays | `jolt/`, a program in C++ |
 
-**What is the same for all:** the boxes in `scenes.blood`, 500 kg each, friction 0.5, no bounce, 60 steps a second, 60 steps before the clock starts and 600 that count, nothing
+**What is the same for all:** the things in `scenes.blood`, 500 kg for each cubic metre, friction 0.5, no bounce, 60 steps a second, 60 steps before the clock starts and 600 that count, nothing
 asleep, one thread, the best of three runs, and each engine built for this processor.
 
 **What is not:** how often an engine goes over its contacts. Each keeps what it comes with. Jolt is shown a second time with each step in two parts, as its tall towers fall otherwise. They
@@ -33,10 +33,20 @@ time: an engine that lets a tower fall has done less work, or other work.
 **Rays** are 20,000 from all sides, sixty times over and the best of those, at the heap of 1,000 boxes, right after a step in which all of them moved. Rubra and Rapier also tell which way is out where a ray hits, and Jolt only
 how far it is. That all three hit as often and as far away on average shows that they did the same work.
 
+**Entities** are measured in Bevy as its guides show it, and once more in the fastest way that it offers for each kind of work, and the deltas are to that one. Each of the two ways of
+Rubra has its own delta, as a game chooses one for each component. The fastest ways are a program of their own, as more code in one changed how fast the other was.
+
 A delta of +7% means that the rival takes 7% longer. Times change by some percent from run to run, so below 10% it is close to a draw.
 
-A rival in another language is given `SCENE WARM STEPS RUNS`, and prints the milliseconds of a step, how far a box sank and how far one strayed. It "fell" when a box sank by more
+A rival in another language is given `SCENE WARM STEPS RUNS`, with the scene as `text_of` in `scenes.blood` writes it, and prints the milliseconds of a step, how far anything sank and how far anything strayed. It "fell" when a box sank by more
 than half a metre, and "leans" when one strayed that far. A rival that also prints where each box ended up can be compared by `rubra measure`. A new rival is a line in `rivals.blood`.
+
+## What makes it fair
+
+- Every tool gets the same scenario: the same things, numbers, steps and outcome. The outcome is looked at, as less work is no speed.
+- Every tool may use the fastest way that it offers. What that way gives up is said beside it.
+- Scenarios are chosen before anything is measured, and stay in the table when Rubra loses.
+- What differs and cannot be made the same is written down here.
 
 ## Getting the source again
 

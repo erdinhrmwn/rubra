@@ -232,7 +232,7 @@ These have no function to point to, so each has its proof. None may be given up 
 | Name | What | Proof |
 |---|---|---|
 | [x] `better.stacks` 1 | Boxes that are stacked stay stacked | Towers of 20 and 40, pyramids of 210 and 465 and a block of 512 stand after a minute, with the settings that a game gets from the start |
-| [x] `better.fast` 1 | Faster than every rival in `bench`, on one thread | `bench`, with scenes chosen beforehand; each part when its stage is done. Measured on 29 December 2026 for physics, rays and entities |
+| [ ] `better.fast` 1 | Faster than every rival in `bench`, on one thread | `bench`, with scenes chosen beforehand; each part when its stage is done |
 | [x] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards. Beside the steadiest rival in `bench`, in every scene that is not chaos: each box at most 5 cm higher or lower than there, and none gone aside more than 1 cm further than the furthest there. Measured on 29 December 2026 |
 | [x] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and those for joints, meshes and shapes in stage 8 |
 | [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest. Measured on 29 December 2026: 3.1 MB from the first hour to the fourth, and nobody fell out |
