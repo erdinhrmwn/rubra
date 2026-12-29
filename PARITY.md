@@ -5,6 +5,7 @@ It is fixed, so that it says at any time how much is left. It grew four times, o
 away, by what large worlds in 3D need, by what shooters need, and by what players who see or hear badly and games that stop at once need. Neither of the two engines has that.
 
 **It is closed now**, until the first game that is made with Rubra is finished. What that game lacks says best what else belongs here.
+One line came after that, on 30 December 2026 and with the same yes: `game.assets`.
 
 How to read a line: `[ ]` is not there yet, and `[x]` is there and tested. Then come its name, and the number of the stage in [ROADMAP.md](ROADMAP.md) that brings it.
 A letter after the number is a part of the stage: 6a comes before 6b. **Better** is what goes beyond what is usual.
@@ -237,6 +238,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `game.level-parts` 6b: a level in several files, one for each square of the land, with ids that are there only once in all of them
 - [ ] `game.prefabs` 6b: things made once and placed many times, each with changes of its own, also inside of one another. Changing the first one changes all
 - [ ] `game.properties` 6b: what can be set on a component, with name, kind, limits and usual value, said once beside the component. Levels are checked by it, and the editor shows it
+- [ ] `game.assets` 6a: models, pictures, sounds, fonts and levels by their name in the folder of the game, in one line and the same on every system. Also a glTF with files beside it. What is missing or
+      damaged is named, and something plain stands in for it, so that the game goes on
 - [ ] `game.saves` 6a: saved games that survive a crash while writing, fall back to the one before, and know their version
 - [ ] `game.settings` 6a: volumes, text size, full screen and keys that are remembered
 - [ ] `game.menus` 6a: ready menus for start, pause, settings and keys, with pages of the game's own among them

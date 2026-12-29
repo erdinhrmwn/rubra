@@ -59,6 +59,7 @@ Each part stands for lines of [PARITY.md](../../PARITY.md). When the game needs 
 | Three levels, with values of the game and things found by id, prefab or tag | `game.levels` |
 | A ball that goes along with the ferry, and floats on it | `game.hanging` |
 | Bodies, looks, a hero and time in one place | `game.stage` |
+| The hero, the crate and the three levels, each by its name | `game.assets` |
 | A level that is saved in an editor for text is seen at once in the game that runs | `game.reload` |
 | The record is there again the next time, also after the program was stopped while it saved | `game.saves`, and the folder for data of `core.desktop` |
 | Volume, size of the text, full screen and keys are there again as well | `game.settings` |

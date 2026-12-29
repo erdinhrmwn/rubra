@@ -61,6 +61,9 @@ priv fn new_yard() -> Yard {
 - **`play.pressed` keeps quiet while a menu is open.** Keys that were changed in the settings are in there already.
 - **Volume, size of the text, full screen and keys** are saved as soon as they are changed, and there again the next time. What only the window can do, such as full screen, `main` hands on in one line.
 - **Saved games** are packed by [`rubra.saves`](../saves/README.md). `rubra.core` gets a service for files, so that a test can keep them in memory.
+- **Files of the game come by their name**, such as `"models/crate.glb"`, from the folder beside the program, the inside of an `.app` or the page of a browser. The game does not know which. A name
+  that begins with `/`, or has `..` or `:` in it, is refused, so that a level from a stranger reaches nothing else.
+- **What is missing does not end the game.** A grey crate, a checked picture or silence stands in, and the message has the name of the file and what was wrong with it. A game can ask for the reason, and stop.
 - **What developers need** comes in 6c: single steps, slow motion and the graph of times. A game that is given away can leave it out.
 
 **Needs, once complete:** [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.saves`](../saves/README.md), [`rubra.physics`](../physics/README.md), [`rubra.character`](../character/README.md), [`rubra.camera`](../camera/README.md), [`rubra.draw`](../draw/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.model`](../model/README.md), [`rubra.audio`](../audio/README.md), [`rubra.ui`](../ui/README.md), [`rubra.scene`](../scene/README.md).
@@ -71,4 +74,4 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 6 | `sys.umbrella`, `game.developer` |
+| 6 | `sys.umbrella`, `game.assets`, `game.developer` |
