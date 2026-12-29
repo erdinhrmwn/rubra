@@ -1,8 +1,8 @@
 # What Rubra has to have
 
 Every feature of a complete game engine, with the stage that brings it. The list was made from the public functions of two engines and not from memory, and each function belongs to a line.
-It is fixed, so that it says at any time how much is left. It grew once, on 29 December 2026 and with the yes of whoever leads the project: by what makes games easier to build and to give
-away, which neither of the two engines has.
+It is fixed, so that it says at any time how much is left. It grew three times, on 29 December 2026 and with the yes of whoever leads the project: by what makes games easier to build and to give
+away, by what large worlds in 3D need, and by what shooters need. Neither of the two engines has that.
 
 How to read a line: `[ ]` is not there yet, and `[x]` is there and tested. Then come its name, and the number of the stage in [ROADMAP.md](ROADMAP.md) that brings it.
 **Better** is what goes beyond what is usual.
@@ -16,6 +16,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `core.rectangles` 1: rectangles in whole and broken numbers: inside, overlap, common part
 - [x] `core.keys` 2: 82 keys: down, pressed, released, repeated; shift, control, alt and command; shortcuts; the same by hand for tests
 - [x] `core.mouse` 2: place, way, wheel, 5 buttons, 11 pointers, hiding and locking
+- [ ] `core.raw-mouse` 6: the way of the mouse as the mouse tells it, without what the system adds for fast moves, for a game that asks for it
 - [x] `core.gamepads` 2: 4 gamepads with names, buttons, sticks, dead zone and rumble
 - [x] `core.touch` 2: 10 fingers with numbers of their own
 - [x] `core.gestures` 2: tap, double tap, hold, drag, swipes in four directions, pinch with size and angle
@@ -31,6 +32,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `core.tree` 1: things that hang on others: placing, moving to another parent, removing with all below
 - [x] `core.neighbours` 1: a grid that finds what is in a box, around a point, and in pairs
 - [ ] `core.codes` 6: deflate, zlib, zstd, base64 for links, SHA-256, codes to share a level or a save
+- [ ] `core.background` 8: work beside the game, such as reading and unpacking a file, that is handed over when it is done and never holds up a frame
 
 ## Physics in 3D
 - [x] `physics.bodies` 1: loose, fixed and driven bodies; mass, place, turn and speeds, to read and to change
@@ -59,10 +61,12 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `physics.characters-anywhere` 8: the same on terrain and on walls of any kind
 - [ ] `physics.joints` 8: distance, spring, ball, hinge, fixed, slider, swing and twist, all six ways; limits, motors, driven to a goal, breaking with an event, forces to read, 1,024 or more
 - [ ] `physics.ragdolls` 8: a body of ten limbs or of one's own, following a movement, falling, hit at one limb, and back to a pose
+- [ ] `physics.hit-shapes` 8: a shape for each limb that goes along with the bones, so that a shot knows head, body, arm and leg. They push nobody, and take no time while nobody shoots
 - [ ] `physics.cloth` 8: cloth and rope with wind, folds, pins, also pinned to bodies, against shapes, terrain and the world
 - [ ] `physics.snapshots` 8: the whole world as bytes, going back to it, and a sum to compare two worlds
 - [ ] `physics.threads` 8: groups solved on several threads with the same outcome. **Better:** also inside one large pile
 - [ ] `physics.debug` 6: outlines of bodies, contacts and joints
+- [ ] `physics.vehicles` 8: cars and others on wheels, with springs, motor, brakes, steering and tyres that slip
 
 ## Physics in 2D
 - [ ] `physics2d.bodies` 4: as in 3D, with one angle
@@ -103,7 +107,16 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `draw.decals` 2: marks on ground and walls that fade, also from a hit with the colour of its material
 - [ ] `draw.terrain` 8: land from heights or a picture: in parts, height and slope anywhere, rays, changing it
 - [ ] `draw.scatter` 8: trees and stones spread over land, by height, slope and distance
+- [ ] `draw.release` 8: pictures, materials and shaders that are let go of as meshes are, so that memory comes to rest
+- [ ] `draw.lamp-shadows` 8: lamps and spot lights that throw shadows, as many as a game allows, those that matter most first
+- [ ] `draw.reflections` 8: mirrors and wet ground show what stands around them, caught from places that the game chooses, and not only the sky
+- [ ] `draw.far-groups` 18: many things that are far away, such as a wood or a village, as one light mesh, made beforehand, without a jump that is seen
+- [ ] `draw.hidden` 18: what is behind hills and houses is left out
+- [ ] `draw.far-shadows` 18: shadows of the sun up to a kilometre away, in more layers
+- [ ] `draw.grass` 18: grass over wide land that bends in the wind and gives way to who walks there
+- [ ] `draw.weather` 18: day, night, rain, snow and mist that go over into one another, with sky, light and wet ground
 - [x] `draw.picking` 2: rays against balls, boxes, triangles and whole meshes through a tree; boxes and balls against each other
+- [ ] `draw.in-hand` 6: what the player holds in first person, with a lens of its own, in the light of the world and never through a wall
 - [x] `draw.software` 2: the same picture worked out on the CPU, for tests
 
 ## Models
@@ -117,6 +130,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `model.packed-meshes` 3: meshopt, reading and writing, with its three filters
 - [x] `model.packed-textures` 3: KTX2 with BC3, BC7 and ASTC, reading and writing, on the card or unpacked
 - [ ] `model.states` 6: movements as states, with rules for when one gives way to another, how long that takes, and movements that are mixed by one or two values such as speed and way
+- [ ] `model.holding` 6: things that hang on a bone, such as a weapon in a hand or a hat, with a place and turn of their own, and the other hand that reaches for them
 
 ## Drawing in 2D
 - [ ] `draw2d.camera` 4: a camera with place, turn and size
@@ -183,6 +197,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `nav.flocks` 9: seeking, fleeing, arriving, chasing, dodging, and moving as a flock
 - [ ] `nav.mesh` 9: where one can walk, from triangles or terrain with obstacles, with costs for kinds of ground. **Better:** the width and height of who walks, and found through a tree
 - [ ] `nav.path` 9: ways with corners cut, rays over the mesh, sliding along its edge. **Better:** no silent limit on its size, and people keep clear of each other
+- [ ] `nav.parts` 18: a mesh to walk on in parts that come and go with the land, and ways that lead from one into the next
 
 ## Systems
 - [x] `sys.metal` 2: the picture through Metal, for macOS and later iOS. **Better:** without Objective-C
@@ -210,11 +225,13 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.smooth` 2: things drawn between two steps, so that nothing trembles at any frame rate
 - [x] `game.camera` 2: a camera that follows softly, looks around with mouse and stick, and aims
 - [x] `game.camera-walls` 2: a camera that comes nearer when a wall is in the way
+- [ ] `game.camera-shake` 6: kicks from shots that come back softly, shaking from blasts by distance, and swaying with the steps. The same at any frame rate, and players can turn it down or off
 - [x] `game.gait` 3: standing, walking, running and falling mixed by the real speed, so that feet do not slide
 - [x] `game.actions` 2: actions such as "jump" in place of keys, which players can change, and what each is called on the device in use
 - [ ] `game.levels` 6: levels from files with kinds, paths, areas, points and data of the game, and messages that name the line
 - [ ] `game.reload` 6: levels that begin anew as soon as their file is saved
 - [ ] `game.ids` 6: every thing in a level file has an id that stays, so that what points to it still does after it was renamed or moved
+- [ ] `game.level-parts` 6: a level in several files, one for each square of the land, with ids that are there only once in all of them
 - [ ] `game.prefabs` 6: things made once and placed many times, each with changes of its own, also inside of one another. Changing the first one changes all
 - [ ] `game.properties` 6: what can be set on a component, with name, kind, limits and usual value, said once beside the component. Levels are checked by it, and the editor shows it
 - [ ] `game.saves` 6: saved games that survive a crash while writing, fall back to the one before, and know their version
@@ -222,6 +239,10 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `game.menus` 6: ready menus for start, pause, settings and keys, with pages of the game's own among them
 - [ ] `game.sheet` 4: text, bars and pictures over the game, in a few words
 - [ ] `game.developer` 6: for whoever makes the game: pause, single steps, slow motion, and how long each part of a frame took, as a graph
+- [ ] `game.feet` 8: feet that stand on slopes and stairs, with hips that follow
+- [ ] `game.streaming` 18: the squares of a large world come before somebody gets there and go behind them, within the memory that the game allows
+- [ ] `game.far-people` 18: people who are far away go on with their day in few and simple steps, and are where they should be when somebody comes near
+- [ ] `game.saves-parts` 18: a saved game keeps only what was changed, for each square
 
 ## Tools and examples
 
@@ -254,6 +275,7 @@ What neither of the two engines had. It lies in `tools/`.
 - [ ] `tool.editor-prefabs` 15: making, placing and changing prefabs, and seeing what differs from the first one
 - [ ] `tool.editor-undo` 15: every change can be undone and done again
 - [ ] `tool.editor-files` 15: levels are saved to the same files that are written by hand, in the same order, so that Git shows only what was changed
+- [ ] `tool.editor-land` 18: brushes for land, for what it is made of, and for trees, stones and grass
 
 ## How well it works
 
@@ -276,12 +298,13 @@ These have no function to point to, so each has its proof. None may be given up 
 | [ ] `better.guide` 6 | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |
 | [ ] `better.same-game` 7 | The same game on a Mac and in a browser | "Collect the Balls" needs no change, and its entry stays under 20 lines |
 | [x] `better.no-alloc` 1 | No memory is asked for in a step or a frame that goes on as before | Tests with a budget of none |
+| [ ] `better.large` 18 | A large world runs as smoothly as a small one | An island of 2 by 2 km is crossed from end to end, walking and driving, without a loading screen. No frame takes longer than 16 milliseconds, and memory comes to rest |
 
 ## Ideas for later
 
-Ideas, and no promise. Each needs the user's yes before it gets a stage: people with needs, memory and gossip; worlds that load in parts; feet that follow slopes; vehicles.
+Ideas, and no promise. Each needs the user's yes before it gets a stage: people with needs, memory and gossip.
 
 Playing together online comes only when a game needs it. Its safety has to be looked at on its own, as Blood's TLS was not checked by outsiders yet.
 
 Left out on purpose, as they cost much and few small games need them: light that bounces between things, games and shaders put together from boxes and lines, glasses for virtual reality,
-and consoles.
+consoles, meshes that the card itself splits into finer and coarser parts, and worlds without an end. A place is right to a millimetre up to 8 km from the middle, which is enough for a world of some kilometres.

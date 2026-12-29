@@ -238,3 +238,4 @@ No other package of Rubra. Of Blood's own packages: `math`.
 | Stage | |
 |---:|---|
 | 6 | `core.desktop` |
+| 8 | `core.background` |

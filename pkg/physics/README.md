@@ -193,4 +193,4 @@ shows it again.
 | Stage | |
 |---:|---|
 | 6 | `physics.debug` |
-| 8 | `physics.more-shapes`, `physics.sweeps`, `physics.hulls`, `physics.compounds`, `physics.meshes`, `physics.height-fields`, `physics.terrain`, `physics.joints`, `physics.ragdolls`, `physics.cloth`, `physics.snapshots`, `physics.threads` |
+| 8 | `physics.more-shapes`, `physics.sweeps`, `physics.hulls`, `physics.compounds`, `physics.meshes`, `physics.height-fields`, `physics.terrain`, `physics.joints`, `physics.ragdolls`, `physics.cloth`, `physics.snapshots`, `physics.threads`, `physics.vehicles`, `physics.hit-shapes` |

@@ -15,3 +15,4 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 | Stage | |
 |---:|---|
 | 6 | `core.codes`, `game.saves` |
+| 18 | `game.saves-parts` |

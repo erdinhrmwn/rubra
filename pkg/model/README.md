@@ -247,4 +247,4 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 6 | `model.states` |
+| 6 | `model.states`, `model.holding` |

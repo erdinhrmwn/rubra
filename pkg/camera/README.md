@@ -179,3 +179,11 @@ Set any of these at any time. Lengths are metres and angles radians.
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.physics`](../physics/README.md) for the walls, and [`rubra.draw`](../draw/README.md) for `Eye`. Of Blood's own packages: `math`.
+
+## What is missing
+
+Each name is a line of [PARITY.md](../../PARITY.md).
+
+| Stage | |
+|---:|---|
+| 6 | `game.camera-shake` |

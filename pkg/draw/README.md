@@ -308,4 +308,6 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 8 | `draw.terrain`, `draw.scatter` |
+| 6 | `draw.in-hand` |
+| 8 | `draw.terrain`, `draw.scatter`, `draw.release`, `draw.lamp-shadows`, `draw.reflections` |
+| 18 | `draw.far-groups`, `draw.hidden`, `draw.far-shadows`, `draw.grass`, `draw.weather` |

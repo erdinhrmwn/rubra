@@ -118,4 +118,4 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 6 | `core.replays` |
+| 6 | `core.replays`, `core.raw-mouse` |
