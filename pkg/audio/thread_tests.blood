@@ -138,3 +138,71 @@ test "audio.thread: what takes long is done before the mixer is locked" {
     assert old.units.is_empty() && back is .Some(stream) && stream.frames() == 30_000
     let _ = std.sync.Mutex.into_inner(move mixer)
 }
+
+test "audio.thread: a loudspeaker hears the same from a mixer that is shared, and it goes on after that" {
+    let (alone, mixer) = (busy_mixer(48_000)?, busy_mixer(48_000)?)
+    let outlet = Outlet.from_number(mixer.share().number())
+    let out: Vec<f32> = Vec.filled(1000, 0.0)
+    for _ in 0..20 {
+        assert outlet.mix(mut out)
+        assert out == mixed(mut alone, 500)
+    }
+    // The game tells it something meanwhile, and asks.
+    mixer.set_volume(.All, 0.5)
+    alone.set_volume(.All, 0.5)
+    assert mixer.volume(.All) == 0.5 && mixer.voices_in_use() == 1
+    assert outlet.mix(mut out) && out == mixed(mut alone, 500)
+    assert mixer.share() == outlet
+
+    mixer.unshare()
+    assert !outlet.mix(mut out) && out.all({ x => x == 0.0 })
+    assert mixed(mut mixer, 500) == mixed(mut alone, 500)
+    assert !Outlet.from_number(12345).mix(mut out)
+}
+
+test "audio.thread: a game may tell a mixer anything while a loudspeaker takes from it" {
+    provide { std.tasks.PoolTasks } {
+        let mixer = busy_mixer(48_000)?
+        let outlet = mixer.share()
+        let is_done = std.sync.Atomic.new(false)
+        let (silent, blocks) = (std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64))
+        scope {
+            let speaker = fork {
+                let out: Vec<f32> = Vec.filled(512, 0.0)
+                while !is_done.load(.Acquire) {
+                    if !outlet.mix(mut out) { let _ = silent.fetch_add(1, .Relaxed) }
+                    let _ = blocks.fetch_add(1, .Relaxed)
+                    if out.any({ x => !(std.f32.abs(x) <= 1.0) }) { let _ = silent.fetch_add(1, .Relaxed) }
+                }
+            }
+            let coin = mixer.add(Clip.made(.Coin))
+            for i in 0..3000 {
+                let voice = mixer.start(coin, Play { volume: 0.1 })
+                if voice is .Some(one) { let _ = mixer.edit(one, { mut how => how.speed = 1.5 }) }
+                if i % 100 == 0 {
+                    let other = mixer.add(Clip.made(.Blip))
+                    mixer.play(other)
+                    assert mixer.remove(other).is_some() && !mixer.has(other)
+                    mixer.set_effects(.Effects, [.Echo {}])
+                }
+            }
+            while blocks.load(.Acquire) < 100 {}
+            is_done.store(true, .Release)
+            std.tasks.Task.join_ok(move speaker)
+        }
+        mixer.unshare()
+        assert silent.load(.Acquire) == 0 && mixer.has(mixer.add(Clip.made(.Hit)))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn take_without_memory(outlet: Outlet, mut out: [f32]) -> bool { outlet.mix(mut out) }
+
+test "audio.thread: a loudspeaker that takes from a shared mixer asks for no memory" {
+    let mixer = busy_mixer(44_100)?
+    let outlet = mixer.share()
+    let out: Vec<f32> = Vec.filled(1024, 0.0)
+    for _ in 0..50 { assert take_without_memory(outlet, mut out) }
+    assert power(out, 0) > 0.01
+    mixer.unshare()
+}

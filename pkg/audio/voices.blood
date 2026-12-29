@@ -62,9 +62,7 @@ priv fn makes_sense(how: Play) -> bool {
     is_loud_enough && has_a_side && has_a_speed && how.fade_in >= 0.0
 }
 
-/// Takes a sound into the mixer, to be played as often as wanted.
-pub fn Mixer.add(mut mixer: Mixer, move clip: Clip) -> Sound
-    requires clip.samples.len() % 2 == 0 && clip.rate > 0 {
+priv fn core_add(mut mixer: Core, move clip: Clip) -> Sound {
     let index = mixer.free_sounds.pop() catch {
         NotFound {} => {
             mixer.sounds.push(SoundSlot { clip: .Some(move clip), generation: 0 })
@@ -75,37 +73,32 @@ pub fn Mixer.add(mut mixer: Mixer, move clip: Clip) -> Sound
     Sound { index, generation: mixer.sounds[index.to_u64()].generation }
 }
 
-/// Takes a sound out of the mixer and hands it back. Wherever it still plays, it stops.
-pub fn Mixer.remove(mut mixer: Mixer, sound: Sound) -> Option<Clip> {
-    if !mixer.has(sound) { return .None }
-    mixer.stop_sound(sound)
+priv fn core_remove(mut mixer: Core, sound: Sound) -> Option<Clip> {
+    if !core_has(mixer, sound) { return .None }
+    core_stop_sound(mut mixer, sound)
     let at = sound.index.to_u64()
     mixer.sounds[at].generation += 1
     mixer.free_sounds.push(sound.index)
     std.mem.replace(mut mixer.sounds[at].clip, .None)
 }
 
-/// Whether the mixer has this sound.
-pub fn Mixer.has(mixer: Mixer, sound: Sound) -> bool {
+priv fn core_has(mixer: Core, sound: Sound) -> bool {
     let at = sound.index.to_u64()
     if at >= mixer.sounds.len() || mixer.sounds[at].generation != sound.generation { return false }
     mixer.sounds[at].clip.is_some()
 }
 
-/// How long a sound is in seconds. 0 when the mixer does not have it.
-pub fn Mixer.seconds_of(mixer: Mixer, sound: Sound) -> f32 {
-    if !mixer.has(sound) { return 0.0 }
+priv fn core_seconds_of(mixer: Core, sound: Sound) -> f32 {
+    if !core_has(mixer, sound) { return 0.0 }
     if mixer.sounds[sound.index.to_u64()].clip is .Some(clip) { clip.seconds() } else { 0.0 }
 }
 
-/// Plays a sound from its beginning.
-pub fn Mixer.play(mut mixer: Mixer, sound: Sound, how: Play = Play {}) { let _ = mixer.start(sound, how) }
+priv fn core_play(mut mixer: Core, sound: Sound, how: Play = Play {}) {
+    let _ = core_start(mut mixer, sound, how)
+}
 
-/// Plays a sound that will be changed or stopped on its way, by the voice that this returns. `.None` when the
-/// mixer does not have the sound, and when so many are playing that this one has to give way.
-pub fn Mixer.start(mut mixer: Mixer, sound: Sound, how: Play = Play {}) -> Option<Voice>
-    requires makes_sense(how) {
-    if !mixer.has(sound) { return .None }
+priv fn core_start(mut mixer: Core, sound: Sound, how: Play = Play {}) -> Option<Voice> {
+    if !core_has(mixer, sound) { return .None }
     let source = mixer.sounds[sound.index.to_u64()].clip is .Some(clip) && clip.frames() > 0
     if !source { return .None }
 
@@ -128,7 +121,7 @@ pub fn Mixer.start(mut mixer: Mixer, sound: Sound, how: Play = Play {}) -> Optio
 
 /// A free place, or that of the one who gives way: the lowest priority first, then the quietest, then the one
 /// that began first. When that would be the new one, there is none.
-priv fn room_for(mixer: Mixer, priority: i32, loud: f32) -> Option<u64> {
+priv fn room_for(mixer: Core, priority: i32, loud: f32) -> Option<u64> {
     let victim: Option<u64> = .None
     for i in 0..mixer.voices.len() {
         if !mixer.voices[i].strip.is_on { return .Some(i) }
@@ -152,41 +145,31 @@ priv fn gives_way_before(a: Playing, b: Playing) -> bool {
     a.turn < b.turn
 }
 
-/// Whether a sound that starts when all voices are taken may end another one. Without it, the new one is not
-/// played. It is on from the start.
-pub fn Mixer.set_giving_way(mut mixer: Mixer, gives_way: bool) { mixer.gives_way = gives_way }
+priv fn core_set_giving_way(mut mixer: Core, gives_way: bool) { mixer.gives_way = gives_way }
 
-/// Whether a voice is playing and not paused.
-pub fn Mixer.is_playing(mixer: Mixer, voice: Voice) -> bool {
+priv fn core_is_playing(mixer: Core, voice: Voice) -> bool {
     find_voice(mixer, voice) is .Some(at) && !mixer.voices[at].strip.is_paused
 }
 
-/// Whether a sound is playing anywhere and not paused.
-pub fn Mixer.is_sound_playing(mixer: Mixer, sound: Sound) -> bool {
-    if !mixer.has(sound) { return false }
+priv fn core_is_sound_playing(mixer: Core, sound: Sound) -> bool {
+    if !core_has(mixer, sound) { return false }
     mixer.voices.any({ v => v.strip.is_on && !v.strip.is_paused && v.sound == sound.index })
 }
 
-/// How many voices are taken, those that are paused among them.
-pub fn Mixer.voices_in_use(mixer: Mixer) -> u64 { mixer.voices.count({ v => v.strip.is_on }) }
+priv fn core_voices_in_use(mixer: Core) -> u64 { mixer.voices.count({ v => v.strip.is_on }) }
 
-/// How many seconds into its sound a voice is, or nothing when it has ended.
-pub fn Mixer.time_in(mixer: Mixer, voice: Voice) -> Option<f32> {
+priv fn core_time_in(mixer: Core, voice: Voice) -> Option<f32> {
     let .Some(at) = find_voice(mixer, voice) else { return .None }
     let playing = mixer.voices[at]
     let .Some(clip) = mixer.sounds[playing.sound.to_u64()].clip else { return .None }
     .Some((playing.at / clip.rate.to_f64()).to_f32())
 }
 
-/// How a voice plays now, or nothing when it has ended.
-pub fn Mixer.how(mixer: Mixer, voice: Voice) -> Option<Play> {
+priv fn core_how(mixer: Core, voice: Voice) -> Option<Play> {
     if find_voice(mixer, voice) is .Some(at) { .Some(mixer.voices[at].strip.how) } else { .None }
 }
 
-/// Changes how a voice plays, and returns whether it still does. Volume, side, speed and place glide.
-///
-///     let _ = mixer.edit(engine, { mut how => how.speed = 1.5 })
-pub fn Mixer.edit(mut mixer: Mixer, voice: Voice, change: (mut Play) -> ()) -> bool {
+priv fn core_edit(mut mixer: Core, voice: Voice, change: (mut Play) -> ()) -> bool {
     let .Some(at) = find_voice(mixer, voice) else { return false }
     let how = mixer.voices[at].strip.how
     change(mut how)
@@ -195,21 +178,18 @@ pub fn Mixer.edit(mut mixer: Mixer, voice: Voice, change: (mut Play) -> ()) -> b
     true
 }
 
-/// Lets a voice wait where it is. It keeps its place among the voices.
-pub fn Mixer.pause(mut mixer: Mixer, voice: Voice) {
+priv fn core_pause(mut mixer: Core, voice: Voice) {
     let .Some(at) = find_voice(mixer, voice) else { return }
     if mixer.voices[at].strip.is_paused { return }
     quieten_voice(mut mixer, at)
     mixer.voices[at].strip.is_paused = true
 }
 
-/// Goes on where the voice was paused.
-pub fn Mixer.resume(mut mixer: Mixer, voice: Voice) {
+priv fn core_resume(mut mixer: Core, voice: Voice) {
     if find_voice(mixer, voice) is .Some(at) { mixer.voices[at].strip.is_paused = false }
 }
 
-/// Ends a voice, in so many seconds.
-pub fn Mixer.stop(mut mixer: Mixer, voice: Voice, seconds: f32 = 0.0) {
+priv fn core_stop(mut mixer: Core, voice: Voice, seconds: f32 = 0.0) {
     let .Some(at) = find_voice(mixer, voice) else { return }
     if seconds <= 0.0 || mixer.voices[at].strip.is_paused {
         end_voice(mut mixer, at)
@@ -218,23 +198,21 @@ pub fn Mixer.stop(mut mixer: Mixer, voice: Voice, seconds: f32 = 0.0) {
     fade_out(mut mixer.voices[at].strip, seconds, mixer.rate)
 }
 
-/// Ends a sound wherever it plays.
-pub fn Mixer.stop_sound(mut mixer: Mixer, sound: Sound) {
-    if !mixer.has(sound) { return }
+priv fn core_stop_sound(mut mixer: Core, sound: Sound) {
+    if !core_has(mixer, sound) { return }
     for i in 0..mixer.voices.len() {
         if mixer.voices[i].strip.is_on && mixer.voices[i].sound == sound.index { end_voice(mut mixer, i) }
     }
 }
 
-/// Ends all sounds. Music goes on.
-pub fn Mixer.stop_all(mut mixer: Mixer) {
+priv fn core_stop_all(mut mixer: Core) {
     for i in 0..mixer.voices.len() {
         if mixer.voices[i].strip.is_on { end_voice(mut mixer, i) }
     }
 }
 
 /// Which place a voice has, while it plays or is paused.
-priv fn find_voice(mixer: Mixer, voice: Voice) -> Option<u64> {
+priv fn find_voice(mixer: Core, voice: Voice) -> Option<u64> {
     let at = voice.index.to_u64()
     if at >= mixer.voices.len() || mixer.voices[at].generation != voice.generation { return .None }
     if mixer.voices[at].strip.is_on { .Some(at) } else { .None }
@@ -246,25 +224,25 @@ priv fn fade_out(mut strip: Strip, seconds: f32, rate: u32) {
 }
 
 /// Lets a voice end within one block, which is mixed right away.
-priv fn end_voice(mut mixer: Mixer, at: u64) {
+priv fn end_voice(mut mixer: Core, at: u64) {
     if !mixer.voices[at].strip.is_paused { quieten_voice(mut mixer, at) }
     mixer.voices[at].strip.is_on = false
 }
 
 /// Mixes a block of a voice that ends in silence, for the next block to begin with.
-priv fn quieten_voice(mut mixer: Mixer, at: u64) {
+priv fn quieten_voice(mut mixer: Core, at: u64) {
     let aim = voice_aim(mixer, mixer.voices[at])
     mix_voice(mut mixer, at, Aim { left: 0.0, right: 0.0, ..aim })
 }
 
-priv fn voice_aim(mixer: Mixer, voice: Playing) -> Aim {
+priv fn voice_aim(mixer: Core, voice: Playing) -> Aim {
     let rate: u32 = 1
     if mixer.sounds[voice.sound.to_u64()].clip is .Some(clip) { rate = clip.rate }
     aim_of(voice.strip, mixer.ears, rate.to_f32() / mixer.rate.to_f32(), mixer.rate)
 }
 
 /// Mixes the next block of all voices.
-priv fn mix_voices(mut mixer: Mixer) {
+priv fn mix_voices(mut mixer: Core) {
     for i in 0..mixer.voices.len() {
         if !mixer.voices[i].strip.is_on || mixer.voices[i].strip.is_paused { continue }
         let is_over = fade_on(mut mixer.voices[i].strip.fade)
@@ -274,7 +252,7 @@ priv fn mix_voices(mut mixer: Mixer) {
 }
 
 /// Mixes a block of one voice, and ends it where its clip ends.
-priv fn mix_voice(mut mixer: Mixer, index: u64, aim: Aim) {
+priv fn mix_voice(mut mixer: Core, index: u64, aim: Aim) {
     let voice = mixer.voices[index]
     let bus = bus_index(voice.strip.how.bus)
     let .Some(clip) = mixer.sounds[voice.sound.to_u64()].clip else { return }

@@ -161,20 +161,20 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `draw2d.lights` 16: lamps in a flat world, with shadows behind walls and tiles, and maps for normals
 
 ## Sound
-- [ ] `audio.wav` 5: WAV with 8 to 32 bits and floats, 1 to 8 channels
-- [ ] `audio.flac` 5: FLAC. **Better:** also as music
-- [ ] `audio.qoa` 5: QOA, reading as it plays, and writing
-- [ ] `audio.ogg` 5: Ogg Vorbis as it plays, going to any place, loops from the file. **Better:** right sides with 7 and 8 channels
-- [ ] `audio.mp3` 5: MP3 as it plays, without gaps, going to any place. **Better:** not fooled by rubbish before the music
-- [ ] `audio.voices` 5: 32 sounds at once: volume, side, speed, pause, stop. **Better:** more than 32 when a game asks for it
-- [ ] `audio.priorities` 5: which sound gives way when there are too many
-- [ ] `audio.music` 5: 16 pieces at once, pieces that start together, loop points, fading, from one into the next, going to a time
-- [ ] `audio.buses` 5: volumes for music, effects, surroundings and all
-- [ ] `audio.ducking` 5: music that steps back for effects, by itself or when told
-- [ ] `audio.effects` 5: gain, low and high pass, sharp low pass, high shelf, echo, room, chorus, soft limit, for a bus or for all
-- [ ] `audio.places` 5: sounds in the world: distance in three ways, side, pitch when moving, dull behind walls
-- [ ] `audio.made` 5: eight ready effects, and one's own from waves and noise
-- [ ] `audio.thread` 5: mixed on a thread of its own on every system, and loudspeakers that come and go. **Better:** no gaps at 44,100 samples a second
+- [x] `audio.wav` 5: WAV with 8 to 32 bits and floats, 1 to 8 channels
+- [x] `audio.flac` 5: FLAC. **Better:** also as music
+- [x] `audio.qoa` 5: QOA, reading as it plays, and writing
+- [x] `audio.ogg` 5: Ogg Vorbis as it plays, going to any place, loops from the file. **Better:** right sides with 7 and 8 channels
+- [x] `audio.mp3` 5: MP3 as it plays, without gaps, going to any place. **Better:** not fooled by rubbish before the music
+- [x] `audio.voices` 5: 32 sounds at once: volume, side, speed, pause, stop. **Better:** more than 32 when a game asks for it
+- [x] `audio.priorities` 5: which sound gives way when there are too many
+- [x] `audio.music` 5: 16 pieces at once, pieces that start together, loop points, fading, from one into the next, going to a time
+- [x] `audio.buses` 5: volumes for music, effects, surroundings and all
+- [x] `audio.ducking` 5: music that steps back for effects, by itself or when told
+- [x] `audio.effects` 5: gain, low and high pass, sharp low pass, high shelf, echo, room, chorus, soft limit, for a bus or for all
+- [x] `audio.places` 5: sounds in the world: distance in three ways, side, pitch when moving, dull behind walls
+- [x] `audio.made` 5: eight ready effects, and one's own from waves and noise
+- [x] `audio.thread` 5: mixed on a thread of its own on every system, and loudspeakers that come and go. **Better:** no gaps at 44,100 samples a second
 
 ## Interface
 - [ ] `ui.basics` 6a: panels, labels, buttons, checkboxes, sliders, steppers, progress, tooltips
@@ -301,7 +301,7 @@ These have no function to point to, so each has its proof. None may be given up 
 | [x] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |
 | [x] `better.small` 2 | Small programs | A game with figures, physics, sound and a camera stays under 3 MB. Measured on 29 December 2026: 1.2 MB |
 | [ ] `better.small-pages` 7 | Small pages in the browser | JavaScript stays under 60 KB |
-| [ ] `better.sound-at-once` 5 | Sound plays within 0.1 seconds, and comes back after the lid was shut | Measured on a real loudspeaker |
+| [x] `better.sound-at-once` 5 | Sound plays within 0.1 seconds, and comes back after the lid was shut | Heard on a real loudspeaker, together with a flash, and again after the lid was shut. Measured on 30 December 2026: 34 to 43 milliseconds, counted from what waits in the queue and what the Mac says of its loudspeaker |
 | [x] `better.hidden` 2 | A hidden window costs nothing | Memory stays flat for ten minutes. Measured on 29 December 2026: 76 MB after half a minute and 65 MB after ten, with 1.5 seconds of work in all |
 | [ ] `better.simple` 6a | Easy to begin | The smallest game under 40 lines; one command to begin, run and share one |
 | [ ] `better.guide` 6a | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |

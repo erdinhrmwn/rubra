@@ -1,0 +1,88 @@
+/// The loudspeaker of this computer, with sounds that nobody hears.
+namespace rubra.macos
+
+priv extern service Pausing { fn pause(queue: u64) -> i32 = "AudioQueuePause" }
+
+priv fn seconds_now() -> f64 needs { std.sys.Clock } { std.sys.Clock.now().to_f64() / 1.0e9 }
+
+priv fn wait(milliseconds: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(milliseconds)) }
+
+/// A mixer with a silent sound that goes on for ever.
+priv fn silent_mixer(rate: u32 = 48_000) -> (rubra.audio.Mixer, rubra.audio.Voice) fails { Problem } {
+    let mixer = rubra.audio.Mixer.new(rate)
+    let nothing: Vec<f32> = Vec.filled(960_000, 0.0)
+    let clip = rubra.audio.Clip.from_two(48_000, nothing)
+    let sound = mixer.add(move clip)
+    let .Some(voice) = mixer.start(sound) else { fail Problem { why: "it does not play" } }
+    (move mixer, voice)
+}
+
+test "sys.macos: sound goes on by itself while the game is busy, at every rate" {
+    provide { Host } {
+        for rate in [48_000u32, 44_100] {
+            let (mixer, voice) = silent_mixer(rate)?
+            let speaker = open_speaker(mixer.share(), rate, seconds_now())?
+            // A loudspeaker takes a while to begin.
+            for _ in 0..200 {
+                if talk_of(speaker).played > 0 { break }
+                wait(10)
+            }
+            let (first, time_then, began) = (talk_of(speaker), mixer.time_in(voice) ?? 0.0, seconds_now())
+            // A game that loads something: it does nothing for the sound.
+            wait(1000)
+            let (talk, seconds) = (talk_of(speaker), seconds_now() - began)
+            let heard = (mixer.time_in(voice) ?? 0.0) - time_then
+            let (due, played) = (seconds * rate.to_f64() / FRAMES.to_f64(), talk.played - first.played)
+            assert played.to_f64() > due * 0.9 && played.to_f64() < due * 1.03 + 3.0 && talk.silent == 0
+            assert heard.to_f64() > seconds * 0.9 && heard.to_f64() < seconds * 1.1 + 0.02
+            assert goes_on(mut speaker, seconds_now())
+            close_speaker(speaker)
+            mixer.unshare()
+            // Afterwards nobody takes from it any more.
+            let end = mixer.time_in(voice)
+            wait(30)
+            assert mixer.time_in(voice) == end
+        }
+    }
+}
+
+test "sys.macos: a loudspeaker that stopped is opened again, and everything plays on where it was" {
+    provide { Host, Pausing } {
+        let w = open_window("Sound", 64.0, 64.0, false)?
+        let (mixer, voice) = silent_mixer()?
+        w.mixer = move mixer
+        w.has_sound = true
+        find_speaker(mut w, true)
+        let .Some(first) = w.speaker else { return }
+        wait(150)
+        look_after_speaker(mut w)
+        assert w.speaker.is_some() && Pausing.pause(first.queue) == 0
+        wait(50)
+        look_after_speaker(mut w)
+        let there = w.mixer.time_in(voice) ?? 0.0
+        for _ in 0..60 {
+            wait(10)
+            look_after_speaker(mut w)
+        }
+        let .Some(second) = w.speaker else { fail Problem { why: "it was not opened again" } }
+        assert second.queue != first.queue
+        wait(200)
+        let now = w.mixer.time_in(voice) ?? 0.0
+        assert there > 0.05 && now > there + 0.1 && now < there + 1.0
+        w.close()
+    }
+}
+
+test "sys.macos: without a loudspeaker sounds go on unheard, and end when they should" {
+    provide { Host } {
+        let w = open_window("Sound", 64.0, 64.0, false)?
+        let (mixer, voice) = silent_mixer()?
+        w.mixer = move mixer
+        w.has_sound = true
+        w.looked_at = seconds_now()
+        w.seconds = 0.1
+        for _ in 0..10 { look_after_speaker(mut w) }
+        assert w.speaker.is_none() && std.f32.abs((w.mixer.time_in(voice) ?? 0.0) - 1.0) < 0.06
+        w.close()
+    }
+}

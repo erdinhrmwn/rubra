@@ -1,0 +1,205 @@
+/// Mixes everything that plays into one stream for two loudspeakers.
+namespace rubra.audio
+
+/// What sounds belong to. Each has a volume and effects of its own.
+@derive(Copy, Eq, Show)
+pub enum Bus {
+    Music
+    /// What happens in the game: steps, shots, buttons.
+    Effects
+    /// What is always there: wind, water, traffic.
+    Surroundings
+    /// Everything together, and the last that sound goes through.
+    All
+}
+
+priv const BUSES: u64 = 4
+
+/// As many sounds at once as nobody can tell apart any more.
+priv const USUAL_VOICES: u64 = 32
+/// More than this is a mistake, and not a game.
+priv const MOST_VOICES: u64 = 4096
+/// The rate of nearly all loudspeakers.
+priv const USUAL_RATE: u32 = 48_000
+/// Peaks above this are rounded off, so that many sounds at once do not crackle. What is quieter stays as it
+/// is.
+priv const KNEE: f32 = 0.9
+
+/// 36 dB up. More is a mistake.
+priv const LOUDEST_SETTING: f32 = 64.0
+
+/// Where the sounds of a bus come together.
+priv struct Desk {
+    /// One block. Between two blocks it has what is already on its way out.
+    samples: Vec<f32>
+    volume: f32 = 1.0
+    /// The volume at the end of the last block.
+    now: f32 = 1.0
+    effects: Effects
+    /// The effects before, room for their block, and how far it is from them to the new ones.
+    leaving: Effects
+    other: Vec<f32>
+    change: f32 = 1.0
+}
+
+/// Everything that a mixer is made of. See `Mixer`.
+priv struct Core {
+    priv rate: u32
+    priv sounds: Vec<SoundSlot>
+    priv free_sounds: Vec<u32>
+    priv voices: Vec<Playing>
+    priv pieces: Vec<Piece>
+    priv free_pieces: Vec<u32>
+    priv gives_way: bool
+    priv turn: u64
+    priv desks: Vec<Desk>
+    priv ears: Ears
+    priv ducking: Ducking
+    /// Whether the game told it to step back, and how loud the ducking leaves its bus now.
+    priv is_told: bool
+    priv ducked: f32
+    /// Room to work in, kept so that mixing asks for no memory.
+    priv window: Vec<f32>
+    priv line: Vec<f32>
+    /// The last block, and how many samples of it were handed out.
+    priv ready: Vec<f32>
+    priv used: u64
+}
+
+priv fn core_new(rate: u32 = USUAL_RATE, voices: u64 = USUAL_VOICES) -> Core {
+    let desks: Vec<Desk> = []
+    for _ in 0..BUSES { desks.push(new_desk(rate)) }
+    Core {
+        rate
+        sounds: []
+        free_sounds: []
+        voices: Vec.filled(voices, Playing {})
+        pieces: []
+        free_pieces: []
+        gives_way: true
+        turn: 0
+        desks
+        ears: Ears {}
+        ducking: Ducking {}
+        is_told: false
+        ducked: 1.0
+        window: Vec.filled(WINDOW * TWO, 0.0)
+        line: Vec.filled(BLOCK_SAMPLES, 0.0)
+        ready: Vec.filled(BLOCK_SAMPLES, 0.0)
+        used: BLOCK_SAMPLES
+    }
+}
+
+priv fn new_desk(rate: u32) -> Desk {
+    Desk {
+        samples: Vec.filled(BLOCK_SAMPLES, 0.0)
+        effects: Effects.new(rate, [])
+        leaving: Effects.new(rate, [])
+        other: Vec.filled(BLOCK_SAMPLES, 0.0)
+    }
+}
+
+priv fn core_rate(mixer: Core) -> u32 { mixer.rate }
+
+priv fn core_set_rate(mut mixer: Core, rate: u32) {
+    if rate == mixer.rate { return }
+    // More frames for the same time: each goes on by less from the first one on, or every tone would slide.
+    let change = mixer.rate.to_f32() / rate.to_f32()
+    for i in 0..mixer.voices.len() { change_pace(mut mixer.voices[i].strip, change) }
+    for i in 0..mixer.pieces.len() { change_pace(mut mixer.pieces[i].strip, change) }
+    mixer.rate = rate
+    for bus in [Bus.Music, .Effects, .Surroundings, .All] {
+        let list = core_effects_on(mixer, bus)
+        let at = bus_index(bus)
+        mixer.desks[at].effects = Effects.new(rate, list)
+        mixer.desks[at].leaving = Effects.new(rate, [])
+        mixer.desks[at].change = 1.0
+    }
+}
+
+priv fn change_pace(mut strip: Strip, change: f32) {
+    strip.speed = std.num.min(strip.speed * change, FASTEST)
+}
+
+priv fn core_listen(mut mixer: Core, ears: Ears) { mixer.ears = ears }
+
+priv fn core_set_volume(mut mixer: Core, bus: Bus, volume: f32) {
+    mixer.desks[bus_index(bus)].volume = volume
+}
+
+priv fn core_volume(mixer: Core, bus: Bus) -> f32 { mixer.desks[bus_index(bus)].volume }
+
+priv fn core_mix(mut mixer: Core, mut out: [f32]) {
+    let done: u64 = 0
+    while done < out.len() {
+        if mixer.used == BLOCK_SAMPLES { mix_block(mut mixer) }
+        let count = std.num.min(out.len() - done, BLOCK_SAMPLES - mixer.used)
+        std.slice.copy_from(mut out[done..done + count], mixer.ready[mixer.used..mixer.used + count])
+        mixer.used += count
+        done += count
+    }
+}
+
+priv fn bus_index(bus: Bus) -> u64 {
+    match bus {
+        .Music => 0
+        .Effects => 1
+        .Surroundings => 2
+        .All => 3
+    }
+}
+
+/// Mixes the next block into `ready`.
+priv fn mix_block(mut mixer: Core) {
+    mix_voices(mut mixer)
+    mix_music(mut mixer)
+    duck_on(mut mixer)
+    let all = bus_index(.All)
+    // A list cannot lend two of its entries at once, so this one is taken out for a moment.
+    let sum = std.mem.take(mut mixer.desks[all].samples)
+    for i in 0..all { pass_on(mut mixer.desks[i], ducked_volume(mixer, i), mut sum) }
+    mixer.desks[all].samples = sum
+    std.slice.fill(mut mixer.ready, 0.0)
+    pass_on(mut mixer.desks[all], ducked_volume(mixer, all), mut mixer.ready)
+    for x in mut mixer.ready { x = rounded_off(x) }
+    mixer.used = 0
+}
+
+/// Adds the block of a desk to where it goes next, and makes room for a new one.
+priv fn pass_on(mut desk: Desk, volume: f32, mut out: [f32]) {
+    run_effects(mut desk)
+    add_gliding(mut out, desk.samples, (desk.now, desk.now), (volume, volume))
+    desk.now = volume
+    std.slice.fill(mut desk.samples, 0.0)
+}
+
+/// Leaves everything up to the knee as it is, and bends what is louder so that it never gets beyond 1.
+priv fn rounded_off(x: f32) -> f32 {
+    let size = std.f32.abs(x)
+    if size <= KNEE { return x }
+    let room = 1.0 - KNEE
+    std.f32.copysign(KNEE + room * std.f32.tanh((size - KNEE) / room), x)
+}
+
+/// A core with nothing in it, for the place of one that is elsewhere.
+priv fn empty_core() -> Core {
+    Core {
+        rate: USUAL_RATE
+        sounds: []
+        free_sounds: []
+        voices: []
+        pieces: []
+        free_pieces: []
+        gives_way: true
+        turn: 0
+        desks: []
+        ears: Ears {}
+        ducking: Ducking {}
+        is_told: false
+        ducked: 1.0
+        window: []
+        line: []
+        ready: []
+        used: BLOCK_SAMPLES
+    }
+}

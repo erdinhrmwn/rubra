@@ -78,7 +78,7 @@ let seed = rubra.macos.clipboard() ?? ""
 
 ## Limits
 
-One window for each game. Without a loudspeaker the game goes on in silence. A window that nobody sees draws nothing and rests. Gamepads are read, but shaking one was never tried on a real
+One window for each game. Sound is mixed on a thread of macOS, 21 milliseconds ahead, whatever the game does meanwhile. It follows the player to other loudspeakers, and one that stopped is opened again within half a second. Without any the game goes on in silence, and looks for one every two seconds. A window that nobody sees draws nothing and rests. Gamepads are read, but shaking one was never tried on a real
 one. It was tried on macOS 27 with an M5 alone.
 
 ## What it needs

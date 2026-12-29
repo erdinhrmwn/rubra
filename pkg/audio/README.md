@@ -158,18 +158,23 @@ let bytes = rubra.audio.Clip.made(.PowerUp).to_qoa()
 
 ### Mix on a thread of its own
 
-The packages for each system do this already. A `Ring` lies between the thread that mixes and the loudspeaker. Neither waits for the other.
+A window does this already: the system's own thread takes samples whenever the loudspeaker wants some, so the music goes on while a game loads a level. The game tells `window.mixer` what to
+play as if nobody else had it.
+
+Whoever brings sound to a loudspeaker shares the mixer. An `Outlet` can be handed to any thread, also as a number to a callback of the system.
 
 <!-- at hand: mut mixer: rubra.audio.Mixer, mut out: Vec<f32> -->
 ```blood
-// As many frames as the loudspeaker takes at once.
-let ring = rubra.audio.Ring.new(512)
-while mixer.feed(ring) {}
-let ready = ring.take(mut out)
+let outlet = mixer.share()
+// On the other thread, for as long as the loudspeaker is open:
+let is_heard = outlet.mix(mut out)
+// Afterwards the mixer is the game's alone, and everything plays on where it was.
+mixer.unshare()
 ```
 
-Whoever shares the mixer between threads locks it for one `feed` at a time. What takes long is done before that: `Clip.open`, `Stream.open`, `Stream.set_loop` and `Effects.new` need no
-mixer. When another loudspeaker comes, `set_rate` goes on with its rate, and everything plays on where it was.
+Each call has the mixer for itself, for some millionths of a second. What takes longer is best done before: `Clip.open`, `Stream.open`, `Stream.set_loop` and `Effects.new` need no mixer.
+When another loudspeaker comes, `set_rate` goes on with its rate. A `Ring` is for systems whose loudspeaker may not even wait for that long: one thread fills it with `Mixer.feed`, and the
+other takes from it.
 
 ## Limits
 
@@ -189,17 +194,29 @@ How close the decoders are to the reference ones is on [the page of the test fil
 
 ## How fast it is
 
-Not measured yet. The table comes at the end of the stage.
+Nanoseconds for each sample of each of 64 sounds that play at once, on 30 December 2026 on a MacBook with an M5, with Blood 0.0.26. Each is the middle of three runs of `rubra bench sound`, which
+measures it again. The delta is how much longer the rival takes.
+
+| How they play | Rubra | Kira 0.12.6 | Delta |
+|---|---:|---:|---:|
+| As they are | 0.49 | 4.30 | +778% |
+| Each at a speed of its own | 3.11 | 4.82 | +55% |
+| Each also at a place in the world | 3.61 | 20.65 | +472% |
+
+So 64 sounds in the world take a hundredth of one core. In the first two ways both mixes are equally loud to four digits.
+
+Music that is read as it plays, for a minute with two sides at 48,000 samples a second, and how long it takes to jump to any place in three minutes of it:
+
+| File | A minute, in milliseconds | A jump, in milliseconds |
+|---|---:|---:|
+| WAV | 15 | 0.003 |
+| FLAC | 35 | 0.2 |
+| Ogg Vorbis | 60 | 0.7 |
+| MP3 | 112 | 0.2 |
+
+A loop with a crossfade of 5 seconds takes up to 9 milliseconds to make.
 
 ## What it needs
 
-No other package of Rubra. Of Blood's own packages: `math`.
-
-## What is missing
-
-Everything here is built and tested. Each name is a line of [PARITY.md](../../PARITY.md), which is ticked when the stage has been measured. What `audio.thread` needs from a system comes
-with the packages for each of them.
-
-| Stage | |
-|---:|---|
-| 5 | `audio.wav`, `audio.flac`, `audio.qoa`, `audio.ogg`, `audio.mp3`, `audio.voices`, `audio.priorities`, `audio.music`, `audio.buses`, `audio.ducking`, `audio.effects`, `audio.places`, `audio.made`, `audio.thread` |
+No other package of Rubra. Of Blood's own packages: `math`. Its `flac` is as fast as the reader here and reads the same files, but only as a whole or in pieces whose ends are known. Music
+has to be read as it plays, from any place, and with the notes that say which part to repeat.

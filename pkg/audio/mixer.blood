@@ -1,46 +1,5 @@
-/// Mixes everything that plays into one stream for two loudspeakers.
+/// What a game tells its sounds. All of it is done by a `Core`, which can be shared with a loudspeaker.
 namespace rubra.audio
-
-/// What sounds belong to. Each has a volume and effects of its own.
-@derive(Copy, Eq, Show)
-pub enum Bus {
-    Music
-    /// What happens in the game: steps, shots, buttons.
-    Effects
-    /// What is always there: wind, water, traffic.
-    Surroundings
-    /// Everything together, and the last that sound goes through.
-    All
-}
-
-priv const BUSES: u64 = 4
-
-/// As many sounds at once as nobody can tell apart any more.
-priv const USUAL_VOICES: u64 = 32
-/// More than this is a mistake, and not a game.
-priv const MOST_VOICES: u64 = 4096
-/// The rate of nearly all loudspeakers.
-priv const USUAL_RATE: u32 = 48_000
-/// Peaks above this are rounded off, so that many sounds at once do not crackle. What is quieter stays as it
-/// is.
-priv const KNEE: f32 = 0.9
-
-/// 36 dB up. More is a mistake.
-priv const LOUDEST_SETTING: f32 = 64.0
-
-/// Where the sounds of a bus come together.
-priv struct Desk {
-    /// One block. Between two blocks it has what is already on its way out.
-    samples: Vec<f32>
-    volume: f32 = 1.0
-    /// The volume at the end of the last block.
-    now: f32 = 1.0
-    effects: Effects
-    /// The effects before, room for their block, and how far it is from them to the new ones.
-    leaving: Effects
-    other: Vec<f32>
-    change: f32 = 1.0
-}
 
 /// Plays sounds and music. It is told what to play, and `mix` gives the samples for the loudspeakers: it does
 /// not know where they go, so a test can look at them as well.
@@ -49,151 +8,176 @@ priv struct Desk {
 ///     let coin = mixer.add(rubra.audio.Clip.made(.Coin))
 ///     mixer.play(coin)
 pub struct Mixer {
-    priv rate: u32
-    priv sounds: Vec<SoundSlot>
-    priv free_sounds: Vec<u32>
-    priv voices: Vec<Playing>
-    priv pieces: Vec<Piece>
-    priv free_pieces: Vec<u32>
-    priv gives_way: bool
-    priv turn: u64
-    priv desks: Vec<Desk>
-    priv ears: Ears
-    priv ducking: Ducking
-    /// Whether the game told it to step back, and how loud the ducking leaves its bus now.
-    priv is_told: bool
-    priv ducked: f32
-    /// Room to work in, kept so that mixing asks for no memory.
-    priv window: Vec<f32>
-    priv line: Vec<f32>
-    /// The last block, and how many samples of it were handed out.
-    priv ready: Vec<f32>
-    priv used: u64
+    /// All there is while nobody else needs it, and an empty one while it is shared.
+    priv own: Core
+    /// Where Blood keeps it while a loudspeaker mixes on a thread of its own, or 0.
+    priv box: u64
 }
+
+/// What a loudspeaker gets of a mixer: it takes samples whenever it wants, on any thread, while the game goes
+/// on telling the mixer what to play. Neither waits for longer than one call of the other.
+@derive(Copy, Eq)
+pub struct Outlet { priv box: u64 }
+
+/// So often a loudspeaker asks for a mixer that is in use before it stays silent once. A game has it for some
+/// millionths of a second.
+priv const TRIES: u64 = 2_000_000
+
+/// Does something with the core, wherever it is.
+priv fn tell_core<R>(mut mixer: Mixer, what: (mut Core) -> R) -> R {
+    if mixer.box == 0 { return what(mut mixer.own) }
+    loop {
+        if std.hot.try_with_box_mut<Core, R>(mixer.box, what) is .Some(done) { return done }
+        continue
+    }
+}
+
+priv fn ask_core<R>(mixer: Mixer, what: Core -> R) -> R {
+    if mixer.box == 0 { return what(mixer.own) }
+    loop {
+        if std.hot.try_with_box<Core, R>(mixer.box, what) is .Some(done) { return done }
+        continue
+    }
+}
+
+/// Takes the core out, for what is moved into it. It has to be put back at once.
+priv fn open_core(mut mixer: Mixer) -> Core {
+    if mixer.box == 0 { return std.mem.replace(mut mixer.own, empty_core()) }
+    loop {
+        if std.hot.try_box_take<Core>(mixer.box) is .Some(core) { return core }
+        continue
+    }
+}
+
+priv fn close_core(mut mixer: Mixer, move core: Core) {
+    if mixer.box == 0 {
+        mixer.own = move core
+    } else {
+        let _ = std.hot.try_box_put<Core>(mixer.box, move core)
+    }
+}
+
+/// Lets a loudspeaker take samples on a thread of its own from now on, until `unshare`. For the packages of
+/// the systems: a window does this by itself.
+pub fn Mixer.share(mut mixer: Mixer) -> Outlet {
+    if mixer.box == 0 {
+        mixer.box = std.hot.box_new_shared(std.mem.replace(mut mixer.own, empty_core()))
+    }
+    Outlet { box: mixer.box }
+}
+
+/// Takes the mixer back. Everything plays on where it was, for whoever calls `mix`. A loudspeaker that still
+/// asks gets silence.
+pub fn Mixer.unshare(mut mixer: Mixer) {
+    if mixer.box == 0 { return }
+    let core = open_core(mut mixer)
+    let box = mixer.box
+    mixer.box = 0
+    mixer.own = move core
+    let _ = std.hot.try_box_put<Core>(box, empty_core())
+    let _ = std.hot.try_box_drop<Core>(box)
+}
+
+/// Fills `out` with the next samples, left and right in turn. Returns false when there are none, and then all
+/// is silent.
+pub fn Outlet.mix(outlet: Outlet, mut out: [f32]) -> bool requires out.len() % 2 == 0 {
+    for _ in 0..TRIES {
+        match move std.hot.try_box_claim<Core>(outlet.box) {
+            .Claimed { value: core } => {
+                core_mix(mut core, mut out)
+                return std.hot.try_box_put<Core>(outlet.box, move core).is_none()
+            }
+            .Invalid => { break }
+            .Busy => {}
+        }
+    }
+    std.slice.fill(mut out, 0.0)
+    false
+}
+
+/// The outlet as a number, for the callbacks of a system, which can hand over nothing else.
+pub fn Outlet.number(outlet: Outlet) -> u64 { outlet.box }
+
+/// The outlet that `number` gave. Any other number gives silence.
+pub fn Outlet.from_number(number: u64) -> Outlet { Outlet { box: number } }
 
 /// A mixer for loudspeakers that want `rate` samples a second, with this many sounds at once. Music does not
 /// count among them.
 pub fn Mixer.new(rate: u32 = USUAL_RATE, voices: u64 = USUAL_VOICES) -> Mixer
     requires rate >= LEAST_RATE && rate <= MOST_RATE && voices > 0 && voices <= MOST_VOICES {
-    let desks: Vec<Desk> = []
-    for _ in 0..BUSES { desks.push(new_desk(rate)) }
-    Mixer {
-        rate
-        sounds: []
-        free_sounds: []
-        voices: Vec.filled(voices, Playing {})
-        pieces: []
-        free_pieces: []
-        gives_way: true
-        turn: 0
-        desks
-        ears: Ears {}
-        ducking: Ducking {}
-        is_told: false
-        ducked: 1.0
-        window: Vec.filled(WINDOW * TWO, 0.0)
-        line: Vec.filled(BLOCK_SAMPLES, 0.0)
-        ready: Vec.filled(BLOCK_SAMPLES, 0.0)
-        used: BLOCK_SAMPLES
-    }
-}
-
-priv fn new_desk(rate: u32) -> Desk {
-    Desk {
-        samples: Vec.filled(BLOCK_SAMPLES, 0.0)
-        effects: Effects.new(rate, [])
-        leaving: Effects.new(rate, [])
-        other: Vec.filled(BLOCK_SAMPLES, 0.0)
-    }
+    Mixer { own: core_new(rate, voices), box: 0 }
 }
 
 /// Samples a second that it makes.
-pub fn Mixer.rate(mixer: Mixer) -> u32 { mixer.rate }
+pub fn Mixer.rate(mixer: Mixer) -> u32 { ask_core(mixer, { c => core_rate(c) }) }
 
 /// Goes on with another rate, for example when headphones are plugged in. Everything plays on where it was.
 /// Only echoes and rooms begin anew.
 pub fn Mixer.set_rate(mut mixer: Mixer, rate: u32) requires rate >= LEAST_RATE && rate <= MOST_RATE {
-    if rate == mixer.rate { return }
-    // More frames for the same time: each goes on by less from the first one on, or every tone would slide.
-    let change = mixer.rate.to_f32() / rate.to_f32()
-    for i in 0..mixer.voices.len() { change_pace(mut mixer.voices[i].strip, change) }
-    for i in 0..mixer.pieces.len() { change_pace(mut mixer.pieces[i].strip, change) }
-    mixer.rate = rate
-    for bus in [Bus.Music, .Effects, .Surroundings, .All] {
-        let list = mixer.effects_on(bus)
-        let at = bus_index(bus)
-        mixer.desks[at].effects = Effects.new(rate, list)
-        mixer.desks[at].leaving = Effects.new(rate, [])
-        mixer.desks[at].change = 1.0
-    }
-}
-
-priv fn change_pace(mut strip: Strip, change: f32) {
-    strip.speed = std.num.min(strip.speed * change, FASTEST)
+    tell_core(mut mixer, { mut c => core_set_rate(mut c, rate) })
 }
 
 /// Says where the ears are. Do it in every frame, as with the camera.
-pub fn Mixer.listen(mut mixer: Mixer, ears: Ears) { mixer.ears = ears }
+pub fn Mixer.listen(mut mixer: Mixer, ears: Ears) {
+    tell_core(mut mixer, { mut c => core_listen(mut c, ears) })
+}
 
 /// Turns a bus up or down. 1 is as it was made, and 0 is silence.
 pub fn Mixer.set_volume(mut mixer: Mixer, bus: Bus, volume: f32)
     requires volume >= 0.0 && volume <= LOUDEST_SETTING {
-    mixer.desks[bus_index(bus)].volume = volume
+    tell_core(mut mixer, { mut c => core_set_volume(mut c, bus, volume) })
 }
 
 /// How loud a bus is set to be.
-pub fn Mixer.volume(mixer: Mixer, bus: Bus) -> f32 { mixer.desks[bus_index(bus)].volume }
+pub fn Mixer.volume(mixer: Mixer, bus: Bus) -> f32 { ask_core(mixer, { c => core_volume(c, bus) }) }
 
 /// Writes the next samples, left and right in turn. It asks for no memory, so it can run where sound must
 /// never wait.
 pub fn Mixer.mix(mut mixer: Mixer, mut out: [f32]) requires out.len() % 2 == 0 {
-    let done: u64 = 0
-    while done < out.len() {
-        if mixer.used == BLOCK_SAMPLES { mix_block(mut mixer) }
-        let count = std.num.min(out.len() - done, BLOCK_SAMPLES - mixer.used)
-        std.slice.copy_from(mut out[done..done + count], mixer.ready[mixer.used..mixer.used + count])
-        mixer.used += count
-        done += count
-    }
+    let core = open_core(mut mixer)
+    core_mix(mut core, mut out)
+    close_core(mut mixer, move core)
 }
 
-priv fn bus_index(bus: Bus) -> u64 {
-    match bus {
-        .Music => 0
-        .Effects => 1
-        .Surroundings => 2
-        .All => 3
-    }
+/// Says which bus steps back, when, and by how much.
+pub fn Mixer.set_ducking(mut mixer: Mixer, ducking: Ducking)
+    requires is_part(ducking.to) && ducking.seconds_down >= 0.0 && ducking.seconds_up >= 0.0 {
+    tell_core(mut mixer, { mut c => core_set_ducking(mut c, ducking) })
 }
 
-/// Mixes the next block into `ready`.
-priv fn mix_block(mut mixer: Mixer) {
-    mix_voices(mut mixer)
-    mix_music(mut mixer)
-    duck_on(mut mixer)
-    let all = bus_index(.All)
-    // A list cannot lend two of its entries at once, so this one is taken out for a moment.
-    let sum = std.mem.take(mut mixer.desks[all].samples)
-    for i in 0..all { pass_on(mut mixer.desks[i], ducked_volume(mixer, i), mut sum) }
-    mixer.desks[all].samples = sum
-    std.slice.fill(mut mixer.ready, 0.0)
-    pass_on(mut mixer.desks[all], ducked_volume(mixer, all), mut mixer.ready)
-    for x in mut mixer.ready { x = rounded_off(x) }
-    mixer.used = 0
+/// Tells the bus to step back, or that it may come back. Only for `.WhenTold`.
+pub fn Mixer.duck(mut mixer: Mixer, is_told: bool) {
+    tell_core(mut mixer, { mut c => core_duck(mut c, is_told) })
 }
 
-/// Adds the block of a desk to where it goes next, and makes room for a new one.
-priv fn pass_on(mut desk: Desk, volume: f32, mut out: [f32]) {
-    run_effects(mut desk)
-    add_gliding(mut out, desk.samples, (desk.now, desk.now), (volume, volume))
-    desk.now = volume
-    std.slice.fill(mut desk.samples, 0.0)
+/// How loud the ducking leaves its bus right now, from 0 to 1.
+pub fn Mixer.ducked_to(mixer: Mixer) -> f32 { ask_core(mixer, { c => core_ducked_to(c) }) }
+
+/// Puts effects on a bus, in the order of the list, or on everything with `.All`. The same effects with other
+/// settings glide there. Others go over into each other. An empty list takes all away.
+///
+///     mixer.set_effects(.Effects, [.Room { seconds: 3.0 }])
+pub fn Mixer.set_effects(mut mixer: Mixer, bus: Bus, list: [Effect]) {
+    tell_core(mut mixer, { mut c => core_set_effects(mut c, bus, list) })
 }
 
-/// Leaves everything up to the knee as it is, and bends what is louder so that it never gets beyond 1.
-priv fn rounded_off(x: f32) -> f32 {
-    let size = std.f32.abs(x)
-    if size <= KNEE { return x }
-    let room = 1.0 - KNEE
-    std.f32.copysign(KNEE + room * std.f32.tanh((size - KNEE) / room), x)
+/// Puts effects on a bus that were made beforehand, and hands back ones that are not heard any more. So
+/// nothing takes or gives back memory here.
+pub fn Mixer.swap_effects(mut mixer: Mixer, bus: Bus, move effects: Effects) -> Effects {
+    assert effects.rate == mixer.rate()
+    let core = open_core(mut mixer)
+    let done = core_swap_effects(mut core, bus, move effects)
+    close_core(mut mixer, move core)
+    done
+}
+
+/// Which effects are on a bus.
+pub fn Mixer.effects_on(mixer: Mixer, bus: Bus) -> Vec<Effect> {
+    ask_core(mixer, { c => core_effects_on(c, bus) })
+}
+
+/// Mixes the next block into a ring, if there is room for one. Returns whether there was. Whoever shares the
+/// mixer between threads locks it for each block, so that the game never waits for longer than one.
+pub fn Mixer.feed(mut mixer: Mixer, ring: Ring) -> bool {
+    tell_core(mut mixer, { mut c => core_feed(mut c, ring) })
 }

@@ -56,6 +56,23 @@ pub fn Clip.seconds(clip: Clip) -> f32
 
 How long it is, in seconds.
 
+## Bus
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum Bus {
+    Music
+    /// What happens in the game: steps, shots, buttons.
+    Effects
+    /// What is always there: wind, water, traffic.
+    Surroundings
+    /// Everything together, and the last that sound goes through.
+    All
+}
+```
+
+What sounds belong to. Each has a volume and effects of its own.
+
 ## Ducks
 
 ```blood
@@ -88,31 +105,6 @@ pub struct Ducking {
 ```
 
 How a bus steps back.
-
-## Mixer.set_ducking
-
-```blood
-pub fn Mixer.set_ducking(mut mixer: Mixer, ducking: Ducking)
-requires is_part(ducking.to) && ducking.seconds_down >= 0.0 && ducking.seconds_up >= 0.0
-```
-
-Says which bus steps back, when, and by how much.
-
-## Mixer.duck
-
-```blood
-pub fn Mixer.duck(mut mixer: Mixer, is_told: bool)
-```
-
-Tells the bus to step back, or that it may come back. Only for `.WhenTold`.
-
-## Mixer.ducked_to
-
-```blood
-pub fn Mixer.ducked_to(mixer: Mixer) -> f32
-```
-
-How loud the ducking leaves its bus right now, from 0 to 1.
 
 ## Effect
 
@@ -163,37 +155,6 @@ pub fn Effects.new(rate: u32, list: [Effect]) -> Effects requires rate >= LEAST_
 ```
 
 Prepares effects for a mixer with this rate. They work in the order of the list.
-
-## Mixer.set_effects
-
-```blood
-pub fn Mixer.set_effects(mut mixer: Mixer, bus: Bus, list: [Effect])
-```
-
-Puts effects on a bus, in the order of the list, or on everything with `.All`. The same effects with other
-settings glide there. Others go over into each other. An empty list takes all away.
-
-```blood
-mixer.set_effects(.Effects, [.Room { seconds: 3.0 }])
-```
-
-## Mixer.swap_effects
-
-```blood
-pub fn Mixer.swap_effects(mut mixer: Mixer, bus: Bus, move effects: Effects) -> Effects
-requires effects.rate == mixer.rate
-```
-
-Puts effects on a bus that were made beforehand, and hands back ones that are not heard any more. So
-nothing takes or gives back memory here.
-
-## Mixer.effects_on
-
-```blood
-pub fn Mixer.effects_on(mixer: Mixer, bus: Bus) -> Vec<Effect>
-```
-
-Which effects are on a bus.
 
 ## BadFile
 
@@ -350,23 +311,6 @@ requires pitch > 0.0 && seconds > 0.0 && seconds <= LONGEST_MADE
 
 Two hard things that meet. A lower pitch sounds like something larger.
 
-## Bus
-
-```blood
-@derive(Copy, Eq, Show)
-pub enum Bus {
-    Music
-    /// What happens in the game: steps, shots, buttons.
-    Effects
-    /// What is always there: wind, water, traffic.
-    Surroundings
-    /// Everything together, and the last that sound goes through.
-    All
-}
-```
-
-What sounds belong to. Each has a volume and effects of its own.
-
 ## Mixer
 
 ```blood
@@ -382,6 +326,59 @@ let mixer = rubra.audio.Mixer.new()
 let coin = mixer.add(rubra.audio.Clip.made(.Coin))
 mixer.play(coin)
 ```
+
+## Outlet
+
+```blood
+@derive(Copy, Eq)
+pub struct Outlet { priv box: u64 }
+```
+
+What a loudspeaker gets of a mixer: it takes samples whenever it wants, on any thread, while the game goes
+on telling the mixer what to play. Neither waits for longer than one call of the other.
+
+## Mixer.share
+
+```blood
+pub fn Mixer.share(mut mixer: Mixer) -> Outlet
+```
+
+Lets a loudspeaker take samples on a thread of its own from now on, until `unshare`. For the packages of
+the systems: a window does this by itself.
+
+## Mixer.unshare
+
+```blood
+pub fn Mixer.unshare(mut mixer: Mixer)
+```
+
+Takes the mixer back. Everything plays on where it was, for whoever calls `mix`. A loudspeaker that still
+asks gets silence.
+
+## Outlet.mix
+
+```blood
+pub fn Outlet.mix(outlet: Outlet, mut out: [f32]) -> bool requires out.len() % 2 == 0
+```
+
+Fills `out` with the next samples, left and right in turn. Returns false when there are none, and then all
+is silent.
+
+## Outlet.number
+
+```blood
+pub fn Outlet.number(outlet: Outlet) -> u64
+```
+
+The outlet as a number, for the callbacks of a system, which can hand over nothing else.
+
+## Outlet.from_number
+
+```blood
+pub fn Outlet.from_number(number: u64) -> Outlet
+```
+
+The outlet that `number` gave. Any other number gives silence.
 
 ## Mixer.new
 
@@ -444,44 +441,69 @@ pub fn Mixer.mix(mut mixer: Mixer, mut out: [f32]) requires out.len() % 2 == 0
 Writes the next samples, left and right in turn. It asks for no memory, so it can run where sound must
 never wait.
 
-## Music
+## Mixer.set_ducking
 
 ```blood
-@derive(Copy, Eq, Hash, Show)
-pub struct Music {
-    pub index: u32
-    pub generation: u32
-}
+pub fn Mixer.set_ducking(mut mixer: Mixer, ducking: Ducking)
+requires is_part(ducking.to) && ducking.seconds_down >= 0.0 && ducking.seconds_up >= 0.0
 ```
 
-A piece of music that a mixer has, as `Mixer.add_music` returns it. The generation tells who had the place
-before.
+Says which bus steps back, when, and by how much.
 
-## PlayMusic
+## Mixer.duck
 
 ```blood
-@derive(Copy)
-pub struct PlayMusic {
-    /// What it belongs to, so that all of its kind can be turned down together.
-    pub bus: Bus = .Music
-    /// 1 is as loud as it was made.
-    pub volume: f32 = 1.0
-    /// From -1, left, to 1, right.
-    pub side: f32 = 0.0
-    /// 2 plays twice as fast and an octave higher.
-    pub speed: f32 = 1.0
-    /// Whether it goes on for ever. Then it repeats the part that `set_loop` or the file names, or all of it.
-    pub loops: bool = true
-    /// Seconds in which it comes up from silence.
-    pub fade_in: f32 = 0.0
-    /// Seconds into the piece at which it begins.
-    pub from: f64 = 0.0
-    /// Where in the world it comes from, such as a radio. Without a place it is the same everywhere.
-    pub place: Option<Place> = .None
-}
+pub fn Mixer.duck(mut mixer: Mixer, is_told: bool)
 ```
 
-How a piece is to be played.
+Tells the bus to step back, or that it may come back. Only for `.WhenTold`.
+
+## Mixer.ducked_to
+
+```blood
+pub fn Mixer.ducked_to(mixer: Mixer) -> f32
+```
+
+How loud the ducking leaves its bus right now, from 0 to 1.
+
+## Mixer.set_effects
+
+```blood
+pub fn Mixer.set_effects(mut mixer: Mixer, bus: Bus, list: [Effect])
+```
+
+Puts effects on a bus, in the order of the list, or on everything with `.All`. The same effects with other
+settings glide there. Others go over into each other. An empty list takes all away.
+
+```blood
+mixer.set_effects(.Effects, [.Room { seconds: 3.0 }])
+```
+
+## Mixer.swap_effects
+
+```blood
+pub fn Mixer.swap_effects(mut mixer: Mixer, bus: Bus, move effects: Effects) -> Effects
+```
+
+Puts effects on a bus that were made beforehand, and hands back ones that are not heard any more. So
+nothing takes or gives back memory here.
+
+## Mixer.effects_on
+
+```blood
+pub fn Mixer.effects_on(mixer: Mixer, bus: Bus) -> Vec<Effect>
+```
+
+Which effects are on a bus.
+
+## Mixer.feed
+
+```blood
+pub fn Mixer.feed(mut mixer: Mixer, ring: Ring) -> bool
+```
+
+Mixes the next block into a ring, if there is room for one. Returns whether there was. Whoever shares the
+mixer between threads locks it for each block, so that the game never waits for longer than one.
 
 ## Mixer.add_music
 
@@ -587,7 +609,8 @@ pub fn Mixer.fade_music(
     to: f32,
     seconds: f32,
     then_stops: bool = false,
-) -> bool requires to >= 0.0 && to <= LOUDEST_SETTING
+) -> bool
+requires to >= 0.0 && to <= LOUDEST_SETTING
 ```
 
 Lets a piece go to another volume over so many seconds, times the one it was set to. `then_stops` ends it
@@ -602,7 +625,8 @@ pub fn Mixer.cross_over(
     to: Music,
     seconds: f32,
     how: PlayMusic = PlayMusic {},
-) -> bool requires makes_music(how)
+) -> bool
+requires makes_music(how)
 ```
 
 Goes from one piece into another over so many seconds. Together they are as loud as one all the way. The
@@ -650,6 +674,197 @@ pub fn Mixer.problem_of(mixer: Mixer, music: Music) -> Option<BadFile>
 ```
 
 What was wrong with the file of a piece that ended too early, if anything was.
+
+## Mixer.add
+
+```blood
+pub fn Mixer.add(mut mixer: Mixer, move clip: Clip) -> Sound
+requires clip.samples.len() % 2 == 0 && clip.rate > 0
+```
+
+Takes a sound into the mixer, to be played as often as wanted.
+
+## Mixer.remove
+
+```blood
+pub fn Mixer.remove(mut mixer: Mixer, sound: Sound) -> Option<Clip>
+```
+
+Takes a sound out of the mixer and hands it back. Wherever it still plays, it stops.
+
+## Mixer.has
+
+```blood
+pub fn Mixer.has(mixer: Mixer, sound: Sound) -> bool
+```
+
+Whether the mixer has this sound.
+
+## Mixer.seconds_of
+
+```blood
+pub fn Mixer.seconds_of(mixer: Mixer, sound: Sound) -> f32
+```
+
+How long a sound is in seconds. 0 when the mixer does not have it.
+
+## Mixer.play
+
+```blood
+pub fn Mixer.play(mut mixer: Mixer, sound: Sound, how: Play = Play {})
+```
+
+Plays a sound from its beginning.
+
+## Mixer.start
+
+```blood
+pub fn Mixer.start(mut mixer: Mixer, sound: Sound, how: Play = Play {}) -> Option<Voice>
+requires makes_sense(how)
+```
+
+Plays a sound that will be changed or stopped on its way, by the voice that this returns. `.None` when the
+mixer does not have the sound, and when so many are playing that this one has to give way.
+
+## Mixer.set_giving_way
+
+```blood
+pub fn Mixer.set_giving_way(mut mixer: Mixer, gives_way: bool)
+```
+
+Whether a sound that starts when all voices are taken may end another one. Without it, the new one is not
+played. It is on from the start.
+
+## Mixer.is_playing
+
+```blood
+pub fn Mixer.is_playing(mixer: Mixer, voice: Voice) -> bool
+```
+
+Whether a voice is playing and not paused.
+
+## Mixer.is_sound_playing
+
+```blood
+pub fn Mixer.is_sound_playing(mixer: Mixer, sound: Sound) -> bool
+```
+
+Whether a sound is playing anywhere and not paused.
+
+## Mixer.voices_in_use
+
+```blood
+pub fn Mixer.voices_in_use(mixer: Mixer) -> u64
+```
+
+How many voices are taken, those that are paused among them.
+
+## Mixer.time_in
+
+```blood
+pub fn Mixer.time_in(mixer: Mixer, voice: Voice) -> Option<f32>
+```
+
+How many seconds into its sound a voice is, or nothing when it has ended.
+
+## Mixer.how
+
+```blood
+pub fn Mixer.how(mixer: Mixer, voice: Voice) -> Option<Play>
+```
+
+How a voice plays now, or nothing when it has ended.
+
+## Mixer.edit
+
+```blood
+pub fn Mixer.edit(mut mixer: Mixer, voice: Voice, change: (mut Play) -> ()) -> bool
+```
+
+Changes how a voice plays, and returns whether it still does. Volume, side, speed and place glide.
+
+```blood
+let _ = mixer.edit(engine, { mut how => how.speed = 1.5 })
+```
+
+## Mixer.pause
+
+```blood
+pub fn Mixer.pause(mut mixer: Mixer, voice: Voice)
+```
+
+Lets a voice wait where it is. It keeps its place among the voices.
+
+## Mixer.resume
+
+```blood
+pub fn Mixer.resume(mut mixer: Mixer, voice: Voice)
+```
+
+Goes on where the voice was paused.
+
+## Mixer.stop
+
+```blood
+pub fn Mixer.stop(mut mixer: Mixer, voice: Voice, seconds: f32 = 0.0)
+```
+
+Ends a voice, in so many seconds.
+
+## Mixer.stop_sound
+
+```blood
+pub fn Mixer.stop_sound(mut mixer: Mixer, sound: Sound)
+```
+
+Ends a sound wherever it plays.
+
+## Mixer.stop_all
+
+```blood
+pub fn Mixer.stop_all(mut mixer: Mixer)
+```
+
+Ends all sounds. Music goes on.
+
+## Music
+
+```blood
+@derive(Copy, Eq, Hash, Show)
+pub struct Music {
+    pub index: u32
+    pub generation: u32
+}
+```
+
+A piece of music that a mixer has, as `Mixer.add_music` returns it. The generation tells who had the place
+before.
+
+## PlayMusic
+
+```blood
+@derive(Copy)
+pub struct PlayMusic {
+    /// What it belongs to, so that all of its kind can be turned down together.
+    pub bus: Bus = .Music
+    /// 1 is as loud as it was made.
+    pub volume: f32 = 1.0
+    /// From -1, left, to 1, right.
+    pub side: f32 = 0.0
+    /// 2 plays twice as fast and an octave higher.
+    pub speed: f32 = 1.0
+    /// Whether it goes on for ever. Then it repeats the part that `set_loop` or the file names, or all of it.
+    pub loops: bool = true
+    /// Seconds in which it comes up from silence.
+    pub fade_in: f32 = 0.0
+    /// Seconds into the piece at which it begins.
+    pub from: f64 = 0.0
+    /// Where in the world it comes from, such as a radio. Without a place it is the same everywhere.
+    pub place: Option<Place> = .None
+}
+```
+
+How a piece is to be played.
 
 ## Falloff
 
@@ -794,7 +1009,7 @@ ever waits for the other, and neither asks for memory.
 
 ```blood
 // The thread that mixes, whenever there is room:
-while mixer.feed(ring) {}
+while core_feed(mut mixer, ring) {}
 // The loudspeaker, when it wants samples:
 let _ = ring.take(mut out)
 ```
@@ -850,15 +1065,6 @@ pub fn Ring.take(ring: Ring, mut out: [f32]) -> u64 requires out.len() % 2 == 0
 
 Takes frames out until `out` is full. What is missing is silent. Returns how many there were. Only for the
 thread of the loudspeaker.
-
-## Mixer.feed
-
-```blood
-pub fn Mixer.feed(mut mixer: Mixer, ring: Ring) -> bool
-```
-
-Mixes the next block into a ring, if there is room for one. Returns whether there was. Whoever shares the
-mixer between threads locks it for each block, so that the game never waits for longer than one.
 
 ## Stream
 
@@ -1021,155 +1227,3 @@ pub struct Play {
 ```
 
 How a sound is to be played.
-
-## Mixer.add
-
-```blood
-pub fn Mixer.add(mut mixer: Mixer, move clip: Clip) -> Sound
-requires clip.samples.len() % 2 == 0 && clip.rate > 0
-```
-
-Takes a sound into the mixer, to be played as often as wanted.
-
-## Mixer.remove
-
-```blood
-pub fn Mixer.remove(mut mixer: Mixer, sound: Sound) -> Option<Clip>
-```
-
-Takes a sound out of the mixer and hands it back. Wherever it still plays, it stops.
-
-## Mixer.has
-
-```blood
-pub fn Mixer.has(mixer: Mixer, sound: Sound) -> bool
-```
-
-Whether the mixer has this sound.
-
-## Mixer.seconds_of
-
-```blood
-pub fn Mixer.seconds_of(mixer: Mixer, sound: Sound) -> f32
-```
-
-How long a sound is in seconds. 0 when the mixer does not have it.
-
-## Mixer.play
-
-```blood
-pub fn Mixer.play(mut mixer: Mixer, sound: Sound, how: Play = Play {})
-```
-
-Plays a sound from its beginning.
-
-## Mixer.start
-
-```blood
-pub fn Mixer.start(mut mixer: Mixer, sound: Sound, how: Play = Play {}) -> Option<Voice>
-requires makes_sense(how)
-```
-
-Plays a sound that will be changed or stopped on its way, by the voice that this returns. `.None` when the
-mixer does not have the sound, and when so many are playing that this one has to give way.
-
-## Mixer.set_giving_way
-
-```blood
-pub fn Mixer.set_giving_way(mut mixer: Mixer, gives_way: bool)
-```
-
-Whether a sound that starts when all voices are taken may end another one. Without it, the new one is not
-played. It is on from the start.
-
-## Mixer.is_playing
-
-```blood
-pub fn Mixer.is_playing(mixer: Mixer, voice: Voice) -> bool
-```
-
-Whether a voice is playing and not paused.
-
-## Mixer.is_sound_playing
-
-```blood
-pub fn Mixer.is_sound_playing(mixer: Mixer, sound: Sound) -> bool
-```
-
-Whether a sound is playing anywhere and not paused.
-
-## Mixer.voices_in_use
-
-```blood
-pub fn Mixer.voices_in_use(mixer: Mixer) -> u64
-```
-
-How many voices are taken, those that are paused among them.
-
-## Mixer.time_in
-
-```blood
-pub fn Mixer.time_in(mixer: Mixer, voice: Voice) -> Option<f32>
-```
-
-How many seconds into its sound a voice is, or nothing when it has ended.
-
-## Mixer.how
-
-```blood
-pub fn Mixer.how(mixer: Mixer, voice: Voice) -> Option<Play>
-```
-
-How a voice plays now, or nothing when it has ended.
-
-## Mixer.edit
-
-```blood
-pub fn Mixer.edit(mut mixer: Mixer, voice: Voice, change: (mut Play) -> ()) -> bool
-```
-
-Changes how a voice plays, and returns whether it still does. Volume, side, speed and place glide.
-
-```blood
-let _ = mixer.edit(engine, { mut how => how.speed = 1.5 })
-```
-
-## Mixer.pause
-
-```blood
-pub fn Mixer.pause(mut mixer: Mixer, voice: Voice)
-```
-
-Lets a voice wait where it is. It keeps its place among the voices.
-
-## Mixer.resume
-
-```blood
-pub fn Mixer.resume(mut mixer: Mixer, voice: Voice)
-```
-
-Goes on where the voice was paused.
-
-## Mixer.stop
-
-```blood
-pub fn Mixer.stop(mut mixer: Mixer, voice: Voice, seconds: f32 = 0.0)
-```
-
-Ends a voice, in so many seconds.
-
-## Mixer.stop_sound
-
-```blood
-pub fn Mixer.stop_sound(mut mixer: Mixer, sound: Sound)
-```
-
-Ends a sound wherever it plays.
-
-## Mixer.stop_all
-
-```blood
-pub fn Mixer.stop_all(mut mixer: Mixer)
-```
-
-Ends all sounds. Music goes on.

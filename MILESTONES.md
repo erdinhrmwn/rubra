@@ -2,16 +2,16 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stages 0 to 4 are built, and one line of stage 1 is open again: `better.fast`, until the pit of 2,000 things in 2D takes less time than in the rival. It is a draw now.
+**Now:** stages 0 to 5 are built, and one line of stage 1 is open again: `better.fast`, until the pit of 2,000 things in 2D takes less time than in the rival. It is a draw now.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; pictures with `rubra.shader`, `rubra.draw` and
   `rubra.metal`, and the same ones on the CPU with `rubra.headless`; models with `rubra.model`, whose figures bend on the card and walk without sliding feet; flat pictures, text and effects with `rubra.draw2d`, and flat physics with joints and runners
-  with `rubra.physics2d`; `rubra.input`, `rubra.camera`,
+  with `rubra.physics2d`; sound and music with `rubra.audio`, mixed on a thread of its own; `rubra.input`, `rubra.camera`,
   and a window, sound and files on a Mac with `rubra.macos`. `rubra new` and `rubra play` begin and play a game.
 - **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The hall in
   `bench/` with 100 figures that bones bend takes 2.46 ms for a picture, and 4.26 ms in the rival at its fastest. Flat physics is faster in six of seven scenes and a draw in the pit, and 20,000 sprites with 200 texts are a draw with the rival at its fastest,
   which draws them without smooth edges. The numbers are on the pages of the packages.
-- **Next:** stage 5, sound. `rubra.audio` is built and tested already, and not measured.
+- **Next:** stage 6a, games.
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
@@ -37,7 +37,7 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 - [x] 3. Models: 29 December 2026, `d35ef4c`. Not tested: cards that lack BC or ASTC, how long reading files takes, and feet in curves
 - [x] 4. 2D: 30 December 2026, the commit after `799f1bd`. Not tested: runners beside a rival, writing of India, letters in colours, any card but that of an M5, joints in a world that counts in dots, and
   steps of changing length with joints
-- [ ] 5. Sound
+- [x] 5. Sound: 30 December 2026, the commit after `4225a92`. Not tested: how late a sound is with a microphone, and loudspeakers without a wire
 - [ ] 6a. Games
 - [ ] 6b. What an editor builds on
 - [ ] 6c. Shooters, and tools for developers

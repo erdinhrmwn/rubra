@@ -113,6 +113,18 @@ entity for each sprite and each text, as in its own tests of many sprites and ma
 Each is the middle of three runs on 30 December 2026 on a MacBook with an M5. Without smooth edges Bevy does less work, and with it is close to a draw. Rubra draws the sprites from smaller sizes of their picture as well, which
 Bevy does not.
 
+**Sound** is of 64 sounds that go round and round, in `sounds.blood`: 512 samples at a time for each side, 1,000 times, the best of five runs, on one thread and without a loudspeaker. They play as
+they are, each at a speed of its own, and each at a place in the world as well. Both engines make samples between two others in the same way, from four of them. How loud all are together is
+printed as well, and is the same in both, but for the places: there each engine has its own rule for how sounds get quieter with distance, and Kira needs a track for each sound.
+
+| How they play | Rubra | Kira 0.12.6 |
+|---|---:|---:|
+| As they are | 0.49 | 4.30 (+778%) |
+| Each at a speed of its own | 3.11 | 4.82 (+55%) |
+| Each also at a place in the world | 3.61 | 20.65 (+472%) |
+
+Nanoseconds for each sample of each sound, the middle of three runs on 30 December 2026 on a MacBook with an M5.
+
 **Models** are measured in Rubra alone, in `models.blood` and `walkers.blood`: standing a figure, making a mesh simpler, unpacking pictures, and people who walk about. No rival here does the
 same work by itself. The numbers are on the pages of [`rubra.model`](../pkg/model/README.md) and [`rubra.character`](../pkg/character/README.md).
 

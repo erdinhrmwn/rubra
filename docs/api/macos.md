@@ -242,7 +242,7 @@ Closes the window with the next frame, as when the player chose "Quit" in a menu
 pub fn Window.show(mut w: Window) needs { Host }
 ```
 
-Shows the picture, and keeps the sound going. It waits until the screen takes the next picture, so that a
+Shows the picture. It waits until the screen takes the next picture, so that a
 game goes on exactly as fast as that.
 
 ## Window.shoot

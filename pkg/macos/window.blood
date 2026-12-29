@@ -43,6 +43,9 @@ pub struct Window {
     priv card: rubra.metal.Card
     priv screen: rubra.metal.Screen
     priv speaker: Option<Speaker>
+    /// Whether it wants a loudspeaker, and when it last looked for one, in seconds.
+    priv has_sound: bool
+    priv looked_at: f64
     priv pads: [Option<rubra.metal.Obj>; 4]
     /// What shakes each gamepad, once it was needed.
     priv motors: [Option<rubra.metal.Obj>; 4]
@@ -97,13 +100,6 @@ priv fn open_window(
         Cocoa.show(window, .None)
         Cocoa.come_to_front(app, true)
     }
-    let speaker: Option<Speaker> = .None
-    if is_shown {
-        match try open_speaker() {
-            .Ok(one) => { speaker = .Some(one) }
-            .Err(wrong) => std.sys.Stdio.eprintln("playing without sound: ${wrong.why}")
-        }
-    }
     let w = Window {
         input: rubra.input.Input.new()
         picture: rubra.draw.Picture.new()
@@ -122,7 +118,9 @@ priv fn open_window(
         view
         card: move card
         screen: move screen
-        speaker
+        speaker: .None
+        has_sound: is_shown
+        looked_at: 0.0
         pads: [.None, .None, .None, .None]
         motors: [.None, .None, .None, .None]
         pointer_was: .Shown
@@ -132,6 +130,7 @@ priv fn open_window(
     }
     measure(mut w)
     w.was_resized = false
+    if is_shown { find_speaker(mut w, true) }
     w
 }
 
@@ -206,16 +205,12 @@ pub fn Window.stay(mut w: Window) { w.wants_close = false }
 /// Closes the window with the next frame, as when the player chose "Quit" in a menu.
 pub fn Window.quit(mut w: Window) { w.wants_close = true }
 
-/// Shows the picture, and keeps the sound going. It waits until the screen takes the next picture, so that a
+/// Shows the picture. It waits until the screen takes the next picture, so that a
 /// game goes on exactly as fast as that.
 pub fn Window.show(mut w: Window) needs { Host } {
     let pool = Cocoa.begin_pool()
     defer Cocoa.end_pool(pool)
-    if w.speaker is .Some(speaker) {
-        let playing = speaker
-        feed(mut playing, mut w.mixer)
-        w.speaker = .Some(playing)
-    }
+    if w.has_sound { look_after_speaker(mut w) }
     let told = w.input.take_rumbles()
     for i in 0..rubra.input.PADS {
         if w.pads[i].is_none() { w.motors[i] = .None }
@@ -230,6 +225,37 @@ pub fn Window.show(mut w: Window) needs { Host } {
         }
     }
     ()
+}
+
+/// Opens the loudspeaker that the player uses. Without one the game goes on in silence.
+priv fn find_speaker(mut w: Window, tells: bool) needs { Host } {
+    let now = std.sys.Clock.now().to_f64() / 1.0e9
+    w.looked_at = now
+    let outlet = w.mixer.share()
+    match try open_speaker(outlet, w.mixer.rate(), now) {
+        .Ok(speaker) => { w.speaker = .Some(speaker) }
+        .Err(wrong) => { if tells { std.sys.Stdio.eprintln("playing without sound: ${wrong.why}") } }
+    }
+}
+
+/// Opens the loudspeaker again when it stopped, and looks for one from time to time while there is none.
+/// Until then sounds go on unheard, so that they end when they should.
+priv fn look_after_speaker(mut w: Window) needs { Host } {
+    let now = std.sys.Clock.now().to_f64() / 1.0e9
+    if w.speaker is .Some(speaker) {
+        let known = speaker
+        let is_well = goes_on(mut known, now)
+        w.speaker = .Some(known)
+        if is_well { return }
+        close_speaker(known)
+        w.speaker = .None
+        find_speaker(mut w, false)
+        return
+    }
+    if now - w.looked_at > LOOKS_AGAIN { find_speaker(mut w, false) }
+    let unheard: [f32; 512] = [0.0; 512]
+    let blocks = (w.seconds * w.mixer.rate().to_f32() / FRAMES.to_f32()).to_u64()
+    for _ in 0..blocks { w.mixer.mix(mut unheard) }
 }
 
 priv fn dots_of(w: Window) -> (u64, u64) {
@@ -281,6 +307,7 @@ pub fn Window.close(move w: Window) needs { Host } {
     let _ = set_pointer(rubra.input.Input.new(), w.pointer_was, false)
     if w.dialog is .Some(dialog) { drop_dialog(dialog) }
     if w.speaker is .Some(speaker) { close_speaker(speaker) }
+    w.mixer.unshare()
     Cocoa.set_delegate(w.window, .None)
     Cocoa.close(w.window)
     Cocoa.release(w.view)
