@@ -1,0 +1,213 @@
+/// What is drawn on: four samples for each dot, with their colours and how far away they are.
+namespace rubra.headless
+
+/// Samples for each dot, which make edges smooth.
+priv const SAMPLES: u64 = 4
+priv const BYTES_OF_DOT: u64 = 4
+priv const PARTS_OF_LIGHT: u64 = 4
+/// Where a sample lies within its dot, in parts of 256, as every card has them.
+priv const SAMPLE_PLACES: [(i64, i64); 4] = [(96, 32), (224, 96), (32, 160), (160, 224)]
+
+/// How light is kept in what is drawn on, as `rubra.metal` has it.
+@derive(Copy, Eq)
+priv struct Form {
+    /// Whether light may go beyond white.
+    is_bright: bool = false
+    /// Whether it is kept how solid each dot is.
+    has_holes: bool = false
+}
+
+priv struct Paper {
+    wide: u64
+    high: u64
+    form: Form
+    /// Red, green, blue and how solid it is for each sample, encoded for the eye as a card keeps them.
+    colours: Vec<u8>
+    /// The same as amounts of light, in the place of `colours`, when it is bright.
+    lights: Vec<f32>
+    /// 1 is closest, and 0 is endlessly far away.
+    depths: Vec<f32>
+    /// The amount of light that each of the 256 steps of a colour stands for.
+    light: Vec<f32>
+}
+
+priv fn new_paper() -> Paper {
+    let light: Vec<f32> = []
+    for i in 0..256 { light.push(rubra.core.Colour.new(i.to_u8(), 0, 0).to_light().x) }
+    Paper { wide: 0, high: 0, form: Form {}, colours: [], lights: [], depths: [], light }
+}
+
+/// Empties a paper, which has the same light everywhere then.
+priv fn clear(mut paper: Paper, wide: u64, high: u64, form: Form, light: math.Vec4) {
+    paper.wide = wide
+    paper.high = high
+    paper.form = form
+    paper.colours.clear()
+    paper.lights.clear()
+    paper.depths.clear()
+    for _ in 0..wide * high * SAMPLES {
+        push_light(mut paper, light)
+        paper.depths.push(0.0)
+    }
+}
+
+/// Puts the dots of a picture that is light onto a paper, each into all of its samples.
+priv fn cover(mut paper: Paper, form: Form, lights: Vec<f32>) {
+    paper.form = form
+    paper.colours.clear()
+    paper.lights.clear()
+    for dot in 0..paper.wide * paper.high {
+        let i = dot * PARTS_OF_LIGHT
+        let light = math.Vec4.new(lights[i], lights[i + 1], lights[i + 2], lights[i + 3])
+        for _ in 0..SAMPLES { push_light(mut paper, light) }
+    }
+}
+
+priv fn push_light(mut paper: Paper, light: math.Vec4) {
+    if paper.form.is_bright {
+        for part in as_kept(light) { paper.lights.push(part) }
+        return
+    }
+    let colour = rubra.core.Colour.from_light(light)
+    for part in [colour.r, colour.g, colour.b, colour.a] { paper.colours.push(part) }
+}
+
+/// Light as a card keeps it in floats of 16 bits.
+priv fn as_kept(light: math.Vec4) -> [f32; 4] {
+    let parts = [light.x, light.y, light.z, light.w]
+    for i in 0..4 { parts[i] = parts[i].to_f16().to_f32() }
+    parts
+}
+
+/// How new light is mixed with what is there: what is added, and how much of the old stays. The fourth number
+/// is how solid it is.
+@derive(Copy)
+priv struct Mix {
+    new: math.Vec4
+    rest: math.Vec4
+    /// Whether the new light counts only as much as the old one is solid.
+    is_within: bool = false
+}
+
+/// A card holds a colour between 0 and 1 before it mixes it, but for floats.
+priv fn held(light: [f32; 4], form: Form) -> math.Vec4 {
+    let parts = light
+    if !form.is_bright {
+        for i in 0..4 { parts[i] = std.f32.min(std.f32.max(light[i], 0.0), 1.0) }
+    }
+    math.Vec4.new(parts[0], parts[1], parts[2], parts[3])
+}
+
+priv fn mix_of(light: [f32; 4], mixing: rubra.draw.Mixing, form: Form) -> Mix {
+    let new = held(light, form)
+    let colour = new.truncate()
+    match mixing {
+        .Solid => Mix { new: colour.extend(1.0), rest: math.Vec4.ZERO }
+        .SeeThrough => Mix { new: colour.scale(new.w).extend(new.w), rest: math.Vec4.splat(1.0 - new.w) }
+        .Added => Mix { new: colour.scale(new.w).extend(0.0), rest: math.Vec4.ONE }
+    }
+}
+
+/// The same for what lies on a sheet, whose light is made less by how solid it is already.
+priv fn flat_mix_of(light: [f32; 4], mixing: rubra.draw2d.Mixing, form: Form) -> Mix {
+    let new = held(light, form)
+    let colour = new.truncate()
+    let rest = math.Vec3.splat(1.0 - new.w)
+    match mixing {
+        .Over | .Added | .Prepared => Mix { new, rest: rest.extend(1.0 - new.w) }
+        .Multiplied => Mix { new: math.Vec4.ZERO, rest: colour.add(rest).extend(1.0) }
+        .Screened => Mix { new, rest: math.Vec3.ONE.sub(colour).extend(1.0 - new.w) }
+        .Subtracted => Mix { new: colour.neg().extend(0.0), rest: math.Vec4.ONE, is_within: form.has_holes }
+    }
+}
+
+priv fn mixed_with(mix: Mix, old: math.Vec4) -> math.Vec4 {
+    let new = if mix.is_within { mix.new.scale(old.w) } else { mix.new }
+    new.add(old.mul(mix.rest))
+}
+
+/// Puts light into those samples of a dot that the bits of `samples` name.
+priv fn put(mut paper: Paper, dot: u64, samples: u32, mix: Mix) {
+    if paper.form.is_bright { return put_bright(mut paper, dot, samples, mix) }
+    // Most samples of a dot have the same colour before, and so they have it afterwards.
+    let before: Option<[u8; 4]> = .None
+    let after = rubra.core.Colour.BLACK
+    for sample in 0..SAMPLES {
+        if samples & (1u32 << sample.to_u32()) == 0 { continue }
+        let at = (dot * SAMPLES + sample) * BYTES_OF_DOT
+        let old = colour_of_sample(paper, at)
+        if before != .Some(old) {
+            after = rubra.core.Colour.from_light(mixed_with(mix, light_in(paper, old)))
+            before = .Some(old)
+        }
+        paper.colours[at] = after.r
+        paper.colours[at + 1] = after.g
+        paper.colours[at + 2] = after.b
+        if paper.form.has_holes { paper.colours[at + 3] = after.a }
+    }
+}
+
+priv fn put_bright(mut paper: Paper, dot: u64, samples: u32, mix: Mix) {
+    for sample in 0..SAMPLES {
+        if samples & (1u32 << sample.to_u32()) == 0 { continue }
+        let at = (dot * SAMPLES + sample) * PARTS_OF_LIGHT
+        let made = as_kept(mixed_with(mix, bright_in(paper, at)))
+        for i in 0..PARTS_OF_LIGHT {
+            if i < 3 || paper.form.has_holes { paper.lights[at + i] = made[i] }
+        }
+    }
+}
+
+priv fn colour_of_sample(paper: Paper, at: u64) -> [u8; 4] {
+    [paper.colours[at], paper.colours[at + 1], paper.colours[at + 2], paper.colours[at + 3]]
+}
+
+priv fn bright_in(paper: Paper, at: u64) -> math.Vec4 {
+    math.Vec4.new(paper.lights[at], paper.lights[at + 1], paper.lights[at + 2], paper.lights[at + 3])
+}
+
+priv fn light_in(paper: Paper, colour: [u8; 4]) -> math.Vec4 {
+    let light = paper.light.view_of()
+    let (red, green, blue) = (colour[0].to_u64(), colour[1].to_u64(), colour[2].to_u64())
+    math.Vec4.new(light[red], light[green], light[blue], colour[3].to_f32() / 255.0)
+}
+
+/// The light of a dot, which is that of its samples on average.
+priv fn light_of_dot(paper: Paper, dot: u64) -> math.Vec4 {
+    let sum = math.Vec4.ZERO
+    for sample in 0..SAMPLES {
+        let at = (dot * SAMPLES + sample) * BYTES_OF_DOT
+        let one = if paper.form.is_bright {
+            bright_in(paper, at)
+        } else {
+            light_in(paper, colour_of_sample(paper, at))
+        }
+        sum = sum.add(one)
+    }
+    sum.scale(1.0 / SAMPLES.to_f32())
+}
+
+/// The picture itself, encoded for the eye.
+priv fn joined(paper: Paper) -> rubra.draw.Shot {
+    let dots: Vec<u8> = Vec.with_capacity(paper.wide * paper.high * BYTES_OF_DOT)
+    for dot in 0..paper.wide * paper.high {
+        let colour = rubra.core.Colour.from_light(light_of_dot(paper, dot))
+        for part in [colour.r, colour.g, colour.b, colour.a] { dots.push(part) }
+    }
+    rubra.draw.Shot { wide: paper.wide, high: paper.high, dots }
+}
+
+/// The picture as shaders look into it, in the form that a card would keep it in.
+priv fn image_of_paper(paper: Paper, has_sizes: bool = false) -> rubra.shader.Image {
+    let (wide, high) = (paper.wide, paper.high)
+    if !paper.form.is_bright {
+        let dots = joined(paper).dots
+        if has_sizes { return rubra.shader.Image.from_dots(dots, wide, high, true) }
+        return rubra.shader.Image.from_sizes([move dots], wide, high, true)
+    }
+    let lights: Vec<f32> = Vec.with_capacity(wide * high * PARTS_OF_LIGHT)
+    for dot in 0..wide * high {
+        for part in as_kept(light_of_dot(paper, dot)) { lights.push(part) }
+    }
+    rubra.shader.Image.with_light(move lights, wide, high, has_sizes)
+}

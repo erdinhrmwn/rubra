@@ -1,0 +1,202 @@
+/// From a place to a letter and back, as fields to write in and links in a text need it.
+namespace rubra.draw2d
+
+/// Where the cursor stands before a letter: a line that goes `high` points down from `top`.
+@derive(Copy)
+pub struct TextCursor {
+    pub top: math.Vec2
+    pub high: f32
+    pub line: u64
+    /// Whether what is written here runs to the left.
+    pub is_leftward: bool
+}
+
+/// Letters that belong together, such as é from a letter and a mark: the bytes that they stand for, and from
+/// where to where they reach.
+@derive(Copy)
+priv struct LetterGroupPlace { from: u64, past: u64, left: f32, right: f32, is_leftward: bool }
+
+/// The letter under a place, as its number in `letters`, or nothing beside the text and between lines.
+/// Marks do not count, as the letter that they sit on does.
+pub fn Layout.letter_at(layout: Layout, place: math.Vec2) -> Option<u64> {
+    let .Some(number) = line_at(layout, place.y) else { return .None }
+
+    let line = layout.lines[number]
+    for i in line.first..line.past {
+        let letter = layout.letters[i]
+        if letter.is_mark || letter.wide <= 0.0 { continue }
+        if place.x >= letter.place.x && place.x < letter.place.x + letter.wide { return .Some(i) }
+    }
+    .None
+}
+
+/// Before which byte of the text the cursor goes when a player clicks here: before or behind the letter under
+/// the place, whichever is nearer. Beside and below the text the nearest line and end count.
+pub fn Layout.byte_at(layout: Layout, place: math.Vec2) -> u64 {
+    if layout.lines.is_empty() { return 0 }
+
+    let last = layout.lines.len() - 1
+    let row = if layout.line_high > 0.0 { (place.y / layout.line_high).floor().max(0.0).to_u64() } else { 0 }
+    let line = layout.lines[std.num.min(row, last)]
+    let nearest = line.from
+    let distance = std.f32.INFINITY
+    let i = line.first
+    while i < line.past {
+        let group = group_at(layout, line, i)
+        let count = stops_within(layout, group.from, group.past)
+        for k in 0..=count {
+            let x = stop_place(group, k, count)
+            if (x - place.x).abs() < distance {
+                distance = (x - place.x).abs()
+                nearest = stop_byte(layout, group, k)
+            }
+        }
+        i = end_of_group(layout, line, i)
+    }
+    nearest
+}
+
+/// Where the cursor stands before the letter at this byte of the text. Behind the last byte it stands at the
+/// end of the text. Where a line wraps, it stands at the start of the next one.
+pub fn Layout.cursor(layout: Layout, byte: u64) -> TextCursor {
+    let number = line_of_byte(layout, byte)
+    let line = if layout.lines.is_empty() { empty_line() } else { layout.lines[number] }
+    let x = if line.is_leftward { line.left + line.wide } else { line.left }
+    let is_leftward = line.is_leftward
+    let last: u64 = 0
+    let i = line.first
+    while i < line.past {
+        let group = group_at(layout, line, i)
+        i = end_of_group(layout, line, i)
+        let is_here = byte >= group.from && byte < group.past
+        // Behind the last letter the cursor stands where that ends.
+        if !is_here && (group.past > byte || group.past <= last) { continue }
+
+        let count = stops_within(layout, group.from, group.past)
+        let passed = stops_within(layout, group.from, std.num.min(byte, group.past))
+        x = stop_place(group, passed, count)
+        is_leftward = group.is_leftward
+        last = group.past
+        if is_here { break }
+    }
+    let high = layout.line_high
+    TextCursor { top: math.Vec2.new(x, line.top), high, line: number, is_leftward }
+}
+
+priv fn empty_line() -> TextLine {
+    let nothing: f32 = 0.0
+    TextLine {
+        first: 0
+        past: 0
+        from: 0
+        to: 0
+        left: nothing
+        top: nothing
+        base: nothing
+        wide: nothing
+        is_leftward: false
+    }
+}
+
+/// The line at a height, or nothing above and below the text.
+priv fn line_at(layout: Layout, y: f32) -> Option<u64> {
+    if y < 0.0 || y >= layout.high || layout.line_high <= 0.0 { return .None }
+    .Some(std.num.min((y / layout.line_high).to_u64(), layout.lines.len() - 1))
+}
+
+/// The last line that begins at or before a byte.
+priv fn line_of_byte(layout: Layout, byte: u64) -> u64 {
+    let low: u64 = 0
+    let high = layout.lines.len()
+    while high > low + 1 {
+        let middle = (low + high) / 2
+        if layout.lines[middle].from <= byte { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// The letters around letter `i` that stand for the same bytes. They stand side by side, with their marks
+/// among them.
+priv fn group_at(layout: Layout, line: TextLine, i: u64) -> LetterGroupPlace {
+    let first = layout.letters[i]
+    let group = LetterGroupPlace {
+        from: first.from
+        past: first.past
+        left: std.f32.INFINITY
+        right: 0.0 - std.f32.INFINITY
+        is_leftward: first.is_leftward
+    }
+    for k in i..end_of_group(layout, line, i) {
+        let letter = layout.letters[k]
+        group.from = std.num.min(group.from, letter.from)
+        group.past = std.num.max(group.past, letter.past)
+        if letter.is_mark { continue }
+        group.left = group.left.min(letter.place.x)
+        group.right = group.right.max(letter.place.x + letter.wide)
+    }
+    if group.left > group.right {
+        group.left = first.place.x
+        group.right = first.place.x
+    }
+    group
+}
+
+/// Where the letters end that belong together with letter `i`. In text that runs to the left the marks of a
+/// letter stand before it, and else behind it.
+priv fn end_of_group(layout: Layout, line: TextLine, i: u64) -> u64 {
+    let k = i
+    if layout.letters[i].is_leftward {
+        while k + 1 < line.past && layout.letters[k].is_mark { k += 1 }
+        let from = layout.letters[k].from
+        k += 1
+        while k < line.past && !layout.letters[k].is_mark && layout.letters[k].from == from { k += 1 }
+        return k
+    }
+    let from = layout.letters[i].from
+    k += 1
+    while k < line.past && (layout.letters[k].is_mark || layout.letters[k].from == from) { k += 1 }
+    k
+}
+
+/// How often the cursor can stand from one byte up to another: before each letter that is no mark.
+priv fn stops_within(layout: Layout, from: u64, past: u64) -> u64 {
+    let count: u64 = 0
+    let i = code_at_byte(layout.work, from)
+    while i < layout.work.codes.len() && layout.work.starts[i] < past {
+        if begins_letter(layout.work.codes, i) { count += 1 }
+        i += 1
+    }
+    count
+}
+
+/// The byte of the stop `k` within letters that belong together.
+priv fn stop_byte(layout: Layout, group: LetterGroupPlace, k: u64) -> u64 {
+    let left = k
+    let i = code_at_byte(layout.work, group.from)
+    while i < layout.work.codes.len() && layout.work.starts[i] < group.past {
+        if begins_letter(layout.work.codes, i) {
+            if left == 0 { return if k == 0 { group.from } else { layout.work.starts[i] } }
+            left -= 1
+        }
+        i += 1
+    }
+    if k == 0 { group.from } else { group.past }
+}
+
+/// Where the stop `k` of `count` stands. Letters that were made into one share its width.
+priv fn stop_place(group: LetterGroupPlace, k: u64, count: u64) -> f32 {
+    let part = if count == 0 { 0.0 } else { k.to_f32() / count.to_f32() }
+    let along = (group.right - group.left) * part
+    if group.is_leftward { group.right - along } else { group.left + along }
+}
+
+/// The first letter of the text that begins at or behind a byte.
+priv fn code_at_byte(work: TextWork, byte: u64) -> u64 {
+    let low: u64 = 0
+    let high = work.codes.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if work.starts[middle] < byte { low = middle + 1 } else { high = middle }
+    }
+    low
+}

@@ -1,0 +1,277 @@
+/// Plain hinges of a net, four at a time.
+///
+/// A net has as many joints as a pile has contacts, and nearly always they are hinges that hold and nothing
+/// else. They push as those in holds.blood do, one batch after the other, and take a quarter of the time.
+namespace rubra.physics2d
+
+/// So many batches are open at once. A joint goes into the first in which neither of its bodies is.
+priv const OPEN_HINGES: u64 = 16
+
+/// Four directions or places.
+@derive(Copy)
+priv struct Points { x: simd<f32, 4>, y: simd<f32, 4> }
+
+priv const NO_POINTS: Points = Points { x: ZEROS, y: ZEROS }
+
+/// Up to four hinges on eight different bodies. Empty places have the body that belongs to nobody.
+@derive(Copy)
+priv struct Hinges {
+    bonds: [u32; 4]
+    a: [u32; 4]
+    b: [u32; 4]
+    is_awake: bool
+    ease_a: Four
+    ease_b: Four
+    /// The arms and the way between their ends when the step began, and where they are by now.
+    from_a: Points
+    from_b: Points
+    from_way: Points
+    arm_a: Points
+    arm_b: Points
+    way: Points
+    /// What it takes to stop both along `x`, along `y`, and how much the one shows in the other.
+    stops: Points
+    across: simd<f32, 4>
+    push: Points
+    /// How much this spun both bodies in this small step, which the next one begins with once more.
+    spun_a: simd<f32, 4>
+    spun_b: simd<f32, 4>
+    /// All pushes so far.
+    force: Points
+}
+
+/// Whether a joint is a hinge that turns freely, and nothing else.
+priv fn is_plain_hinge(joint: Joint) -> bool {
+    joint.kind is .Hinge && joint.hertz <= 0.0 && joint.motor_strength <= 0.0 && joint.least == -FREE
+        && joint.most == FREE
+}
+
+/// Puts all plain hinges into batches that are not solved at once with others.
+priv fn seat_hinges(mut world: World) {
+    world.hinges.clear()
+    let seats: Vec<[u32; 4]> = []
+    let first_open: u64 = 0
+    for i in 0..world.bonds.len() {
+        let bond: view Bond = world.bonds[i]
+        if !bond.is_there || bond.knot != NONE || !is_plain_hinge(bond.joint) { continue }
+        while first_open < seats.len() && seats[first_open][3] != NONE { first_open += 1 }
+        let begin = std.num.max(first_open, seats.len().saturating_sub(OPEN_HINGES))
+        let at = begin
+        while at < seats.len() && !fits_in(world, seats[at], bond) { at += 1 }
+        if at == seats.len() { seats.push([NONE; 4]) }
+        let place: u64 = 0
+        while seats[at][place] != NONE { place += 1 }
+        seats[at][place] = i.to_u32()
+        world.bonds[i].is_in_batch = true
+    }
+    for bonds in seats {
+        let batch = Hinges { bonds, ..NO_HINGES }
+        for k in 0..4 {
+            if bonds[k] == NONE { continue }
+            batch.a[k] = world.bonds[bonds[k].to_u64()].a
+            batch.b[k] = world.bonds[bonds[k].to_u64()].b
+        }
+        world.hinges.push(batch)
+    }
+}
+
+/// Whether a batch has room, and none of the loose bodies of a joint is in it.
+priv fn fits_in(world: World, seats: [u32; 4], bond: Bond) -> bool {
+    if seats[3] != NONE { return false }
+    for i in seats {
+        if i == NONE { continue }
+        let other: view Bond = world.bonds[i.to_u64()]
+        for slot in [bond.a, bond.b] {
+            if (slot == other.a || slot == other.b) && world.states[slot.to_u64()].is_loose { return false }
+        }
+    }
+    true
+}
+
+/// Gets a batch ready for the small steps of a step.
+priv fn begin_hinges(mut batch: Hinges, bonds: [Bond], states: [State], stands: [Stand], moves: [bool]) {
+    batch.is_awake = false
+    batch.ease_a = eases_of(stands, batch.a)
+    batch.ease_b = eases_of(stands, batch.b)
+    // For each of them both arms, and the way between their ends with the push of the step before.
+    let (arms, rest) = ([ZEROS; 4], [ZEROS; 4])
+    let is_on: [f32; 4] = [0.0; 4]
+    for k in 0..4 {
+        let (a, b) = (batch.a[k].to_u64(), batch.b[k].to_u64())
+        if batch.bonds[k] == NONE || !moves[a] && !moves[b] { continue }
+        batch.is_awake = true
+        let bond: view Bond = bonds[batch.bonds[k].to_u64()]
+        let (one, two): (view State, view State) = (states[a], states[b])
+        let arm_a = outward(one.pose, bond.on_a.sub(one.middle_inside))
+        let arm_b = outward(two.pose, bond.on_b.sub(two.middle_inside))
+        let way = two.middle.sub(one.middle).add(arm_b).sub(arm_a)
+        arms[k] = numbers(arm_a.x, arm_a.y, arm_b.x, arm_b.y)
+        rest[k] = numbers(way.x, way.y, bond.pushes[HOLDS_X], bond.pushes[HOLDS_Y])
+        is_on[k] = 1.0
+    }
+    if !batch.is_awake { return }
+    // Those that rest are not pushed.
+    let on = std.simd.f32x4.from_array(is_on)
+    batch.ease_a = Four { x: batch.ease_a.x * on, y: batch.ease_a.y * on, z: batch.ease_a.z * on, w: ZEROS }
+    batch.ease_b = Four { x: batch.ease_b.x * on, y: batch.ease_b.y * on, z: batch.ease_b.z * on, w: ZEROS }
+    let ends = exchanged(arms[0], arms[1], arms[2], arms[3])
+    let others = exchanged(rest[0], rest[1], rest[2], rest[3])
+    batch.from_a = Points { x: ends.x, y: ends.y }
+    batch.from_b = Points { x: ends.z, y: ends.w }
+    batch.from_way = Points { x: others.x, y: others.y }
+    batch.push = Points { x: others.z, y: others.w }
+    batch.spun_a = ZEROS
+    batch.spun_b = ZEROS
+    batch.force = NO_POINTS
+    look_at_hinges(mut batch, NO_FOUR, NO_FOUR)
+}
+
+/// Four directions, each turned by its own small angle and as long as before.
+@inline(always)
+priv fn turned_each(v: Points, angle: simd<f32, 4>) -> Points {
+    let half = within_one(angle) * same(0.5)
+    let square = half * half
+    let over = ONES / (ONES + square)
+    let (cos, sin) = ((ONES - square) * over, (half + half) * over)
+    Points { x: cos * v.x - sin * v.y, y: fma(sin, v.x, cos * v.y) }
+}
+
+@inline(always)
+priv fn cross_each(a: Points, b: Points) -> simd<f32, 4> { a.x * b.y - a.y * b.x }
+
+/// Works out where the arms are when the bodies have come so far, and what it takes to stop them there.
+@inline(always)
+priv fn look_at_hinges(mut batch: Hinges, gone_a: Four, gone_b: Four) {
+    let (p, q) = (turned_each(batch.from_a, gone_a.z), turned_each(batch.from_b, gone_b.z))
+    batch.arm_a = p
+    batch.arm_b = q
+    let (from, ease_a, ease_b) = (batch.from_way, batch.ease_a, batch.ease_b)
+    batch.way = Points {
+        x: from.x + (gone_b.x - gone_a.x) + (q.x - batch.from_b.x) - (p.x - batch.from_a.x)
+        y: from.y + (gone_b.y - gone_a.y) + (q.y - batch.from_b.y) - (p.y - batch.from_a.y)
+    }
+    let xx = ease_a.x + ease_b.x + ease_a.z * p.y * p.y + ease_b.z * q.y * q.y
+    let yy = ease_a.y + ease_b.y + ease_a.z * p.x * p.x + ease_b.z * q.x * q.x
+    let xy = ease_a.z * p.x * p.y + ease_b.z * q.x * q.y
+    let size = xx * yy - xy * xy
+    // Nobody is pushed where nothing moves.
+    let over = pick(size > ZEROS, ONES / size, ZEROS)
+    batch.stops = Points { x: yy * over, y: xx * over }
+    batch.across = xy * over
+}
+
+/// Lets both bodies feel what the hinge pushed with before, where its arms are now.
+@inline(always)
+priv fn spin_again(mut batch: Hinges, mut a: Four, mut b: Four) {
+    let (now_a, now_b) = (cross_each(batch.arm_a, batch.push), cross_each(batch.arm_b, batch.push))
+    a.z = a.z - (now_a - batch.spun_a) * batch.ease_a.z
+    b.z = b.z + (now_b - batch.spun_b) * batch.ease_b.z
+    batch.spun_a = now_a
+    batch.spun_b = now_b
+}
+
+/// Changes the push by what stops the two when they part with `parting`, which leaves `keep` of it.
+@inline(always)
+priv fn push_hinges(mut batch: Hinges, mut a: Four, mut b: Four, parting: Points, less: simd<f32, 4>) {
+    let more = Points {
+        x: ZEROS - fma(batch.stops.x, parting.x, fma(batch.across, parting.y, less * batch.push.x))
+        y: ZEROS - fma(batch.stops.y, parting.y, fma(batch.across, parting.x, less * batch.push.y))
+    }
+    batch.push = Points { x: batch.push.x + more.x, y: batch.push.y + more.y }
+    let (spin_a, spin_b) = (cross_each(batch.arm_a, more), cross_each(batch.arm_b, more))
+    batch.spun_a = batch.spun_a + spin_a
+    batch.spun_b = batch.spun_b + spin_b
+    a.x = a.x - more.x * batch.ease_a.x
+    a.y = a.y - more.y * batch.ease_a.y
+    a.z = a.z - spin_a * batch.ease_a.z
+    b.x = b.x + more.x * batch.ease_b.x
+    b.y = b.y + more.y * batch.ease_b.y
+    b.z = b.z + spin_b * batch.ease_b.z
+}
+
+/// How fast the two ends part.
+@inline(always)
+priv fn parting_of(batch: Hinges, a: Four, b: Four) -> Points {
+    Points {
+        x: (b.x - a.x) - batch.arm_b.y * b.z + batch.arm_a.y * a.z
+        y: (b.y - a.y) + batch.arm_b.x * b.z - batch.arm_a.x * a.z
+    }
+}
+
+/// Begins with the pushes of the step before.
+priv fn warm_hinges(mut batch: Hinges, mut motions: [Motion]) {
+    if !batch.is_awake { return }
+    let (slots_a, slots_b) = (batch.a, batch.b)
+    let (a, b) = (speeds_in(motions, slots_a), speeds_in(motions, slots_b))
+    a.x = a.x - batch.push.x * batch.ease_a.x
+    a.y = a.y - batch.push.y * batch.ease_a.y
+    b.x = b.x + batch.push.x * batch.ease_b.x
+    b.y = b.y + batch.push.y * batch.ease_b.y
+    spin_again(mut batch, mut a, mut b)
+    put_speeds(mut motions, slots_a, a)
+    put_speeds(mut motions, slots_b, b)
+}
+
+/// Pushes with springs that pull the ends together.
+priv fn spring_hinges(mut batch: Hinges, mut motions: [Motion], firm: Spring) {
+    if !batch.is_awake { return }
+    let (slots_a, slots_b) = (batch.a, batch.b)
+    let (a, b) = (speeds_in(motions, slots_a), speeds_in(motions, slots_b))
+    spin_again(mut batch, mut a, mut b)
+    let (rate, share) = (same(firm.rate), same(firm.share))
+    let parting = parting_of(batch, a, b)
+    let wanted = Points {
+        x: share * fma(rate, batch.way.x, parting.x)
+        y: share * fma(rate, batch.way.y, parting.y)
+    }
+    push_hinges(mut batch, mut a, mut b, wanted, same(firm.keep))
+    put_speeds(mut motions, slots_a, a)
+    put_speeds(mut motions, slots_b, b)
+}
+
+/// Pushes without them, which takes out the speed that they added. The arms are looked at here once more, and
+/// the next small step begins with the same.
+priv fn calm_hinges(mut batch: Hinges, mut motions: [Motion]) {
+    if !batch.is_awake { return }
+    let (slots_a, slots_b) = (batch.a, batch.b)
+    look_at_hinges(mut batch, ways_in(motions, slots_a), ways_in(motions, slots_b))
+    let (a, b) = (speeds_in(motions, slots_a), speeds_in(motions, slots_b))
+    push_hinges(mut batch, mut a, mut b, parting_of(batch, a, b), ZEROS)
+    batch.force = Points { x: batch.force.x + batch.push.x, y: batch.force.y + batch.push.y }
+    put_speeds(mut motions, slots_a, a)
+    put_speeds(mut motions, slots_b, b)
+}
+
+/// Remembers what the hinges of a batch pushed with, and what they had to hold.
+priv fn keep_hinges(batch: Hinges, mut bonds: [Bond], mut broken: Vec<Break>, moves: [bool], seconds: f32) {
+    if !batch.is_awake { return }
+    for k in 0..4 {
+        if batch.bonds[k] == NONE || !moves[batch.a[k].to_u64()] && !moves[batch.b[k].to_u64()] { continue }
+        let at = batch.bonds[k].to_u64()
+        bonds[at].pushes[HOLDS_X] = lane(batch.push.x, k)
+        bonds[at].pushes[HOLDS_Y] = lane(batch.push.y, k)
+        let force = math.Vec2 { x: lane(batch.force.x, k), y: lane(batch.force.y, k) }
+        note_load(mut bonds[at], mut broken, Load { force: force.scale(1.0 / seconds), twist: 0.0 })
+    }
+}
+
+priv const NO_HINGES: Hinges = Hinges {
+    bonds: [NONE; 4]
+    a: [0; 4]
+    b: [0; 4]
+    is_awake: false
+    ease_a: NO_FOUR
+    ease_b: NO_FOUR
+    from_a: NO_POINTS
+    from_b: NO_POINTS
+    from_way: NO_POINTS
+    arm_a: NO_POINTS
+    arm_b: NO_POINTS
+    way: NO_POINTS
+    stops: NO_POINTS
+    across: ZEROS
+    push: NO_POINTS
+    spun_a: ZEROS
+    spun_b: ZEROS
+    force: NO_POINTS
+}

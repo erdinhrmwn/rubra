@@ -1,0 +1,256 @@
+namespace rubra.physics2d
+
+/// A world with somebody in it who runs.
+priv struct Track { s: Scene, runners: rubra.core.Store<Runner>, me: rubra.core.Entity }
+
+priv fn track_in(move s: Scene, feet: math.Vec2, build: Build = Build {}) -> Track {
+    let t = Track { s: move s, runners: rubra.core.Store.new(), me: NOBODY }
+    t.me = join_track(mut t, feet, build)
+    t
+}
+
+/// On ground whose top is at 0.
+priv fn track(build: Build = Build {}) -> Track { track_in(on_ground(), math.Vec2.ZERO, build) }
+
+priv fn join_track(mut t: Track, feet: math.Vec2, build: Build) -> rubra.core.Entity {
+    let e = put_in(mut t.s, build.body_at(feet))
+    let _ = t.runners.insert(e, Runner.new(build))
+    e
+}
+
+priv fn go(mut t: Track, steps: u64, seconds: f32 = STEP) {
+    for _ in 0..steps {
+        run(mut t.runners, mut t.s.world, seconds)
+        t.s.world.step(seconds)
+    }
+}
+
+priv fn me(t: Track) -> Runner {
+    let .Some(row) = t.runners.row(t.me) else { return Runner.new(Build {}) }
+    t.runners.rows[row]
+}
+
+priv fn ask(mut t: Track, what: (mut Runner) -> ()) { let _ = t.runners.edit(t.me, what) }
+
+priv fn feet(t: Track) -> math.Vec2 {
+    let .Some(body) = t.s.world.body(t.me) else { return math.Vec2.splat(std.f32.NAN) }
+    me(t).feet(body)
+}
+
+/// How deep somebody is in anything that nothing can push. Platforms do not count, nor what crushes them.
+priv fn depth_in_walls(t: Track) -> f32 {
+    let .Some(body) = t.s.world.body(t.me) else { return std.f32.INFINITY }
+    let deepest: f32 = 0.0
+    let pose = pose_of(body.position, body.angle)
+    for tree in 0..2 {
+        each_in_bounds(t.s.world.trees[tree], bounds_of(simple_core(body.shape), pose), { piece =>
+            let slot = t.s.world.pieces[piece.to_u64()].body.to_u64()
+            let is_press = me(t).is_crushed() && t.s.world.bodies[slot].kind is .Driven
+            if is_press || is_platform(t.s.world, piece) { return }
+            deepest = std.f32.min(deepest, gap_to_shape(t.s.world, piece, body.shape, pose).distance)
+        })
+    }
+    -deepest
+}
+
+/// How high the feet come above where they are now, until they are down again, and in how many seconds.
+priv fn hop(mut t: Track, seconds: f32, held: f32 = 10.0) -> (f32, f32) {
+    let start = feet(t).y
+    let highest: f32 = 0.0
+    ask(mut t, { mut r => r.jump() })
+    let time: f32 = 0.0
+    while time < 5.0 {
+        if time + 0.0001 >= held { ask(mut t, { mut r => r.end_jump() }) }
+        go(mut t, 1, seconds)
+        time += seconds
+        highest = std.f32.max(highest, start - feet(t).y)
+        if me(t).landed().is_some() { break }
+    }
+    (highest, time)
+}
+
+test "physics2d.characters: top speed is reached and lost as fast as the grip and the brake say" {
+    for rate in [30u64, 60, 120, 144] {
+        let t = track()
+        let seconds = 1.0 / rate.to_f32()
+        ask(mut t, { mut r => r.steer(6.0) })
+        go(mut t, rate, seconds)
+        // 6 / 50 of a second to get there, in which the mean speed is half of that.
+        assert abs(feet(t).x - (6.0 - 6.0 * 0.12 / 2.0)) < 0.001
+        assert abs(me(t).velocity().x - 6.0) < 0.0001 && me(t).way() == .Running && me(t).facing() == 1.0
+        let before = feet(t).x
+        ask(mut t, { mut r => r.steer(0.0) })
+        go(mut t, rate, seconds)
+        // v² / 2a
+        assert abs(feet(t).x - before - 36.0 / 140.0) < 0.001 && me(t).velocity().x == 0.0
+        assert abs(feet(t).y) < 0.001
+        ask(mut t, { mut r => r.steer(-3.0) })
+        go(mut t, rate, seconds)
+        assert me(t).facing() == -1.0 && abs(me(t).velocity().x + 3.0) < 0.0001
+    }
+}
+
+test "physics2d.characters: a jump comes as high as the build says, at every rate" {
+    let gravity: f32 = 9.81 * 2.0
+    let start = std.f32.sqrt(2.0 * gravity * 2.2)
+    let rises = start / gravity
+    let falls = std.f32.sqrt(2.0 * 2.2 / (gravity * 1.4))
+    for rate in [30u64, 60, 120, 144] {
+        let t = track()
+        go(mut t, 2)
+        let seconds = 1.0 / rate.to_f32()
+        let (high, time) = hop(mut t, seconds)
+        // Between two steps the top may be missed by half of one.
+        assert high < 2.2005 && high > 2.2 - gravity * seconds * seconds / 8.0 * 1.4 - 0.001
+        assert time >= rises + falls - 0.001 && time <= rises + falls + seconds + 0.001
+        assert me(t).landed() is .Some(hard) && abs(hard - std.f32.sqrt(2.0 * gravity * 1.4 * 2.2)) < 0.02
+        assert abs(feet(t).y) < 0.001
+    }
+}
+
+test "physics2d.characters: a jump at a run goes as far as formulas say, and ends at the same place" {
+    let gravity: f32 = 9.81 * 2.0
+    let time = std.f32.sqrt(2.0 * 2.2 / gravity) + std.f32.sqrt(2.0 * 2.2 / (gravity * 1.4))
+    for rate in [30u64, 60, 120, 144] {
+        let t = track()
+        let seconds = 1.0 / rate.to_f32()
+        ask(mut t, { mut r => r.steer(6.0) })
+        go(mut t, rate, seconds)
+        let start = feet(t).x
+        let (_, took) = hop(mut t, seconds)
+        // It runs on for the rest of the step in which it lands, as fast as it flew.
+        assert abs(feet(t).x - start - 6.0 * took) < 0.002 && took >= time - 0.001 && took < time + seconds
+    }
+}
+
+test "physics2d.characters: letting go of the button makes a jump lower, by as much as the build says" {
+    let gravity: f32 = 9.81 * 2.0
+    let start = std.f32.sqrt(2.0 * gravity * 2.2)
+    let heights: Vec<f32> = []
+    for held in [0.0f32, 0.1, 0.2, 0.3] {
+        for rate in [30u64, 60, 120] {
+            let t = track()
+            go(mut t, 2)
+            let (high, _) = hop(mut t, 1.0 / rate.to_f32(), held)
+            let then = start - gravity * held
+            let whole = start * held - gravity * held * held / 2.0 + then * then / (2.0 * gravity * 3.0)
+            assert abs(high - whole) < 0.012
+            if rate == 60 { heights.push(high) }
+        }
+    }
+    assert heights[0] < 0.75 && heights[3] > 1.9 && heights[1] > heights[0] + 0.3
+}
+
+test "physics2d.characters: somebody may float at the top of a jump, which is as high all the same" {
+    let plain = track()
+    go(mut plain, 2)
+    let (_, short) = hop(mut plain, 1.0 / 120.0)
+    let t = track(Build { top_speed: 2.0, top_weight: 0.4 })
+    go(mut t, 2)
+    let (high, long) = hop(mut t, 1.0 / 120.0)
+    assert abs(high - 2.2) < 0.002
+    // Between 2 up and 2 down it takes 4 / (0.4 g) in place of 2 / g + 2 / 1.4 g, and less for the rest.
+    assert long > short + 0.1 && long < short + 0.4
+    // A jump that is lower than where the floating begins.
+    let small = track(Build { top_speed: 20.0, top_weight: 0.5, jump_height: 1.0 })
+    go(mut small, 2)
+    let (low, _) = hop(mut small, 1.0 / 120.0)
+    assert abs(low - 1.0) < 0.002
+}
+
+test "physics2d.characters: the speed of a jump may be given, and nobody falls faster than their limit" {
+    let t = track(Build { jump_speed: .Some(5.0), weightiness: 1.0 })
+    go(mut t, 2)
+    let (high, _) = hop(mut t, 1.0 / 120.0)
+    assert abs(high - 25.0 / 19.62) < 0.002
+    let falls = track_in(on_ground(), vec(0.0, -60.0), Build { fall_speed: 12.0 })
+    let fastest: f32 = 0.0
+    for _ in 0..600 {
+        go(mut falls, 1)
+        fastest = std.f32.max(fastest, me(falls).velocity().y)
+        if me(falls).landed() is .Some(hard) {
+            assert abs(hard - 12.0) < 0.001
+            break
+        }
+    }
+    assert fastest == 12.0 && me(falls).ground().is_some()
+}
+
+/// Runs off an edge at 0 at full speed, and jumps so many steps after the ground was left.
+priv fn jumps_after(steps: u64, rate: u64, build: Build = Build {}) -> bool {
+    let s = empty_scene()
+    let _ = put_in(mut s, Body.fixed(.Box(vec(10.0, 1.0)), vec(-10.0, 1.0)))
+    let t = track_in(move s, vec(-2.0, 0.0), build)
+    let seconds = 1.0 / rate.to_f32()
+    ask(mut t, { mut r => r.steer(6.0) })
+    for _ in 0..rate {
+        go(mut t, 1, seconds)
+        if me(t).ground().is_none() { break }
+    }
+    go(mut t, steps, seconds)
+    ask(mut t, { mut r => r.jump() })
+    go(mut t, 1, seconds)
+    me(t).jumped().is_some()
+}
+
+test "physics2d.characters: a jump still works a moment after the edge, and not later" {
+    assert jumps_after(0, 60) && jumps_after(6, 60) && !jumps_after(7, 60)
+    assert jumps_after(3, 30) && !jumps_after(4, 30) && jumps_after(12, 120) && !jumps_after(13, 120)
+    assert !jumps_after(1, 60, Build { late_jump: 0.0 }) && jumps_after(20, 60, Build { air_jumps: 1 })
+}
+
+test "physics2d.characters: a late jump is as high as any" {
+    let s = empty_scene()
+    let _ = put_in(mut s, Body.fixed(.Box(vec(10.0, 1.0)), vec(-10.0, 1.0)))
+    let t = track_in(move s, vec(-1.0, 0.0))
+    ask(mut t, { mut r => r.steer(6.0) })
+    go(mut t, 60)
+    // Far too late, and it falls.
+    assert me(t).ground().is_none() && feet(t).y > 1.0
+    let again = track_in(move t.s, vec(-1.0, 0.0))
+    ask(mut again, { mut r => r.steer(6.0) })
+    while me(again).ground().is_some() || feet(again).x < 0.0 { go(mut again, 1) }
+    go(mut again, 4)
+    let low = feet(again).y
+    let (high, _) = hop(mut again, STEP)
+    assert low > 0.02 && abs(high - 2.2) < 0.01
+}
+
+/// Falls from 3 m, and asks for a jump so many steps before it lands.
+priv fn jumps_before(steps: u64) -> bool {
+    let t = track_in(on_ground(), vec(0.0, -3.0))
+    let count: u64 = 0
+    while me(t).landed().is_none() {
+        go(mut t, 1)
+        count += 1
+    }
+    let again = track_in(on_ground(), vec(0.0, -3.0))
+    go(mut again, count - steps)
+    ask(mut again, { mut r => r.jump() })
+    for _ in 0..steps + 5 {
+        go(mut again, 1)
+        if me(again).jumped() is .Some(from) { return from is .FromGround }
+    }
+    false
+}
+
+test "physics2d.characters: a jump that was asked for right before the ground comes with it" {
+    assert jumps_before(1) && jumps_before(5) && !jumps_before(12)
+}
+
+test "physics2d.characters: jumps in the air are counted, and come back with the ground" {
+    let t = track(Build { air_jumps: 2 })
+    go(mut t, 2)
+    for _ in 0..2 {
+        let kinds: Vec<Jump> = []
+        for _ in 0..5 {
+            ask(mut t, { mut r => r.jump() })
+            go(mut t, 1)
+            if me(t).jumped() is .Some(kind) { kinds.push(kind) }
+            go(mut t, 15)
+        }
+        assert kinds == [Jump.FromGround, Jump.InAir, Jump.InAir].to_vec()
+        while me(t).ground().is_none() { go(mut t, 1) }
+        go(mut t, 12)
+    }
+}

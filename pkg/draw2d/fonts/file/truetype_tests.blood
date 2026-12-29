@@ -1,0 +1,200 @@
+/// Fonts with TrueType outlines, their lists of letters, their names and heights, and collections.
+namespace rubra.draw2d
+
+/// All places that an outline goes through or is pulled to, in units of the font with y up.
+priv fn places_of(path: Path, em: f32) -> Vec<(i64, i64)> {
+    let all: Vec<(i64, i64)> = []
+    for step in path.steps {
+        match step {
+            .Move(a) | .Line(a) => all.push(unit_place(a, em))
+            .Bend(a, b) => {
+                all.push(unit_place(a, em))
+                all.push(unit_place(b, em))
+            }
+            .Curve(a, b, c) => {
+                all.push(unit_place(a, em))
+                all.push(unit_place(b, em))
+                all.push(unit_place(c, em))
+            }
+            .Close => ()
+        }
+    }
+    all
+}
+
+priv fn unit_place(place: math.Vec2, em: f32) -> (i64, i64) {
+    ((place.x * em).round().to_i64(), (0.0 - place.y * em).round().to_i64())
+}
+
+test "draw2d.sharp-text: the outline of a letter goes through the points in the file" {
+    let made = MadeFont {}
+    made.widths.push(600)
+    made.shapes.push(drawn_shape([(10, -20), (10, 700), (450, 300)], [true; 3]))
+    let font = made_font(made)?
+    let path = font.outline(1)
+    assert places_of(path, 1_000.0) == [(10, -20), (10, 700), (450, 300)]
+    assert path.steps[path.steps.len() - 1] is .Close
+    assert font.outline(0).steps.is_empty()
+    assert is_about(font.width_of(1), 0.6)
+}
+
+test "draw2d.sharp-text: between two points that pull there is one on the line, halfway" {
+    let made = MadeFont {}
+    made.widths = [500, 500, 500]
+    made.shapes.push(drawn_shape([(0, 0), (0, 400), (400, 400), (400, 0)], [true, false, false, true]))
+    // Nothing but pulls, as in a round dot.
+    made.shapes.push(drawn_shape([(0, 0), (0, 400), (400, 400), (400, 0)], [false; 4]))
+    let font = made_font(made)?
+    let bent = places_of(font.outline(1), 1_000.0)
+    assert bent == [(0, 0), (0, 400), (200, 400), (400, 400), (400, 0)]
+    let round = places_of(font.outline(2), 1_000.0)
+    assert round[0] == (200, 0) && round[2] == (0, 200) && round[8] == (200, 0)
+}
+
+/// A letter made of two others: number, signs, where to, and more numbers for its size.
+priv fn letter_of_parts(parts: [Vec<i64>]) -> Vec<u8> {
+    let bytes = shorts([-1, 0, 0, 100, 100])
+    for part in parts { put_shorts(mut bytes, part) }
+    bytes
+}
+
+test "draw2d.fonts: a letter made of others has them where the file says" {
+    let made = made_with("ab")
+    made.shapes[1] = rectangle(0, 0, 100, 200)
+    made.shapes[2] = rectangle(0, 0, 40, 40)
+    // The second part is half as large, and moved to 30, 250.
+    let half: i64 = 0x2000
+    let words = WIDE_NUMBERS.to_i64() + ARE_DISTANCES.to_i64()
+    made.shapes.push(letter_of_parts([
+        [words + HAS_MORE.to_i64(), 1, 0, 0],
+        [words + HAS_SCALE.to_i64(), 2, 30, 250, half],
+    ]))
+    made.widths.push(500)
+    // Held by points: its first point comes to lie on the third one of the letter that is there.
+    made.shapes.push(letter_of_parts([
+        [words + HAS_MORE.to_i64(), 1, 0, 0],
+        [WIDE_NUMBERS.to_i64(), 2, 2, 0],
+    ]))
+    made.widths.push(500)
+    let font = made_font(made)?
+    let moved = places_of(font.outline(3), 1_000.0)
+    assert moved[4..] == [(30, 250), (30, 270), (50, 270), (50, 250)]
+    let held = places_of(font.outline(4), 1_000.0)
+    assert held[4] == (100, 200) && held[6] == (140, 240)
+}
+
+test "draw2d.fonts: a letter that is made of itself is refused, and drawn as the box" {
+    let made = made_with("a")
+    let words = WIDE_NUMBERS.to_i64() + ARE_DISTANCES.to_i64()
+    made.shapes[1] = letter_of_parts([[words, 1, 0, 0]])
+    let font = made_font(made)?
+    assert (try font.read_outline(1)) is .Err(.TooLarge(_))
+    let box = plain_outline(0, PLAIN_THICKNESS)
+    assert places_of(font.outline(1), 1_000.0) == places_of(box, 1_000.0)
+}
+
+/// A font whose letters a, b and é are listed by `list`.
+priv fn listed_by(system: i64, kind: i64, list: [u8]) -> Font fails { FontRefused } {
+    let made = made_with("abé")
+    made.tables.push(("cmap", cmap_with(system, kind, list)))
+    made_font(made)?
+}
+
+test "draw2d.fonts: letters are found in every form of list that font files have" {
+    // Format 0 has a byte for each letter, and here é is letter 142, as on the first Macintosh.
+    let old: Vec<u8> = shorts([0, 262, 0])
+    for i in 0u64..256 { old.push(match i { 97 => 1, 98 => 2, 142 => 3, _ => 0 }) }
+    let mac = listed_by(1, 0, old)?
+    // Format 4: one range that is moved by -96, one with a list of its own, and the last one that ends all.
+    let ranges = listed_by(3, 1, shorts([
+        4, 42, 0, 6, 0, 0, 0,
+        98, 233, 0xFFFF, 0,
+        97, 233, 0xFFFF,
+        -96, 0, 1,
+        0, 4, 0, 3,
+    ]))?
+    let row = listed_by(3, 1, shorts([6, 0, 0, 97, 2, 1, 2]))?
+    let long_row = listed_by(3, 10, shorts([10, 0, 0, 0, 0, 0, 0, 97, 0, 2, 1, 2]))?
+    let groups = listed_by(3, 10, shorts([
+        12, 0, 0, 0, 0, 0, 0, 2,
+        0, 97, 0, 98, 0, 1,
+        0, 233, 0, 233, 0, 3,
+    ]))?
+    let same = listed_by(3, 10, shorts([13, 0, 0, 0, 0, 0, 0, 1, 0, 97, 0, 98, 0, 2]))?
+    for font in [mac, ranges, groups] {
+        assert font.number_of('a') == 1 && font.number_of('b') == 2 && font.number_of('é') == 3
+        assert font.number_of('c') == 0
+    }
+    assert row.number_of('b') == 2 && row.number_of('c') == 0 && row.number_of('`') == 0
+    assert long_row.number_of('a') == 1 && long_row.number_of('c') == 0
+    assert same.number_of('a') == 2 && same.number_of('b') == 2
+}
+
+test "draw2d.fonts: fonts of signs answer to the letters on the keys" {
+    let font = listed_by(3, 0, shorts([6, 0, 0, 0xF061, 2, 1, 2]))?
+    assert font.number_of('a') == 1 && font.number_of('b') == 2 && font.number_of('c') == 0
+}
+
+test "draw2d.fonts: the list with all of Unicode is taken before the short one" {
+    let made = made_with("ab")
+    let short_list = shorts([6, 0, 0, 97, 1, 2])
+    let long_list = map_of_groups([('a', 1), (0x1F600, 2)])
+    let bytes = shorts([0, 2, 3, 1])
+    put_long(mut bytes, 20)
+    put_shorts(mut bytes, [3, 10])
+    put_long(mut bytes, 20 + short_list.len().to_i64())
+    bytes.push_bytes(short_list)
+    bytes.push_bytes(long_list)
+    made.tables.push(("cmap", bytes))
+    let font = made_font(made)?
+    assert font.number_of('a') == 1 && font.number_of('\u{1F600}') == 2
+}
+
+/// The table of names, with pairs of what a name is about and the name itself, as Windows writes them.
+priv fn names_table(names: [(i64, str)]) -> Vec<u8> {
+    let bytes = shorts([0, names.len().to_i64(), 6 + names.len().to_i64() * 12])
+    let text: Vec<u8> = []
+    for name in names {
+        let start = text.len().to_i64()
+        let next = name.1.chars()
+        while next.next() is .Some(letter) { put_short(mut text, letter.to_i64()) }
+        put_shorts(mut bytes, [3, 1, 0x409, name.0, text.len().to_i64() - start, start])
+    }
+    bytes.push_bytes(text)
+    bytes
+}
+
+test "draw2d.fonts: a font says what it is called, how high it reaches and how many letters it has" {
+    let made = made_with("abc")
+    made.tables.push(("name", names_table([(1, "Tëst Semi"), (2, "Regular")])))
+    let font = made_font(made)?
+    assert font.family == "Tëst Semi" && font.cut == "Regular" && font.letters() == 4
+    assert is_about(font.above, 0.8) && is_about(font.below, 0.2) && is_about(font.gap, 0.09)
+
+    // The name that people know a large family by is taken first, and so are heights that were chosen.
+    made.tables = [("name", names_table([(1, "Test Semi"), (16, "Test"), (2, "Regular"), (17, "Semi")]))]
+    let os2: Vec<u8> = Vec.filled(62, 0)
+    put_shorts(mut os2, [128, 0, 0, 700, -300, 0, 1_000, 400])
+    made.tables.push(("OS/2", os2))
+    let second = made_font(made)?
+    assert second.family == "Test" && second.cut == "Semi"
+    assert is_about(second.above, 0.7) && is_about(second.below, 0.3) && second.gap == 0.0
+}
+
+test "draw2d.fonts: a collection gives each of its fonts" {
+    let (first, second) = (made_with("a"), made_with("ab"))
+    let one = made_tables(first)
+    let two = made_tables(second)
+    let head = shorts([0x7474, 0x6366, 1, 0])
+    put_long(mut head, 2)
+    let start = 20 + font_file(one).len()
+    put_long(mut head, 20)
+    put_long(mut head, start.to_i64())
+    head.push_bytes(font_file(one, 20))
+    head.push_bytes(font_file(two, start))
+
+    assert Font.count(head) == 2 && Font.count(made_file(first)) == 1
+    assert Font.read(head)?.number_of('b') == 0 && Font.read(head, 1)?.number_of('b') == 2
+    assert (try Font.read(head, 2)) is .Err(.Damaged(_))
+    assert (try Font.read(made_file(first), 1)) is .Err(.Damaged(_))
+}

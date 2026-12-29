@@ -1,0 +1,102 @@
+/// Checks, runs of colours, and noise that looks like what it is for.
+namespace rubra.draw2d
+
+test "draw2d.pictures: checks have two colours in turn, of the size asked for" {
+    let (white, black) = (rubra.core.Colour.WHITE, rubra.core.Colour.BLACK)
+    let dots = Dots.checks(12, 9, white, black, 3)
+    for i in 0..108u64 {
+        let (x, y) = (i % 12, i / 12)
+        let is_first = (x / 3 + y / 3) % 2 == 0
+        assert dots.at(x, y) == (if is_first { white } else { black })
+    }
+}
+
+test "draw2d.pictures: a colour runs evenly in light to the other one along any way" {
+    let (from, to) = (rubra.core.Colour.new(200, 40, 0), rubra.core.Colour.new(0, 90, 255))
+    let (first, last) = (from.to_light(), to.to_light())
+    for way in [math.Vec2.Y, math.Vec2.X, at(0.0, -3.0), at(1.0, 1.0)] {
+        let dots = Dots.run(41, 41, from, to, way)
+        for i in 0..=40u64 {
+            // Along the diagonal both sides count the same.
+            let (x, y) = (if way.x == 0.0 { 7 } else { i }, if way.y == 0.0 { 7 } else { i })
+            let part = i.to_f32() / 40.0
+            let light = dots.at(x, y).to_light()
+            let expected = first.lerp(last, if way.y < 0.0 { 1.0 - part } else { part })
+            assert light.distance(expected) < 0.008
+        }
+    }
+    // What vanishes keeps its colour, though nothing has none of its own.
+    let vanishing = Dots.run(1, 11, rubra.core.Colour.WHITE, rubra.core.Colour.BLANK)
+    let half = vanishing.at(0, 5)
+    assert half.r == 255 && half.a == 128 && vanishing.at(0, 0) == rubra.core.Colour.WHITE
+    assert vanishing.at(0, 10).a == 0
+}
+
+test "draw2d.pictures: a colour runs from the middle to the edge evenly on all sides" {
+    let (white, black) = (rubra.core.Colour.WHITE, rubra.core.Colour.BLACK)
+    let dots = Dots.run_from_middle(64, 80, white, black, 0.25)
+    for (x, y) in [(31u64, 39u64), (40, 40), (31, 60), (50, 58), (1, 40), (0, 0)] {
+        let far = at(x.to_f32() + 0.5, y.to_f32() + 0.5).distance(at(32.0, 40.0)) / 32.0
+        let expected = 1.0 - std.f32.clamp((far - 0.25) / 0.75, 0.0, 1.0)
+        assert std.f32.abs(dots.at(x, y).to_light().x - expected) < 0.01
+    }
+}
+
+/// How bright a picture is on the whole, how far its dots are from that, and how far each is from the next.
+priv fn looks_of(dots: Dots) -> (f32, f32, f32) {
+    let (sum, squares, steps) = (0.0f32, 0.0f32, 0.0f32)
+    let count = (dots.wide * dots.high).to_f32()
+    for i in 0..dots.wide * dots.high { sum += dots.at(i % dots.wide, i / dots.wide).r.to_f32() }
+    let mean = sum / count
+    for y in 0..dots.high {
+        for x in 0..dots.wide {
+            let here = dots.at(x, y).r.to_f32()
+            squares += (here - mean) * (here - mean)
+            if x > 0 { steps += std.f32.abs(here - dots.at(x - 1, y).r.to_f32()) }
+        }
+    }
+    (mean, std.f32.sqrt(squares / count), steps / count)
+}
+
+test "draw2d.pictures: noise has highs and lows, is smooth, and finer with more layers and a smaller size" {
+    for pattern in [Pattern.Perlin, .Simplex, .Cells] {
+        let plain = NoiseKind { pattern, size: 24.0, layers: 1 }
+        let (mean, spread, step) = looks_of(Dots.noise(192, 192, plain))
+        assert mean > 90.0 && mean < 170.0 && spread > 25.0
+        // Chance dot by dot would step by more than its spread.
+        assert step < spread / 3.0
+        let (_, detailed_spread, detailed) = looks_of(Dots.noise(192, 192, NoiseKind { layers: 4, ..plain }))
+        assert detailed / detailed_spread > step / spread * 1.3
+        assert looks_of(Dots.noise(192, 192, NoiseKind { size: 8.0, ..plain })).2 > step * 2.0
+    }
+}
+
+test "draw2d.pictures: noise is the same for the same seed, and fits the picture beside it" {
+    for pattern in [Pattern.Perlin, .Simplex, .Cells] {
+        let kind = NoiseKind { pattern, size: 11.0, seed: 5 }
+        let dots = Dots.noise(48, 32, kind)
+        assert dots.bytes == Dots.noise(48, 32, kind).bytes
+        assert dots.bytes != Dots.noise(48, 32, NoiseKind { seed: 6, ..kind }).bytes
+        let beside = Dots.noise(20, 32, NoiseKind { at: at(28.0, 0.0), ..kind })
+        assert dots.part(28, 0, 20, 32).bytes == beside.bytes
+        let coloured = NoiseKind { low: rubra.core.Colour.RED, high: rubra.core.Colour.RED, ..kind }
+        assert Dots.noise(4, 4, coloured).at(3, 2) == rubra.core.Colour.RED
+    }
+    // Each kind is another one.
+    let perlin = Dots.noise(32, 32, NoiseKind { pattern: .Perlin })
+    let simplex = Dots.noise(32, 32, NoiseKind { pattern: .Simplex })
+    let cells = Dots.noise(32, 32, NoiseKind { pattern: .Cells })
+    assert perlin.bytes != simplex.bytes && simplex.bytes != cells.bytes
+}
+
+test "draw2d.pictures: cells are dark at their points and never step anywhere" {
+    let dots = Dots.noise(200, 200, NoiseKind { pattern: .Cells, size: 40.0, layers: 1 })
+    let (darkest, largest_step) = (255u8, 0.0f32)
+    for i in 0..200 * 199u64 {
+        let (here, below) = (dots.at(i % 200, i / 200).r, dots.at(i % 200, i / 200 + 1).r)
+        darkest = std.num.min(darkest, here)
+        largest_step = std.f32.max(largest_step, std.f32.abs(here.to_f32() - below.to_f32()))
+    }
+    // The distance grows by a dot in a dot, and 40 of them are 255.
+    assert darkest < 10 && largest_step <= 255.0 / 40.0 + 1.0
+}

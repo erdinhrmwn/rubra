@@ -1,0 +1,174 @@
+/// Which way numbers, brackets and signs run, by the letters around them: the rules W1 to N2 of the
+/// bidirectional algorithm.
+namespace rubra.draw2d
+
+/// Rules W1 to W7: marks go with their letter, and numbers with what is before them.
+priv fn solve_numbers(mut turning: TurnedLetter, before: TurnClass) {
+    let previous = before
+    let strong = before
+    for i in turning.row {
+        let kind = turning.kinds[i]
+        // W1
+        if kind == .NSM { kind = if opens_part(previous) || previous == .PDI { .ON } else { previous } }
+        previous = kind
+        // W2
+        if kind == .EN && strong == .AL { kind = .AN }
+        if kind is .L | .R | .AL { strong = kind }
+        turning.kinds[i] = kind
+    }
+    // W3, which only now can turn these into plain letters that run to the left.
+    for i in turning.row {
+        if turning.kinds[i] == .AL { turning.kinds[i] = .R }
+    }
+    join_numbers(mut turning)
+    // W6 and W7
+    strong = before
+    for i in turning.row {
+        let kind = turning.kinds[i]
+        if kind is .ES | .ET | .CS { turning.kinds[i] = .ON }
+        if kind is .L | .R { strong = kind }
+        if kind == .EN && strong == .L { turning.kinds[i] = .L }
+    }
+}
+
+/// Rules W4 and W5: a comma between two digits and a percent sign after one belong to the number.
+priv fn join_numbers(mut turning: TurnedLetter) {
+    let count = turning.row.len()
+    for k in 1..std.num.max(count, 2) - 1 {
+        let kind = turning.kinds[turning.row[k]]
+        if kind != .ES && kind != .CS { continue }
+
+        let left = turning.kinds[turning.row[k - 1]]
+        let right = turning.kinds[turning.row[k + 1]]
+        if left != right { continue }
+        if left == .EN || left == .AN && kind == .CS { turning.kinds[turning.row[k]] = left }
+    }
+
+    let k: u64 = 0
+    while k < count {
+        if turning.kinds[turning.row[k]] != .ET {
+            k += 1
+            continue
+        }
+        let past = k
+        while past < count && turning.kinds[turning.row[past]] == .ET { past += 1 }
+        let follows = k > 0 && turning.kinds[turning.row[k - 1]] == .EN
+        let precedes = past < count && turning.kinds[turning.row[past]] == .EN
+        if follows || precedes {
+            for j in k..past { turning.kinds[turning.row[j]] = .EN }
+        }
+        k = past
+    }
+}
+
+/// What a kind counts as where only the way matters. Numbers count as running to the left.
+priv fn turn_strength(kind: TurnClass) -> TurnClass {
+    match kind {
+        .L => .L
+        .R | .EN | .AN => .R
+        _ => .ON
+    }
+}
+
+/// Rule N0: both brackets of a pair run the same way.
+priv fn solve_brackets(mut turning: TurnedLetter, codes: [u32], way: TurnClass, before: TurnClass) {
+    find_brackets(mut turning, codes)
+    for pair in 0..turning.brackets.len() {
+        let (opener, closer) = turning.brackets[pair]
+        let goes_along = false
+        let goes_against = false
+        for k in opener + 1..closer {
+            let inside = turn_strength(turning.kinds[turning.row[k]])
+            if inside == .ON { continue }
+            if inside == way {
+                goes_along = true
+                break
+            }
+            goes_against = true
+        }
+        if !goes_along && !goes_against { continue }
+
+        let solved = way
+        if !goes_along && way_before(turning, opener, before) != way { solved = other_way(way) }
+        turn_bracket(mut turning, opener, solved)
+        turn_bracket(mut turning, closer, solved)
+    }
+}
+
+priv fn other_way(way: TurnClass) -> TurnClass { if way == .L { .R } else { .L } }
+
+/// The way of the nearest letter before a place in the row that has one.
+priv fn way_before(turning: TurnedLetter, place: u64, before: TurnClass) -> TurnClass {
+    let k = place
+    while k > 0 {
+        k -= 1
+        let way = turn_strength(turning.kinds[turning.row[k]])
+        if way != .ON { return way }
+    }
+    turn_strength(before)
+}
+
+/// Turns a bracket, and the marks that sit on it.
+priv fn turn_bracket(mut turning: TurnedLetter, place: u64, way: TurnClass) {
+    turning.kinds[turning.row[place]] = way
+    let k = place + 1
+    while k < turning.row.len() && turning.classes[turning.row[k]] == .NSM {
+        turning.kinds[turning.row[k]] = way
+        k += 1
+    }
+}
+
+/// Rules BD14 to BD16: which brackets belong together, in the order in which they open.
+priv fn find_brackets(mut turning: TurnedLetter, codes: [u32]) {
+    turning.brackets.clear()
+    turning.open_brackets.clear()
+    for k in 0..turning.row.len() {
+        let i = turning.row[k]
+        if turning.kinds[i] != .ON { continue }
+        let kind = bracket_of(codes[i])
+        if kind == .Opens {
+            if turning.open_brackets.len() == MOST_BRACKETS { break }
+            turning.open_brackets.push((plain_bracket(mirrored(codes[i])), k))
+        }
+        if kind == .Closes { close_bracket(mut turning, plain_bracket(codes[i]), k) }
+    }
+    turning.brackets.sort_by { a, b => a.0.cmp(b.0) }
+}
+
+priv fn close_bracket(mut turning: TurnedLetter, code: u32, place: u64) {
+    let depth = turning.open_brackets.len()
+    while depth > 0 {
+        depth -= 1
+        let (wanted, opener) = turning.open_brackets[depth]
+        if wanted != code { continue }
+
+        turning.brackets.push((opener, place))
+        turning.open_brackets.truncate(depth)
+        return
+    }
+}
+
+/// Unicode has two numbers for one pair of pointed brackets, which count as the same.
+priv fn plain_bracket(code: u32) -> u32 { if code == 0x232A { 0x3009 } else { code } }
+
+/// Rules N1 and N2: what has no way of its own goes with its neighbours when both run the same way, and
+/// else with the part that it is in.
+priv fn solve_others(mut turning: TurnedLetter, way: TurnClass, before: TurnClass, after: TurnClass) {
+    let count = turning.row.len()
+    let left = turn_strength(before)
+    let k: u64 = 0
+    while k < count {
+        let now = turn_strength(turning.kinds[turning.row[k]])
+        if now != .ON {
+            left = now
+            k += 1
+            continue
+        }
+        let past = k
+        while past < count && turn_strength(turning.kinds[turning.row[past]]) == .ON { past += 1 }
+        let right = turn_strength(if past < count { turning.kinds[turning.row[past]] } else { after })
+        let solved = if left == right { left } else { way }
+        for j in k..past { turning.kinds[turning.row[j]] = solved }
+        k = past
+    }
+}

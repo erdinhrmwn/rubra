@@ -1,0 +1,99 @@
+/// Softener, smaller copies and normals against their formulas.
+namespace rubra.draw2d
+
+/// How much of a bell curve lies below `x` times its width.
+priv fn below_on_bell(x: f32) -> f32 { 0.5 * std.f32.erfc(-x / std.f32.sqrt(2.0)) }
+
+test "draw2d.pictures: a blur turns an edge into the bell curve of its strength, across and down" {
+    let (white, black) = (rubra.core.Colour.WHITE, rubra.core.Colour.BLACK)
+    for strength in [1.0f32, 3.0, 10.0] {
+        for is_across in [true, false] {
+            let dots = made_of(80, 80) { x, y =>
+                let along = if is_across { x } else { y }
+                if along < 40 { black } else { white }
+            }
+            dots.blur(strength)
+            for i in 0..80u64 {
+                let light = (if is_across { dots.at(i, 33) } else { dots.at(33, i) }).to_light().x
+                // The middle of a dot is half a dot away from its edge.
+                let expected = below_on_bell((i.to_f32() + 0.5 - 40.0) / strength)
+                assert std.f32.abs(light - expected) < 0.012
+            }
+        }
+    }
+}
+
+test "draw2d.pictures: a blur keeps all light, and makes no dark seam around what is solid" {
+    let dots = Dots.new(41, 41)
+    for i in 0..25u64 { dots.set(18 + i % 5, 18 + i / 5, rubra.core.Colour.WHITE) }
+    dots.blur(2.0)
+    let sum: f32 = 0.0
+    for i in 0..41 * 41u64 {
+        let colour = dots.at(i % 41, i / 41)
+        sum += colour.a.to_f32() / 255.0
+        // Everything that is seen a little is still white.
+        assert colour.a == 0 || colour.r >= 254
+    }
+    // 25 white dots, and half of a step of 255 lost or won at each of about 200.
+    assert std.f32.abs(sum - 25.0) < 0.3 && dots.at(20, 20).a < 255
+    let same = many_colours(9, 9)
+    same.blur(0.0)
+    assert same.bytes == many_colours(9, 9).bytes
+}
+
+@budget(max_heap_allocs: 0)
+priv fn soften_again(mut blur: Softener, mut dots: Dots) { blur.soften(mut dots, 3.0) }
+
+test "better.no-alloc: the second blur of a size asks for no memory" {
+    let (blur, dots) = (Softener.new(), many_colours(64, 48))
+    blur.soften(mut dots, 3.0)
+    let one = many_colours(64, 48)
+    soften_again(mut blur, mut one)
+    assert one.bytes == dots.bytes
+}
+
+test "draw2d.pictures: a smaller copy has the light of what it stands for, at any size" {
+    // Black and white in turn is half of the light, which is 188 and not 128.
+    let checks = Dots.checks(16, 16, rubra.core.Colour.WHITE, rubra.core.Colour.BLACK, 1)
+    let sizes = checks.sizes()
+    assert sizes.len() == 4 && sizes[0].wide == 8 && sizes[3].wide == 1 && sizes[3].high == 1
+    for size in sizes { assert size.at(0, 0) == rubra.core.Colour.new(188, 188, 188) }
+
+    // Seven dots into three: each stands for 2 1/3 of them.
+    let row = made_of(7, 1) { x, _ =>
+        rubra.core.Colour.from_light(math.Vec4.new(x.to_f32() / 6.0, 0.0, 0.0, 1.0))
+    }
+    let three = row.smaller(3, 1)
+    for (i, sum) in [(0u64, 0.0f32 + 1.0 + 2.0 / 3.0), (1, 2.0 * 2.0 / 3.0 + 3.0 + 4.0 * 2.0 / 3.0)] {
+        assert std.f32.abs(three.at(i, 0).to_light().x - sum / 6.0 / (7.0 / 3.0)) < 0.006
+    }
+    let wide = Dots.new(5, 1, rubra.core.Colour.RED).sizes()
+    assert wide.len() == 2 && wide[0].wide == 2 && wide[1].at(0, 0) == rubra.core.Colour.RED
+    // A white dot beside nothing is white, and half as solid.
+    let half = Dots.new(2, 1, rubra.core.Colour.WHITE)
+    half.set(1, 0, rubra.core.Colour.BLANK)
+    assert half.smaller(1, 1).at(0, 0) == rubra.core.Colour.new(255, 255, 255, 128)
+}
+
+test "draw2d.pictures: normals lean away from what is higher, as steeply as the slope is" {
+    // It rises by 2 of 255 for each dot to the right, and by 4 for each dot down.
+    let slope = made_of(20, 20) { x, y =>
+        let height = (x * 2 + y * 4).to_u8()
+        rubra.core.Colour.new(height, height, height)
+    }
+    let normal = slope.normals(255.0 / 4.0).at(10, 10)
+    // Half a dot higher to the right and one down: (-0.5, 1, 1), and up is the other way than down.
+    let long = std.f32.sqrt(0.25 + 1.0 + 1.0)
+    for (byte, part) in [(normal.r, -0.5f32), (normal.g, 1.0), (normal.b, 1.0)] {
+        assert std.f32.abs(byte.to_f32() - (part / long * 0.5 + 0.5) * 255.0) <= 0.51
+    }
+    let flat = Dots.new(4, 4, rubra.core.Colour.GREY).normals()
+    assert flat.at(0, 0) == rubra.core.Colour.new(128, 128, 255)
+}
+
+test "draw2d.pictures: normals at an edge see the other side when the picture goes on there" {
+    let step = made_of(8, 8) { x, _ => if x < 4 { rubra.core.Colour.BLACK } else { rubra.core.Colour.WHITE } }
+    assert step.normals().at(0, 3) == rubra.core.Colour.new(128, 128, 255)
+    // To the left of the first column lies the white one.
+    assert step.normals(4.0, true).at(0, 3).r > 200
+}

@@ -1,0 +1,249 @@
+/// Sheets on the real card and on the CPU, which have to show the same.
+namespace rubra.metal
+
+priv fn at(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+
+/// The same sheet from the card and from the CPU, where no dot may differ by more than `most` of 255.
+priv fn both_shots(
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+    most: u64,
+) -> [rubra.draw.Shot; 2] needs { Metal } fails { Problem, rubra.headless.Problem } {
+    let card = open()?
+    let one = card.shoot_sheet(sheet, wide, high)?
+    card.close()
+    let painter = rubra.headless.Painter.new()?
+    let other = painter.shoot_sheet(sheet, wide, high)?
+    assert one.compare(other, most).dots == 0
+    [one, other]
+}
+
+/// How much light a dot has, from 0 to 1.
+priv fn light_at(shot: rubra.draw.Shot, x: u64, y: u64) -> f32 { shot.at(x, y).to_light().x }
+
+priv fn is_close(a: f32, b: f32, by: f32 = 0.01) -> bool { std.f32.abs(a - b) <= by }
+
+test "draw2d.shapes: a rectangle covers just its dots, and half a dot is half as bright" {
+    provide { std.sys.Host, Metal } {
+        let sheet = rubra.draw2d.Sheet.new()
+        let white = rubra.core.Colour.WHITE
+        sheet.area(rubra.draw2d.Area.new(2.0, 2.0, 10.0, 4.0), white)
+        // From the middle of a dot to the middle of another one.
+        sheet.area(rubra.draw2d.Area.new(2.5, 10.0, 10.0, 4.0), white)
+        // A line thinner than a dot is as much darker as it is thinner.
+        sheet.area(rubra.draw2d.Area.new(2.0, 20.4, 10.0, 0.25), white)
+        for shot in both_shots(sheet, 40, 30, 1)? {
+            assert shot.at(2, 2) == white && shot.at(11, 5) == white
+            assert shot.at(1, 3) == rubra.core.Colour.BLACK && shot.at(12, 3) == rubra.core.Colour.BLACK
+            assert is_close(light_at(shot, 2, 11), 0.5) && is_close(light_at(shot, 12, 11), 0.5)
+            assert shot.at(7, 11) == white && is_close(light_at(shot, 7, 20), 0.25)
+        }
+    }
+}
+
+test "draw2d.shapes: a circle has the light of its area, wherever it lies and however it is turned" {
+    provide { std.sys.Host, Metal } {
+        for (x, radius) in [(20.0f32, 12.0f32), (20.3, 5.5), (19.8, 1.5)] {
+            let sheet = rubra.draw2d.Sheet.new()
+            sheet.placing = rubra.draw2d.Affine.turned(0.4).then(rubra.draw2d.Affine.moved(at(x, 20.0)))
+            sheet.circle(math.Vec2.ZERO, radius, rubra.core.Colour.WHITE)
+            for shot in both_shots(sheet, 40, 40, 2)? {
+                let sum: f32 = 0.0
+                for i in 0..40 * 40u64 { sum += light_at(shot, i % 40, i / 40) }
+                let area = std.f32.PI * radius * radius
+                // An edge that is told by how far it is away counts a bent one for straight, which makes the
+                // smallest of these circles 0.26 dots larger.
+                assert is_close(sum, area, area * 0.005 + 0.3)
+            }
+        }
+    }
+}
+
+test "draw2d.shapes: round corners, edges and lines lie where they are asked for" {
+    provide { std.sys.Host, Metal } {
+        let sheet = rubra.draw2d.Sheet.new()
+        let white = rubra.core.Colour.WHITE
+        sheet.area(rubra.draw2d.Area.new(2.0, 2.0, 30.0, 20.0), white, 8.0)
+        sheet.frame(rubra.draw2d.Area.new(40.0, 2.0, 30.0, 20.0), white, 3.0)
+        sheet.ellipse(at(55.0, 40.0), at(14.0, 9.0), white, 3.0)
+        sheet.line(at(4.0, 30.0), at(24.0, 50.0), white, 4.0)
+        for shot in both_shots(sheet, 80, 60, 3)? {
+            // The corner is cut, and a step further along the slope is inside.
+            assert light_at(shot, 2, 2) < 0.01 && light_at(shot, 6, 6) > 0.99 && light_at(shot, 2, 12) > 0.99
+            assert light_at(shot, 42, 12) > 0.99 && light_at(shot, 43, 12) < 0.01
+            assert light_at(shot, 55, 4) > 0.99 && light_at(shot, 55, 5) < 0.01
+            assert light_at(shot, 55, 32) > 0.99 && light_at(shot, 55, 40) < 0.01
+            assert light_at(shot, 14, 40) > 0.99 && light_at(shot, 14, 45) < 0.01
+        }
+    }
+}
+
+test "draw2d.shapes: colours run evenly in light from corner to corner" {
+    provide { std.sys.Host, Metal } {
+        let sheet = rubra.draw2d.Sheet.new()
+        let (black, white) = (rubra.core.Colour.BLACK, rubra.core.Colour.WHITE)
+        sheet.area_of_colours(rubra.draw2d.Area.new(0.0, 0.0, 100.0, 10.0), [black, white, white, black])
+        for shot in both_shots(sheet, 100, 10, 1)? {
+            for x in [10u64, 25, 50, 90] {
+                // The soft edge reaches a dot further on each side, over which it runs on.
+                assert is_close(light_at(shot, x, 5), (x.to_f32() + 1.5) / 102.0, 0.012)
+            }
+        }
+    }
+}
+
+test "draw2d.blending: each way of mixing gives the light that its formula says" {
+    provide { std.sys.Host, Metal } {
+        let (below, above) = (rubra.core.Colour.new(180, 90, 200), rubra.core.Colour.new(120, 220, 60, 128))
+        let (old, new) = (below.to_light(), above.to_light())
+        for mixing in [rubra.draw2d.Mixing.Over, .Added, .Multiplied, .Screened, .Subtracted, .Prepared] {
+            let sheet = rubra.draw2d.Sheet.new()
+            sheet.fill(below)
+            sheet.mixing = mixing
+            sheet.area(rubra.draw2d.Area.new(0.0, 0.0, 20.0, 20.0), above)
+            let (a, b, s) = (old.y, new.y, new.w)
+            let wanted = match mixing {
+                .Over => a * (1.0 - s) + b * s
+                .Added => a + b * s
+                .Multiplied => a * (1.0 - s) + a * b * s
+                .Screened => a + b * s - a * b * s
+                .Subtracted => a - b * s
+                // The colour is taken as it is, and what is below is still hidden.
+                .Prepared => a * (1.0 - s) + b
+            }
+            for shot in both_shots(sheet, 20, 20, 1)? {
+                assert is_close(shot.at(10, 10).to_light().y, std.f32.clamp(wanted, 0.0, 1.0), 0.006)
+            }
+        }
+    }
+}
+
+/// Half red and half blue, with a dot in the corner that is not solid.
+priv fn two_halves() -> Vec<u8> {
+    let dots: Vec<u8> = []
+    for i in 0..8 * 8u64 {
+        let colour = if i % 8 < 4 { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] }
+        for part in colour { dots.push(part) }
+    }
+    dots
+}
+
+test "draw2d.textures: a picture, a part of it, and its changes are seen as they are" {
+    provide { std.sys.Host, Metal } {
+        let (red, blue) = (rubra.core.Colour.new(255, 0, 0), rubra.core.Colour.new(0, 0, 255))
+        let sheet = rubra.draw2d.Sheet.new()
+        let id = sheet.keep_dots(two_halves(), 8, 8, rubra.draw2d.Look { is_blocky: true })
+        let whole = rubra.draw2d.Area.new(0.0, 0.0, 16.0, 16.0)
+        sheet.picture(id, whole)
+        let right = rubra.draw2d.Area.new(4.0, 0.0, 4.0, 8.0)
+        sheet.picture(id, rubra.draw2d.Area.new(20.0, 0.0, 16.0, 16.0), rubra.core.Colour.WHITE, .Some(right))
+        for shot in both_shots(sheet, 40, 20, 1)? {
+            assert shot.at(7, 8) == red && shot.at(8, 8) == blue
+            assert shot.at(21, 8) == blue && shot.at(35, 15) == blue
+        }
+
+        // On the same card, so that it has the picture before.
+        let card = open()?
+        let painter = rubra.headless.Painter.new()?
+        for only_grows in [false, true] {
+            sheet.clear()
+            if only_grows { sheet.only_grows(id) }
+            sheet.picture(id, whole)
+            let _ = card.shoot_sheet(sheet, 20, 20)?
+            let _ = painter.shoot_sheet(sheet, 20, 20)?
+            sheet.clear()
+            let dot: [u8; 4] = if only_grows { [0, 255, 0, 255] } else { [255, 255, 0, 255] }
+            sheet.change_dots(id, 1, 1, 1, 1, dot)
+            sheet.picture(id, whole)
+            let colour = rubra.core.Colour.new(dot[0], dot[1], dot[2])
+            for shot in [card.shoot_sheet(sheet, 20, 20)?, painter.shoot_sheet(sheet, 20, 20)?] {
+                assert shot.at(3, 3) == colour && shot.at(5, 3) == red && shot.at(3, 5) == red
+            }
+        }
+        card.close()
+    }
+}
+
+test "draw2d.textures: soft edges of a picture have no dark seam" {
+    provide { std.sys.Host, Metal } {
+        let sheet = rubra.draw2d.Sheet.new()
+        // A white dot beside one of nothing, whose hidden colour is black. Between both it is half white.
+        let id = sheet.keep_dots([255, 255, 255, 255, 0, 0, 0, 0], 2, 1)
+        sheet.fill(rubra.core.Colour.WHITE)
+        sheet.picture(id, rubra.draw2d.Area.new(0.0, 0.0, 40.0, 20.0))
+        for shot in both_shots(sheet, 40, 20, 1)? {
+            for x in 0..40u64 { assert light_at(shot, x, 10) > 0.985 }
+        }
+    }
+}
+
+test "draw2d.textures: a picture that is half solid gives half of its light, and its hidden colours none" {
+    provide { std.sys.Host, Metal } {
+        let sheet = rubra.draw2d.Sheet.new()
+        let half = sheet.keep_dots([255, 255, 255, 128], 1, 1)
+        let hidden = sheet.keep_dots([255, 0, 0, 0], 1, 1)
+        // The same half, whose light was made less before.
+        let less = rubra.core.Colour.from_light(math.Vec4.splat(128.0 / 255.0)).r
+        let made = sheet.keep_dots([less, less, less, 128], 1, 1, rubra.draw2d.Look {}, true)
+        let all = [half, hidden, made]
+        for i in 0..3u64 { sheet.picture(all[i], rubra.draw2d.Area.new(i.to_f32() * 20.0, 0.0, 20.0, 20.0)) }
+        for shot in both_shots(sheet, 60, 20, 1)? {
+            assert is_close(light_at(shot, 10, 10), 128.0 / 255.0) && light_at(shot, 30, 10) == 0.0
+            assert is_close(light_at(shot, 50, 10), 128.0 / 255.0)
+        }
+    }
+}
+
+test "draw2d.textures: numbers in a picture reach a shader of the game as they are" {
+    provide { std.sys.Host, Metal } {
+        let sheet = rubra.draw2d.Sheet.new()
+        let look = rubra.draw2d.Look { is_numbers: true }
+        let id = sheet.keep_dots([51, 102, 204, 0], 1, 1, look)
+        let changed = sheet.keep_dots([0, 0, 0, 0], 1, 1, look)
+        sheet.change_dots(changed, 0, 0, 1, 1, [51, 102, 204, 0])
+        // Solid, with the numbers as amounts of light.
+        let source = "fn painted(seen: Seen, own: vec4f) -> vec4f { return vec4f(own.rgb, 1.0); }"
+        sheet.shader = .Some(sheet.keep_shader(source)?)
+        sheet.picture(id, rubra.draw2d.Area.new(0.0, 0.0, 20.0, 20.0))
+        sheet.picture(changed, rubra.draw2d.Area.new(20.0, 0.0, 20.0, 20.0))
+        for shot in both_shots(sheet, 40, 20, 1)? {
+            for x in [10u64, 30] {
+                let light = shot.at(x, 10).to_light()
+                assert is_close(light.x, 0.2) && is_close(light.y, 0.4) && is_close(light.z, 0.8)
+            }
+        }
+    }
+}
+
+test "draw2d.masks: nothing is seen outside of a cut, also when it reaches beyond the sheet" {
+    provide { std.sys.Host, Metal } {
+        let sheet = rubra.draw2d.Sheet.new()
+        sheet.cut = .Some(rubra.draw2d.Area.new(5.0, -50.0, 1000.0, 60.0))
+        sheet.fill(rubra.core.Colour.WHITE)
+        sheet.cut = .Some(rubra.draw2d.Area.new(-50.0, 0.0, 10.0, 10.0))
+        sheet.fill(rubra.core.Colour.WHITE)
+        for shot in both_shots(sheet, 20, 20, 0)? {
+            assert shot.at(5, 0) == rubra.core.Colour.WHITE && shot.at(19, 9) == rubra.core.Colour.WHITE
+            assert shot.at(4, 5) == rubra.core.Colour.BLACK && shot.at(10, 10) == rubra.core.Colour.BLACK
+        }
+    }
+}
+
+test "game.sheet: a sheet lies over the picture of a game, and is as sharp as the window" {
+    provide { std.sys.Host, Metal } {
+        let picture = plan()
+        picture.sky = .Plain(rubra.core.Colour.BLUE)
+        let sheet = rubra.draw2d.Sheet.new()
+        sheet.sharpness = 2.0
+        sheet.area(rubra.draw2d.Area.new(5.0, 5.0, 10.0, 10.0), rubra.core.Colour.WHITE)
+        let card = open()?
+        let alone = card.shoot(picture, 60, 60)?
+        let painter = rubra.headless.Painter.new()?
+        for shot in [card.shoot_both(picture, sheet, 60, 60)?, painter.shoot_both(picture, sheet, 60, 60)?] {
+            assert shot.at(10, 10) == rubra.core.Colour.WHITE && shot.at(29, 29) == rubra.core.Colour.WHITE
+            assert shot.at(9, 9) == alone.at(9, 9) && shot.at(30, 30) == alone.at(30, 30)
+        }
+        card.close()
+    }
+}

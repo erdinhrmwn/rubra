@@ -1,0 +1,281 @@
+/// How much of each dot a path covers, worked out exactly from its lines.
+namespace rubra.draw2d
+
+/// The first way from outside to a picture ends this far left of it and above it. The numbers are odd ones,
+/// so that no corner of a path lies on that way.
+priv const ODD_X: f64 = 0.031_415_926_535_897_9
+priv const ODD_Y: f64 = 0.027_182_818_284_590_4
+
+/// How loosely curves are followed where every dot should be right to one of its 255 steps. Half of a step
+/// goes to this, and the other half to rounding.
+priv const MASK_LOOSE: f32 = 1.0 / 512.0
+
+/// Lines that end up in the wrong order by less than this many dots are left so.
+priv const SAME_ORDER: f64 = 0.000_001
+
+/// Between two crossings it goes on by at least so much of a dot, so that rounding cannot hold it up.
+priv const LEAST_STEP: f64 = 0.000_000_1
+
+/// Raster side by side whose cover is wanted. `left` and `top` are the corner of the first one.
+@derive(Copy)
+priv struct Raster {
+    left: f64
+    top: f64
+    wide: u64
+    high: u64
+}
+
+/// A line that goes down through the dots, measured from the corner of the first dot.
+@derive(Copy)
+priv struct Strand {
+    top: f64
+    bottom: f64
+    /// Where it is at `top`, and how far it goes to the right for each step down.
+    x: f64
+    slope: f64
+    /// How much the number of turns grows from its left to its right.
+    turns: i32
+    /// Where it is at the height that is worked on.
+    now: f64
+}
+
+priv struct Sweep {
+    strands: Vec<Strand> = []
+    active: Vec<u64> = []
+    /// For the dots of a row, how much more of them is covered than of the dot before.
+    sums: Vec<f64> = []
+    covers: Vec<f32> = []
+}
+
+/// Works out for each dot of a small picture how much of it the path covers: 0 for nothing, and 255 for all
+/// of it. The picture has `wide` times `high` dots, row after row, and `into` holds only these afterwards.
+/// The path is seen through `affine`, which can move it by parts of a dot. Where outlines lie over each other
+/// nothing counts twice.
+pub fn Path.cover_into(
+    path: Path,
+    affine: Affine,
+    rule: Inside,
+    wide: u64,
+    high: u64,
+    mut into: Vec<u8>,
+    mut room: PathRoom,
+) {
+    into.clear()
+    if wide == 0 || high == 0 { return }
+
+    path.lines_into(affine, MASK_LOOSE, mut room.lines)
+    gather_edges(mut room)
+    let (all, least) = gather_all(mut room)
+    let dots = Raster { left: 0.0, top: 0.0, wide, high }
+    let turns = turns_level(room, all, least, -ODD_X, -ODD_Y)
+    cover_dots(mut room, all, dots, turns, rule)
+    for cover in room.sweep.covers {
+        into.push(std.f32.round(cover * 255.0).to_u8())
+    }
+}
+
+/// Makes a group of all edges, and says how far left something is certainly outside.
+priv fn gather_all(mut room: PathRoom) -> (LineStretch, f64) {
+    room.groups.clear()
+    let least: f64 = 0.0
+    for i in 0..room.edges.len() {
+        room.groups.push(i)
+        least = std.f64.min(least, room.edges[i].ax)
+    }
+    (LineStretch { from: 0, to: room.groups.len(), is_closed: false }, least - 1.0)
+}
+
+/// Puts the cover of all these dots into `room.sweep.covers`. The group has at least all edges that come
+/// closer than half a dot to them. `turns` is how often the path goes around the place that is `ODD_X` left
+/// of the first dot and `ODD_Y` above it.
+priv fn cover_dots(mut room: PathRoom, group: LineStretch, dots: Raster, turns: i32, rule: Inside) {
+    room.sweep.strands.clear()
+    for i in group.from..group.to {
+        add_strands(mut room.sweep.strands, room.edges[room.groups[i]], dots)
+    }
+    room.sweep.strands.sort_unstable_by { a, b => by_size(a.top, b.top) }
+    room.sweep.run(dots, turns, rule)
+}
+
+/// Goes down through the dots, from one height where something changes to the next.
+priv fn Sweep.run(mut sweep: Sweep, dots: Raster, turns: i32, rule: Inside) {
+    sweep.active.clear()
+    sweep.covers.clear()
+    let next: u64 = 0
+    for row in 0..dots.high {
+        sweep.sums.clear()
+        for _ in 0..=dots.wide {
+            sweep.sums.push(0.0)
+        }
+        let y = row.to_f64()
+        let end = y + 1.0
+        while y < end {
+            while next < sweep.strands.len() && sweep.strands[next].top <= y {
+                sweep.active.push(next)
+                next += 1
+            }
+            let until = end
+            if next < sweep.strands.len() { until = std.f64.min(end, sweep.strands[next].top) }
+            until = sweep.next_change(y, until)
+            sweep.add_slab(until - y, turns, rule)
+            y = until
+        }
+        sweep.finish_row(dots.wide)
+    }
+}
+
+/// Puts the strands in their order from left to right at `y`, and says how far down they stay in it, but no
+/// further than `until`.
+priv fn Sweep.next_change(mut sweep: Sweep, y: f64, until: f64) -> f64 {
+    let kept: u64 = 0
+    let soonest = until
+    for i in 0..sweep.active.len() {
+        let at = sweep.active[i]
+        let strand = sweep.strands[at]
+        if strand.bottom <= y { continue }
+
+        soonest = std.f64.min(soonest, strand.bottom)
+        strand.now = strand.x + (y - strand.top) * strand.slope
+        sweep.strands[at].now = strand.now
+        // Nearly all are in order already, as they were a little further up.
+        let to = kept
+        while to > 0 && strand.goes_before(sweep.strands[sweep.active[to - 1]]) {
+            sweep.active[to] = sweep.active[to - 1]
+            to -= 1
+        }
+        sweep.active[to] = at
+        kept += 1
+    }
+    sweep.active.truncate(kept)
+
+    // The first two to cross each other are neighbours.
+    let cut = soonest
+    for i in 1..std.num.max(kept, 1) {
+        let (left, right) = (sweep.strands[sweep.active[i - 1]], sweep.strands[sweep.active[i]])
+        let closing = left.slope - right.slope
+        let gap = right.now - left.now
+        if closing * (soonest - y) > gap + SAME_ORDER { cut = std.f64.min(cut, y + gap / closing) }
+    }
+    std.f64.min(soonest, std.f64.max(cut, y + LEAST_STEP))
+}
+
+priv fn Strand.goes_before(strand: Strand, other: Strand) -> bool {
+    let gap = other.now - strand.now
+    // Where two leave the same place, the one that goes further left is the left one.
+    if std.f64.abs(gap) < SAME_ORDER * SAME_ORDER { return strand.slope < other.slope }
+    gap > 0.0
+}
+
+/// Adds what is covered between two heights without a change.
+priv fn Sweep.add_slab(mut sweep: Sweep, high: f64, turns: i32, rule: Inside) {
+    let around = turns
+    let was_inside = is_inside(rule, turns)
+    if was_inside { sweep.sums[0] += high }
+    for at in sweep.active {
+        let strand = sweep.strands[at]
+        around += strand.turns
+        let gets_inside = is_inside(rule, around)
+        if gets_inside == was_inside { continue }
+
+        let lower = strand.now + high * strand.slope
+        add_side(mut sweep.sums, strand.now, lower, if gets_inside { high } else { -high })
+        was_inside = gets_inside
+    }
+}
+
+/// Everything right of a line from `x` to `lower` gets covered for the height `high`.
+priv fn add_side(mut sums: Vec<f64>, x: f64, lower: f64, high: f64) {
+    let wide = (sums.len() - 1).to_f64()
+    let (left, right) = (std.f64.min(x, lower), std.f64.max(x, lower))
+    if right <= 0.0 {
+        sums[0] += high
+        return
+    }
+    if left >= wide { return }
+    if right - left < SAME_ORDER {
+        let place = std.f64.max(left, 0.0)
+        add_to_dot(mut sums, std.f64.floor(place), std.f64.fract(place), high)
+        return
+    }
+    let steep = high / (right - left)
+    if left < 0.0 { sums[0] += steep * -left }
+    let dot = std.f64.floor(std.f64.max(left, 0.0))
+    while dot < right && dot < wide {
+        let (from, to) = (std.f64.max(left, dot), std.f64.min(right, dot + 1.0))
+        add_to_dot(mut sums, dot, (from + to) / 2.0 - dot, steep * (to - from))
+        dot += 1.0
+    }
+}
+
+/// `part` is how much of the dot lies left of the line, on average.
+@inline(always)
+priv fn add_to_dot(mut sums: Vec<f64>, dot: f64, part: f64, high: f64) {
+    let i = dot.to_u64()
+    sums[i] += high * (1.0 - part)
+    sums[i + 1] += high * part
+}
+
+priv fn Sweep.finish_row(mut sweep: Sweep, wide: u64) {
+    let sum: f64 = 0.0
+    for i in 0..wide {
+        sum += sweep.sums[i]
+        sweep.covers.push(rounded(sum))
+    }
+}
+
+/// What differs from nothing or from all only by rounding is made just that.
+priv fn rounded(cover: f64) -> f32 {
+    if cover < SAME_ORDER { return 0.0 }
+    if cover > 1.0 - SAME_ORDER { return 1.0 }
+    cover.to_f32()
+}
+
+/// Adds what an edge has right of the first dots and within their height. What lies further left is left out.
+/// Where the edge goes there, the number of turns changes for everything below, as with a line straight down.
+priv fn add_strands(mut strands: Vec<Strand>, edge: Edge, dots: Raster) {
+    let (ax, ay) = (edge.ax - dots.left, edge.ay - dots.top)
+    let (bx, by) = (edge.bx - dots.left, edge.by - dots.top)
+    let high = dots.high.to_f64()
+    let wide = dots.wide.to_f64()
+    if (ax < -ODD_X) != (bx < -ODD_X) {
+        let y = ay + (-ODD_X - ax) * ((by - ay) / (bx - ax))
+        if y > -ODD_Y && y < high {
+            let top = std.f64.max(y, 0.0)
+            let turns = if ax < bx { 1 } else { -1 }
+            strands.push(Strand { top, bottom: high, x: -ODD_X, slope: 0.0, turns, now: 0.0 })
+        }
+        if ax < bx {
+            ax = -ODD_X
+            ay = y
+        } else {
+            bx = -ODD_X
+            by = y
+        }
+    } else if ax < -ODD_X {
+        return
+    }
+    if ax >= wide && bx >= wide { return }
+    if ay == by { return }
+
+    let slope = (bx - ax) / (by - ay)
+    let (x, top, bottom) = if ay < by { (ax, ay, by) } else { (bx, by, ay) }
+    if bottom <= 0.0 || top >= high { return }
+
+    let inside = std.f64.max(top, 0.0)
+    strands.push(
+        Strand {
+            top: inside
+            bottom
+            x: x + (inside - top) * slope
+            slope
+            turns: if ay < by { -1 } else { 1 }
+            now: 0.0
+        },
+    )
+}
+
+priv fn by_size(a: f64, b: f64) -> std.Ordering {
+    if a < b { return .Less }
+    if a > b { return .Greater }
+    .Equal
+}

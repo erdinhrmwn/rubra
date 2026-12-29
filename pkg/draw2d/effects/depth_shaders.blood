@@ -1,0 +1,162 @@
+/// Passes that look how far away things are: dark corners, mist and reflections.
+namespace rubra.draw2d
+
+/// How much light reaches a place. 12 looks go around it on a spiral, and each one that finds something above
+/// the surface takes light away, by how steeply it stands there and how close it is. The spiral is turned in
+/// 16 ways, in a square of 4 by 4 dots, and `CORNERS` mixes just such a square again.
+priv const OPENNESS: str = """
+fn sixteenth(at: vec2f) -> f32 {
+    let x = i32(at.x) & 3;
+    let y = i32(at.y) & 3;
+    // Far apart for neighbours: the bits of both numbers, turned around and woven into each other.
+    let mixed = x ^ y;
+    return f32(((mixed & 1) << 3) | ((y & 1) << 2) | (mixed & 2) | ((y & 2) >> 1)) / 16.0;
+}
+
+// Whether something small stands between a place and the sun.
+fn is_touched(place: vec3f, part: f32) -> bool {
+    let long = given.values[1].y;
+    for (var i = 0; i < 12; i++) {
+        let there = place + given.to_sun.xyz * (long * (f32(i) + 0.25 + part) / 12.0);
+        if there.z <= given.lens.z { return false; }
+        let uv = uv_of(there);
+        if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) { return false; }
+        let behind = behind_by(there);
+        // Depths of far away things are coarse.
+        if behind > 0.004 + there.z * 0.003 && behind < given.values[1].z { return true; }
+    }
+    return false;
+}
+
+fn changed(at: vec2f) -> vec4f {
+    // At half the size the middle of a dot lies between four of the picture. This is one of them.
+    let uv = middle_of((at - 0.25) / given.size.xy);
+    if raw_depth(uv) <= 0.0 { return vec4f(1.0); }
+    let place = seen_place(uv);
+    let normal = normal_at(uv, place);
+    let part = sixteenth(at);
+    let radius = given.values[0].x;
+    let reach = radius / (given.lens.xy * 2.0 * widening(place.z));
+    var hidden = 0.0;
+    for (var i = 0; i < 12; i++) {
+        let far = (f32(i) + 0.5) / 12.0;
+        let turn = f32(i) * 2.3999632 + part * 6.2831853;
+        let way = seen_place(uv + vec2f(cos(turn), sin(turn)) * reach * far) - place;
+        let squared = dot(way, way);
+        let steep = max(dot(normal, way) * inverseSqrt(squared + 0.000001) - given.values[0].z, 0.0);
+        hidden += steep * saturate(1.0 - squared / (radius * radius));
+    }
+    var open = saturate(1.0 - given.values[0].y * hidden * 2.0 / 12.0);
+    let faces_sun = dot(normal, given.to_sun.xyz);
+    if given.to_sun.w > 0.0 && given.values[1].x > 0.0 && faces_sun > 0.0 {
+        let above = place + normal * (0.01 + place.z * 0.002);
+        if is_touched(above, part) { open *= 1.0 - given.values[1].x; }
+    }
+    return vec4f(open);
+}
+"""
+
+/// Mixes 4 by 4 dots of how much light there is, but only those that lie on the same surface as this one.
+priv const CORNERS: str = """
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    let uv = at / given.size.xy;
+    if raw_depth(uv) <= 0.0 { return own; }
+    let place = seen_place(uv);
+    let normal = normal_at(uv, place);
+    let size = vec2i(textureDimensions(second));
+    let first = vec2i(floor(uv * vec2f(size) - 1.5));
+    var sum = 0.0;
+    var weights = 0.0;
+    for (var i = 0; i < 16; i++) {
+        let texel = clamp(first + vec2i(i & 3, i >> 2u), vec2i(0), size - 1);
+        // The same dot of the picture that `OPENNESS` looked at.
+        let there = seen_place((vec2f(texel) + 0.25) / vec2f(size));
+        let weight = exp(-abs(dot(normal, there - place)) / (0.01 + place.z * 0.002)) + 0.00001;
+        sum += textureLoad(second, texel, 0).r * weight;
+        weights += weight;
+    }
+    return vec4f(own.rgb * (sum / weights), own.a);
+}
+"""
+
+/// Mist by how much of it lies on the way. The sun shines through it by how closely one looks towards it, and
+/// by how much of the way to it on the screen is open sky.
+priv const MIST: str = """
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    let uv = at / given.size.xy;
+    let is_sky = raw_depth(uv) <= 0.0;
+    let place = seen_place(uv);
+    let way = select(normalize(place), vec3f(0.0, 0.0, 1.0), given.lens.w > 0.0);
+    let far = select(length(place), place.z, given.lens.w > 0.0);
+    var hidden = given.values[0].z * (1.0 - exp(-max(far - given.values[0].y, 0.0) * given.values[0].x));
+    if is_sky { hidden = given.values[0].z * given.values[0].w; }
+
+    var rays = 0.0;
+    let towards = dot(way, given.to_sun.xyz);
+    if given.to_sun.w > 0.0 && given.values[2].x > 0.0 && given.to_sun.z > 0.01 && towards > 0.0 {
+        let sun = uv_of(given.to_sun.xyz);
+        var seen = 0.0;
+        for (var i = 0; i < 32; i++) {
+            let there = mix(uv, sun, (f32(i) + 0.5) / 32.0);
+            seen += select(0.0, 1.0, raw_depth(clamp(there, vec2f(0.0), vec2f(1.0))) <= 0.0);
+        }
+        rays = given.values[2].x * pow(towards, given.values[2].y) * seen / 32.0;
+    }
+    let veil = given.values[1].rgb + given.sunlight.rgb * rays;
+    return vec4f(own.rgb * (1.0 - hidden) + veil * hidden * own.a, own.a);
+}
+"""
+
+/// Follows the way that light was thrown back until it goes behind something in the picture, and then looks
+/// there more closely. Whatever it is that far behind then has nothing to do with it.
+priv const REFLECTIONS: str = """
+fn distance_to_hit(begin: vec3f, way: vec3f) -> f32 {
+    var before = 0.0;
+    for (var i = 1; i <= 48; i++) {
+        // Small steps at first, as what stands close is seen best.
+        let part = f32(i) / 48.0;
+        let after = given.values[0].y * part * part;
+        let there = begin + way * after;
+        if there.z <= given.lens.z { break; }
+        let seen = uv_of(there);
+        if any(seen < vec2f(0.0)) || any(seen > vec2f(1.0)) { break; }
+        if behind_by(there) > 0.0 {
+            var near = before;
+            var far = after;
+            for (var k = 0; k < 6; k++) {
+                let middle = (near + far) * 0.5;
+                if behind_by(begin + way * middle) > 0.0 { far = middle; } else { near = middle; }
+            }
+            if behind_by(begin + way * far) < given.values[0].z { return far; }
+        }
+        before = after;
+    }
+    return -1.0;
+}
+
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    let uv = at / given.size.xy;
+    if raw_depth(uv) <= 0.0 { return own; }
+    let place = seen_place(uv);
+    let normal = normal_at(uv, place);
+    let faces_up = saturate(dot(normal, given.up.xyz) * 5.0 - 4.0);
+    let to_place = select(normalize(place), vec3f(0.0, 0.0, 1.0), given.lens.w > 0.0);
+    let away = 1.0 - saturate(-dot(to_place, normal));
+    let from_side = away * away * away * away * away;
+    var strength = given.values[0].x * mix(given.values[0].w, 1.0, from_side);
+    strength *= mix(1.0, faces_up, given.values[1].x);
+    if strength <= 0.001 { return own; }
+
+    let way = reflect(to_place, normal);
+    let begin = place + normal * (0.01 + place.z * 0.002);
+    let far = distance_to_hit(begin, way);
+    if far < 0.0 { return own; }
+    let seen = uv_of(begin + way * far);
+    let to_edge = min(min(seen.x, 1.0 - seen.x), min(seen.y, 1.0 - seen.y));
+    let fades = saturate(to_edge / max(given.values[1].y, 0.0001)) * (1.0 - far / given.values[0].y);
+    return vec4f(mix(own.rgb, smooth_at(seen).rgb, strength * fades), own.a);
+}
+"""

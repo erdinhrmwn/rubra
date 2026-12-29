@@ -1,0 +1,347 @@
+/// The way of a runner through one step: along the ground, around its bends, over small steps, along walls,
+/// and past corners.
+namespace rubra.physics2d
+
+/// More surfaces than somebody touches at once.
+priv const MOST_PLANES: u64 = 8
+/// What looks down more than this is a ceiling, as the cosine.
+priv const CEILING: f32 = 0.1
+/// Seconds after a jump in which nothing is landed on, so that a run uphill does not swallow a jump.
+priv const TAKES_OFF: f32 = 0.1
+
+/// A surface that somebody cannot go through: along `normal` they have to come at least `least` in this
+/// step, as it moves itself.
+@derive(Copy)
+priv struct Plane { normal: math.Vec2, least: f32 }
+
+/// Somebody on their way.
+@derive(Copy)
+priv struct Course {
+    at: math.Vec2
+    /// The part of the step that is left.
+    left: f32
+    /// How far they would come in a whole step, going on like this.
+    rate: math.Vec2
+    /// How fast they were in the world when it began, and are at its end.
+    before: math.Vec2
+    velocity: math.Vec2
+    planes: [Plane; 8]
+    count: u64
+    /// Whether they are on the ground, how far they want along it in a whole step, and what carries them.
+    is_running: bool
+    stride: f32
+    along: math.Vec2
+    drift: math.Vec2
+    ground: Option<Ground>
+    /// How hard they came down in this step.
+    landed: Option<f32>
+    /// The way of the whole step from the last bend on.
+    leg: math.Vec2
+    bends: u64
+    /// Whether they were put past an edge, which leaves no straight way to where they are.
+    is_put: bool
+    slope: math.Vec2
+    ran_against: Option<Wall>
+    is_crushed: bool
+}
+
+/// The way that is nearest to `wanted` and goes into none of the planes, or none when they leave no room.
+priv fn free_way(wanted: math.Vec2, planes: [Plane; 8], count: u64, slack: f32) -> Option<math.Vec2> {
+    if is_free_way(wanted, planes, count, slack) { return .Some(wanted) }
+    let (best, nearest): (Option<math.Vec2>, f32) = (.None, std.f32.INFINITY)
+    for i in 0..count {
+        let one = planes[i]
+        let along = wanted.add(one.normal.scale(one.least - wanted.dot(one.normal)))
+        if along.distance_sq(wanted) < nearest && is_free_way(along, planes, count, slack) {
+            nearest = along.distance_sq(wanted)
+            best = .Some(along)
+        }
+    }
+    if best.is_some() { return best }
+    // Into the corner between two of them.
+    for i in 0..count {
+        for k in 0..i {
+            let (one, other) = (planes[i], planes[k])
+            let turned = cross(one.normal, other.normal)
+            if std.f32.abs(turned) < SAME_WAY { continue }
+            let corner = math.Vec2.new(
+                (one.least * other.normal.y - other.least * one.normal.y) / turned,
+                (other.least * one.normal.x - one.least * other.normal.x) / turned,
+            )
+            if corner.distance_sq(wanted) < nearest && is_free_way(corner, planes, count, slack) {
+                nearest = corner.distance_sq(wanted)
+                best = .Some(corner)
+            }
+        }
+    }
+    best
+}
+
+priv fn is_free_way(way: math.Vec2, planes: [Plane; 8], count: u64, slack: f32) -> bool {
+    for i in 0..count {
+        if way.dot(planes[i].normal) < planes[i].least - slack { return false }
+    }
+    true
+}
+
+/// Goes on until the step is over.
+priv fn follow(mut runner: Runner, world: World, m: Mover, mut c: Course) {
+    for _ in 0..MOST_PLANES {
+        if c.left <= 0.0 { return }
+        let way = c.rate.scale(c.left)
+        let begin = 1.0 - c.left
+        let .Some(found) = first_in_way(world, m, c.at, way, begin, c.left, FIRM) else {
+            c.at = c.at.add(way)
+            c.leg = c.leg.add(way)
+            c.left = 0.0
+            return
+        }
+        c.at = c.at.add(way.scale(found.part))
+        c.leg = c.leg.add(way.scale(found.part))
+        c.left *= 1.0 - found.part
+        meet_surface(mut runner, world, m, mut c, found)
+        c.bends += 1
+        // As if they had come here with the ground alone.
+        c.leg = c.drift.scale(1.0 - c.left)
+    }
+}
+
+/// Decides what becomes of somebody who meets something that does not give way.
+priv fn meet_surface(mut runner: Runner, world: World, m: Mover, mut c: Course, found: InWay) {
+    let slot = world.pieces[found.piece.to_u64()].body.to_u64()
+    let drift = drift_of(world, slot, c.at.add(m.sole), m.seconds)
+    let normal = found.hit.normal
+    let rises = normal.dot(m.up)
+    let takes_off = runner.since_jump < TAKES_OFF && !c.is_running
+    if rises >= m.least && !takes_off && runner.flight.is_none() {
+        stand_on(runner, m, mut c, ground_of(world, m, found, c.at), drift)
+        return
+    }
+
+    let seen = c.rate.sub(drift)
+    let ahead = seen.dot(m.right)
+    let is_beside = normal.dot(m.right) * ahead < 0.0
+    if rises > -CEILING && is_beside && climb_over(runner, world, m, mut c, std.f32.copysign(1.0, ahead)) {
+        return
+    }
+    if rises < -CEILING && !c.is_running && seen.dot(m.up) > 0.0 && slip_past(runner, world, m, mut c) {
+        return
+    }
+
+    let here = c.before.lerp(c.velocity, 1.0 - c.left)
+    let speed = drift.scale(1.0 / m.seconds).sub(here).dot(normal)
+    remember_bump(mut runner, found.hit, speed)
+    if std.f32.abs(rises) <= LEANS {
+        c.ran_against = .Some(Wall {
+            entity: found.hit.entity
+            side: std.f32.copysign(1.0, -normal.dot(m.right))
+            at: found.hit.at
+            normal
+            material: found.hit.material
+            tag: found.hit.tag
+            velocity: drift.scale(1.0 / m.seconds)
+            is_slippery: world.surfaces.of(found.hit.material).is_slippery
+        })
+    }
+    if rises > LEANS { c.slope = normal }
+    let least = if takes_off { std.f32.INFINITY } else { m.least }
+    let out = if runner.flight.is_some() { normal } else { wall_of(normal, seen, m.up, least) }
+    slide_on(m, mut c, Plane { normal: out, least: drift.dot(out) })
+}
+
+/// Goes on along a surface, as far as the others that were met leave room for that.
+priv fn slide_on(m: Mover, mut c: Course, plane: Plane) {
+    if c.count == MOST_PLANES {
+        c.left = 0.0
+        return
+    }
+    c.planes[c.count] = plane
+    c.count += 1
+    let slack = m.close * HARDLY_ANY
+    // On the ground nobody is led anywhere by what they run against.
+    let wanted = if c.is_running { c.drift } else { c.rate }
+    let goal = if c.is_running { c.drift } else { c.velocity.scale(m.seconds) }
+    if c.is_running { c.stride = 0.0 }
+    let .Some(rate) = free_way(wanted, c.planes, c.count, slack) else {
+        c.is_crushed = true
+        c.rate = math.Vec2.ZERO
+        c.velocity = math.Vec2.ZERO
+        c.left = 0.0
+        return
+    }
+    c.rate = rate
+    let speed = free_way(goal, c.planes, c.count, slack) ?? math.Vec2.ZERO
+    c.velocity = speed.scale(1.0 / m.seconds)
+}
+
+/// Goes on along the ground that was just met.
+priv fn stand_on(runner: Runner, m: Mover, mut c: Course, ground: Ground, drift: math.Vec2) {
+    let carried = drift.scale(1.0 / m.seconds)
+    let along = quarter(ground.normal)
+    if !c.is_running {
+        // As fast ahead as in the air. Otherwise whoever falls onto a slope would shoot down it.
+        c.landed = .Some(carried.sub(c.before.lerp(c.velocity, 1.0 - c.left)).dot(ground.normal))
+        c.stride = c.velocity.sub(carried).dot(m.right) * m.seconds
+        c.is_running = true
+    }
+    c.ground = .Some(ground)
+    c.drift = drift
+    c.along = along
+    c.planes[0] = Plane { normal: ground.normal, least: drift.dot(ground.normal) }
+    c.count = 1
+    let steps = if runner.build.is_even { c.stride } else { c.stride / along.dot(m.right) }
+    c.rate = along.scale(steps).add(drift)
+    c.velocity = along.scale(steps).scale(1.0 / m.seconds).add(carried)
+}
+
+/// Gets somebody onto a step that is low enough: raises them, puts them over its edge and lets them down.
+/// Returns whether that worked. In the air it is their toes that are helped onto an edge.
+priv fn climb_over(runner: Runner, world: World, m: Mover, mut c: Course, side: f32) -> bool {
+    let build = runner.build
+    let high = if c.is_running { build.stair } else { build.corner }
+    if high <= m.close || runner.flight.is_some() { return false }
+    let begin = 1.0 - c.left
+    let above = first_in_way(world, m, c.at, m.up.scale(high + m.close), begin, 0.0, FIRM)
+    let room = (if above is .Some(ceiling) { ceiling.part } else { 1.0 }) * (high + m.close)
+    let raised = c.at.add(m.up.scale(room))
+    // So far over the edge that their round soles do not slip off it.
+    let ahead = m.right.scale(side * past_an_edge(build, m))
+    if first_in_way(world, m, raised, ahead, begin, 0.0, FIRM).is_some() { return false }
+
+    let there = raised.add(ahead)
+    let below = first_in_way(world, m, there, m.up.scale(-room), begin, 0.0, FIRM)
+    let .Some(step) = below else { return false }
+    let rise = room * (1.0 - step.part)
+    if rise <= m.close || step.hit.normal.dot(m.up) < m.least { return false }
+    // Nor onto something higher that only a round sole gets over.
+    let feet = c.at.sub(m.up.scale(runner.height() / 2.0))
+    if step.hit.at.sub(feet).dot(m.up) > high + 2.0 * m.close { return false }
+
+    c.at = there.sub(m.up.scale(room * step.part))
+    c.is_put = true
+    // Whoever is still on their way up goes on.
+    if !c.is_running && c.velocity.dot(m.up) > 0.0 { return true }
+    let ground = ground_of(world, m, step, c.at)
+    let slot = world.pieces[step.piece.to_u64()].body.to_u64()
+    let drift = drift_of(world, slot, c.at.add(m.sole), m.seconds)
+    stand_on(runner, m, mut c, Ground { normal: m.up, ..ground }, drift)
+    true
+}
+
+/// How far round soles have to be over an edge to stand on it, or past one to get down from it.
+priv fn past_an_edge(build: Build, m: Mover) -> f32 {
+    build.round * (1.05 - std.f32.sqrt(1.0 - m.least * m.least)) + 4.0 * m.close
+}
+
+/// Moves somebody aside whose head only hit the edge of a ceiling. Returns whether that worked.
+priv fn slip_past(runner: Runner, world: World, m: Mover, mut c: Course) -> bool {
+    let far = runner.build.corner
+    if far <= m.close || runner.flight.is_some() { return false }
+    let begin = 1.0 - c.left
+    let ahead = c.velocity.dot(m.right)
+    let best = std.f32.INFINITY
+    let shift = math.Vec2.ZERO
+    for side in [1.0f32, -1.0] {
+        // Not back to where they come from.
+        if ahead * side < 0.0 { continue }
+        let aside = m.right.scale(side * far)
+        if first_in_way(world, m, c.at, aside, begin, 0.0, FIRM).is_some() { continue }
+        let there = c.at.add(aside)
+        if first_in_way(world, m, there, m.up.scale(far), begin, 0.0, FIRM).is_some() { continue }
+        let back = first_in_way(world, m, there.add(m.up.scale(far)), aside.neg(), begin, 0.0, FIRM)
+        let .Some(edge) = back else { continue }
+        // So far from it that the round of the head does not touch it on the way past.
+        let needed = far * (1.0 - edge.part) + m.close
+        if needed >= best { continue }
+        best = needed
+        shift = m.right.scale(side * needed)
+    }
+    if shift == math.Vec2.ZERO { return false }
+    c.at = c.at.add(shift)
+    c.is_put = true
+    true
+}
+
+/// Keeps somebody on the ground who ran over a bend or down a small step, and finds out what they stand on
+/// after the step. Without any ground they fall.
+priv fn stay_down(runner: Runner, world: World, m: Mover, mut c: Course) {
+    let build = runner.build
+    let path = c.rate.sub(c.drift)
+    // Whatever they could have run down on the way.
+    let steepest = std.f32.sqrt(1.0 - m.least * m.least) / m.least
+    let deep = std.f32.max(build.stair, path.length() * steepest) + m.close
+    let lift = 2.0 * m.close
+    let from = c.at.add(m.up.scale(lift))
+    let way = m.up.scale(-deep - lift)
+    let found = first_in_way(world, m, from, way, 1.0, 0.0, ALL)
+    if found is .Some(steep) && steep.hit.normal.dot(m.up) < m.least {
+        // Beside the ground there may be something steep that they only touch.
+        c.slope = steep.hit.normal
+        let part = 2.0 * lift / (deep + lift)
+        let sole = Mover { wants_ground: true, ..m }
+        found = if steep.part <= part {
+            first_in_way(world, sole, from, way.scale(part), 1.0, 0.0, ALL)
+        } else {
+            .None
+        }
+        if found is .Some(floor) { found = .Some(InWay { part: floor.part * part, ..floor }) }
+    }
+    if found.is_none() && get_down(build, world, m, mut c) { return }
+    let .Some(below) = found else {
+        c.ground = .None
+        return
+    }
+    let ground = ground_of(world, m, below, c.at)
+    c.ground = .Some(ground)
+    let depth = below.part * (deep + lift) - lift
+    if depth >= -m.close / 4.0 && depth <= m.close / 2.0 { return }
+    let landing = c.at.sub(m.up.scale(depth))
+    let bent = around_bend(world, m, c, ground.normal, landing)
+    let change = bent.sub(c.at)
+    c.at = bent
+    if depth <= lift {
+        c.leg = c.leg.add(change)
+        return
+    }
+    c.bends += 1
+    c.leg = c.drift
+}
+
+/// Puts somebody down on the step below whose round sole hangs on its edge. Returns whether that worked.
+priv fn get_down(build: Build, world: World, m: Mover, mut c: Course) -> bool {
+    let side = std.f32.copysign(1.0, c.slope.dot(m.right))
+    if c.slope == math.Vec2.ZERO || c.stride * side <= 0.0 { return false }
+    let ahead = m.right.scale(side * past_an_edge(build, m))
+    if first_in_way(world, m, c.at, ahead, 1.0, 0.0, FIRM).is_some() { return false }
+    let there = c.at.add(ahead)
+    let way = m.up.scale(-build.stair - m.close)
+    let .Some(step) = first_in_way(world, m, there, way, 1.0, 0.0, FIRM) else { return false }
+    if step.hit.normal.dot(m.up) < m.least { return false }
+    c.at = there.add(way.scale(step.part))
+    c.ground = .Some(ground_of(world, m, step, c.at))
+    c.slope = math.Vec2.ZERO
+    c.is_put = true
+    true
+}
+
+/// Where somebody ends who ran over a bend from one slope onto another. `landing` is right below where they
+/// would have come straight on. From the bend on they go as far along the new slope.
+priv fn around_bend(
+    world: World,
+    m: Mover,
+    c: Course,
+    normal: math.Vec2,
+    landing: math.Vec2,
+) -> math.Vec2 {
+    let .Some(ahead) = c.rate.sub(c.drift).try_normalize() else { return landing }
+    let leaves = ahead.dot(normal)
+    if leaves < SAME_WAY { return landing }
+    let back = c.at.sub(landing).dot(normal) / leaves
+    let since = c.rate.sub(c.drift).length()
+    if back <= 0.0 || back > since { return landing }
+    let along = quarter(normal).scale(std.f32.copysign(1.0, ahead.dot(m.right)))
+    let goal = c.at.sub(ahead.scale(back)).add(along.scale(back))
+    let way = goal.sub(landing)
+    let part = if first_in_way(world, m, landing, way, 1.0, 0.0, FIRM) is .Some(hit) { hit.part } else { 1.0 }
+    landing.add(way.scale(part))
+}

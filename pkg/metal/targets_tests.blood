@@ -1,0 +1,336 @@
+/// Pictures that are drawn into, on the card and on the CPU.
+namespace rubra.metal
+
+/// Something that draws, so that a test says only once what both have to do.
+priv struct Two { card: Card, painter: rubra.headless.Painter }
+
+priv fn two() -> Two needs { Metal } fails { Problem, rubra.headless.Problem } {
+    Two { card: open()?, painter: rubra.headless.Painter.new()? }
+}
+
+/// The same target on both, which have the same number.
+priv fn target_of(
+    mut two: Two,
+    wide: u64,
+    high: u64,
+    kind: rubra.draw2d.TargetKind = rubra.draw2d.TargetKind {},
+) -> rubra.draw2d.Target needs { Metal } fails { Problem, rubra.headless.Problem } {
+    let one = two.card.target(wide, high, kind)?
+    let other = two.painter.target(wide, high, kind)?
+    assert one == other
+    one
+}
+
+priv fn into(
+    mut two: Two,
+    target: rubra.draw2d.Target,
+    sheet: rubra.draw2d.Sheet,
+) needs { Metal } fails { Problem, rubra.headless.Problem } {
+    two.card.paint_sheet_into(target, sheet)?
+    two.painter.paint_sheet_into(target, sheet)?
+}
+
+/// The sheet from both. No dot may differ by more than `most` of 255.
+priv fn shots_of(
+    mut two: Two,
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+    most: u64 = 1,
+) -> [rubra.draw.Shot; 2] needs { Metal } fails { Problem, rubra.headless.Problem } {
+    let one = two.card.shoot_sheet(sheet, wide, high)?
+    let other = two.painter.shoot_sheet(sheet, wide, high)?
+    assert one.compare(other, most).dots == 0
+    [one, other]
+}
+
+priv fn area(x: f32, y: f32, wide: f32, high: f32) -> rubra.draw2d.Area {
+    rubra.draw2d.Area.new(x, y, wide, high)
+}
+
+test "draw2d.targets: what is drawn into a target is seen like any other picture, and through its holes" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let badge = target_of(mut two, 40, 40)?
+        let small = rubra.draw2d.Sheet.new(40.0, 40.0)
+        small.circle(at(20.0, 20.0), 16.3, rubra.core.Colour.new(255, 0, 0, 128))
+        small.area(area(10.0, 10.0, 7.0, 7.0), rubra.core.Colour.new(0, 0, 255))
+        into(mut two, badge, small)?
+
+        // Drawn through the target or right onto the sheet, both look the same, with their soft edges.
+        let (through, right) = (rubra.draw2d.Sheet.new(), rubra.draw2d.Sheet.new())
+        through.fill(rubra.core.Colour.new(40, 200, 90))
+        right.fill(rubra.core.Colour.new(40, 200, 90))
+        through.picture(through.keep_target(badge), area(5.0, 3.0, 40.0, 40.0))
+        right.placing = rubra.draw2d.Affine.moved(at(5.0, 3.0))
+        right.circle(at(20.0, 20.0), 16.3, rubra.core.Colour.new(255, 0, 0, 128))
+        right.area(area(10.0, 10.0, 7.0, 7.0), rubra.core.Colour.new(0, 0, 255))
+        let (seen, wanted) = (shots_of(mut two, through, 50, 50)?, shots_of(mut two, right, 50, 50)?)
+        for i in 0..2 { assert seen[i].compare(wanted[i], 2).dots == 0 }
+        for shot in [two.card.read_target(badge)?, two.painter.read_target(badge)?] {
+            assert shot.at(0, 0).a == 0 && shot.at(12, 12) == rubra.core.Colour.new(0, 0, 255)
+            assert shot.at(26, 26) == rubra.core.Colour.new(255, 0, 0, 128)
+        }
+        two.card.close()
+    }
+}
+
+/// What is mixed over a hole and over half of a dot, by hand. `new` is the light that is drawn with how solid
+/// it is, and `old` what is there, both made less by how solid they are.
+priv fn mixed_by_hand(mixing: rubra.draw2d.Mixing, new: math.Vec4, old: math.Vec4) -> math.Vec4 {
+    let (a, b, rest) = (new.truncate(), old.truncate(), 1.0 - new.w)
+    let covers = new.w + old.w * rest
+    match mixing {
+        .Over | .Prepared => a.add(b.scale(rest)).extend(covers)
+        // Light hides nothing.
+        .Added => a.add(b).extend(old.w)
+        // Where nothing is, nothing can be seen through coloured glass, and nothing can be taken away.
+        .Multiplied => a.mul(b).add(b.scale(rest)).extend(old.w)
+        .Subtracted => b.sub(a.scale(old.w)).max(math.Vec3.ZERO).extend(old.w)
+        .Screened => a.add(b).sub(a.mul(b)).extend(covers)
+    }
+}
+
+test "draw2d.blending: every way of mixing is right in a target, whose dots are not all solid" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let target = target_of(mut two, 30, 10)?
+        let below = rubra.core.Colour.new(180, 90, 200, 120)
+        let above = rubra.core.Colour.new(120, 220, 60, 90)
+        for mixing in [rubra.draw2d.Mixing.Over, .Added, .Multiplied, .Screened, .Subtracted, .Prepared] {
+            let small = rubra.draw2d.Sheet.new(30.0, 10.0)
+            // A hole on the left, half of it in the middle, and all of it on the right.
+            small.area(area(10.0, 0.0, 10.0, 10.0), below)
+            small.area(area(20.0, 0.0, 10.0, 10.0), below.with_alpha(255))
+            small.mixing = mixing
+            small.area(area(0.0, 0.0, 30.0, 10.0), above)
+            into(mut two, target, small)?
+
+            // It is laid over a known ground, so that light and holes both count.
+            let sheet = rubra.draw2d.Sheet.new()
+            let ground = rubra.core.Colour.new(60, 130, 30)
+            sheet.fill(ground)
+            sheet.picture(sheet.keep_target(target), area(0.0, 0.0, 30.0, 10.0))
+            let new = above.to_light()
+            let is_ready = mixing == .Prepared
+            let light = (if is_ready { new.truncate() } else { new.truncate().scale(new.w) }).extend(new.w)
+            for shot in shots_of(mut two, sheet, 30, 10)? {
+                for (x, solid) in [(5u64, 0.0f32), (15, 120.0 / 255.0), (25, 1.0)] {
+                    let old = below.to_light().truncate().scale(solid).extend(solid)
+                    let made = mixed_by_hand(mixing, light, old)
+                    let wanted = made.truncate().add(ground.to_light().truncate().scale(1.0 - made.w))
+                    let got = shot.at(x, 5).to_light().truncate()
+                    assert got.distance(wanted.min(math.Vec3.ONE)) < 0.012
+                }
+            }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.targets: light beyond white stays in a bright target, and is cut off in others" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        for is_bright in [false, true] {
+            let target = target_of(mut two, 20, 20, rubra.draw2d.TargetKind { is_bright })?
+            let lit = rubra.draw2d.Sheet.new(20.0, 20.0)
+            lit.fill(rubra.core.Colour.WHITE)
+            lit.mixing = .Added
+            // Three times as bright as white.
+            for _ in 0..2 { lit.area(area(0.0, 0.0, 20.0, 20.0), rubra.core.Colour.WHITE) }
+            into(mut two, target, lit)?
+            let sheet = rubra.draw2d.Sheet.new()
+            let grey = rubra.core.Colour.new(128, 128, 128)
+            sheet.picture(sheet.keep_target(target), area(0.0, 0.0, 20.0, 20.0), grey)
+            let wanted = grey.to_light().x * if is_bright { 3.0 } else { 1.0 }
+            for shot in shots_of(mut two, sheet, 20, 20)? { assert is_close(light_at(shot, 10, 10), wanted) }
+        }
+        two.card.close()
+    }
+}
+
+/// A shader that shows depth: 10 metres are white.
+priv const SHOWS_DEPTH: str = """
+fn painted(seen: Seen, own: vec4f) -> vec4f {
+    return vec4f(vec3f(min(depth_in_picture(seen.uv) / 10.0, 1.0)), 1.0);
+}
+"""
+
+test "draw2d.targets: a 3D picture in a target has holes where nothing is, and a shader knows its depth" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let kind = rubra.draw2d.TargetKind { has_depth: true }
+        let target = target_of(mut two, 60, 60, kind)?
+        for lens in [rubra.draw.Lens.Flat { high: 10.0 }, rubra.draw.Lens.Wide { fov: 1.0 }] {
+            let picture = plan()
+            picture.eye.lens = lens
+            picture.sky = .Plain(rubra.core.Colour.BLANK)
+            // The upper side of the cube is 6 metres below the eye.
+            let white = picture.keep_material(rubra.model.Material { is_unlit: true })
+            picture.cube(vec(0.0, 3.5, 0.0), 1.0, rubra.core.Colour.WHITE, white)
+            two.card.paint_into(target, picture)?
+            two.painter.paint_into(target, picture)?
+
+            let sheet = rubra.draw2d.Sheet.new()
+            sheet.fill(rubra.core.Colour.new(0, 0, 255))
+            let id = sheet.keep_target(target)
+            sheet.picture(id, area(0.0, 0.0, 60.0, 60.0))
+            sheet.shader = .Some(sheet.keep_shader(SHOWS_DEPTH)?)
+            sheet.picture(id, area(60.0, 0.0, 60.0, 60.0))
+            for shot in shots_of(mut two, sheet, 120, 60, 2)? {
+                assert shot.at(30, 30) == rubra.core.Colour.WHITE
+                assert shot.at(5, 5) == rubra.core.Colour.new(0, 0, 255)
+                assert is_close(light_at(shot, 90, 30), 0.6) && light_at(shot, 65, 5) == 1.0
+            }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.targets: something that glows in a target adds its light, and glass is as solid as it is" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let target = target_of(mut two, 100, 100)?
+        let picture = plan()
+        picture.sky = .Plain(rubra.core.Colour.BLANK)
+        let half = rubra.core.Colour.new(255, 0, 0, 128)
+        tile(mut picture, vec(-2.0, 1.0, 0.0), 2.0, half, rubra.draw.UNLIT)
+        tile(mut picture, vec(2.0, 1.0, 0.0), 2.0, half, rubra.draw.SHINING)
+        // What is solid stays so, whatever its colour says.
+        let even = picture.keep_material(rubra.model.Material { is_unlit: true })
+        tile(mut picture, vec(0.0, 1.0, 4.0), 1.0, half, even)
+        two.card.paint_into(target, picture)?
+        two.painter.paint_into(target, picture)?
+        for shot in [two.card.read_target(target)?, two.painter.read_target(target)?] {
+            assert shot.at(50, 90) == rubra.core.Colour.new(255, 0, 0)
+        }
+        let sheet = rubra.draw2d.Sheet.new()
+        let ground = rubra.core.Colour.new(0, 200, 0)
+        sheet.fill(ground)
+        sheet.picture(sheet.keep_target(target), area(0.0, 0.0, 100.0, 100.0))
+        let solid = half.to_light().w
+        for shot in shots_of(mut two, sheet, 100, 100)? {
+            let (glass, spark) = (shot.at(30, 50).to_light(), shot.at(70, 50).to_light())
+            assert is_close(glass.x, solid) && is_close(glass.y, ground.to_light().y * (1.0 - solid))
+            assert is_close(spark.x, solid) && is_close(spark.y, ground.to_light().y)
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.targets: a sheet can go on with what is in its target already" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let target = target_of(mut two, 40, 10)?
+        let small = rubra.draw2d.Sheet.new(40.0, 10.0)
+        let itself = small.keep_target(target)
+        // One more square each time, as a brush would do it.
+        for i in 0..4 {
+            small.clear()
+            small.picture(itself, area(0.0, 0.0, 40.0, 10.0))
+            small.area(area(i.to_f32() * 10.0 + 2.0, 2.0, 6.0, 6.0), rubra.core.Colour.WHITE)
+            into(mut two, target, small)?
+        }
+        for shot in [two.card.read_target(target)?, two.painter.read_target(target)?] {
+            for i in 0..4u64 {
+                assert shot.at(i * 10 + 5, 5) == rubra.core.Colour.WHITE && shot.at(i * 10, 5).a == 0
+            }
+        }
+        // Without itself it begins anew.
+        small.clear()
+        into(mut two, target, small)?
+        assert two.card.read_target(target)?.at(5, 5).a == 0
+        two.card.close()
+    }
+}
+
+test "draw2d.targets: what was drawn once is there many frames later, and is gone when it is dropped" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let target = target_of(mut two, 8, 8)?
+        let small = rubra.draw2d.Sheet.new(8.0, 8.0)
+        small.fill(rubra.core.Colour.RED)
+        into(mut two, target, small)?
+        let sheet = rubra.draw2d.Sheet.new()
+        for _ in 0..100 { let _ = two.card.shoot_sheet(sheet, 4, 4)? }
+        sheet.picture(sheet.keep_target(target), area(0.0, 0.0, 8.0, 8.0))
+        for shot in shots_of(mut two, sheet, 8, 8, 0)? { assert shot.at(4, 4) == rubra.core.Colour.RED }
+        assert two.card.has_target(target) && two.card.drop_target(target) && !two.card.has_target(target)
+        assert two.painter.drop_target(target) && !two.painter.drop_target(target)
+        let (one, other) = (try two.card.shoot_sheet(sheet, 8, 8), try two.painter.shoot_sheet(sheet, 8, 8))
+        assert one is .Err(wrong) && wrong.why.contains("8 by 8")
+        assert other is .Err(told) && told.why.contains("8 by 8")
+        two.card.close()
+    }
+}
+
+test "better.no-alloc: what is drawn on is kept from frame to frame, and only there when it is needed" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let picture = street()
+        let sheet = bars(64.0)
+        let _ = card.shoot_both(picture, sheet, 64, 40)?
+        // The samples and their depths, and nothing else.
+        assert card.papers.len() == 2
+        sheet.effect(.Bloom(rubra.draw2d.Bloom {}))
+        let _ = card.shoot_both(picture, sheet, 64, 40)?
+        let papers = card.papers.len()
+        let _ = card.shoot_both(picture, sheet, 64, 40)?
+        assert papers > 2 && card.papers.len() == papers
+        // Without the effect nobody needs them any more after a while.
+        for _ in 0..PICTURES_KEPT + 2 { let _ = card.shoot(picture, 64, 40)? }
+        assert card.papers.len() == 2
+        card.close()
+    }
+}
+
+test "draw2d.textures: a picture that is drawn small is as bright as it is on average, also from a target" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        // Dots in turn black and white, so that a single look would see only one of both.
+        let board: Vec<u8> = []
+        for i in 0..64 * 64u64 {
+            let part: u8 = if (i + i / 64) % 2 == 0 { 255 } else { 0 }
+            for one in [part, part, part, 255] { board.push(one) }
+        }
+        let small = rubra.draw2d.Sheet.new(64.0, 64.0)
+        small.picture(small.keep_dots(board.clone(), 64, 64), area(0.0, 0.0, 64.0, 64.0))
+        let sheet = rubra.draw2d.Sheet.new()
+        let shown: Vec<rubra.draw2d.ImageId> = [sheet.keep_dots(board.clone(), 64, 64)]
+        for is_bright in [false, true] {
+            let kind = rubra.draw2d.TargetKind { has_sizes: true, is_bright }
+            let target = target_of(mut two, 64, 64, kind)?
+            into(mut two, target, small)?
+            shown.push(sheet.keep_target(target))
+        }
+        for id in shown {
+            sheet.clear()
+            sheet.picture(id, area(0.3, 0.7, 7.0, 7.0))
+            for shot in shots_of(mut two, sheet, 8, 8, 2)? {
+                for i in 2..6u64 { assert is_close(light_at(shot, i, 4), 0.5, 0.02) }
+            }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.textures: a picture that leans away stays sharp across" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        // Upright stripes, two dots wide each. Pressed to an eighth of its height they are all still there.
+        let stripes: Vec<u8> = []
+        for i in 0..64 * 64u64 {
+            let part: u8 = if i % 64 / 2 % 2 == 0 { 255 } else { 0 }
+            for one in [part, part, part, 255] { stripes.push(one) }
+        }
+        let sheet = rubra.draw2d.Sheet.new()
+        sheet.picture(sheet.keep_dots(move stripes, 64, 64), area(0.0, 0.0, 64.0, 8.0))
+        for shot in shots_of(mut two, sheet, 64, 8, 2)? {
+            for x in 2..62u64 {
+                let light = light_at(shot, x, 4)
+                assert if x / 2 % 2 == 0 { light > 0.95 } else { light < 0.05 }
+            }
+        }
+        two.card.close()
+    }
+}

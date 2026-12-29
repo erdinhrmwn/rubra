@@ -1,0 +1,185 @@
+/// Moving a shape that is no body, and that slides, stops, passes or bounces: a figure, a shot, a cursor.
+/// Nothing in the world is pushed by it.
+namespace rubra.physics2d
+
+/// How often it may meet something within one move. After that it stays where it is.
+priv const MOST_MEETS: u64 = 8
+/// How often it is pushed out of what it overlaps before it moves.
+priv const MOST_PUSHES: u64 = 8
+/// Ground is looked for as far below as this many times the distance that is kept from everything.
+priv const GROUND_REACH: f32 = 4.0
+
+/// What a shape does with something that it meets.
+@derive(Copy, Eq, Show)
+pub enum Answer {
+    /// It goes on along the surface.
+    Slide
+    /// It stays there.
+    Stop
+    /// It goes through, and only tells that it met it.
+    Pass
+    /// It comes back like a ball.
+    Bounce
+}
+
+/// How a shape is moved.
+@derive(Copy)
+pub struct Moving {
+    /// Which way is up, for whoever walks. Any direction will do, and none when nothing is ground, as in a
+    /// game that is seen from above.
+    pub up: math.Vec2 = math.Vec2.NEG_Y
+    /// Ground that is steeper than this, in radians, is a wall. 50 degrees.
+    pub steepest: f32 = 0.87
+    /// What it does with everything that it meets.
+    pub answer: Answer = .Slide
+    /// How much of its speed it keeps when it bounces, from 0 to 1.
+    pub bounce: f32 = 1.0
+    /// What it meets. For somebody with a body of its own leave that out with `skip`.
+    pub search: Search = Search {}
+}
+
+/// Something that a shape met on its way.
+@derive(Copy)
+pub struct Met {
+    pub hit: Hit
+    pub answer: Answer
+    /// How fast the shape was when it got there.
+    pub velocity: math.Vec2
+}
+
+/// What became of a shape that was moved.
+@derive(Copy)
+pub struct Moved {
+    pub position: math.Vec2
+    /// How fast it is now, without what went into walls and the ground.
+    pub velocity: math.Vec2
+    /// What it stands on, if anything. The distance is how far below that is.
+    pub ground: Option<Hit>
+    /// Whether it is caught in something that it could not be pushed out of.
+    pub is_stuck: bool
+}
+
+/// Moves a shape for some seconds, and does the same with everything that it meets.
+///
+///     let now = world.slide(shape, position, 0.0, velocity, seconds)
+pub fn World.slide(
+    world: World,
+    shape: Shape,
+    from: math.Vec2,
+    angle: f32,
+    velocity: math.Vec2,
+    seconds: f32,
+    how: Moving = Moving {},
+) -> Moved {
+    let met: Vec<Met> = []
+    world.slide_with(mut met, shape, from, angle, velocity, seconds, { _ => how.answer }, how)
+}
+
+/// The same, and asks about each thing that it meets what to do. `met` is emptied before, and then has all
+/// that it met in the order in which it did.
+pub fn World.slide_with(
+    world: World,
+    mut met: Vec<Met>,
+    shape: Shape,
+    from: math.Vec2,
+    angle: f32,
+    velocity: math.Vec2,
+    seconds: f32,
+    answer: Hit -> Answer,
+    how: Moving = Moving {},
+) -> Moved {
+    met.clear()
+    let up = how.up.normalize_or_zero()
+    let pose = pose_of(from, angle)
+    let is_free = push_out(world, shape, mut pose, how.search)
+    let speed = velocity
+    let left = seconds
+    // Surfaces that it slides along already, so that it comes to rest in a corner.
+    let walls: [math.Vec2; 8] = [math.Vec2.ZERO; 8]
+    let count: u64 = 0
+    for _ in 0..MOST_MEETS {
+        let fast = speed.length()
+        if left <= 0.0 || fast <= 0.0 { break }
+        let along = speed.scale(1.0 / fast)
+        let found = sweep_where(world, shape, pose, along, fast * left, how.search, { _, hit =>
+            !met.any({ one => one.answer is .Pass && one.hit.entity == hit.entity })
+        })
+        let .Some(hit) = found else {
+            pose.position = pose.position.add(speed.scale(left))
+            break
+        }
+        pose.position = pose.position.add(along.scale(hit.distance))
+        left -= hit.distance / fast
+        let choice = answer(hit)
+        met.push(Met { hit, answer: choice, velocity: speed })
+        match choice {
+            .Pass => continue
+            .Stop => {
+                speed = math.Vec2.ZERO
+                break
+            }
+            .Bounce => {
+                speed = speed.sub(hit.normal.scale((1.0 + how.bounce) * speed.dot(hit.normal)))
+                count = 0
+            }
+            .Slide => {
+                walls[count] = wall_of(hit.normal, speed, up, std.f32.cos(how.steepest))
+                count += 1
+                speed = along_walls(speed, walls, count)
+            }
+        }
+    }
+    let ground = ground_below(world, shape, pose, up, how)
+    Moved { position: pose.position, velocity: speed, ground, is_stuck: !is_free }
+}
+
+/// The way out of a surface, for sliding along it. What is too steep to stand on is as good as upright for
+/// somebody who runs into it, or it would be climbed.
+priv fn wall_of(normal: math.Vec2, speed: math.Vec2, up: math.Vec2, least: f32) -> math.Vec2 {
+    let rises = normal.dot(up)
+    if rises <= SAME_WAY || rises >= least { return normal }
+    let along = speed.sub(normal.scale(speed.dot(normal)))
+    if along.dot(up) <= std.f32.max(speed.dot(up), 0.0) { return normal }
+    normal.sub(up.scale(rises)).normalize_or_zero()
+}
+
+/// What is left of a speed that goes into none of these walls. The last one is the one that was just met.
+priv fn along_walls(speed: math.Vec2, walls: [math.Vec2; 8], count: u64) -> math.Vec2 {
+    let last = walls[count - 1]
+    let slid = speed.sub(last.scale(std.f32.min(speed.dot(last), 0.0)))
+    for i in 0..count - 1 {
+        // Between two walls there is no way that leads along both.
+        if slid.dot(walls[i]) < -HARDLY * speed.length() { return math.Vec2.ZERO }
+    }
+    slid
+}
+
+/// What a shape stands on.
+priv fn ground_below(world: World, shape: Shape, pose: Pose, up: math.Vec2, how: Moving) -> Option<Hit> {
+    if up == math.Vec2.ZERO { return .None }
+    let least = std.f32.cos(how.steepest)
+    let reach = GROUND_REACH * CLOSE * world.sizes.metre
+    sweep_where(world, shape, pose, up.neg(), reach, how.search, { _, hit => hit.normal.dot(up) >= least })
+}
+
+/// Pushes a shape out of whatever it overlaps, the deepest first. Returns whether it is free then.
+priv fn push_out(world: World, shape: Shape, mut pose: Pose, search: Search) -> bool {
+    let close = CLOSE * world.sizes.metre
+    for _ in 0..MOST_PUSHES {
+        let (deepest, way) = (-close, math.Vec2.ZERO)
+        each_form(shape, { form =>
+            each_seen(world, bounds_of(form.core, pose), search, { piece =>
+                if is_platform(world, piece) { return }
+                let other: view Form = world.pieces[piece.to_u64()].form
+                let still = world.states[world.pieces[piece.to_u64()].body.to_u64()].pose
+                let found = touch(other, still, form, pose, 0.0)
+                if found.count == 0 || nearest_gap(found) >= deepest { return }
+                deepest = nearest_gap(found)
+                way = found.normal
+            })
+        })
+        if way == math.Vec2.ZERO { return true }
+        pose.position = pose.position.add(way.scale(close / 2.0 - deepest))
+    }
+    false
+}

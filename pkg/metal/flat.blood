@@ -1,0 +1,265 @@
+/// Orders what lies on a sheet, over everything else.
+namespace rubra.metal
+
+/// Four registers of four numbers.
+priv const BYTES_OF_CORNER: u64 = 64
+
+/// Which pipeline for something flat. The shader is that of the game by its mark, or 0.
+@derive(Copy, Eq, Hash)
+priv struct FlatKey {
+    mixing: rubra.draw2d.Mixing
+    shader: u64
+    is_masked: bool
+    /// Whether it draws the shape of a mask.
+    is_shape: bool
+    form: Form
+}
+
+/// Lists on the card that all orders of a sheet share.
+@derive(Copy)
+priv struct SheetLists { corners: Obj, triangles: Obj, numbers: Obj }
+
+priv fn sheet_lists(card: Card, sheet: rubra.draw2d.Sheet) -> SheetLists needs { Metal } fails { Problem } {
+    SheetLists {
+        corners: corners_on(card, sheet.kept_corners())?
+        triangles: whole_numbers_on(card, sheet.kept_triangles())?
+        numbers: numbers_on(card, sheet.kept_numbers())?
+    }
+}
+
+priv fn corners_on(
+    card: Card,
+    corners: [rubra.draw2d.CornerOnCard],
+) -> Obj needs { Metal } fails { Problem } {
+    if corners.is_empty() { return numbers_on(card, [])? }
+    let bytes = corners.len() * BYTES_OF_CORNER
+    let .Some(made) = Metal.buffer_of_sheet(card.device, corners, bytes, SHARED) else {
+        fail Problem { why: "the card has no room for a sheet with ${corners.len()} corners" }
+    }
+    made
+}
+
+/// Lets go of them. The orders hold on to them until they are done.
+priv fn release_sheet_lists(lists: SheetLists) needs { Metal } {
+    for one in [lists.corners, lists.triangles, lists.numbers] { Metal.release(one) }
+}
+
+/// Draws a part of a sheet with a painter that is at work already.
+priv fn order_stretch(
+    mut card: Card,
+    painter: Obj,
+    sheet: rubra.draw2d.Sheet,
+    stretch: rubra.draw2d.Stretch,
+    lists: SheetLists,
+    around: Around,
+) needs { Metal } fails { Problem } {
+    if stretch.is_empty() { return () }
+    give_sheet(card, painter, sheet, lists, around)
+    for i in stretch.first..stretch.end {
+        if sheet.kept_orders()[i].more.shape.is_some() { continue }
+        order_flat(mut card, painter, sheet, i, lists, around)?
+    }
+}
+
+/// Hands over what is the same for everything on a sheet.
+priv fn give_sheet(
+    card: Card,
+    painter: Obj,
+    sheet: rubra.draw2d.Sheet,
+    lists: SheetLists,
+    around: Around,
+) needs { Metal } {
+    let globals = sheet.globals(around.wide, around.high)
+    let bytes = globals.len() * BYTES_OF_FLOAT
+    Metal.give_corners(painter, globals, bytes, rubra.draw2d.GLOBALS_AT)
+    Metal.give_dots(painter, globals, bytes, rubra.draw2d.GLOBALS_AT)
+    Metal.use_depth(painter, card.depths[0])
+    Metal.hide(painter, NO_SIDE)
+    Metal.give_buffer(painter, lists.corners, 0, rubra.draw2d.CORNERS_AT)
+}
+
+/// Draws one order. A part of a mask is only drawn onto that.
+priv fn order_flat(
+    mut card: Card,
+    painter: Obj,
+    sheet: rubra.draw2d.Sheet,
+    number: u64,
+    lists: SheetLists,
+    around: Around,
+) needs { Metal } fails { Problem } {
+    let one = sheet.kept_orders()[number]
+    let part = part_of(one.cut, around.wide, around.high)
+    if part.width == 0 || part.height == 0 { return () }
+    Metal.cut_to(painter, part)
+    if one.more.shader.is_some() { give_order(card, painter, sheet, one, lists, around) }
+    if one.more.shown is .Some(shown) {
+        let mask = mask_paper(mut card, shown, around.wide, around.high)?
+        Metal.give_texture(painter, mask, rubra.draw2d.MASK_AT)
+    }
+    Metal.use_pipeline(painter, flat_pipeline(mut card, sheet, one, around.form)?)
+    let (texture, sampler) = flat_image(mut card, sheet, one.image)?
+    Metal.give_texture(painter, texture, rubra.draw2d.IMAGE_AT)
+    Metal.give_sampler(painter, sampler, rubra.draw2d.SAMPLER_AT)
+    let from = one.first * BYTES_OF_FLOAT
+    Metal.draw(painter, TRIANGLES, one.count, NUMBERS_OF_32_BITS, lists.triangles, from, 1)
+}
+
+/// Hands over what only the shader of a game asks for.
+priv fn give_order(
+    card: Card,
+    painter: Obj,
+    sheet: rubra.draw2d.Sheet,
+    one: rubra.draw2d.Order,
+    lists: SheetLists,
+    around: Around,
+) needs { Metal } {
+    let values = sheet.kept_values()[one.more.values..one.more.values + rubra.draw2d.NUMBERS_OF_VALUES]
+    Metal.give_dots(painter, values, values.len() * BYTES_OF_FLOAT, rubra.draw2d.VALUES_AT)
+    let (inside, lens) = depth_in_image(card, sheet, one.image)
+    let numbers = one.more.numbers_for_shader(around.below.lens, lens)
+    let bytes = numbers.len() * BYTES_OF_FLOAT
+    Metal.give_dots(painter, numbers, bytes, rubra.draw2d.ORDER_AT)
+    Metal.give_corners(painter, numbers, bytes, rubra.draw2d.ORDER_AT)
+    Metal.give_buffer(painter, lists.numbers, 0, rubra.draw2d.NUMBERS_AT)
+    Metal.give_texture(painter, around.behind, rubra.draw2d.BEHIND_AT)
+    Metal.give_sampler(painter, card.samplers[EDGE_SAMPLER], rubra.draw2d.BEHIND_SAMPLER_AT)
+    Metal.give_texture(painter, around.depth, rubra.draw2d.DEPTH_BELOW_AT)
+    Metal.give_texture(painter, inside, rubra.draw2d.DEPTH_IN_PICTURE_AT)
+}
+
+/// The dots that may be drawn on. The card refuses to have any outside of the picture among them.
+priv fn part_of(cut: Option<rubra.draw2d.Area>, wide: u64, high: u64) -> Part {
+    let .Some(area) = cut else { return Part { x: 0, y: 0, width: wide, height: high } }
+    let left = std.f32.clamp(area.x, 0.0, wide.to_f32())
+    let top = std.f32.clamp(area.y, 0.0, high.to_f32())
+    let right = std.f32.clamp(area.x + area.wide, left, wide.to_f32())
+    let bottom = std.f32.clamp(area.y + area.high, top, high.to_f32())
+    let (width, height) = ((right - left).to_u64(), (bottom - top).to_u64())
+    Part { x: left.to_u64(), y: top.to_u64(), width, height }
+}
+
+priv fn flat_pipeline(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    one: rubra.draw2d.Order,
+    form: Form,
+) -> Obj needs { Metal } fails { Problem } {
+    let is_shape = one.more.shape.is_some()
+    let key = FlatKey {
+        mixing: if is_shape { .Over } else { one.mixing }
+        shader: if one.more.shader is .Some(own) { sheet.kept_shaders()[own].mark } else { 0 }
+        is_masked: one.more.shown.is_some()
+        is_shape
+        form: if is_shape { Form {} } else { form }
+    }
+    if card.flat.lookup(key) is .Some(known) { return known }
+    let piece = if one.more.shader is .Some(own) { sheet.kept_shaders()[own].source.clone() } else { "" }
+    let source = rubra.draw2d.sheet_shader(piece, key.is_masked, is_shape)
+    let shader = rubra.shader.read(source) catch {
+        wrong => fail Problem { why: "line ${wrong.line} of a shader: ${wrong.why}" }
+    }
+    let library = library_of(card.device, shader)?
+    defer Metal.release(library)
+    let how = Metal.new(Metal.pipeline_class())
+    defer Metal.release(how)
+    let (see, paint) = (function_of(library, "see")?, function_of(library, "paint")?)
+    defer Metal.release(see)
+    defer Metal.release(paint)
+    Metal.set_corners(how, see)
+    Metal.set_dots(how, paint)
+    Metal.set_depth_format(how, DEPTH_FLOAT)
+    Metal.set_samples_drawn(how, SAMPLES)
+    let colours = Metal.at(Metal.colours(how), 0)
+    Metal.set_dot_format(colours, if is_shape { ONE_PART } else { format_of(form) })
+    set_flat_mixing(colours, key.mixing, key.form.has_holes)
+    let error: u64 = 0
+    let .Some(made) = Metal.pipeline(card.device, how, mut error) else {
+        fail Problem { why: "the card refused a shader: ${said(error)}" }
+    }
+    card.flat.insert(key, made)
+    made
+}
+
+/// The light that comes out of the shader is made less by how solid it is already. Where nothing is to be
+/// seen through or taken away from, `Multiplied` and `Subtracted` leave it at that.
+priv fn set_flat_mixing(colours: Obj, mixing: rubra.draw2d.Mixing, has_holes: bool) needs { Metal } {
+    Metal.set_written(colours, if has_holes { ALL_PARTS } else { ONLY_COLOURS })
+    Metal.set_mixes(colours, true)
+    let (new, old) = match mixing {
+        .Over | .Added | .Prepared => (ALL_OF_IT, REST)
+        .Multiplied => (BY_WHAT_IS_THERE, REST)
+        .Screened => (ALL_OF_IT, REST_OF_LIGHT)
+        .Subtracted => (if has_holes { BY_HOW_SOLID } else { ALL_OF_IT }, ALL_OF_IT)
+    }
+    Metal.set_new_part(colours, new)
+    Metal.set_old_part(colours, old)
+    Metal.set_way_of_mixing(colours, if mixing == .Subtracted { TAKE_FROM_OLD } else { ADD })
+    if !has_holes { return }
+    let keeps_holes = mixing == .Multiplied || mixing == .Subtracted
+    Metal.set_new_solid(colours, if keeps_holes { NOTHING_OF_IT } else { ALL_OF_IT })
+    Metal.set_old_solid(colours, if keeps_holes { ALL_OF_IT } else { REST })
+}
+
+/// A picture on a sheet and the way to look into it, or a white dot.
+priv fn flat_image(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    id: Option<rubra.draw2d.ImageId>,
+) -> (Obj, Obj) needs { Metal } fails { Problem } {
+    let .Some(one) = id else { return (card.white, card.samplers[0]) }
+    let kept: view rubra.draw2d.KeptImage = sheet.kept_images()[one.number()]
+    let blocky: u64 = if kept.look.is_blocky { SAMPLERS_THAT_SMOOTH } else { 0 }
+    let number = flat_way(kept.look.right) * 3 + flat_way(kept.look.below) + blocky
+    if kept.target is .Some(target) { return (shown_target(card, target)?.texture, card.samplers[number]) }
+    (load_flat_image(mut card, kept)?, card.samplers[number])
+}
+
+/// The same numbers as in `way_number`.
+priv fn flat_way(beside: rubra.draw2d.Beside) -> u64 {
+    match beside {
+        .Again => 0
+        .Mirrored => 1
+        .Edge => 2
+    }
+}
+
+priv fn load_flat_image(
+    mut card: Card,
+    kept: rubra.draw2d.KeptImage,
+) -> Obj needs { Metal } fails { Problem } {
+    let is_for_eyes = !kept.look.is_numbers
+    let key = ImageKey { mark: kept.mark, is_for_eyes }
+    if card.images.lookup(key) is .Some(known) {
+        card.images.insert(key, LoadedImage { used: card.shots, ..known })
+        return known.texture
+    }
+    // Letters that were added since the last frame are written beside those that are there.
+    let before = ImageKey { mark: kept.mark_before, is_for_eyes }
+    if kept.only_grows && kept.changed is .Some(part) && card.images.remove(before) is .Some(known) {
+        write_part(known.texture, kept, part)
+        card.images.insert(key, LoadedImage { used: card.shots, ..known })
+        return known.texture
+    }
+    let sizes = if kept.look.has_sizes { sizes_of(kept.wide, kept.high) } else { 1 }
+    let size = (kept.wide, kept.high)
+    let format = if is_for_eyes { RED_FIRST_FOR_EYES } else { RED_FIRST }
+    let texture = room_for(card.device, size, format, sizes, TO_READ | TO_DRAW_ON)?
+    write_part(texture, kept, (0, 0, kept.wide, kept.high))
+    if sizes > 1 { make_smaller_sizes(card.queue, texture) }
+    card.images.insert(key, LoadedImage { texture, used: card.shots })
+    texture
+}
+
+/// Writes the dots from the left and top to the right and bottom.
+priv fn write_part(
+    texture: Obj,
+    kept: rubra.draw2d.KeptImage,
+    part: (u64, u64, u64, u64),
+) needs { Metal } {
+    let (left, top, right, bottom) = part
+    let row = kept.wide * BYTES_OF_DOT
+    let first = top * row + left * BYTES_OF_DOT
+    let last = (bottom - 1) * row + right * BYTES_OF_DOT
+    let written = Region { x: left, y: top, width: right - left, height: bottom - top }
+    Metal.write(texture, written, 0, kept.dots[first..last], row)
+}

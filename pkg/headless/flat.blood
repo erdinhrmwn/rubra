@@ -1,0 +1,231 @@
+/// Draws what lies on a sheet, over everything that is there.
+namespace rubra.headless
+
+/// Something flat is seen from both sides, and nothing is in front of it.
+priv const AS_FLAT: rubra.draw.States = rubra.draw.States { side: .Both, hides: false, is_hidden: false }
+
+/// Which shader for something flat: that of the game by its mark, or 0.
+@derive(Copy, Eq, Hash)
+priv struct FlatKey { shader: u64, is_masked: bool, is_shape: bool }
+
+/// What a shader of the game may ask for besides its own numbers. The places are those in `Given.images`.
+@derive(Copy)
+priv struct Around { below: rubra.draw2d.Below, depth_at: u64, behind_at: u64 }
+
+/// Hands over all corners, number by number, in the order in which a card reads them.
+priv fn give_corners(mut painter: Painter, corners: [rubra.draw2d.CornerOnCard]) {
+    painter.numbers.clear()
+    for corner in corners {
+        for four in [corner.place_and_uv, corner.light, corner.in_box, corner.shape] {
+            for number in std.simd.f32x4.to_array(four) { painter.numbers.push(number) }
+        }
+    }
+    painter.given.give(rubra.draw2d.CORNERS_AT, painter.numbers)
+}
+
+/// Draws orders of a sheet: those that are the shape of a mask, or all that are none.
+priv fn draw_stretch(
+    mut painter: Painter,
+    sheet: rubra.draw2d.Sheet,
+    first: u64,
+    end: u64,
+    shape: Option<u64>,
+    around: Around,
+) fails { Problem } {
+    if first == end { return () }
+    painter.given.give(rubra.draw2d.GLOBALS_AT, sheet.globals(painter.paper.wide, painter.paper.high))
+    give_corners(mut painter, sheet.kept_corners())
+    painter.given.give(rubra.draw2d.NUMBERS_AT, sheet.kept_numbers())
+    let before: Option<(u64, Option<rubra.draw2d.ImageId>, rubra.draw2d.More)> = .None
+    for i in first..end {
+        let one = sheet.kept_orders()[i]
+        if one.more.shape != shape { continue }
+        let at = flat_stages(mut painter, sheet, one.more)?
+        let is_new = before != .Some((at, one.image, one.more))
+        if is_new {
+            give_flat_image(mut painter, sheet, one.image)?
+            give_order(mut painter, sheet, one, around)
+            before = .Some((at, one.image, one.more))
+        }
+        let mixing: rubra.draw2d.Mixing = if shape.is_some() { .Over } else { one.mixing }
+        let how = How { states: AS_FLAT, flat: .Some(mixing), cut: dots_within(one.cut) }
+        let .Some(stages) = std.mem.take(mut painter.flat[at]) else { continue }
+        if is_new { begin(mut stages, painter.given) }
+        draw_flat(mut painter, mut stages, sheet.kept_triangles()[one.first..one.first + one.count], how)
+        painter.flat[at] = .Some(move stages)
+    }
+}
+
+/// Hands over what an order has besides its picture.
+priv fn give_order(mut painter: Painter, sheet: rubra.draw2d.Sheet, one: rubra.draw2d.Order, around: Around) {
+    if one.more.shown is .Some(shown) {
+        painter.given.image_at[rubra.draw2d.MASK_AT] = painter.masks[shown]
+    }
+    if one.more.shader.is_none() { return }
+    let values = one.more.values
+    let own = sheet.kept_values()[values..values + rubra.draw2d.NUMBERS_OF_VALUES]
+    painter.given.give(rubra.draw2d.VALUES_AT, own)
+    let (inside, lens) = (ENDLESS_AT, rubra.draw2d.Below {}.lens)
+    if one.image is .Some(id) && sheet.kept_images()[id.number()].target is .Some(target) {
+        if painter.targets.get_view(target.number) is .Some(kept) {
+            inside = kept.depth_at
+            lens = kept.below.lens
+        }
+    }
+    painter.given.give(rubra.draw2d.ORDER_AT, one.more.numbers_for_shader(around.below.lens, lens))
+    painter.given.image_at[rubra.draw2d.DEPTH_IN_PICTURE_AT] = inside
+    painter.given.image_at[rubra.draw2d.DEPTH_BELOW_AT] = around.depth_at
+    painter.given.image_at[rubra.draw2d.BEHIND_AT] = around.behind_at
+    let edge = rubra.shader.Sampler { right: .Edge, below: .Edge }
+    painter.given.samplers[rubra.draw2d.BEHIND_SAMPLER_AT] = edge
+}
+
+/// The place of the shaders for an order, which are made when they are first needed.
+priv fn flat_stages(
+    mut painter: Painter,
+    sheet: rubra.draw2d.Sheet,
+    more: rubra.draw2d.More,
+) -> u64 fails { Problem } {
+    let (shader, piece) = (0u64, "")
+    if more.shader is .Some(own) {
+        shader = sheet.kept_shaders()[own].mark
+        piece = sheet.kept_shaders()[own].source.clone()
+    }
+    let key = FlatKey { shader, is_masked: more.shown.is_some(), is_shape: more.shape.is_some() }
+    if painter.known_flat.lookup(key) is .Some(known) { return known }
+    let source = rubra.draw2d.sheet_shader(piece, key.is_masked, key.is_shape)
+    painter.flat.push(.Some(stages_of(source, "see", "paint")?))
+    painter.known_flat.insert(key, painter.flat.len() - 1)
+    painter.flat.len() - 1
+}
+
+/// Draws how much each mask lets through. The mask around another one comes first.
+priv fn draw_masks(
+    mut painter: Painter,
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+) fails { Problem } {
+    let around = Around { below: rubra.draw2d.Below {}, depth_at: ENDLESS_AT, behind_at: BLANK_AT }
+    for number in 0..sheet.kept_shown().len() {
+        let shown = sheet.kept_shown()[number]
+        let shape = sheet.kept_masks()[shown.mask]
+        clear(mut painter.paper, wide, high, Form { is_bright: true, has_holes: true }, math.Vec4.ZERO)
+        draw_stretch(mut painter, sheet, shape.first, shape.end, .Some(shown.mask), around)?
+        let lights = image_of_paper(painter.paper).lights
+        for dot in 0..wide * high {
+            let at = dot * PARTS_OF_LIGHT
+            // As a card does that has 256 steps for it.
+            let part = std.f32.round(lights[at] * 255.0) / 255.0
+            if !shown.is_inside { part = 1.0 - part }
+            if shown.outer is .Some(outer) { part *= painter.given.images[painter.masks[outer]].lights[at] }
+            lights[at] = part
+        }
+        if painter.masks.len() <= number {
+            painter.given.images.push(rubra.shader.Image.with_depths(1, 1))
+            painter.masks.push(painter.given.images.len() - 1)
+        }
+        let image = rubra.shader.Image.with_light(move lights, wide, high)
+        painter.given.images[painter.masks[number]] = move image
+    }
+}
+
+/// The left, top, right and bottom of what may be drawn on.
+priv fn dots_within(cut: Option<rubra.draw2d.Area>) -> [u64; 4] {
+    let .Some(area) = cut else { return EVERYWHERE }
+    let most = MOST_DOTS.to_f32()
+    let (left, top) = (std.f32.clamp(area.x, 0.0, most), std.f32.clamp(area.y, 0.0, most))
+    let right = std.f32.clamp(area.x + area.wide, left, most)
+    let bottom = std.f32.clamp(area.y + area.high, top, most)
+    [left.to_u64(), top.to_u64(), right.to_u64(), bottom.to_u64()]
+}
+
+/// Draws triangles that go on from each other: each corner is only seen once.
+priv fn draw_flat(mut painter: Painter, mut stages: Stages, triangles: [u32], how: How) {
+    let (first, last) = (triangles[0], triangles[0])
+    for corner in triangles {
+        first = std.num.min(first, corner)
+        last = std.num.max(last, corner)
+    }
+    painter.seen.clear()
+    let count = (last - first + 1).to_u64()
+    let place = place_of(stages.corners.takes, .CornerNumber) ?? 0
+    let i: u64 = 0
+    while i < count {
+        let four = [0u32; 4]
+        for k in 0..4u64 { four[k] = first + std.num.min(i + k, count - 1).to_u32() }
+        stages.corners.put_whole(place, four)
+        run_corners(mut stages, painter.given, std.num.min(count - i, 4), mut painter.seen)
+        i += 4
+    }
+    let numbers = NUMBERS_OF_PLACE + stages.links.len()
+    for t in 0..triangles.len() / 3 {
+        take_shape(mut painter, triangles[t * 3..t * 3 + 3], first, numbers, 0)
+        for corner in 2..painter.shape.len() / numbers {
+            draw_triangle(
+                mut painter.paper,
+                mut stages,
+                painter.given,
+                painter.shape,
+                [0, corner - 1, corner],
+                how,
+                mut painter.slopes,
+            )
+        }
+    }
+}
+
+/// Hands over a picture on a sheet and the way to look into it, or a white dot.
+priv fn give_flat_image(
+    mut painter: Painter,
+    sheet: rubra.draw2d.Sheet,
+    id: Option<rubra.draw2d.ImageId>,
+) fails { Problem } {
+    let (image, sampler) = (WHITE_AT, rubra.shader.Sampler {})
+    if id is .Some(one) {
+        let kept: view rubra.draw2d.KeptImage = sheet.kept_images()[one.number()]
+        image = if kept.target is .Some(target) {
+            places_of_target(painter, target)?.0
+        } else {
+            flat_image(mut painter, kept)
+        }
+        sampler = rubra.shader.Sampler {
+            right: flat_beyond(kept.look.right)
+            below: flat_beyond(kept.look.below)
+            is_smooth_when_larger: !kept.look.is_blocky
+            looks: if kept.look.is_blocky { 1 } else { LOOKS_FROM_THE_SIDE }
+        }
+    }
+    painter.given.image_at[rubra.draw2d.IMAGE_AT] = image
+    painter.given.samplers[rubra.draw2d.SAMPLER_AT] = sampler
+}
+
+priv fn flat_beyond(beside: rubra.draw2d.Beside) -> rubra.shader.Beyond {
+    match beside {
+        .Again => .Again
+        .Mirrored => .Mirrored
+        .Edge => .Edge
+    }
+}
+
+/// The place of a picture in `Given.images`, which is made when it is first asked for.
+priv fn flat_image(mut painter: Painter, kept: rubra.draw2d.KeptImage) -> u64 {
+    let is_for_eyes = !kept.look.is_numbers
+    let key = ImageKey { mark: kept.mark, is_for_eyes }
+    if painter.images.lookup(key) is .Some(known) { return known }
+    let image = if kept.look.has_sizes {
+        rubra.shader.Image.from_dots(kept.dots, kept.wide, kept.high, is_for_eyes)
+    } else {
+        rubra.shader.Image.from_sizes([kept.dots.clone()], kept.wide, kept.high, is_for_eyes)
+    }
+    // One that changed takes the place of what it was, as nobody asks for that again.
+    let before = ImageKey { mark: kept.mark_before, is_for_eyes }
+    if kept.changed.is_some() && painter.images.remove(before) is .Some(at) {
+        painter.given.images[at] = move image
+        painter.images.insert(key, at)
+        return at
+    }
+    painter.given.images.push(move image)
+    painter.images.insert(key, painter.given.images.len() - 1)
+    painter.given.images.len() - 1
+}

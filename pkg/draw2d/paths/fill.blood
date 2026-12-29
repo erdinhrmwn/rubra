@@ -1,0 +1,257 @@
+/// Fills a path with triangles whose edges are soft.
+///
+/// How it works: a square around the path is cut into four again and again. A square that no line comes near
+/// is all inside or all outside. In one that lines only pass through, the soft edges are long bands beside
+/// these lines (see `bands.blood`). What is left are small squares with corners, crossings and close curves.
+/// There the cover of each dot is worked out exactly, and a corner of the triangles is put on the middle of
+/// each dot. So nothing has to find out where outlines cross, and there is no case that goes wrong on its
+/// own.
+namespace rubra.draw2d
+
+/// How a path is filled.
+@derive(Copy)
+pub struct Filling {
+    pub rule: Inside = .NotZero
+    /// How many dots of the screen a point is wide: 2 on most displays of today, times how much a camera
+    /// enlarges. The soft edge is one such dot wide.
+    pub dots: f32 = 1.0
+    /// How many dots a line may be beside the curve it stands for.
+    pub loose: f32 = LOOSE
+    /// The part that is seen, in points. Nothing is made for what lies outside of it.
+    pub seen: Option<Area> = .None
+}
+
+/// Squares are not cut any smaller than this many dots.
+priv const SMALLEST: f64 = 4.0
+
+/// Lines that come closer to a square than this are looked at with it. A soft edge reaches 0.71 of a dot.
+priv const NEAR: f64 = 1.0
+
+/// No corner of the pieces yet.
+priv const NO_CORNER: u32 = std.u32.MAX
+
+/// A part of the picture, in dots. Its corners are the middles of dots.
+@derive(Copy)
+priv struct Square {
+    x: f64
+    y: f64
+    size: f64
+}
+
+/// Forgets all triangles, and keeps the memory for the next ones.
+pub fn Pieces.clear(mut pieces: Pieces) {
+    pieces.places.clear()
+    pieces.covers.clear()
+    pieces.triangles.clear()
+}
+
+/// Adds the triangles that fill a path to `pieces`. The path is seen through `affine`, and all outlines count
+/// as closed. No two triangles lie over each other, so that it can be seen through evenly.
+///
+/// The cover is right for the place and the size it was made for. After moving by whole dots it still is.
+/// After anything else the path should be filled again, or its edges get a little softer.
+pub fn Path.fill_into(
+    path: Path,
+    affine: Affine,
+    how: Filling,
+    mut pieces: Pieces,
+    mut room: PathRoom,
+) requires how.dots > 0.0 {
+    let in_dots = affine.then(Affine.resized(math.Vec2.splat(how.dots)))
+    path.lines_into(in_dots, how.loose, mut room.lines)
+    fill_lines(mut room, how, mut pieces)
+}
+
+/// Fills the lines in the room, which are in dots.
+priv fn fill_lines(mut room: PathRoom, how: Filling, mut pieces: Pieces) {
+    gather_edges(mut room)
+    if room.edges.is_empty() { return }
+
+    let (all, _) = gather_all(mut room)
+    fill_square(mut room, square_around(room.edges), all, 0, how, mut pieces)
+}
+
+/// The smallest square with a side of 4, 8, 16 and so on dots that has everything in it. Its upper left
+/// corner is outside of the path.
+priv fn square_around(edges: Vec<Edge>) -> Square {
+    let (left, top) = (std.f64.INFINITY, std.f64.INFINITY)
+    let (right, bottom) = (std.f64.NEG_INFINITY, std.f64.NEG_INFINITY)
+    for edge in edges {
+        left = std.f64.min(left, edge.ax)
+        right = std.f64.max(right, edge.ax)
+        top = std.f64.min(top, edge.ay)
+        bottom = std.f64.max(bottom, edge.ay)
+    }
+    let x = std.f64.floor(left - NEAR) - 0.5
+    let y = std.f64.floor(top - NEAR) - 0.5
+    let needed = std.f64.max(right - x, bottom - y) + NEAR
+    let size = SMALLEST
+    while size < needed {
+        size *= 2.0
+    }
+    Square { x, y, size }
+}
+
+/// Fills a part of the picture. The group has the edges near it. `turns` is how often the path goes around
+/// the place that is `ODD_X` and `ODD_Y` inside of its upper left corner.
+priv fn fill_square(
+    mut room: PathRoom,
+    square: Square,
+    group: LineStretch,
+    turns: i32,
+    how: Filling,
+    mut pieces: Pieces,
+) {
+    if how.seen is .Some(seen) && !is_seen(square, seen, how.dots.to_f64()) { return }
+    if group.from == group.to {
+        if is_inside(how.rule, turns) { add_square(mut pieces, square, how.dots) }
+        return
+    }
+    if lay_bands(mut room, square, group, turns, how, mut pieces) { return }
+    if square.size <= SMALLEST { return lay_dots(mut room, square, group, turns, how, mut pieces) }
+
+    let half = square.size / 2.0
+    let (x, y) = (square.x + ODD_X, square.y + ODD_Y)
+    let right = turns + turns_level(room, group, x, x + half, y)
+    let below = turns + turns_upright(room, group, x, y, y + half)
+    let across = below + turns_level(room, group, x, x + half, y + half)
+    let corners = [turns, right, below, across]
+    for i in 0..4 {
+        let quarter = Square {
+            x: square.x + if i % 2 == 1 { half } else { 0.0 }
+            y: square.y + if i >= 2 { half } else { 0.0 }
+            size: half
+        }
+        let near = gather_near(mut room, group, quarter)
+        fill_square(mut room, quarter, near, corners[i], how, mut pieces)
+        room.groups.truncate(near.from)
+    }
+}
+
+priv fn is_seen(square: Square, seen: Area, dots: f64) -> bool {
+    let (left, top) = (seen.x.to_f64() * dots, seen.y.to_f64() * dots)
+    let (right, bottom) = (left + seen.wide.to_f64() * dots, top + seen.high.to_f64() * dots)
+    let (end_x, end_y) = (square.x + square.size, square.y + square.size)
+    square.x < right && end_x > left && square.y < bottom && end_y > top
+}
+
+/// Makes a group of those edges of another group that come near a square.
+priv fn gather_near(mut room: PathRoom, group: LineStretch, square: Square) -> LineStretch {
+    let from = room.groups.len()
+    for i in group.from..group.to {
+        let at = room.groups[i]
+        if comes_near(room.edges[at], square) { room.groups.push(at) }
+    }
+    LineStretch { from, to: room.groups.len(), is_closed: false }
+}
+
+priv fn comes_near(edge: Edge, square: Square) -> bool {
+    let reach = square.size / 2.0 + NEAR
+    let (x, y) = (square.x + square.size / 2.0, square.y + square.size / 2.0)
+    if std.f64.min(edge.ax, edge.bx) > x + reach || std.f64.max(edge.ax, edge.bx) < x - reach { return false }
+    if std.f64.min(edge.ay, edge.by) > y + reach || std.f64.max(edge.ay, edge.by) < y - reach { return false }
+
+    let wide = std.f64.abs(edge.along_x) + std.f64.abs(edge.along_y)
+    std.f64.abs(side_of(edge, x, y)) <= reach * wide
+}
+
+/// Works out the cover of each dot of a small square, and lays triangles between their middles.
+priv fn lay_dots(
+    mut room: PathRoom,
+    square: Square,
+    group: LineStretch,
+    turns: i32,
+    how: Filling,
+    mut pieces: Pieces,
+) {
+    let count = square.size.to_u64()
+    let dots = Raster { left: square.x - 0.5, top: square.y - 0.5, wide: count + 1, high: count + 1 }
+    let (x, y) = (square.x + ODD_X, square.y + ODD_Y)
+    let (corner_x, corner_y) = (dots.left - ODD_X, dots.top - ODD_Y)
+    let left = turns + turns_level(room, group, x, corner_x, y)
+    let corner_turns = left + turns_upright(room, group, corner_x, y, corner_y)
+    cover_dots(mut room, group, dots, corner_turns, how.rule)
+
+    room.corners.clear()
+    for _ in 0..(count + 1) * (count + 1) {
+        room.corners.push(NO_CORNER)
+    }
+    for row in 0..count {
+        let column: u64 = 0
+        while column < count {
+            let end = end_of_run(room.sweep.covers, count + 1, row, column)
+            lay_run(mut room, square, row, column, end, how.dots, mut pieces)
+            column = end
+        }
+    }
+}
+
+/// How far right of `column` the cover stays the same, in the row of dots `row` and in the next one.
+priv fn end_of_run(covers: Vec<f32>, wide: u64, row: u64, column: u64) -> u64 {
+    let (upper, lower) = (row * wide, (row + 1) * wide)
+    let end = column + 1
+    if covers[upper + column] != covers[upper + end] { return end }
+    if covers[lower + column] != covers[lower + end] { return end }
+
+    while end + 1 < wide && covers[upper + end + 1] == covers[upper + end]
+        && covers[lower + end + 1] == covers[lower + end] {
+        end += 1
+    }
+    end
+}
+
+/// Lays two triangles between four dots.
+priv fn lay_run(
+    mut room: PathRoom,
+    square: Square,
+    row: u64,
+    from: u64,
+    to: u64,
+    dots: f32,
+    mut pieces: Pieces,
+) {
+    let wide = square.size.to_u64() + 1
+    let places = [row * wide + from, row * wide + to, (row + 1) * wide + to, (row + 1) * wide + from]
+    let most: f32 = 0.0
+    for at in places {
+        most = std.f32.max(most, room.sweep.covers[at])
+    }
+    if most == 0.0 { return }
+
+    let corners = [0u32, 0, 0, 0]
+    for i in 0..4 {
+        let at = places[i]
+        if room.corners[at] == NO_CORNER {
+            let (x, y) = (square.x + (at % wide).to_f64(), square.y + (at / wide).to_f64())
+            room.corners[at] = add_piece_corner(mut pieces, x, y, room.sweep.covers[at], dots)
+        }
+        corners[i] = room.corners[at]
+    }
+    add_triangle(mut pieces, corners[0], corners[1], corners[2])
+    add_triangle(mut pieces, corners[0], corners[2], corners[3])
+}
+
+priv fn add_square(mut pieces: Pieces, square: Square, dots: f32) {
+    let first = add_piece_corner(mut pieces, square.x, square.y, 1.0, dots)
+    let (right, bottom) = (square.x + square.size, square.y + square.size)
+    add_piece_corner(mut pieces, right, square.y, 1.0, dots)
+    add_piece_corner(mut pieces, right, bottom, 1.0, dots)
+    add_piece_corner(mut pieces, square.x, bottom, 1.0, dots)
+    add_triangle(mut pieces, first, first + 1, first + 2)
+    add_triangle(mut pieces, first, first + 2, first + 3)
+}
+
+/// Adds a corner at a place in dots, and gives its number.
+priv fn add_piece_corner(mut pieces: Pieces, x: f64, y: f64, cover: f32, dots: f32) -> u32 {
+    let at = pieces.places.len().to_u32()
+    let points = dots.to_f64()
+    pieces.places.push(math.Vec2.new((x / points).to_f32(), (y / points).to_f32()))
+    pieces.covers.push(cover)
+    at
+}
+
+priv fn add_triangle(mut pieces: Pieces, a: u32, b: u32, c: u32) {
+    pieces.triangles.push(a)
+    pieces.triangles.push(b)
+    pieces.triangles.push(c)
+}

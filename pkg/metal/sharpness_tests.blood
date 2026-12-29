@@ -1,0 +1,177 @@
+/// Effects that blur, sharpen and smooth, and in which order everything happens.
+namespace rubra.metal
+
+test "draw2d.effects: only a strip stays sharp, and what is blurred keeps its light" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let sheet = rubra.draw2d.Sheet.new(100.0, 100.0)
+        sheet.area(area(0.0, 0.0, 50.0, 100.0), rubra.core.Colour.WHITE)
+        let blur = rubra.draw2d.Blur { middle: 0.7, half: 0.1, soft: 0.2, most: 6.0 }
+        sheet.effect(.Blur(blur))
+        for shot in shots_of(mut two, sheet, 100, 100)? {
+            // Within the strip nothing changes, and far above it a step is as wide as twice the radius.
+            for x in 0..100u64 { assert (light_at(shot, x, 70) == 1.0) == (x < 50) }
+            assert is_close(light_at(shot, 49, 20) + light_at(shot, 50, 20), 1.0, 0.05)
+            assert light_at(shot, 47, 20) < 0.95 && light_at(shot, 52, 20) > 0.05
+            assert light_at(shot, 43, 20) > 0.99 && light_at(shot, 56, 20) < 0.01
+            let sum: f32 = 0.0
+            for x in 30..70u64 { sum += light_at(shot, x, 20) }
+            assert is_close(sum, 20.0, 0.3)
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: what is as far away as it should stays sharp, and does not bleed into the rest" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let picture = plan()
+        let white = picture.keep_material(rubra.model.Material { is_unlit: true })
+        // Two tiles, 4 and 10 metres from the eye, over a floor that is 14 metres away.
+        tile(mut picture, vec(-2.0, 6.0, 0.0), 2.0, rubra.core.Colour.WHITE, white)
+        tile(mut picture, vec(2.0, 0.0, 0.0), 2.0, rubra.core.Colour.WHITE, white)
+        picture.plane(vec(0.0, -4.0, 0.0), 30.0, rubra.core.Colour.BLACK, white)
+        let sheet = rubra.draw2d.Sheet.new(100.0, 100.0)
+        sheet.effect(.Blur(rubra.draw2d.Blur { focus: .Some(4.0), focus_range: 1.0, most: 5.0 }))
+        let shots = [
+            two.card.shoot_both(picture, sheet, 100, 100)?, two.painter.shoot_both(picture, sheet, 100, 100)?
+        ]
+        for shot in shots {
+            // The left one goes from 20 to 40 dots, and the right one from 60 to 80.
+            assert light_at(shot, 21, 50) == 1.0 && light_at(shot, 18, 50) < 0.02
+            assert light_at(shot, 61, 50) < 0.8 && light_at(shot, 58, 50) > 0.1
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: sharpening makes a step stronger by its formula, and leaves what is even" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let sheet = rubra.draw2d.Sheet.new(40.0, 40.0)
+        let (dark, bright) = (rubra.core.Colour.new(110, 110, 110), rubra.core.Colour.new(170, 170, 170))
+        sheet.fill(dark)
+        sheet.area(area(20.0, 0.0, 20.0, 40.0), bright)
+        sheet.effect(.Sharpen(rubra.draw2d.Sharpen { strength: 0.8 }))
+        let (a, b) = (dark.to_light().x, bright.to_light().x)
+        let weight = -0.2 * 0.8 * std.f32.sqrt(std.f32.min(a, 1.0 - b) / b)
+        for shot in shots_of(mut two, sheet, 40, 40)? {
+            let below = (a + (3.0 * a + b) * weight) / (1.0 + 4.0 * weight)
+            let above = (b + (3.0 * b + a) * weight) / (1.0 + 4.0 * weight)
+            assert is_close(light_at(shot, 19, 20), below, 0.006)
+            assert is_close(light_at(shot, 20, 20), above, 0.006)
+            assert shot.at(10, 20) == dark && shot.at(30, 20) == bright && below < a && above > b
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: steps in a slanting edge are smoothed, and straight ones stay as they are" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        // A picture whose edge falls by one dot for each five to the right, drawn without any soft dot.
+        let dots: Vec<u8> = []
+        for i in 0..100 * 60u64 {
+            let (x, y) = ((i % 100).to_f32() + 0.5, (i / 100).to_f32() + 0.5)
+            let part: u8 = if y < 20.0 + x / 5.0 { 255 } else { 0 }
+            for one in [part, part, part, 255] { dots.push(one) }
+        }
+        let sheet = rubra.draw2d.Sheet.new(100.0, 60.0)
+        let id = sheet.keep_dots(move dots, 100, 60, rubra.draw2d.Look { is_blocky: true })
+        let rough = 0.0f32
+        // Without softness only what follows the edge to its ends is left.
+        for softness in [-1.0f32, 0.0, 0.75] {
+            let is_smooth = softness >= 0.0
+            sheet.clear()
+            sheet.picture(id, area(0.0, 0.0, 100.0, 60.0))
+            if is_smooth { sheet.effect(.Smooth(rubra.draw2d.Smooth { softness })) }
+            for shot in [two.card.shoot_sheet(sheet, 100, 60)?, two.painter.shoot_sheet(sheet, 100, 60)?] {
+                let off: f32 = 0.0
+                for i in 0..100 * 60u64 {
+                    let (x, y) = (i % 100, i / 100)
+                    if x < 10 || x >= 90 || y < 20 || y > 40 { continue }
+                    // How much of the dot really lies above the line, seen by the eye as its root.
+                    let covered = std.f32.clamp(20.0 + (x.to_f32() + 0.5) / 5.0 - y.to_f32(), 0.0, 1.0)
+                    let more = std.f32.sqrt(light_at(shot, x, y)) - covered
+                    off += more * more
+                }
+                if !is_smooth { rough = off }
+                // Less than half of the error is left.
+                if is_smooth { assert off < 0.5 * rough }
+            }
+        }
+        for half in [area(0.0, 0.0, 100.0, 30.0), area(0.0, 0.0, 50.0, 60.0)] {
+            sheet.clear()
+            sheet.area(half, rubra.core.Colour.WHITE)
+            let bare = shots_of(mut two, sheet, 100, 60)?
+            sheet.effect(.Smooth(rubra.draw2d.Smooth { softness: 0.0 }))
+            let smooth = shots_of(mut two, sheet, 100, 60)?
+            for i in 0..2 { assert smooth[i].compare(bare[i], 1).dots == 0 }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: effects follow each other, and what is drawn later lies on top as it is" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let half = rubra.draw2d.Grade { exposure: 0.5, vignette: 0.0 }
+        let hard = rubra.draw2d.Grade { contrast: 2.0, vignette: 0.0 }
+        let sheet = rubra.draw2d.Sheet.new(40.0, 20.0)
+        fill_with(mut sheet, math.Vec3.splat(3.0))
+        sheet.effect(.Grade(half))
+        sheet.area(area(20.0, 0.0, 10.0, 20.0), rubra.core.Colour.new(128, 128, 128))
+        sheet.effect(.Grade(half))
+        sheet.effect(.Grade(hard))
+        sheet.area(area(30.0, 0.0, 10.0, 20.0), rubra.core.Colour.GOLD)
+        for shot in shots_of(mut two, sheet, 40, 20)? {
+            // 3 is halved twice before the contrast, and the middle only once. Nothing was cut off on the
+            // way.
+            assert is_close(light_at(shot, 10, 10), std.f32.min(bend(0.75, 2.0), 1.0))
+            let middle = rubra.core.Colour.new(128, 128, 128).to_light().x * 0.5
+            assert is_close(light_at(shot, 25, 10), bend(middle, 2.0))
+            assert shot.at(35, 10) == rubra.core.Colour.GOLD
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: an effect may change only a part, and is seen by what looks behind itself" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let sheet = rubra.draw2d.Sheet.new(40.0, 20.0)
+        sheet.fill(rubra.core.Colour.WHITE)
+        sheet.cut = .Some(area(0.0, 0.0, 20.0, 20.0))
+        sheet.effect(.Grade(rubra.draw2d.Grade { exposure: 0.5, vignette: 0.0 }))
+        sheet.cut = .None
+        sheet.shader = .Some(sheet.keep_shader("""
+fn painted(seen: Seen, own: vec4f) -> vec4f { return vec4f(behind(seen).rg, 0.0, 1.0); }
+""")?)
+        sheet.area(area(0.0, 10.0, 40.0, 10.0), rubra.core.Colour.WHITE)
+        for shot in shots_of(mut two, sheet, 40, 20)? {
+            assert is_close(light_at(shot, 10, 5), 0.5) && light_at(shot, 20, 5) == 1.0
+            assert is_close(light_at(shot, 10, 15), 0.5)
+            assert light_at(shot, 30, 15) == 1.0 && shot.at(30, 15).b == 0
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: effects work in a target too, and keep its holes" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let target = target_of(mut two, 40, 20)?
+        let small = rubra.draw2d.Sheet.new(40.0, 20.0)
+        let half = rubra.core.Colour.new(200, 200, 200, 128)
+        small.area(area(0.0, 0.0, 20.0, 20.0), half)
+        small.effect(.Grade(rubra.draw2d.Grade { exposure: 0.5, contrast: 1.5, vignette: 0.0 }))
+        into(mut two, target, small)?
+        // The colour is changed as if it were solid.
+        let wanted = bend(half.to_light().x * 0.5, 1.5)
+        for shot in [two.card.read_target(target)?, two.painter.read_target(target)?] {
+            assert is_close(light_at(shot, 10, 10), wanted)
+            assert shot.at(10, 10).a == 128 && shot.at(30, 10).a == 0
+        }
+        two.card.close()
+    }
+}

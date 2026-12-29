@@ -1,0 +1,161 @@
+/// Where a flat game is seen from: a place that is looked at, how far the camera is turned, and how large
+/// things look.
+namespace rubra.draw2d
+
+/// More seconds than this are not made up for in one frame. After a long pause the camera goes on softly from
+/// where it was.
+priv const LONGEST_FOLLOWED: f32 = 0.1
+/// With less lag than this, in seconds, the camera is there at once.
+priv const LEAST_LAG: f32 = 0.001
+
+/// A camera. All that can be set may be set at any time.
+///
+///     camera.follow(hero, clock.seconds)
+///     sheet.placing = camera.placing(sheet)
+///     // Everything that is drawn from here on lies in the world.
+///     sheet.placing = rubra.draw2d.Affine.SAME
+///     // And from here on on the sheet again, such as the score.
+@derive(Copy)
+pub struct Camera {
+    /// The place in the world that it looks at.
+    pub place: math.Vec2
+    /// Where on the sheet that place is seen, in points, or its middle.
+    pub on_sheet: Option<math.Vec2>
+    /// Radians by which it is turned with the clock. The world is seen turned the other way.
+    pub turn: f32
+    /// How many points of the sheet a point of the world is.
+    pub zoom: f32
+    /// Nothing beyond this is seen, such as the edges of a level. In a level that is smaller than what the
+    /// camera sees, its middle is looked at.
+    pub level: Option<Area>
+    /// Seconds after which it has made up for about two thirds of the way to what it follows: across, and up
+    /// and down. At 0 it is there at once.
+    pub lag: f32
+    pub lag_up: f32
+    /// What it followed in the last frame.
+    priv goal: math.Vec2
+    priv is_new: bool
+}
+
+/// A camera that looks at `place`. The first `follow` arrives at once.
+pub fn Camera.new(place: math.Vec2 = math.Vec2.ZERO, zoom: f32 = 1.0) -> Camera {
+    Camera {
+        place
+        on_sheet: .None
+        turn: 0.0
+        zoom
+        level: .None
+        lag: 0.12
+        lag_up: 0.12
+        goal: place
+        is_new: true
+    }
+}
+
+/// Follows `goal` softly. Give the place where it is drawn, from a `rubra.core.Smooth`, and not where the
+/// last step left it. The path is the same at any frame rate. A `goal` that is no place is left out.
+pub fn Camera.follow(mut camera: Camera, goal: math.Vec2, seconds: f32) {
+    if !goal.is_finite() { return }
+    if camera.is_new {
+        camera.is_new = false
+        camera.goal = goal
+        camera.place = goal
+        return
+    }
+    let passed = if seconds > 0.0 { std.f32.min(seconds, LONGEST_FOLLOWED) } else { 0.0 }
+    let (behind, went) = (camera.goal.sub(camera.place), goal.sub(camera.goal))
+    let left = math.Vec2.new(
+        behind_after(behind.x, went.x, camera.lag, passed),
+        behind_after(behind.y, went.y, camera.lag_up, passed),
+    )
+    camera.goal = goal
+    camera.place = goal.sub(left)
+}
+
+/// Shows the next frame as a new picture and not as a way there: the next `follow` arrives at once.
+pub fn Camera.cut(mut camera: Camera) { camera.is_new = true }
+
+/// How far the camera is behind after a frame in which its goal went by `went`. This is the exact answer to
+/// y' = v - y / lag for a goal that goes evenly, so that the path is the same at every frame rate.
+priv fn behind_after(behind: f32, went: f32, lag: f32, passed: f32) -> f32 {
+    if !(lag >= LEAST_LAG) { return 0.0 }
+    if passed == 0.0 { return behind + went }
+    let part = passed / lag
+    behind * std.f32.exp(-part) - went * std.f32.expm1(-part) / part
+}
+
+/// Where the world lies on a sheet as this camera sees it. Give it to `Sheet.placing`.
+pub fn Camera.placing(camera: Camera, sheet: Sheet) -> Affine requires camera.zoom > 0.0 {
+    let to_place = Affine.moved(kept_place(camera, sheet).neg())
+    let seen = to_place.then(Affine.turned(-camera.turn)).then(Affine.resized(math.Vec2.splat(camera.zoom)))
+    seen.then(Affine.moved(place_on(camera, sheet)))
+}
+
+/// Where on the sheet a place in the world is seen, in points.
+pub fn Camera.to_sheet(camera: Camera, sheet: Sheet, place: math.Vec2) -> math.Vec2 {
+    camera.placing(sheet).place(place)
+}
+
+/// The place in the world that is seen at a place of the sheet, such as that of the mouse.
+pub fn Camera.to_world(
+    camera: Camera,
+    sheet: Sheet,
+    place: math.Vec2,
+) -> math.Vec2 requires camera.zoom > 0.0 {
+    kept_place(camera, sheet).add(way_in_world(camera, place.sub(place_on(camera, sheet))))
+}
+
+/// The part of the world that is seen at most as the sheet is placed now. What lies outside of it need not
+/// be drawn. With a turned camera this is the upright rectangle around what is seen.
+pub fn Sheet.seen(sheet: Sheet) -> Area {
+    let (left, top, right, bottom) = (0.0f32, 0.0f32, sheet.wide, sheet.high)
+    if sheet.cut is .Some(cut) {
+        left = std.f32.max(left, cut.x)
+        top = std.f32.max(top, cut.y)
+        right = std.f32.min(right, cut.x + cut.wide)
+        bottom = std.f32.min(bottom, cut.y + cut.high)
+    }
+    let nothing = Area.new(0.0, 0.0, 0.0, 0.0)
+    if !(right > left && bottom > top) { return nothing }
+
+    let .Some(back) = sheet.placing.back() else { return nothing }
+    let first = back.place(math.Vec2.new(left, top))
+    let (least, most) = (first, first)
+    for (x, y) in [(right, top), (left, bottom), (right, bottom)] {
+        let corner = back.place(math.Vec2.new(x, y))
+        least = least.min(corner)
+        most = most.max(corner)
+    }
+    Area.new(least.x, least.y, most.x - least.x, most.y - least.y)
+}
+
+priv fn place_on(camera: Camera, sheet: Sheet) -> math.Vec2 {
+    camera.on_sheet ?? math.Vec2.new(sheet.wide / 2.0, sheet.high / 2.0)
+}
+
+/// What a way on the sheet is in the world.
+priv fn way_in_world(camera: Camera, way: math.Vec2) -> math.Vec2 {
+    Affine.turned(camera.turn).way(way).scale(1.0 / camera.zoom)
+}
+
+/// The place that is looked at, so far away from the edges of the level that nothing beyond them is seen.
+priv fn kept_place(camera: Camera, sheet: Sheet) -> math.Vec2 {
+    let .Some(level) = camera.level else { return camera.place }
+    let middle = place_on(camera, sheet)
+    let first = way_in_world(camera, middle.neg())
+    let (least, most) = (first, first)
+    for (x, y) in [(sheet.wide, 0.0f32), (0.0f32, sheet.high), (sheet.wide, sheet.high)] {
+        let corner = way_in_world(camera, math.Vec2.new(x, y).sub(middle))
+        least = least.min(corner)
+        most = most.max(corner)
+    }
+    math.Vec2.new(
+        kept_between(camera.place.x, level.x - least.x, level.x + level.wide - most.x),
+        kept_between(camera.place.y, level.y - least.y, level.y + level.high - most.y),
+    )
+}
+
+/// The middle of both ends when there is no room between them.
+priv fn kept_between(x: f32, low: f32, high: f32) -> f32 {
+    if low > high { (low + high) / 2.0 } else { std.f32.clamp(x, low, high) }
+}

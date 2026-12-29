@@ -1,0 +1,137 @@
+/// How two bodies can move against each other, and what a push along that does.
+namespace rubra.physics2d
+
+/// Both bodies of a joint while it pushes them.
+@derive(Copy)
+priv struct Two { a: simd<f32, 4>, b: simd<f32, 4> }
+
+/// A way in which two bodies can move against each other: along a line, and how much a spin of each shows
+/// along it.
+@derive(Copy)
+priv struct Axis { line: math.Vec2, spin_a: f32, spin_b: f32 }
+
+priv const TURNING: Axis = Axis { line: math.Vec2 { x: 0.0, y: 0.0 }, spin_a: 1.0, spin_b: 1.0 }
+
+@inline(always)
+priv fn speed_along(two: Two, way: Axis) -> f32 {
+    let more = two.b - two.a
+    lane(more, 0) * way.line.x + lane(more, 1) * way.line.y + lane(two.b, 2) * way.spin_b
+        - lane(two.a, 2) * way.spin_a
+}
+
+/// Pushes the second body along a way, and the first one back, and remembers that.
+@inline(always)
+priv fn push_two(mut hold: Hold, mut two: Two, way: Axis, push: f32) {
+    hold.given = Axis {
+        line: hold.given.line.add(way.line.scale(push))
+        spin_a: hold.given.spin_a + way.spin_a * push
+        spin_b: hold.given.spin_b + way.spin_b * push
+    }
+    two.a = two.a - numbers(way.line.x, way.line.y, way.spin_a, 0.0) * hold.ease_a * same(push)
+    two.b = two.b + numbers(way.line.x, way.line.y, way.spin_b, 0.0) * hold.ease_b * same(push)
+}
+
+/// How heavy the two feel along a way, or 0 when nothing moves them that way.
+priv fn mass_along(hold: Hold, way: Axis) -> f32 {
+    let ease = hold.ease_a + hold.ease_b
+    let straight = way.line.x * way.line.x * lane(ease, 0) + way.line.y * way.line.y * lane(ease, 1)
+    let sum = straight + way.spin_a * way.spin_a * lane(hold.ease_a, 2)
+        + way.spin_b * way.spin_b * lane(hold.ease_b, 2)
+    if sum > 0.0 { 1.0 / sum } else { 0.0 }
+}
+
+/// What a push of a joint is to reach.
+@derive(Copy)
+priv struct Goal {
+    /// How fast the two should move along the way, how much faster they are to get whatever their speed is,
+    /// and what that takes of the mass and of the push so far.
+    speed: f32
+    pull: f32
+    share: f32
+    keep: f32
+    /// Between these a push has to stay.
+    low: f32
+    high: f32
+}
+
+priv const FREE: f32 = std.f32.INFINITY
+
+/// How a spring of a joint swings in small steps. `pull` is what it adds to the speed for each metre that it
+/// is off.
+@derive(Copy)
+priv struct Swing { pull: f32, share: f32, keep: f32, is_stiff: bool }
+
+/// A spring that turns by less than this part of a radian in a small step can be followed as it swings.
+priv const FOLLOWED: f32 = 0.5
+
+/// A slow spring pulls as hard as it is off when a small step begins, and loses only what its damping takes.
+/// A stiff one would swing up like that, so it is worked out for the end of the small step.
+priv fn swing_of(hertz: f32, damping: f32, h: f32) -> Swing {
+    let omega = 2.0 * std.f32.PI * hertz
+    if omega * h > FOLLOWED {
+        let spring = spring_of(hertz, damping, h)
+        let pull = spring.share * spring.rate
+        return Swing { pull, share: spring.share, keep: spring.keep, is_stiff: true }
+    }
+    let lost = 2.0 * damping * omega * h
+    let keep = 1.0 / (1.0 + lost)
+    Swing { pull: keep * h * omega * omega, share: lost * keep, keep, is_stiff: false }
+}
+
+/// Holds a value at 0 that is `off` now, as a spring does.
+priv fn swing_goal(swing: Swing, off: f32) -> Goal {
+    Goal { speed: 0.0, pull: swing.pull * off, share: swing.share, keep: swing.keep, low: -FREE, high: FREE }
+}
+
+/// The same for what should give way to nothing. Without its spring it only keeps still.
+priv fn firm_goal(hold: Hold, off: f32, is_calm: bool) -> Goal {
+    if is_calm { return Goal { speed: 0.0, pull: 0.0, share: 1.0, keep: 0.0, low: -FREE, high: FREE } }
+    let firm: view Spring = hold.firm
+    Goal { speed: -firm.rate * off, pull: 0.0, share: firm.share, keep: firm.keep, low: -FREE, high: FREE }
+}
+
+priv fn press(mut hold: Hold, mut two: Two, way: Axis, mass: f32, goal: Goal, role: u64) {
+    let before = hold.pushes[role]
+    let faster = goal.share * (speed_along(two, way) - goal.speed) + goal.pull
+    let wanted = before - mass * faster - goal.keep * before
+    let now = std.f32.min(std.f32.max(wanted, goal.low), goal.high)
+    hold.pushes[role] = now
+    push_two(mut hold, mut two, way, now - before)
+}
+
+/// Keeps something from getting less than `least` and more than `most`. While it is within, it may come as
+/// far as that in a small step.
+priv fn press_limits(mut hold: Hold, mut two: Two, way: Axis, mass: f32, now: f32, h: f32, is_calm: bool) {
+    for (room, sign, role) in [(now - hold.least, 1.0f32, LEAST), (hold.most - now, -1.0, MOST_OF_ALL)] {
+        if room == FREE { continue }
+        let goal = if room > 0.0 {
+            Goal { speed: -sign * room / h, pull: 0.0, share: 1.0, keep: 0.0, low: 0.0, high: FREE }
+        } else {
+            firm_goal(hold, sign * room, is_calm)
+        }
+        let (low, high) = if sign > 0.0 { (0.0f32, FREE) } else { (-FREE, 0.0f32) }
+        press(mut hold, mut two, way, mass, Goal { low, high, ..goal }, role)
+    }
+}
+
+/// Where the arms of a joint and the way between their ends are by now.
+@derive(Copy)
+priv struct Reach { arm_a: math.Vec2, arm_b: math.Vec2, way: math.Vec2, turned_a: f32, turned: f32 }
+
+@inline(always)
+priv fn reach_now(hold: Hold, one: simd<f32, 4>, two: simd<f32, 4>) -> Reach {
+    let (turned_a, turned_b) = (lane(one, 2), lane(two, 2))
+    let (arm_a, arm_b) = (turned_by(hold.arm_a, turned_a), turned_by(hold.arm_b, turned_b))
+    let gone = point_in(two - one)
+    let way = hold.way.add(gone).add(arm_b.sub(hold.arm_b)).sub(arm_a.sub(hold.arm_a))
+    Reach { arm_a, arm_b, way, turned_a, turned: hold.turned + turned_b - turned_a }
+}
+
+/// A direction turned by a small angle, as long as before.
+@inline(always)
+priv fn turned_by(v: math.Vec2, angle: f32) -> math.Vec2 {
+    let half = std.f32.min(std.f32.max(angle, -1.0), 1.0) / 2.0
+    let over = 1.0 / (1.0 + half * half)
+    let (cos, sin) = ((1.0 - half * half) * over, 2.0 * half * over)
+    math.Vec2 { x: cos * v.x - sin * v.y, y: sin * v.x + cos * v.y }
+}

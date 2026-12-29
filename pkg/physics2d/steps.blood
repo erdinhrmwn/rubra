@@ -1,0 +1,226 @@
+/// What happens to all bodies of a world in a step.
+namespace rubra.physics2d
+
+priv const USUAL_SMALL_STEPS: u64 = 4
+/// What turns by more radians than this in a step is held by more than its contacts.
+priv const WHIRLS: f32 = 0.5
+/// How large a ball that is held is beside the largest one that would fit. A contact gives way a little.
+priv const INNER_PART: f32 = 0.9
+
+/// Moves everything on by `seconds`, best the same each time and no more than 1/30.
+pub fn World.step(mut world: World, seconds: f32) requires seconds > 0.0 {
+    assert world.small_steps > 0 && world.contact_hertz > 0.0 && world.contact_damping >= 0.0
+    assert world.look_ahead > 0.0
+    world.sizes.reach = world.look_ahead
+    world.steps += 1
+    if world.gravity != world.felt {
+        world.felt = world.gravity
+        world.wake_all()
+    }
+    go_on_trips(mut world, seconds)
+    gather_moving(mut world)
+    take_out_lost(mut world)
+    for i in 0..world.moving.len() { begin_step(mut world, world.moving[i].to_u64(), seconds) }
+    poke_joined(mut world)
+    find_near(mut world)
+    for i in 0..world.links.len() { meet(mut world, i, seconds) }
+    wake_poked(mut world, seconds)
+
+    let h = seconds / world.small_steps.to_f32()
+    hold_up_piles(mut world, h)
+    if !world.is_seated { seat_all(mut world) }
+    if !world.pulls.is_empty() { add_pulls(mut world, h) }
+    hold_all(mut world, h)
+    lay_out_all(mut world, h)
+    solve_all(mut world, h)
+    for i in 0..world.moving.len() { end_step(mut world, world.moving[i].to_u64(), seconds) }
+    carry_back(mut world)
+    let_go(mut world, seconds)
+    if world.may_sleep { rest(mut world, seconds) }
+    tell_meetings(mut world)
+    notice_visits(mut world)
+}
+
+priv fn take_out_lost(mut world: World) {
+    world.lost.clear()
+    for slot in world.moving {
+        if !world.bodies[slot.to_u64()].is_finite() { world.lost.push(world.owners[slot.to_u64()]) }
+    }
+    if world.lost.is_empty() { return }
+    for i in 0..world.lost.len() { let _ = world.remove(world.lost[i]) }
+    gather_moving(mut world)
+}
+
+priv fn gather_moving(mut world: World) {
+    world.moving.clear()
+    for slot in 1..world.moves.len() {
+        if world.moves[slot] { world.moving.push(slot.to_u32()) }
+    }
+}
+
+/// Gets a body ready for the small steps.
+priv fn begin_step(mut world: World, slot: u64, seconds: f32) {
+    let h = seconds / world.small_steps.to_f32()
+    let (gravity, sizes) = (world.gravity, world.sizes)
+    let most = begin_body(
+        world.bodies[slot],
+        mut world.states[slot],
+        mut world.tracks[slot],
+        mut world.motions[slot],
+        mut world.bases[slot],
+        gravity,
+        seconds,
+        h,
+    )
+    if world.states[slot].room < most + sizes.reach { make_room(mut world, slot, seconds) }
+}
+
+/// Puts what the small steps need of a body where they look for it. Returns how far it may go at most.
+priv fn begin_body(
+    body: Body,
+    mut state: State,
+    mut track: Trail,
+    mut motion: Motion,
+    mut base: Base,
+    gravity: math.Vec2,
+    seconds: f32,
+    h: f32,
+) -> f32 {
+    let velocity = unlocked(body.velocity, body.locks)
+    let spin = if body.locks.turn { 0.0 } else { body.spin }
+    motion = Motion { speed: numbers(velocity.x, velocity.y, spin, 0.0), moved: ZEROS }
+    let fall: f32 = 0.0
+    if state.is_loose {
+        let pull = gravity.scale(body.weightiness * h)
+        let each = unlocked(pull, body.locks)
+        fall = (std.f32.abs(pull.x) + std.f32.abs(pull.y)) / h * seconds
+        base.pull = numbers(each.x, each.y, 0.0, 0.0)
+        base.keep = if body.drag == 0.0 && body.spin_drag == 0.0 {
+            ONES
+        } else {
+            let keep = 1.0 / (1.0 + body.drag * h)
+            numbers(keep, keep, 1.0 / (1.0 + body.spin_drag * h), 1.0)
+        }
+    }
+    base.is_loose = state.is_loose
+
+    // A turn by an angle moves a point by no more than that times how far it is from the middle.
+    let turning = std.f32.abs(spin)
+    let most = (velocity.length() + fall + turning * state.reach) * seconds
+    track.turning_ahead = (turning * state.swing + fall) * seconds
+    track.ahead = velocity.length() * seconds + track.turning_ahead
+    if track.falls {
+        state.falls -= seconds
+        track.falls = state.falls > 0.0
+    }
+    state.is_settling = false
+    let turned = std.f32.abs(wrapped(body.angle - state.mark_angle)) * state.reach
+    if state.middle.distance(state.mark) + turned > state.drift {
+        state.mark = state.middle
+        state.mark_angle = body.angle
+        track.epoch = track.epoch.wrapping_add(1)
+    }
+    most
+}
+
+priv fn unlocked(v: math.Vec2, locks: Locks) -> math.Vec2 {
+    math.Vec2 { x: if locks.x { 0.0 } else { v.x }, y: if locks.y { 0.0 } else { v.y } }
+}
+
+/// Carries the outcome of the small steps back to a body.
+priv fn end_step(mut world: World, slot: u64, seconds: f32) {
+    let moved = point_in(world.motions[slot].moved)
+    // What was hit by something fast may have gone where nobody looked for it.
+    let straight_on = world.bodies[slot].velocity.scale(seconds)
+    let reach = world.sizes.reach
+    let is_as_seen = moved.distance_sq(straight_on) <= reach * reach
+    if world.states[slot].is_loose && !is_as_seen { moved = way_until_wall(world, slot, moved) }
+    let turned = lane(world.motions[slot].moved, 2)
+    let turning = std.f32.max(std.f32.abs(turned), std.f32.abs(world.bodies[slot].spin) * seconds)
+    if world.states[slot].is_loose && turning > WHIRLS { moved = way_of_whirl(world, slot, moved) }
+    let speed = world.motions[slot].speed
+    let room = end_body(
+        mut world.bodies[slot],
+        mut world.states[slot],
+        mut world.tracks[slot],
+        moved,
+        turned,
+        speed,
+    )
+    let stand = stand_of(world.states[slot], world.bodies[slot].locks)
+    world.stands[slot] = stand
+    // Pushed further than it could know, what looks for it would not find it. Where it went as it was seen
+    // to go, it is still in its rectangle, and only has no more room there.
+    if room < 0.0 && !is_as_seen { make_room(mut world, slot, 0.0) }
+}
+
+/// Moves a body to where it got, and returns how far it may still go before it leaves its rectangle.
+priv fn end_body(
+    mut body: Body,
+    mut state: State,
+    mut track: Trail,
+    moved: math.Vec2,
+    turned: f32,
+    speed: simd<f32, 4>,
+) -> f32 {
+    let middle = state.middle.add(moved)
+    let pose = state.pose
+    if turned != 0.0 {
+        let angle = wrapped(body.angle + turned)
+        body.angle = angle
+        pose = pose_of(math.Vec2.ZERO, angle)
+    }
+    pose.position = middle.sub(outward(pose, state.middle_inside))
+    state.middle = middle
+    state.pose = pose
+    body.position = pose.position
+    body.velocity = point_in(speed)
+    body.spin = lane(speed, 2)
+    let turning = std.f32.abs(turned)
+    let (long, swung) = (moved.length(), turning * state.swing)
+    track.way += (long + swung).to_f64()
+    track.turned += swung.to_f64()
+    track.ahead = 0.0
+    track.turning_ahead = 0.0
+    state.room -= long + turning * state.reach
+    state.room
+}
+
+/// How far a body gets on its way before something is in it that nothing moves, and that has not held it
+/// already. It keeps its speed, and bounces off there in the next step.
+priv fn way_until_wall(world: World, slot: u64, way: math.Vec2) -> math.Vec2 {
+    let body: view Body = world.bodies[slot]
+    let long = way.length()
+    if body.is_ghost || long <= 0.0 { return way }
+
+    let search = Search { only_fixed: true, falls_through: true, ..Search.like(body.filter) }
+    let along = way.scale(1.0 / long)
+    let hit = sweep_where(world, body.shape, world.states[slot].pose, along, long, search, { piece, _ =>
+        !holds_already(world, slot, piece)
+    })
+    if hit is .Some(found) { way.scale(found.distance / long) } else { way }
+}
+
+/// The same for a body that turned a lot, or was about to. Its contacts are worked out for the corner that
+/// came down first, and hold nothing when that is on the other side at the end of the step. But the largest
+/// ball around its middle that is within it cannot come through anything.
+priv fn way_of_whirl(world: World, slot: u64, way: math.Vec2) -> math.Vec2 {
+    let (body, state): (view Body, view State) = (world.bodies[slot], world.states[slot])
+    let long = way.length()
+    if body.is_ghost || long <= 0.0 || state.inner <= 0.0 { return way }
+
+    let search = Search { only_fixed: true, falls_through: true, ..Search.like(body.filter) }
+    let ball = Shape.Ball(state.inner * INNER_PART)
+    let begin = Pose { position: state.middle, ..NO_POSE }
+    let hit = sweep_where(world, ball, begin, way.scale(1.0 / long), long, search, { _, _ => true })
+    if hit is .Some(found) { way.scale(found.distance / long) } else { way }
+}
+
+/// Whether a body and a piece touched in this step.
+priv fn holds_already(world: World, slot: u64, piece: u32) -> bool {
+    let me = slot.to_u32()
+    world.links.any({ link =>
+        link.patch != NONE && (link.a == piece && link.body_b == me
+            || link.b == piece && link.body_a == me)
+    })
+}

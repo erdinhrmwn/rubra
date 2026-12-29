@@ -1,0 +1,173 @@
+/// Passes that move, blur, sharpen or redraw what is seen.
+namespace rubra.draw2d
+
+priv const TELEVISION: str = """
+fn changed(at: vec2f) -> vec4f {
+    let lines = given.values[0].x;
+    // The glass bulges: what is far from the middle one way is pulled in the other way.
+    let middle = at / given.size.xy * 2.0 - 1.0;
+    let bent = middle + middle * middle.yx * middle.yx * given.values[0].z;
+    if abs(bent.x) > 1.0 || abs(bent.y) > 1.0 { return vec4f(0.0, 0.0, 0.0, 1.0); }
+    let uv = bent * 0.5 + 0.5;
+    let own = smooth_at(uv);
+    let wave = cos((uv.y * given.size.y - 0.5) * 6.2831853 / given.values[0].y);
+    let corners = 16.0 * uv.x * uv.y * (1.0 - uv.x) * (1.0 - uv.y);
+    let light = (1.0 - lines * (0.5 + 0.5 * wave)) * mix(1.0, sqrt(sqrt(corners)), given.values[0].w);
+    return vec4f(own.rgb * light, own.a);
+}
+"""
+
+priv const FRINGES: str = """
+fn changed(at: vec2f) -> vec4f {
+    // As long as asked for in the corners, which are the root of 2 away from the middle.
+    let away = (at / given.size.xy * 2.0 - 1.0) * (given.values[0].x * 0.70710678) + given.values[0].zw;
+    let red = smooth_at((at + away) / given.size.xy);
+    let green = colour_at(at);
+    let blue = smooth_at((at - away) / given.size.xy);
+    return vec4f(red.r, green.g, blue.b, max(green.a, max(red.a, blue.a)));
+}
+"""
+
+priv const RIPPLES: str = """
+fn changed(at: vec2f) -> vec4f {
+    let turns = at * given.values[0].y + given.values[0].z * given.size.w;
+    let aside = vec2f(sin(turns.y), cos(turns.x)) * given.values[0].x;
+    return smooth_at((at + aside) / given.size.xy);
+}
+"""
+
+/// How fast the brightness changes, after Irwin Sobel. It is taken as the eye sees it, or everything dark
+/// would have no lines. A step from black to white counts as 1.
+priv const EDGES: str = """
+fn seen_brightness(at: vec2f) -> f32 { return sqrt(max(brightness(colour_at(at).rgb), 0.0)); }
+
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    var across = 0.0;
+    var down = 0.0;
+    for (var i = -1; i <= 1; i++) {
+        let weight = 2.0 - abs(f32(i));
+        let aside = f32(i);
+        across += seen_brightness(at + vec2f(1.0, aside)) * weight;
+        across -= seen_brightness(at + vec2f(-1.0, aside)) * weight;
+        down += seen_brightness(at + vec2f(aside, 1.0)) * weight;
+        down -= seen_brightness(at + vec2f(aside, -1.0)) * weight;
+    }
+    let part = saturate(length(vec2f(across, down)) * 0.25 * given.values[0].x) * given.values[0].y;
+    let paper = mix(own, vec4f(given.values[2].rgb, 1.0), given.values[2].w);
+    return mix(paper, vec4f(given.values[1].rgb, 1.0), part);
+}
+"""
+
+/// 48 looks on a spiral. A look counts only as far as what it finds is blurred itself, so that nothing sharp
+/// bleeds into what is not.
+priv const BLUR: str = """
+fn blurred(at: vec2f) -> f32 {
+    let uv = at / given.size.xy;
+    if given.values[2].x > 0.5 {
+        let away = abs(depth_at(uv) - given.values[2].y);
+        return saturate((away - given.values[2].z) / given.values[2].z);
+    }
+    let from_middle = (at - vec2f(0.5, given.values[0].x) * given.size.xy) / given.size.y;
+    return saturate((abs(dot(from_middle, given.values[1].xy)) - given.values[0].y) / given.values[0].z);
+}
+
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    let radius = blurred(at) * given.values[0].w;
+    if radius < 0.25 { return own; }
+    var sum = own;
+    var weights = 1.0;
+    for (var i = 0; i < 48; i++) {
+        let far = sqrt((f32(i) + 0.5) / 48.0) * radius;
+        let turn = f32(i) * 2.3999632;
+        let there = at + vec2f(cos(turn), sin(turn)) * far;
+        let weight = saturate(blurred(there) * given.values[0].w - far + 1.0);
+        sum += smooth_at(there / given.size.xy) * weight;
+        weights += weight;
+    }
+    return sum / weights;
+}
+"""
+
+/// After "Contrast Adaptive Sharpening", which AMD published in 2019: four neighbours are taken away, less
+/// where the darkest or the brightest of them has no room left.
+priv const SHARPEN: str = """
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    let a = colour_at(at + vec2f(-1.0, 0.0)).rgb;
+    let b = colour_at(at + vec2f(1.0, 0.0)).rgb;
+    let c = colour_at(at + vec2f(0.0, -1.0)).rgb;
+    let d = colour_at(at + vec2f(0.0, 1.0)).rgb;
+    let least = min(own.rgb, min(min(a, b), min(c, d)));
+    let most = max(own.rgb, max(max(a, b), max(c, d)));
+    let room = sqrt(saturate(min(least, 1.0 - most) / max(most, vec3f(0.0001))));
+    let weight = room * (-0.2 * given.values[0].x);
+    let made = (own.rgb + (a + b + c + d) * weight) / (1.0 + 4.0 * weight);
+    return vec4f(max(made, vec3f()), own.a);
+}
+"""
+
+/// The method that Timothy Lottes published in 2009 as "FXAA": where there is an edge, it is followed to both
+/// of its ends, and a dot is mixed with the one across from it by how close the nearer end is.
+priv const SMOOTH: str = """
+fn seen_brightness(light: vec3f) -> f32 { return sqrt(saturate(brightness(light))); }
+fn at_dot(at: vec2f) -> f32 { return seen_brightness(colour_at(at).rgb); }
+fn between(at: vec2f) -> f32 { return seen_brightness(smooth_at(at / given.size.xy).rgb); }
+
+// How far the edge goes on one way, and how much brighter or darker it is there.
+fn end_of(begin: vec2f, along: vec2f, edge: f32, enough: f32) -> vec2f {
+    var far = 0.0;
+    var off = 0.0;
+    for (var i = 0; i < 12; i++) {
+        far += select(select(1.0, 2.0, i > 4), 4.0, i > 9);
+        off = between(begin + along * far) - edge;
+        if abs(off) >= enough { break; }
+    }
+    return vec2f(far, off);
+}
+
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    let m = seen_brightness(own.rgb);
+    let n = at_dot(at + vec2f(0.0, -1.0));
+    let s = at_dot(at + vec2f(0.0, 1.0));
+    let e = at_dot(at + vec2f(1.0, 0.0));
+    let w = at_dot(at + vec2f(-1.0, 0.0));
+    let most = max(m, max(max(n, s), max(e, w)));
+    let least = min(m, min(min(n, s), min(e, w)));
+    let contrast = most - least;
+    if contrast < max(given.values[0].y, most * given.values[0].x) { return own; }
+    let ne = at_dot(at + vec2f(1.0, -1.0));
+    let nw = at_dot(at + vec2f(-1.0, -1.0));
+    let se = at_dot(at + vec2f(1.0, 1.0));
+    let sw = at_dot(at + vec2f(-1.0, 1.0));
+
+    // A dot that stands alone is softened by how far it is from all around it.
+    let around = (2.0 * (n + s + e + w) + ne + nw + se + sw) / 12.0;
+    let alone = smoothstep(0.0, 1.0, saturate(abs(around - m) / contrast));
+    let soft = alone * alone * given.values[0].z;
+
+    let level = abs(n + s - 2.0 * m) * 2.0 + abs(ne + se - 2.0 * e) + abs(nw + sw - 2.0 * w);
+    let upright = abs(e + w - 2.0 * m) * 2.0 + abs(ne + nw - 2.0 * n) + abs(se + sw - 2.0 * s);
+    let is_level = level >= upright;
+    let first = select(e, s, is_level);
+    let other = select(w, n, is_level);
+    let is_first = abs(first - m) >= abs(other - m);
+    let neighbour = select(other, first, is_first);
+    var across = select(vec2f(1.0, 0.0), vec2f(0.0, 1.0), is_level);
+    if !is_first { across = -across; }
+
+    let edge = (m + neighbour) * 0.5;
+    let enough = abs(neighbour - m) * 0.25;
+    let along = select(vec2f(0.0, 1.0), vec2f(1.0, 0.0), is_level);
+    let begin = at + across * 0.5;
+    let one = end_of(begin, along, edge, enough);
+    let two = end_of(begin, -along, edge, enough);
+    let near = select(two, one, one.x <= two.x);
+    // At the end the edge turns to one side. Only dots on that side are mixed.
+    var mixed = 0.0;
+    if (near.y < 0.0) != (m < edge) { mixed = 0.5 - near.x / (one.x + two.x); }
+    return smooth_at((at + across * max(mixed, soft)) / given.size.xy);
+}
+"""

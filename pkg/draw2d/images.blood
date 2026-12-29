@@ -1,0 +1,207 @@
+/// Pictures that lie on a sheet: sprites, tiles, icons.
+namespace rubra.draw2d
+
+priv const BYTES_OF_DOT: u64 = 4
+/// The largest that every card takes.
+priv const MOST_DOTS_OF_IMAGE: u64 = 16384
+
+/// A picture that was given to a `Sheet` with `keep_dots` or `keep_file`.
+@derive(Copy, Eq, Hash)
+pub struct ImageId { index: u32 }
+
+/// What is beside a picture when something is larger than it.
+@derive(Copy, Eq, Hash)
+pub enum Beside {
+    /// The dots at its edge go on.
+    Edge
+    /// It begins again, as wallpaper does.
+    Again
+    /// It begins again as in a mirror, so that no seam is seen.
+    Mirrored
+}
+
+/// How a picture is looked into.
+@derive(Copy, Eq, Hash)
+pub struct Look {
+    pub right: Beside = .Edge
+    pub below: Beside = .Edge
+    /// Whether its dots stay sharp squares when it is drawn larger, as in games with few dots.
+    pub is_blocky: bool = false
+    /// Whether smaller copies are made of it, so that it does not flicker when it is drawn small.
+    pub has_sizes: bool = true
+    /// Whether its dots are amounts for a shader of the game and not colours, such as the ways that a surface
+    /// looks. Then they reach the shader as they are, from 0 to 1.
+    pub is_numbers: bool = false
+}
+
+/// Why a file cannot be used.
+pub struct Broken { pub why: str }
+
+/// A picture as it lies on the card.
+pub struct KeptImage {
+    pub wide: u64
+    pub high: u64
+    /// Red, green, blue and how solid it is for each dot from the upper left, encoded for the eye. The first
+    /// three are made less by the fourth already, so that nothing dark is seen around soft edges.
+    pub dots: Vec<u8>
+    pub look: Look
+    /// Two with the same number look the same.
+    pub mark: u64
+    /// The number at the beginning of this frame, and what has changed since: left, top, right and bottom.
+    pub mark_before: u64
+    pub changed: Option<(u64, u64, u64, u64)>
+    /// Whether changes only go where nothing was used before, as letters do. Then they can be written while
+    /// the card still draws with the picture.
+    pub only_grows: bool
+    /// A picture that is drawn into in the place of dots, see `Sheet.keep_target`.
+    pub target: Option<Target>
+}
+
+/// Keeps a picture of `wide` by `high` dots, with red, green, blue and how solid it is for each, from the
+/// upper left. `is_multiplied` says that the colours are made less by how solid they are already.
+pub fn Sheet.keep_dots(
+    mut sheet: Sheet,
+    move dots: Vec<u8>,
+    wide: u64,
+    high: u64,
+    look: Look = Look {},
+    is_multiplied: bool = false,
+) -> ImageId requires wide > 0 && high > 0 && wide <= MOST_DOTS_OF_IMAGE && high <= MOST_DOTS_OF_IMAGE
+    && dots.len() == wide * high * BYTES_OF_DOT {
+    if !is_multiplied && !look.is_numbers { multiply(sheet.lights, mut dots) }
+    let mark = std.hash.xxh64(dots, wide << 32 | high)
+    sheet.images.push(KeptImage {
+        wide
+        high
+        dots: move dots
+        look
+        mark
+        mark_before: mark
+        changed: .None
+        only_grows: false
+        target: .None
+    })
+    ImageId { index: (sheet.images.len() - 1).to_u32() }
+}
+
+/// Keeps a picture from a PNG, JPEG or WebP file, by how it begins.
+///
+///     let hero = sheet.keep_file(std.sys.Fs.read("hero.png")?, Look { is_blocky: true })?
+pub fn Sheet.keep_file(
+    mut sheet: Sheet,
+    file: [u8],
+    look: Look = Look {},
+) -> ImageId fails { Broken } {
+    let read = image.decode(file, image.Caps {}) catch {
+        why => fail Broken { why: "this is no picture: $why" }
+    }
+    let (wide, high) = (read.w.to_u64(), read.h.to_u64())
+    if wide == 0 || high == 0 { fail Broken { why: "this picture is empty" } }
+    if wide > MOST_DOTS_OF_IMAGE || high > MOST_DOTS_OF_IMAGE {
+        fail Broken { why: "$wide by $high dots are too many, $MOST_DOTS_OF_IMAGE along a side is the most" }
+    }
+    sheet.keep_dots(read.pixels.clone(), wide, high, look)
+}
+
+/// Puts new dots into a part of a picture, whose upper left corner is at `left` and `top`.
+pub fn Sheet.change_dots(
+    mut sheet: Sheet,
+    id: ImageId,
+    left: u64,
+    top: u64,
+    wide: u64,
+    high: u64,
+    dots: [u8],
+    is_multiplied: bool = false,
+) requires id.index.to_u64() < sheet.images.len() && dots.len() == wide * high * BYTES_OF_DOT
+    && sheet.images[id.index.to_u64()].target.is_none()
+    && left + wide <= sheet.images[id.index.to_u64()].wide
+    && top + high <= sheet.images[id.index.to_u64()].high {
+    if wide == 0 || high == 0 { return }
+    let number = id.index.to_u64()
+    let across = sheet.images[number].wide
+    let is_ready = is_multiplied || sheet.images[number].look.is_numbers
+    let part = [0u8; 4]
+    for y in 0..high {
+        for x in 0..wide {
+            let (from, to) = ((y * wide + x) * BYTES_OF_DOT, ((top + y) * across + left + x) * BYTES_OF_DOT)
+            for i in 0..BYTES_OF_DOT { part[i] = dots[from + i] }
+            if !is_ready { part = multiplied(sheet.lights, part) }
+            for i in 0..BYTES_OF_DOT { sheet.images[number].dots[to + i] = part[i] }
+        }
+    }
+    let place = left << 48 | top << 32 | wide << 16 | high
+    sheet.images[number].mark = std.hash.xxh64(dots, sheet.images[number].mark ^ place)
+    let (right, bottom) = (left + wide, top + high)
+    sheet.images[number].changed = if sheet.images[number].changed is .Some(c) {
+        .Some((
+            std.num.min(c.0, left),
+            std.num.min(c.1, top),
+            std.num.max(c.2, right),
+            std.num.max(c.3, bottom),
+        ))
+    } else {
+        .Some((left, top, right, bottom))
+    }
+}
+
+/// Promises that a picture only gets new dots where nothing was drawn from before, as a page of letters does.
+/// Then a change hands over just these, and not the whole picture.
+pub fn Sheet.only_grows(mut sheet: Sheet, id: ImageId) requires id.index.to_u64() < sheet.images.len() {
+    sheet.images[id.index.to_u64()].only_grows = true
+}
+
+/// How many dots a picture has along both sides.
+pub fn Sheet.size_of(
+    sheet: Sheet,
+    id: ImageId,
+) -> (u64, u64) requires id.index.to_u64() < sheet.images.len() {
+    let kept: view KeptImage = sheet.images[id.index.to_u64()]
+    (kept.wide, kept.high)
+}
+
+/// All pictures that are kept, for the package that draws.
+pub fn Sheet.kept_images(sheet: Sheet) -> [KeptImage] from { sheet } { sheet.images.view_of() }
+
+/// The place of a picture among those that are kept.
+pub fn ImageId.number(id: ImageId) -> u64 { id.index.to_u64() }
+
+/// The amount of light of each of the 256 steps of a colour.
+priv fn all_lights() -> Vec<f32> {
+    [ rubra.core.Colour.new(i.to_u8(), 0, 0).to_light().x for i in 0..256u64 ]
+}
+
+/// Makes the light of each dot less by how solid it is.
+priv fn multiply(lights: Vec<f32>, mut dots: Vec<u8>) {
+    for i in 0..dots.len() / BYTES_OF_DOT {
+        let at = i * BYTES_OF_DOT
+        if dots[at + 3] == 255 { continue }
+        let part = multiplied(lights, [dots[at], dots[at + 1], dots[at + 2], dots[at + 3]])
+        for k in 0..BYTES_OF_DOT { dots[at + k] = part[k] }
+    }
+}
+
+priv fn multiplied(lights: Vec<f32>, dot: [u8; 4]) -> [u8; 4] {
+    if dot[3] == 255 { return dot }
+    if dot[3] == 0 { return [0, 0, 0, 0] }
+
+    let solid = dot[3].to_f32() / 255.0
+    let light = math.Vec3.new(lights[dot[0].to_u64()], lights[dot[1].to_u64()], lights[dot[2].to_u64()])
+    let less = rubra.core.Colour.from_light(light.scale(solid).extend(1.0))
+    [less.r, less.g, less.b, dot[3]]
+}
+
+/// The other way round: the colours of dots as they are seen where nothing is behind them, for a file. What
+/// is drawn into a target is made less by how solid it is.
+pub fn divide(mut dots: Vec<u8>) {
+    for i in 0..dots.len() / BYTES_OF_DOT {
+        let at = i * BYTES_OF_DOT
+        if dots[at + 3] == 255 || dots[at + 3] == 0 { continue }
+        let solid = dots[at + 3].to_f32() / 255.0
+        let light = rubra.core.Colour.new(dots[at], dots[at + 1], dots[at + 2]).to_light()
+        let whole = rubra.core.Colour.from_light(light.truncate().scale(1.0 / solid).extend(1.0))
+        dots[at] = whole.r
+        dots[at + 1] = whole.g
+        dots[at + 2] = whole.b
+    }
+}

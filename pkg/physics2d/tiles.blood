@@ -1,0 +1,167 @@
+/// Ground made of tiles. All that lie side by side become one chain around them, so that nothing catches
+/// between two of them.
+namespace rubra.physics2d
+
+/// What stands on a tile of a map.
+@derive(Copy, Eq)
+pub enum Tile {
+    /// Nothing does.
+    Empty
+    /// It is full, and made of this.
+    Full(Material)
+    /// A floor along its upper side, to jump up through and stand on.
+    Platform(Material)
+}
+
+/// A map of square tiles, row by row from the upper left.
+pub struct Tiles {
+    pub wide: u64
+    pub high: u64
+    /// How long a side of a tile is.
+    pub size: f32
+    pub all: Vec<Tile>
+}
+
+/// A map without any tiles yet.
+pub fn Tiles.new(wide: u64, high: u64, size: f32) -> Tiles requires size > 0.0 {
+    Tiles { wide, high, size, all: Vec.filled(wide * high, Tile.Empty) }
+}
+
+/// The tile at a place in the map. All around it there is nothing.
+pub fn Tiles.at(tiles: Tiles, x: u64, y: u64) -> Tile {
+    if x < tiles.wide && y < tiles.high { tiles.all[y * tiles.wide + x] } else { Tile.Empty }
+}
+
+/// Puts another tile there. The body that was made of the map stays as it was: give it the new shape.
+pub fn Tiles.set(mut tiles: Tiles, x: u64, y: u64, tile: Tile) requires x < tiles.wide && y < tiles.high {
+    tiles.all[y * tiles.wide + x] = tile
+}
+
+/// The outlines of all tiles as chains. Its upper left corner is at 0, and each line is made of what the
+/// tiles behind it are made of.
+pub fn Tiles.chains(tiles: Tiles) -> Vec<Chain> {
+    assert tiles.all.len() == tiles.wide * tiles.high
+    let chains: Vec<Chain> = []
+    // For each full tile whether the line along its upper, right, lower and left side is in a chain already.
+    let is_done: Vec<[bool; 4]> = Vec.filled(tiles.all.len(), [false; 4])
+    for y in 0..tiles.high {
+        for x in 0..tiles.wide {
+            for side in 0..4 {
+                if is_done[y * tiles.wide + x][side] || !is_edge(tiles, x, y, side) { continue }
+                chains.push(walk_around(tiles, mut is_done, x, y, side))
+            }
+        }
+        add_platforms(mut chains, tiles, y)
+    }
+    chains
+}
+
+/// The whole map as the shape of one body, or nothing when no tile stands there.
+pub fn Tiles.shape(tiles: Tiles) -> Option<Shape> {
+    let parts: Vec<Part> = []
+    for chain in move tiles.chains() { parts.push(Part { shape: .Chain(move chain) }) }
+    if parts.is_empty() { .None } else { .Some(Shape.Compound(move parts)) }
+}
+
+priv fn full_with(tiles: Tiles, x: u64, y: u64) -> Option<Material> {
+    match tiles.at(x, y) {
+        .Full(material) => .Some(material)
+        .Empty | .Platform(_) => .None
+    }
+}
+
+/// The steps along the four sides of a tile, clockwise from the upper one.
+priv const STEPS: [(i64, i64); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+
+/// The tile that is one step on in a direction. What is out of the map stands at a place where nothing is.
+priv fn step_from(x: u64, y: u64, side: u64) -> (u64, u64) {
+    let (dx, dy) = STEPS[side]
+    (std.u64.wrapping_add(x, dx.cast_unsigned()), std.u64.wrapping_add(y, dy.cast_unsigned()))
+}
+
+/// The tile across a side of another one.
+priv fn across_side(x: u64, y: u64, side: u64) -> (u64, u64) { step_from(x, y, (side + 3) % 4) }
+
+/// Whether a side of a full tile has nothing full across from it.
+priv fn is_edge(tiles: Tiles, x: u64, y: u64, side: u64) -> bool {
+    let (over_x, over_y) = across_side(x, y, side)
+    full_with(tiles, x, y).is_some() && full_with(tiles, over_x, over_y).is_none()
+}
+
+/// The corner where a side of a tile begins.
+priv fn corner_of(tiles: Tiles, x: u64, y: u64, side: u64) -> math.Vec2 {
+    let right: u64 = if side == 1 || side == 2 { 1 } else { 0 }
+    let below: u64 = if side >= 2 { 1 } else { 0 }
+    math.Vec2.new((x + right).to_f32(), (y + below).to_f32()).scale(tiles.size)
+}
+
+/// Follows the edge of what is full, with that on the right hand, until it is back where it began. Where two
+/// tiles only share a corner it stays with its own.
+priv fn walk_around(tiles: Tiles, mut is_done: Vec<[bool; 4]>, x: u64, y: u64, side: u64) -> Chain {
+    let points: Vec<math.Vec2> = []
+    let materials: Vec<Material> = []
+    let (at_x, at_y, at_side) = (x, y, side)
+    let (last_side, last_material): (u64, Option<Material>) = (4, .None)
+    loop {
+        is_done[at_y * tiles.wide + at_x][at_side] = true
+        let material = full_with(tiles, at_x, at_y)
+        // Lines that go straight on and are made of the same are one.
+        if at_side != last_side || material != last_material {
+            points.push(corner_of(tiles, at_x, at_y, at_side))
+            materials.push(material ?? Material.PLAIN)
+        }
+        last_side = at_side
+        last_material = material
+        let (next_x, next_y, next_side) = next_edge(tiles, at_x, at_y, at_side)
+        at_x = next_x
+        at_y = next_y
+        at_side = next_side
+        if at_x == x && at_y == y && at_side == side { break }
+    }
+    join_ends(mut points, mut materials)
+    Chain { points: move points, is_closed: true, materials: move materials }
+}
+
+/// The edge that goes on from the end of another one.
+priv fn next_edge(tiles: Tiles, x: u64, y: u64, side: u64) -> (u64, u64, u64) {
+    let (ahead_x, ahead_y) = step_from(x, y, side)
+    // Around its own corner.
+    if full_with(tiles, ahead_x, ahead_y).is_none() { return (x, y, (side + 1) % 4) }
+    let (over_x, over_y) = across_side(ahead_x, ahead_y, side)
+    if full_with(tiles, over_x, over_y).is_none() { return (ahead_x, ahead_y, side) }
+    // Into a corner, where the edge turns the other way.
+    (over_x, over_y, (side + 3) % 4)
+}
+
+/// A walk that began in the middle of a straight line has that line in two pieces, the first and the last.
+priv fn join_ends(mut points: Vec<math.Vec2>, mut materials: Vec<Material>) {
+    let count = points.len()
+    if count <= 4 || materials[0] != materials[count - 1] { return }
+    let (last, first, next) = (points[count - 1], points[0], points[1])
+    if cross(first.sub(last), next.sub(first)) != 0.0 { return }
+    points[0] = last
+    points.truncate(count - 1)
+    materials.truncate(count - 1)
+}
+
+/// The platforms of a row, those side by side in one line each.
+priv fn add_platforms(mut chains: Vec<Chain>, tiles: Tiles, y: u64) {
+    let points: Vec<math.Vec2> = []
+    let materials: Vec<Material> = []
+    for x in 0..=tiles.wide {
+        if tiles.at(x, y) is .Platform(material) {
+            if materials.is_empty() || materials[materials.len() - 1] != material {
+                points.push(corner_of(tiles, x, y, 0))
+                materials.push(material)
+            }
+            continue
+        }
+        if points.is_empty() { continue }
+        points.push(corner_of(tiles, x, y, 0))
+        chains.push(Chain {
+            points: std.mem.take(mut points)
+            is_one_way: true
+            materials: std.mem.take(mut materials)
+        })
+    }
+}

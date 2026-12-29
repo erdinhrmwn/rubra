@@ -1,0 +1,299 @@
+/// Reads a world out of bytes that may be broken. Whatever could stop a step from coming to its end is
+/// refused with a reason, also when somebody made such bytes on purpose.
+namespace rubra.physics2d
+
+/// What was read about pieces, until it is known to which bodies they belong.
+priv struct Marks {
+    /// By piece and by patch: whether it has its place already.
+    pieces: Vec<bool>
+    patches: Vec<bool>
+}
+
+priv fn read_world(mut tape: Tape) -> World {
+    let world = tape_settings(mut tape, 1.0, World.new())
+    read_surfaces(mut tape, mut world)
+    let pieces = tape_count(mut tape, 0, 4)
+    let bodies = tape_count(mut tape, 0, 4)
+    expect_that(mut tape, bodies > 0, "it has no bodies, not even the empty one")
+    let marks = Marks { pieces: Vec.filled(pieces, false), patches: [] }
+    for _ in 0..pieces {
+        world.pieces.push(NO_PIECE)
+        world.is_changed.push(false)
+    }
+    keep_ready(mut world.changed, pieces)
+    for slot in 1..bodies {
+        if !is_good(tape) { return world }
+        read_slot(mut tape, mut world, mut marks, slot)
+    }
+    read_free_slots(mut tape, mut world)
+    read_free(mut tape, mut world.free_pieces, mut marks.pieces, "a piece")
+    read_links(mut tape, mut world, mut marks)
+    read_free(mut tape, mut world.free_patches, mut marks.patches, "a contact")
+    if !is_good(tape) { return world }
+
+    let changed = read_slots(mut tape)
+    for piece in changed {
+        expect_that(mut tape, piece.to_u64() < pieces, "a piece has changed that is not there")
+        if is_good(tape) { mark_changed(mut world, piece.to_u64()) }
+    }
+    world.arrived = read_slots(mut tape)
+    for slot in world.arrived {
+        expect_that(mut tape, is_body(world, slot), "a body is new that is not there")
+    }
+    read_rest(mut tape, mut world)
+    read_bonds(mut tape, mut world)
+    for i in 0..world.trees.len() { tidy_tree(mut world.trees[i]) }
+    world
+}
+
+priv const NO_PIECE: Piece = Piece {
+    form: Form { core: NO_CORE, line: .None, material: .None, density: 1.0 }
+    body: NONE
+    next: NONE
+    number: 0
+    material: Material.PLAIN
+    friction: 0.0
+    bounce: 0.0
+}
+
+priv fn is_body(world: World, slot: u32) -> bool {
+    slot.to_u64() < world.bodies.len() && world.states[slot.to_u64()].is_there
+}
+
+priv fn read_surfaces(mut tape: Tape, mut world: World) {
+    let count = tape_count(mut tape, 0, 4)
+    expect_that(mut tape, count > 0 && count <= MOST_SURFACES, "it has no materials, or too many")
+    if !is_good(tape) { return }
+    world.surfaces.all.clear()
+    for _ in 0..count {
+        let surface = Surface {}
+        tape_surface(mut tape, mut surface)
+        expect_that(mut tape, is_sound(surface), "a material holds, bounces or weighs as nothing can")
+        world.surfaces.all.push(surface)
+    }
+}
+
+priv fn read_slots(mut tape: Tape) -> Vec<u32> {
+    let count = tape_count(mut tape, 0, 4)
+    let slots: Vec<u32> = []
+    for _ in 0..count {
+        let slot: u32 = 0
+        tape_u32(mut tape, mut slot)
+        slots.push(slot)
+    }
+    slots
+}
+
+priv fn read_slot(mut tape: Tape, mut world: World, mut marks: Marks, slot: u64) {
+    let nobody = Body.fixed(.Ball(1.0), math.Vec2.ZERO)
+    let at = new_slot(mut world, NOBODY, nobody)
+    assert at == slot
+    let (state, track) = (NO_STATE, NO_TRAIL)
+    tape_u32(mut tape, mut track.epoch)
+    tape_bool(mut tape, mut state.is_there)
+    world.tracks[slot].epoch = track.epoch
+    if !state.is_there { return }
+
+    let owner = NOBODY
+    tape_entity(mut tape, mut owner)
+    expect_that(mut tape, owner.index < MOST_ENTITIES, "a body belongs to an entity with too high a number")
+    let body = Body.fixed(.Ball(1.0), math.Vec2.ZERO)
+    tape_body(mut tape, mut body)
+    tape_state(mut tape, mut state, mut track)
+    expect_that(mut tape, is_good(tape) && is_complete(body), "a body has a shape or a mass that cannot be")
+    if !is_good(tape) { return }
+
+    let index = owner.index.to_u64()
+    while world.slot_of.len() <= index { world.slot_of.push(NONE) }
+    expect_that(mut tape, world.slot_of[index] == NONE, "an entity has two bodies")
+    world.slot_of[index] = slot.to_u32()
+    world.owners[slot] = owner
+    world.bodies[slot] = move body
+    world.states[slot] = state
+    world.tracks[slot] = track
+    read_pieces(mut tape, mut world, mut marks, slot)
+    if is_good(tape) { wake_as_it_was(mut world, slot) }
+}
+
+/// Works out again what follows from a body, and puts that aside which only its past can tell.
+priv fn wake_as_it_was(mut world: World, slot: u64) {
+    let state = world.states[slot]
+    let body: view Body = world.bodies[slot]
+    let inside = if body.kind is .Loose { body.shape.middle() } else { math.Vec2.ZERO }
+    let (reach, swing) = reach_and_swing(body.shape, inside)
+    let pose = pose_of(body.position, body.angle)
+    world.states[slot].middle_inside = inside
+    world.states[slot].reach = reach
+    world.states[slot].inner = inner_of(world.bodies[slot].shape, inside)
+    world.states[slot].drift = most_drift_of(world.bodies[slot].shape, world.sizes.drift)
+    world.states[slot].swing = swing
+    world.states[slot].pose = pose
+    weigh_in(mut world, slot)
+    // That woke it.
+    world.states[slot].still = state.still
+    world.states[slot].still_from = state.still_from
+    if state.sleeps && world.states[slot].is_loose {
+        world.states[slot].sleeps = true
+        world.moves[slot] = false
+    }
+    world.stands[slot] = stand_of(world.states[slot], world.bodies[slot].locks)
+}
+
+priv fn read_pieces(mut tape: Tape, mut world: World, mut marks: Marks, slot: u64) {
+    let count: u32 = 0
+    let last = NONE
+    let tree = tree_of(world.bodies[slot])
+    let shape = std.mem.replace(mut world.bodies[slot].shape, .Ball(1.0))
+    each_form(shape, { form =>
+        let at: u32 = 0
+        let piece = piece_of(world, slot, form, count)
+        let (hangs, bounds) = (false, NO_BOUNDS)
+        tape_u32(mut tape, mut at)
+        tape_piece(mut tape, mut piece, mut hangs, mut bounds)
+        let is_free = at.to_u64() < marks.pieces.len() && !marks.pieces[at.to_u64()]
+        expect_that(mut tape, is_free, "a body has a piece that is not there, or belongs to another one")
+        let is_surface = piece.friction >= 0.0 && piece.bounce >= 0.0
+        expect_that(mut tape, is_surface, "a piece has a friction or a bounce that cannot be")
+        expect_that(mut tape, !hangs || is_area(bounds), "a piece is near nothing")
+        if !is_good(tape) { return }
+        marks.pieces[at.to_u64()] = true
+        world.pieces[at.to_u64()] = piece
+        if last == NONE {
+            world.states[slot].first = at
+        } else {
+            world.pieces[last.to_u64()].next = at
+        }
+        if hangs { put_leaf(mut world.trees[tree], at, bounds) }
+        last = at
+        count += 1
+    })
+    world.bodies[slot].shape = move shape
+}
+
+priv fn is_area(bounds: Bounds) -> bool {
+    bounds.min.is_finite() && bounds.max.is_finite() && bounds.min.x <= bounds.max.x
+        && bounds.min.y <= bounds.max.y
+}
+
+priv fn read_free_slots(mut tape: Tape, mut world: World) {
+    world.free = read_slots(mut tape)
+    let is_free: Vec<bool> = Vec.filled(world.bodies.len(), false)
+    for slot in world.free {
+        let at = slot.to_u64()
+        let is_right = at > 0 && at < is_free.len() && !is_free[at] && !world.states[at].is_there
+        expect_that(mut tape, is_right, "a place for a body is free that is not there, or is taken")
+        if !is_good(tape) { return }
+        is_free[at] = true
+    }
+    let there = world.states.count({ state => state.is_there })
+    expect_that(mut tape, there + world.free.len() + 1 == world.bodies.len(), "a place for a body is lost")
+}
+
+/// Reads which places in a list are free: each of those that nothing has, and once.
+priv fn read_free(mut tape: Tape, mut free: Vec<u32>, mut taken: Vec<bool>, what: str) {
+    free = read_slots(mut tape)
+    for slot in free {
+        let at = slot.to_u64()
+        let is_right = at < taken.len() && !taken[at]
+        expect_that(mut tape, is_right, "the place of $what is free that is not there, or is taken")
+        if !is_good(tape) { return }
+        taken[at] = true
+    }
+    expect_that(mut tape, !taken.any({ is_taken => !is_taken }), "the place of $what is lost")
+}
+
+priv fn read_links(mut tape: Tape, mut world: World, mut marks: Marks) {
+    let patches = tape_count(mut tape, 0, 4)
+    let count = tape_count(mut tape, 0, 4)
+    expect_that(mut tape, patches > 0, "it has no contacts, not even the empty one")
+    if !is_good(tape) { return }
+    marks.patches = Vec.filled(patches, false)
+    marks.patches[0] = true
+    for _ in 1..patches { world.patches.push(NO_PATCH) }
+    let before: Option<u64> = .None
+    for _ in 0..count {
+        let link = NO_LINK
+        tape_link(mut tape, mut link)
+        let is_right = is_pair(world, link) && !(before is .Some(key) && key >= link_key(link))
+        expect_that(mut tape, is_right, "two pieces are near each other that cannot be")
+        if !is_good(tape) { return }
+        before = .Some(link_key(link))
+        link.body_a = world.pieces[link.a.to_u64()].body
+        link.body_b = world.pieces[link.b.to_u64()].body
+        let (a, b) = bodies_of(link)
+        link.is_visit = world.bodies[a].is_ghost || world.bodies[b].is_ghost
+        world.links.push(link)
+        if link.patch == NONE { continue }
+        let at = link.patch.to_u64()
+        let is_free = at < marks.patches.len() && !marks.patches[at] && !link.is_visit
+        expect_that(mut tape, is_free, "two pieces have a contact that is not there, or belongs to others")
+        let patch = Patch { a: a.to_u32(), b: b.to_u32(), piece_a: link.a, piece_b: link.b, ..NO_PATCH }
+        tape_patch(mut tape, mut patch)
+        if !is_good(tape) { return }
+        marks.patches[at] = true
+        world.patches[at] = patch
+        world.links[world.links.len() - 1].is_one = patch.count == 1
+    }
+}
+
+/// Whether the two of a link are pieces of two bodies, the lower number first.
+priv fn is_pair(world: World, link: Link) -> bool {
+    if link.a >= link.b || link.b.to_u64() >= world.pieces.len() { return false }
+    let (a, b) = (world.pieces[link.a.to_u64()].body, world.pieces[link.b.to_u64()].body)
+    a != NONE && b != NONE && a != b
+}
+
+priv fn read_rest(mut tape: Tape, mut world: World) {
+    let visits = tape_count(mut tape, 0, 16)
+    for _ in 0..visits {
+        let visit = Visit { area: NOBODY, guest: NOBODY }
+        tape_visit(mut tape, mut visit)
+        let count = world.visits.len()
+        let is_next = count == 0 || order_of_visits(world.visits[count - 1], visit) is .Less
+        expect_that(mut tape, is_next, "those who are in areas are not in order")
+        world.visits.push(visit)
+    }
+    let parted = tape_count(mut tape, 0, 16)
+    for _ in 0..parted {
+        let event = Event { meeting: NO_MEETING, is_single: true }
+        tape_meeting(mut tape, mut event.meeting)
+        tape_bool(mut tape, mut event.is_single)
+        world.parted.push(event)
+    }
+    let pulls = tape_count(mut tape, 0, 16)
+    for _ in 0..pulls {
+        let pull = Pull { slot: 0, force: math.Vec2.ZERO, torque: 0.0 }
+        tape_pull(mut tape, mut pull)
+        expect_that(mut tape, is_body(world, pull.slot), "something is pulled that is not there")
+        world.pulls.push(pull)
+    }
+    let trips = tape_count(mut tape, 0, 16)
+    for _ in 0..trips { read_trip(mut tape, mut world) }
+}
+
+priv const NO_MEETING: Meeting = Meeting {
+    a: NOBODY
+    b: NOBODY
+    at: math.Vec2 { x: 0.0, y: 0.0 }
+    normal: math.Vec2 { x: 0.0, y: 0.0 }
+    speed: 0.0
+    push: 0.0
+    material_a: Material.PLAIN
+    material_b: Material.PLAIN
+    part_a: 0
+    part_b: 0
+}
+
+priv fn read_trip(mut tape: Tape, mut world: World) {
+    let trip = Trip { slot: 0, stops: [], how: Travel {}, next: 0, is_back: false, waiting: 0.0 }
+    tape_trip(mut tape, mut trip)
+    let is_driven = is_body(world, trip.slot) && world.bodies[trip.slot.to_u64()].kind is .Driven
+    let count = trip.stops.len()
+    let is_way = is_travel(trip.how) && count > 0 && !trip.stops.any({ stop => !stop.is_finite() })
+    // Only what goes once may be past its last stop.
+    let most = if trip.how.repeats is .Once { count } else { std.num.max(count, 1) - 1 }
+    let is_known = world.trips.any({ other => other.slot == trip.slot })
+    let is_right = is_driven && is_way && trip.next <= most && trip.waiting >= 0.0 && !is_known
+    expect_that(mut tape, is_right, "something is sent somewhere that cannot go there")
+    if is_good(tape) { world.trips.push(move trip) }
+}

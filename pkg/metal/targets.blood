@@ -1,0 +1,194 @@
+/// Pictures on the card that a game draws into.
+namespace rubra.metal
+
+/// A target as it lies on the card.
+@derive(Copy)
+priv struct LoadedTarget {
+    texture: Obj
+    depth: Option<Obj>
+    /// What takes turns with these two when a target is shown while it is drawn into.
+    spare: Option<(Obj, Option<Obj>)>
+    /// How the 3D picture in it was seen.
+    below: rubra.draw2d.Below
+}
+
+/// Makes a picture of so many dots to draw into. It is empty and seen through at first, and lasts until
+/// `drop_target`.
+///
+///     let map = card.target(200, 200)?
+///     card.paint_into(map, seen_from_above)?
+///     let on_sheet = sheet.keep_target(map)
+pub fn Card.target(
+    mut card: Card,
+    wide: u64,
+    high: u64,
+    kind: rubra.draw2d.TargetKind = rubra.draw2d.TargetKind {},
+) -> rubra.draw2d.Target needs { Metal } fails { Problem } {
+    need_size(wide, high)?
+    let pool = Metal.begin_pool()
+    defer Metal.end_pool(pool)
+    let target = rubra.draw2d.Target { wide, high, kind, number: card.next_target }
+    let (texture, depth) = target_textures(card, target)?
+    let below = rubra.draw2d.Below {}
+    card.targets.insert(target.number, LoadedTarget { texture, depth, spare: .None, below })
+    card.next_target += 1
+    card.paint_sheet_into(target, rubra.draw2d.Sheet.new())?
+    target
+}
+
+priv fn target_textures(
+    card: Card,
+    target: rubra.draw2d.Target,
+) -> (Obj, Option<Obj>) needs { Metal } fails { Problem } {
+    let format = format_of(Form { is_bright: target.kind.is_bright })
+    let sizes = if target.kind.has_sizes { sizes_of(target.wide, target.high) } else { 1 }
+    let size = (target.wide, target.high)
+    let texture = room_for(card.device, size, format, sizes, TO_DRAW_ON | TO_READ, PRIVATE)?
+    if !target.kind.has_depth { return (texture, .None) }
+    let depth = texture_of(card.device, DEPTH_FLOAT, target.wide, target.high, 1, true) catch {
+        why => {
+            Metal.release(texture)
+            fail why
+        }
+    }
+    (texture, .Some(depth))
+}
+
+/// Whether a target is still there.
+pub fn Card.has_target(card: Card, target: rubra.draw2d.Target) -> bool {
+    card.targets.contains(target.number)
+}
+
+/// Lets go of a target. A sheet that still shows it cannot be drawn. Returns whether it was there.
+pub fn Card.drop_target(mut card: Card, target: rubra.draw2d.Target) -> bool needs { Metal } {
+    let .Some(loaded) = card.targets.remove(target.number) else { return false }
+    release_target(loaded)
+    true
+}
+
+priv fn release_target(loaded: LoadedTarget) needs { Metal } {
+    Metal.release(loaded.texture)
+    if loaded.depth is .Some(depth) { Metal.release(depth) }
+    if loaded.spare is .Some((texture, depth)) {
+        Metal.release(texture)
+        if depth is .Some(other) { Metal.release(other) }
+    }
+}
+
+/// Draws a 3D picture into a target, in the place of what was there. Where nothing is it can be seen through
+/// when `picture.sky` is a plain colour that is not solid, such as `Colour.BLANK`.
+pub fn Card.paint_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+) needs { Metal } fails { Problem } {
+    paint_target(mut card, target, .Some(picture), .None)?
+}
+
+/// Draws a sheet into a target, in the place of what was there. Where nothing is it can be seen through. The
+/// sheet may show the target itself, as it was before, to go on with that.
+pub fn Card.paint_sheet_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    sheet: rubra.draw2d.Sheet,
+) needs { Metal } fails { Problem } {
+    paint_target(mut card, target, .None, .Some(sheet))?
+}
+
+/// Draws a 3D picture into a target with a sheet over it, which may have effects.
+pub fn Card.paint_both_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+) needs { Metal } fails { Problem } {
+    paint_target(mut card, target, .Some(picture), .Some(sheet))?
+}
+
+priv fn paint_target(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    picture: Option<view rubra.draw.Picture>,
+    sheet: Option<view rubra.draw2d.Sheet>,
+) needs { Metal } fails { Problem } {
+    let pool = Metal.begin_pool()
+    defer Metal.end_pool(pool)
+    let loaded = shown_target(card, target)?
+    let shows_itself = sheet is .Some(flat) && flat.shows(target)
+    let (texture, depth) = (loaded.texture, loaded.depth)
+    if shows_itself {
+        let spare = loaded.spare ?? target_textures(card, target)?
+        // Kept at once, so that nothing is lost when drawing fails.
+        loaded.spare = .Some(spare)
+        card.targets.insert(target.number, loaded)
+        texture = spare.0
+        depth = spare.1
+    }
+    let onto = Onto {
+        texture
+        wide: target.wide
+        high: target.high
+        form: Form { is_bright: target.kind.is_bright, has_holes: true }
+        depth
+    }
+    let orders = order(mut card, picture, sheet, onto)?
+    if target.kind.has_sizes && sizes_of(target.wide, target.high) > 1 {
+        let copier = Metal.copier(orders)
+        Metal.make_sizes(copier, texture)
+        Metal.end(copier)
+    }
+    Metal.commit(orders)
+    if shows_itself {
+        loaded.spare = .Some((loaded.texture, loaded.depth))
+        loaded.texture = texture
+        loaded.depth = depth
+    }
+    if picture.is_some() { loaded.below = rubra.draw2d.Below.of(card.frame.globals) }
+    card.targets.insert(target.number, loaded)
+}
+
+/// What is in a target now, as a picture for a file or a test. Light beyond white becomes white.
+pub fn Card.read_target(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+) -> rubra.draw.Shot needs { Metal } fails { Problem } {
+    let pool = Metal.begin_pool()
+    defer Metal.end_pool(pool)
+    let source = shown_target(card, target)?.texture
+    // Targets only lie where the card gets at them, so one more picture is made that everybody can read.
+    let onto = texture_of(card.device, FOR_EYES, target.wide, target.high, 1)?
+    defer Metal.release(onto)
+    let orders = Metal.orders(card.queue)
+    let pass = rubra.draw2d.Effect.Nothing.pass(0, 1.0)
+    let sheet = rubra.draw2d.Sheet.new()
+    let numbers = pass.numbers(sheet, rubra.draw2d.Below {}, .None, target.wide, target.high)
+    let change = Change { kind: .Same, source, second: card.blank, depth: card.no_depth, numbers }
+    order_change(mut card, orders, change, onto, Form {})?
+    Metal.commit(orders)
+    Metal.wait(orders)
+    if Metal.status(orders) != DONE { fail Problem { why: "the card broke off while it was drawing" } }
+    let shot = shot_of(onto, target.wide, target.high)
+    rubra.draw2d.divide(mut shot.dots)
+    shot
+}
+
+/// A target that a sheet shows or that is drawn into.
+priv fn shown_target(card: Card, target: rubra.draw2d.Target) -> LoadedTarget fails { Problem } {
+    let .Some(loaded) = card.targets.lookup(target.number) else {
+        fail Problem { why: "a target of ${target.wide} by ${target.high} dots is not there any more" }
+    }
+    loaded
+}
+
+/// How far away everything in the picture of an order is, and the lens for that.
+priv fn depth_in_image(
+    card: Card,
+    sheet: rubra.draw2d.Sheet,
+    id: Option<rubra.draw2d.ImageId>,
+) -> (Obj, [f32; 4]) {
+    let nowhere = (card.no_depth, rubra.draw2d.Below {}.lens)
+    let .Some(one) = id else { return nowhere }
+    let .Some(target) = sheet.kept_images()[one.number()].target else { return nowhere }
+    let .Some(loaded) = card.targets.lookup(target.number) else { return nowhere }
+    (loaded.depth ?? card.no_depth, loaded.below.lens)
+}

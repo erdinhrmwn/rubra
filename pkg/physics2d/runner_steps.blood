@@ -1,0 +1,345 @@
+/// Moves everyone who runs, right before each step of the world.
+///
+/// Their bodies are loose, so that others are pushed by them and push them. But nothing here is left to that:
+/// the way of a step is worked out before, around all that is firm, and the body gets just the speed that
+/// leads there. Whatever comes out differently was done by somebody else.
+namespace rubra.physics2d
+
+/// How much of the grip is left on ice.
+priv const HOLDS_ON_ICE: f32 = 0.03
+/// Pushed upwards faster than this, in metres per second, somebody leaves the ground.
+priv const THROWN_OFF: f32 = 2.0
+/// Slower changes than this, in metres per second, were made by nobody.
+priv const LEAST_PUSH: f32 = 0.001
+/// A body that is this far from where a push could have brought it was put there by the game, in metres.
+priv const PUT_THERE: f32 = 0.05
+/// Fallen this far, in metres, somebody is on their way through a platform, which lets them through then.
+priv const THROUGH: f32 = 0.02
+/// A thing that is pushed is no further ahead than so many times the distance that is kept from everything.
+priv const LEANS_AT: f32 = 40.0
+
+/// Moves everyone who runs. Call it right before each step of the world, with the same seconds.
+pub fn run(
+    mut runners: rubra.core.Store<Runner>,
+    mut world: World,
+    seconds: f32,
+) requires seconds > 0.0 {
+    foresee_trips(mut world, seconds)
+    let fastest = fastest_driven(world, seconds)
+    for row in 0..runners.len() {
+        let who = runners.owner(row)
+        let .Some(slot) = slot_in(world, who) else { continue }
+        if !world.states[slot].is_loose || !world.bodies[slot].is_finite() { continue }
+        run_one(mut runners.rows[row], mut world, who, slot, seconds, fastest)
+    }
+}
+
+/// Whether something that moves would push somebody out on the other side of a wall. A line has no inside, so
+/// nothing would tell afterwards.
+priv fn is_through_wall(world: World, m: Mover, from: math.Vec2, to: math.Vec2) -> bool {
+    if from.distance(to) <= 2.0 * m.close { return false }
+    first_in_way(world, m, from, to.sub(from), 1.0, 0.0, (0, 1)).is_some()
+}
+
+/// Gives what was sent somewhere the speed that it will have in the coming step already now, so that whoever
+/// stands on it knows where it goes.
+priv fn foresee_trips(mut world: World, seconds: f32) {
+    for i in 0..world.trips.len() {
+        let slot = world.trips[i].slot.to_u64()
+        let (next, is_back, waiting) = (world.trips[i].next, world.trips[i].is_back, world.trips[i].waiting)
+        let place = world.bodies[slot].position
+        let (goal, _) = go_on_trip(mut world.trips[i], place, seconds)
+        world.trips[i].next = next
+        world.trips[i].is_back = is_back
+        world.trips[i].waiting = waiting
+        drive(mut world, slot, goal.sub(place).scale(1.0 / seconds))
+    }
+}
+
+/// How far any point of something driven comes in this step at most.
+priv fn fastest_driven(world: World, seconds: f32) -> f32 {
+    let most: f32 = 0.0
+    for slot in 1..world.moves.len() {
+        if !world.moves[slot] || world.states[slot].is_loose { continue }
+        let body: view Body = world.bodies[slot]
+        let speed = body.velocity.length() + std.f32.abs(body.spin) * world.states[slot].reach
+        most = std.f32.max(most, speed * seconds)
+    }
+    most
+}
+
+priv fn run_one(
+    mut runner: Runner,
+    mut world: World,
+    who: rubra.core.Entity,
+    slot: u64,
+    seconds: f32,
+    fastest: f32,
+) {
+    let up = up_for(runner.build, world.gravity)
+    let m = mover_of(runner, world, who, slot, up, seconds, fastest)
+    let at = world.bodies[slot].position
+    let start = at
+    let pushed = take_pushes(mut runner, world, m, mut at)
+    let shape_changes = change_size(mut runner, world, mut m, mut at)
+    let turns = turn_upright(mut runner, world, mut m, mut at)
+    forget_events(mut runner, seconds)
+    look_down(mut runner, world, m, at, pushed)
+
+    let gravity = world.gravity.length() * runner.build.weightiness
+    let push_off = decide_jump(mut runner, m, gravity)
+    if runner.wants_to_drop && push_off.is_none() { begin_drop(mut runner, mut world, mut m) }
+    runner.wants_to_drop = false
+
+    let c = course_of(mut runner, world, m, at, gravity)
+    follow(mut runner, world, m, mut c)
+    if c.is_running { stay_down(runner, world, m, mut c) }
+    let before = c.at
+    let is_free = get_out(world, m, mut c.at, FIRM, 1.0)
+    if !is_free || is_through_wall(world, m, before, c.at) {
+        // Rather in what moves than in a wall.
+        c.is_crushed = true
+        c.at = before
+        c.velocity = math.Vec2.ZERO
+        if !get_out(world, m, mut c.at, (0, 1), 1.0) { c.at = at }
+    }
+    // Further than anything pushes in a step: out of what crushed them, and not with the speed of a shot.
+    if before.distance(c.at) > m.fastest + 2.0 * m.close { c.is_put = true }
+    c.leg = c.leg.add(c.at.sub(before))
+    take_over(mut runner, world, m, c)
+    look_about(mut runner, world, m, c)
+    weigh_on_ground(runner, mut world)
+
+    let from = straight_start(world, m, c, at)
+    let velocity = c.at.sub(from).scale(1.0 / seconds)
+    runner.given = velocity
+    runner.goal = c.at
+    let is_same = from == start && velocity == world.bodies[slot].velocity && !shape_changes && !turns
+    if !is_same { move_body(runner, mut world, m, from, velocity, turns, shape_changes) }
+    leave_to_world(mut world, m)
+}
+
+priv fn move_body(
+    runner: Runner,
+    mut world: World,
+    m: Mover,
+    from: math.Vec2,
+    velocity: math.Vec2,
+    turns: bool,
+    shape_changes: bool,
+) {
+    let (build, height) = (runner.build, runner.height())
+    let angle = if turns { angle_for(m.up) } else { world.bodies[m.slot].angle }
+    let _ = world.edit(m.who, { mut body =>
+        body.position = from
+        body.velocity = velocity
+        body.angle = angle
+        if shape_changes { body.shape = shape_of(build, height) }
+    })
+}
+
+priv fn up_for(build: Build, gravity: math.Vec2) -> math.Vec2 {
+    if build.up is .Some(up) { return up.try_normalize() ?? math.Vec2.NEG_Y }
+    gravity.neg().try_normalize() ?? math.Vec2.NEG_Y
+}
+
+priv fn mover_of(
+    runner: Runner,
+    world: World,
+    who: rubra.core.Entity,
+    slot: u64,
+    up: math.Vec2,
+    seconds: f32,
+    fastest: f32,
+) -> Mover {
+    Mover {
+        who
+        slot
+        seconds
+        form: form_of(runner)
+        sole: up.scale(-runner.height() / 2.0)
+        pose: Pose { position: math.Vec2.ZERO, ..world.states[slot].pose }
+        up
+        right: quarter(up)
+        least: std.f32.cos(runner.build.steepest)
+        close: CLOSE * world.sizes.metre
+        fastest
+        search: Search {
+            skip: .Some(who)
+            falls_through: runner.drops > 0.0
+            ..Search.like(world.bodies[slot].filter)
+        }
+        wants_ground: false
+    }
+}
+
+priv fn form_of(runner: Runner) -> Form {
+    let core = simple_core(shape_of(runner.build, runner.height()))
+    Form { core, line: .None, material: .None, density: 1.0 }
+}
+
+/// Finds out what others did to the body since the last call. Returns whether they did anything.
+///
+/// Where it was pushed, it only goes as far as nothing firm is in the way, so that no heap of things and no
+/// press gets it through a wall.
+priv fn take_pushes(mut runner: Runner, world: World, m: Mover, mut at: math.Vec2) -> bool {
+    let metre = world.sizes.metre
+    let body: view Body = world.bodies[m.slot]
+    if runner.is_new {
+        runner.is_new = false
+        runner.velocity = body.velocity
+        let _ = get_out(world, m, mut at, FIRM, 0.0)
+        return true
+    }
+    let change = body.velocity.sub(runner.given)
+    let is_pushed = change.length() > LEAST_PUSH * metre
+    if is_pushed && !runner.is_crushed { runner.velocity = runner.velocity.add(change) }
+
+    let way = body.position.sub(runner.goal)
+    let far = way.length()
+    if far <= m.close { return is_pushed }
+    let fast = runner.given.length() + body.velocity.length() + world.sizes.push_speed
+    if far > PUT_THERE * metre + 2.0 * fast * m.seconds {
+        let _ = get_out(world, m, mut at, FIRM, 0.0)
+        return true
+    }
+    let c = Course { at: runner.goal, rate: way, ..STILL }
+    let still = Mover { seconds: 0.0, ..m }
+    let quiet = Runner { flight: .Some(way), ..runner }
+    follow(mut quiet, world, still, mut c)
+    at = c.at
+    true
+}
+
+priv const STILL: Course = Course {
+    at: math.Vec2 { x: 0.0, y: 0.0 }
+    left: 1.0
+    rate: math.Vec2 { x: 0.0, y: 0.0 }
+    before: math.Vec2 { x: 0.0, y: 0.0 }
+    velocity: math.Vec2 { x: 0.0, y: 0.0 }
+    planes: [Plane { normal: math.Vec2 { x: 0.0, y: 0.0 }, least: 0.0 }; 8]
+    count: 0
+    is_running: false
+    stride: 0.0
+    along: math.Vec2 { x: 0.0, y: 0.0 }
+    drift: math.Vec2 { x: 0.0, y: 0.0 }
+    ground: .None
+    landed: .None
+    leg: math.Vec2 { x: 0.0, y: 0.0 }
+    bends: 0
+    is_put: false
+    slope: math.Vec2 { x: 0.0, y: 0.0 }
+    ran_against: .None
+    is_crushed: false
+}
+
+/// Ducks, or gets up when there is room. The soles stay where they are. Returns whether that was done.
+priv fn change_size(mut runner: Runner, world: World, mut m: Mover, mut at: math.Vec2) -> bool {
+    if runner.wants_to_duck == runner.is_ducking { return false }
+    let more = runner.build.height - runner.build.ducked_height
+    if runner.is_ducking {
+        if first_in_way(world, m, at, m.up.scale(more), 0.0, 0.0, ALL).is_some() { return false }
+        at = at.add(m.up.scale(more / 2.0))
+    } else {
+        at = at.sub(m.up.scale(more / 2.0))
+    }
+    runner.is_ducking = !runner.is_ducking
+    m.form = form_of(runner)
+    m.sole = m.up.scale(-runner.height() / 2.0)
+    true
+}
+
+/// Turns the head up when up is somewhere else now, as soon as there is room for that. Returns whether it
+/// was done.
+priv fn turn_upright(mut runner: Runner, world: World, mut m: Mover, mut at: math.Vec2) -> bool {
+    let angle = angle_for(m.up)
+    if std.f32.abs(wrapped(world.bodies[m.slot].angle - angle)) < SAME_WAY { return false }
+    let turned = Mover { pose: pose_of(math.Vec2.ZERO, angle), ..m }
+    let there = at
+    if !get_out(world, turned, mut there, FIRM, 0.0) { return false }
+    if there.distance(at) > runner.build.height { return false }
+    m = turned
+    at = there
+    runner.ground = .None
+    true
+}
+
+priv fn forget_events(mut runner: Runner, seconds: f32) {
+    runner.since_wish += seconds
+    runner.since_ground += seconds
+    runner.since_wall += seconds
+    runner.since_jump += seconds
+    runner.locked = std.f32.max(runner.locked - seconds, 0.0)
+    runner.drops = std.f32.max(runner.drops - seconds, 0.0)
+    runner.landed = .None
+    runner.jumped = .None
+    runner.is_crushed = false
+    // What they were at in the last step stays until the next bump of this one takes its place.
+    for i in 0..runner.bumps.len() {
+        if runner.bumps[i] is .Some(bump) {
+            runner.bumps[i] = if bump.speed < 0.0 { .None } else { .Some(Bump { speed: -1.0, ..bump }) }
+        }
+    }
+    if runner.thrown is .Some(velocity) {
+        runner.velocity = velocity
+        runner.ride = math.Vec2.ZERO
+        runner.ground = .None
+        runner.since_ground = AGES
+        runner.is_jumping = false
+        runner.is_cut = false
+        runner.since_jump = 0.0
+        runner.thrown = .None
+    }
+}
+
+/// Finds out whether the ground is still there, and whether somebody came to rest on something loose, which
+/// only the last step of the world could tell.
+priv fn look_down(mut runner: Runner, world: World, m: Mover, at: math.Vec2, pushed: bool) {
+    let metre = world.sizes.metre
+    let stood = runner.ground
+    if stood is .Some(ground) {
+        let is_there = slot_in(world, ground.entity).is_some()
+        if is_there && !ground.is_loose && !pushed { return }
+        runner.ground = .None
+    } else if !pushed || runner.since_jump < TAKES_OFF || runner.drops > 0.0 {
+        return
+    }
+
+    let lift = THROUGH * metre
+    // What is loose stops them a little before they touch it.
+    let deep = if stood.is_some() { runner.build.stair } else { world.sizes.reach }
+    let from = at.add(m.up.scale(lift))
+    let way = m.up.scale(-lift - deep)
+    let sole = Mover { wants_ground: true, ..m }
+    let .Some(below) = first_in_way(world, sole, from, way, 0.0, 0.0, ALL) else {
+        leave_ground(mut runner, m)
+        return
+    }
+    let ground = ground_of(world, m, below, at)
+    let velocity = runner.velocity()
+    let rises = velocity.sub(ground.velocity).dot(ground.normal)
+    if rises > THROWN_OFF * metre { return leave_ground(mut runner, m) }
+
+    if stood.is_none() {
+        // So fast were they before it stopped them.
+        let speed = ground.velocity.sub(runner.given).dot(ground.normal)
+        come_down(mut runner, speed)
+        runner.velocity = m.right.scale(velocity.sub(ground.velocity).dot(m.right))
+    }
+    runner.ride = ground.velocity
+    runner.ground = .Some(ground)
+}
+
+/// Whoever leaves the ground keeps its speed. What was up or down of it is their own from then on.
+priv fn leave_ground(mut runner: Runner, m: Mover) {
+    let rise = m.up.scale(runner.ride.dot(m.up))
+    runner.velocity = runner.velocity.add(rise)
+    runner.ride = runner.ride.sub(rise)
+    runner.ground = .None
+}
+
+priv fn come_down(mut runner: Runner, speed: f32) {
+    if runner.since_ground >= SHORT_HOP { runner.landed = .Some(std.f32.max(speed, 0.0)) }
+    runner.is_jumping = false
+    runner.is_cut = false
+}

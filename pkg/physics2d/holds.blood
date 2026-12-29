@@ -1,0 +1,262 @@
+/// How joints push in the small steps.
+///
+/// What a joint measures and which way it pushes follows its two bodies from small step to small step, so
+/// that a pendulum swings on a circle however fast it is.
+namespace rubra.physics2d
+
+/// How stiff what gives way to nothing is, and how strongly that is damped.
+priv const JOINT_HERTZ: f32 = 60.0
+priv const JOINT_DAMPING: f32 = 2.0
+
+/// A joint for the small steps of one step.
+@derive(Copy)
+priv struct Hold {
+    bond: u32
+    /// Whether what it holds stiffly is solved together with others.
+    is_knot: bool
+    a: u32
+    b: u32
+    kind: JointKind
+    /// From the middle of each body to where it holds it, in the world when the step began.
+    arm_a: math.Vec2
+    arm_b: math.Vec2
+    /// The way from the one place to the other, which way a slider goes, and how far the second body was
+    /// turned from where it belongs.
+    way: math.Vec2
+    along: math.Vec2
+    turned: f32
+    long: f32
+    least: f32
+    most: f32
+    /// One over the mass and the inertia of both.
+    ease_a: simd<f32, 4>
+    ease_b: simd<f32, 4>
+    /// How it gives way where it should not, and its own spring where it has one.
+    firm: Spring
+    soft: Swing
+    has_spring: bool
+    motor_speed: f32
+    /// The most that the motor, and that a hold pushes and turns with in a small step.
+    motor_most: f32
+    strength: f32
+    twist: f32
+    pushes: [f32; 7]
+    /// What it pushed both bodies with in this small step, which the next one begins with once more.
+    given: Axis
+    /// All pushes and turns on the second body so far.
+    force: math.Vec2
+    twisted: f32
+}
+
+/// Gets all joints ready of which one body moves.
+priv fn hold_all(mut world: World, h: f32) {
+    world.holds.clear()
+    weave(mut world)
+    for i in 0..world.knots.len() { world.knots[i].hold = NONE }
+    stiffen(mut world, h)
+    for i in 0..world.hinges.len() {
+        begin_hinges(mut world.hinges[i], world.bonds, world.states, world.stands, world.moves)
+    }
+    for i in 0..world.bonds.len() {
+        let bond: view Bond = world.bonds[i]
+        if !bond.is_there || bond.is_in_batch || bond.joint.kind is .Apart { continue }
+        let (a, b) = (bond.a.to_u64(), bond.b.to_u64())
+        if !world.moves[a] && !world.moves[b] { continue }
+        let hold = hold_of(bond, i.to_u32(), world.states[a], world.states[b], h)
+        hold.ease_a = world.stands[a].ease
+        hold.ease_b = world.stands[b].ease
+        if hold.is_knot { world.knots[bond.knot.to_u64()].hold = world.holds.len().to_u32() }
+        world.holds.push(hold)
+    }
+}
+
+/// Makes bodies harder to turn that joints pull at with much force.
+///
+/// Such a pull turns with the body, and brings it back like the string of a bow: a bridge without any slack
+/// is pulled so tightly that it swings faster than small steps can follow, and would get faster and faster.
+priv fn stiffen(mut world: World, h: f32) {
+    for i in 0..world.bonds.len() {
+        let bond: view Bond = world.bonds[i]
+        if !bond.is_there || bond.joint.kind is .Apart { continue }
+        let (a, b, load) = (bond.a.to_u64(), bond.b.to_u64(), bond.load.force.length() * h * h)
+        let arm_a = bond.on_a.distance(world.states[a].middle_inside)
+        let arm_b = bond.on_b.distance(world.states[b].middle_inside)
+        world.stands[a].ease = harder_to_turn(world.stands[a].ease, load, arm_a, bond.knot == NONE)
+        world.stands[b].ease = harder_to_turn(world.stands[b].ease, load, arm_b, bond.knot == NONE)
+    }
+}
+
+/// How easily a body moves that is pulled with `load` at the end of its arm.
+priv fn harder_to_turn(ease: simd<f32, 4>, load: f32, arm: f32, is_in_net: bool) -> simd<f32, 4> {
+    let spins = lane(ease, 2)
+    let bent = spins / (1.0 + spins * load * arm)
+    let most = std.f32.max(lane(ease, 0), lane(ease, 1)) * MOST_TURNING
+    let is_too_light = is_in_net && bent * arm * arm > most
+    numbers(lane(ease, 0), lane(ease, 1), if is_too_light { most / (arm * arm) } else { bent }, 0.0)
+}
+
+/// A push at a joint of a net shows no more than this many times as much in how its body turns than in how
+/// that moves. No solid thing reaches that where it is held at its own edge. Joints that push one after the
+/// other never come to an end with small things on long arms, which whirl instead.
+priv const MOST_TURNING: f32 = 4.0
+
+priv fn hold_of(bond: Bond, at: u32, one: State, two: State, h: f32) -> Hold {
+    let joint: view Joint = bond.joint
+    let arm_a = outward(one.pose, bond.on_a.sub(one.middle_inside))
+    let arm_b = outward(two.pose, bond.on_b.sub(two.middle_inside))
+    let turned = std.f32.atan2(
+        one.pose.cos * two.pose.sin - one.pose.sin * two.pose.cos,
+        one.pose.cos * two.pose.cos + one.pose.sin * two.pose.sin,
+    )
+    Hold {
+        bond: at
+        is_knot: bond.knot != NONE
+        a: bond.a
+        b: bond.b
+        kind: joint.kind
+        arm_a
+        arm_b
+        way: two.middle.sub(one.middle).add(arm_b).sub(arm_a)
+        along: outward(one.pose, bond.along)
+        turned: wrapped(turned - bond.angle)
+        long: bond.long
+        least: joint.least
+        most: if joint.kind is .Rope { std.f32.min(joint.most, bond.long) } else { joint.most }
+        ease_a: ZEROS
+        ease_b: ZEROS
+        firm: spring_of(JOINT_HERTZ, JOINT_DAMPING, h)
+        soft: swing_of(joint.hertz, joint.damping, h)
+        has_spring: joint.hertz > 0.0
+        motor_speed: joint.motor_speed
+        motor_most: joint.motor_strength * h
+        strength: joint.strength * h
+        twist: joint.twist * h
+        pushes: still_pushed(bond)
+        given: Axis { line: math.Vec2.ZERO, spin_a: 0.0, spin_b: 0.0 }
+        force: math.Vec2.ZERO
+        twisted: 0.0
+    }
+}
+
+/// What a joint begins to push with: what it did a step ago, but for a motor, a spring or limits that it no
+/// longer has.
+priv fn still_pushed(bond: Bond) -> [f32; 7] {
+    let joint: view Joint = bond.joint
+    let pushes = bond.pushes
+    if joint.motor_strength <= 0.0 { pushes[DRIVES] = 0.0 }
+    if joint.hertz <= 0.0 && !(joint.kind is .Rod) { pushes[SPRINGS] = 0.0 }
+    if joint.least == -FREE { pushes[LEAST] = 0.0 }
+    if joint.most == FREE && !(joint.kind is .Rope) { pushes[MOST_OF_ALL] = 0.0 }
+    pushes
+}
+
+/// Lets both bodies feel what a joint pushed with before, in the directions that it has by now. What it
+/// pushed them with in other directions is taken back.
+@inline(always)
+priv fn push_again(mut hold: Hold, mut two: Two, reach: Reach) {
+    let (now, given) = (way_given(hold, reach), hold.given)
+    let more = Axis {
+        line: now.line.sub(given.line)
+        spin_a: now.spin_a - given.spin_a
+        spin_b: now.spin_b - given.spin_b
+    }
+    push_two(mut hold, mut two, more, 1.0)
+}
+
+/// All that a joint pushes and turns with as one way, to be pushed along by 1.
+priv fn way_given(hold: Hold, reach: Reach) -> Axis {
+    let (force, twist) = given_by(hold, reach)
+    Axis {
+        line: force
+        spin_a: cross(arm_of(hold, reach), force) + twist
+        spin_b: cross(reach.arm_b, force) + twist
+    }
+}
+
+/// Begins with what the joint pushed with a step ago.
+priv fn warm_hold(mut hold: Hold, mut motions: [Motion]) {
+    let two = Two { a: motions[hold.a.to_u64()].speed, b: motions[hold.b.to_u64()].speed }
+    let reach = reach_now(hold, ZEROS, ZEROS)
+    push_again(mut hold, mut two, reach)
+    motions[hold.a.to_u64()].speed = two.a
+    motions[hold.b.to_u64()].speed = two.b
+}
+
+/// Where the first body feels a push. Along a line it is where the second one is held, as the push goes
+/// through there.
+priv fn arm_of(hold: Hold, reach: Reach) -> math.Vec2 {
+    match hold.kind {
+        .Slider | .Wheel => reach.arm_a.add(reach.way)
+        .Rod | .Spring | .Rope | .Hinge | .Weld | .Hold | .Apart => reach.arm_a
+    }
+}
+
+/// All that a joint pushes and turns the second body with in a small step.
+priv fn given_by(hold: Hold, reach: Reach) -> (math.Vec2, f32) {
+    let p: view [f32; 7] = hold.pushes
+    let along = p[SPRINGS] + p[DRIVES] + p[LEAST] + p[MOST_OF_ALL]
+    let holds = math.Vec2 { x: p[HOLDS_X], y: p[HOLDS_Y] }
+    match hold.kind {
+        .Rod | .Spring | .Rope => (reach.way.normalize_or_zero().scale(along), 0.0)
+        .Hinge => (holds, along)
+        .Weld | .Hold => (holds, p[TURNS])
+        .Slider => {
+            let line = turned_by(hold.along, reach.turned_a)
+            (line.scale(along).add(quarter(line).scale(p[ACROSS])), p[TURNS])
+        }
+        .Wheel => {
+            let line = turned_by(hold.along, reach.turned_a)
+            let straight = p[SPRINGS] + p[LEAST] + p[MOST_OF_ALL]
+            (line.scale(straight).add(quarter(line).scale(p[ACROSS])), p[DRIVES])
+        }
+        .Apart => (math.Vec2.ZERO, 0.0)
+    }
+}
+
+/// Lets all joints push once: first what gives way, and then what does not. The calm round goes the other way
+/// round, as what is pushed at one end of a net is felt at the other one the sooner for it.
+priv fn solve_joints(mut world: World, h: f32, is_calm: bool, is_first: bool) {
+    let count = world.holds.len()
+    for i in 0..count {
+        let at = if is_calm { count - 1 - i } else { i }
+        solve_hold(mut world.holds[at], mut world.motions, h, is_calm, is_first)
+    }
+    solve_webs(mut world, is_calm)
+    let (batches, firm) = (world.hinges.len(), spring_of(JOINT_HERTZ, JOINT_DAMPING, h))
+    if !is_calm {
+        for i in 0..batches { spring_hinges(mut world.hinges[i], mut world.motions, firm) }
+        return
+    }
+    for i in 0..batches { calm_hinges(mut world.hinges[batches - 1 - i], mut world.motions) }
+    for i in 0..count { add_load(mut world.holds[i], world.motions) }
+}
+
+/// Adds up what a joint has to hold.
+priv fn add_load(mut hold: Hold, motions: [Motion]) {
+    let reach = reach_now(hold, motions[hold.a.to_u64()].moved, motions[hold.b.to_u64()].moved)
+    let (force, twist) = given_by(hold, reach)
+    hold.force = hold.force.add(force)
+    hold.twisted += twist
+}
+
+/// Remembers what joints pushed with, and lets go of those that had to hold too much.
+priv fn let_go(mut world: World, seconds: f32) {
+    world.broken.clear()
+    for i in 0..world.hinges.len() {
+        keep_hinges(world.hinges[i], mut world.bonds, mut world.broken, world.moves, seconds)
+    }
+    for i in 0..world.holds.len() {
+        let hold: view Hold = world.holds[i]
+        let load = Load { force: hold.force.scale(1.0 / seconds), twist: hold.twisted / seconds }
+        world.bonds[hold.bond.to_u64()].pushes = hold.pushes
+        note_load(mut world.bonds[hold.bond.to_u64()], mut world.broken, load)
+    }
+    for i in 0..world.broken.len() { let _ = world.unjoin(world.broken[i].joint) }
+}
+
+priv fn note_load(mut bond: Bond, mut broken: Vec<Break>, load: Load) {
+    bond.load = load
+    let joint: view Joint = bond.joint
+    let is_too_much = load.force.length() > joint.breaks_at || std.f32.abs(load.twist) > joint.twists_off_at
+    if is_too_much { broken.push(Break { joint: bond.owner, one: joint.one, other: joint.other, load }) }
+}

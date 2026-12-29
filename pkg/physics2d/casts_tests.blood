@@ -1,0 +1,310 @@
+namespace rubra.physics2d
+
+/// 300 bodies of all shapes at random, some of lines and some fixed, which have already moved for a while.
+priv fn crowd(seed: u64) -> (Scene, Vec<rubra.core.Entity>) {
+    let chance = rubra.core.Random.new(seed)
+    let s = empty_scene()
+    s.world.gravity = vec(0.0, 1.0)
+    let all: Vec<rubra.core.Entity> = []
+    for i in 0..300 {
+        let at = random_place(mut chance, 20.0)
+        let body = if i % 9 == 0 {
+            let points = [ random_place(mut chance, 2.0) for _ in 0..4 ]
+            Body.ground(Chain { has_two_sides: i % 2 == 0, ..Chain.open(move points) }, at)
+        } else if i % 5 == 0 {
+            Body.fixed(any_shape(mut chance, i), at)
+        } else {
+            let body = Body.loose(any_shape(mut chance, i), at, 500.0)
+            Body { velocity: random_place(mut chance, 6.0), ..body }
+        }
+        all.push(put_in(mut s, Body { angle: chance.between(-3.0, 3.0), ..body }))
+    }
+    play(mut s, 40)
+    (s, all)
+}
+
+priv fn random_place(mut chance: rubra.core.Random, most: f32) -> math.Vec2 {
+    let x = chance.between(-most, most)
+    vec(x, chance.between(-most, most))
+}
+
+/// Shows every piece of the world with its body, without any tree.
+priv fn each_piece(world: World, visit: (u32, u64) -> ()) {
+    for i in 0..world.pieces.len() {
+        if world.pieces[i].body != NONE { visit(i.to_u32(), world.pieces[i].body.to_u64()) }
+    }
+}
+
+test "physics2d.casts: thousands of rays find what looking at every single thing finds" {
+    let (s, all) = crowd(1)
+    let chance = rubra.core.Random.new(2)
+    let hits: u64 = 0
+    for i in 0..4000 {
+        let from = random_place(mut chance, 24.0)
+        let along = random_place(mut chance, 1.0).normalize_or_zero()
+        let searches = [Search { only_fixed: true }, Search { skip: .Some(all[i % 300]) }]
+        let search = searches[i % 2]
+        let nearest = std.f32.INFINITY
+        let who: Vec<rubra.core.Entity> = []
+        each_piece(s.world, { piece, slot =>
+            let .Some(hit) = hit_of(s.world, piece, from, along, 30.0, search) else { return }
+            nearest = std.f32.min(nearest, hit.distance)
+            if !who.contains(s.world.owners[slot]) { who.push(s.world.owners[slot]) }
+        })
+        let first = s.world.raycast(from, along, 30.0, search)
+        assert first.is_some() == !who.is_empty()
+        // Of two that are as far away but for rounding it may be either.
+        if first is .Some(hit) { assert abs(hit.distance - nearest) < 0.00001 && who.contains(hit.entity) }
+        let every: Vec<Hit> = []
+        s.world.raycast_all(mut every, from, along, 30.0, search)
+        assert every.len() == who.len()
+        for k in 1..every.len() { assert every[k - 1].distance <= every[k].distance }
+        hits += every.len()
+    }
+    assert hits > 2000
+}
+
+test "physics2d.casts: a ray ends where it first comes into a shape" {
+    let chance = rubra.core.Random.new(6)
+    let met: u64 = 0
+    for i in 0..2000 {
+        let core = a_core(mut chance, i)
+        let from = random_place(mut chance, 2.0)
+        let along = random_place(mut chance, 0.6).sub(from).normalize_or_zero()
+        // In steps of a centimetre.
+        let walked: Option<f32> = .None
+        for k in 0..400 {
+            let come = k.to_f32() * 0.01
+            if near_of(core, from.add(along.scale(come))).distance > core.radius { continue }
+            walked = .Some(come)
+            break
+        }
+        let hit = ray_to_core(core, from, along)
+        if walked is .Some(come) {
+            met += 1
+            assert hit is .Some(h) && h.0 <= come + 0.0001 && h.0 > come - 0.0101
+        }
+        if hit is .Some(h) && h.0 > 0.0 {
+            let near = near_of(core, from.add(along.scale(h.0)))
+            assert abs(near.distance - core.radius) < 0.0002 && h.1.dot(along) < 0.0
+        }
+    }
+    assert met > 1000
+}
+
+test "physics2d.casts: searches find who is there, and nobody else" {
+    let (s, _) = crowd(3)
+    let chance = rubra.core.Random.new(4)
+    let found: u64 = 0
+    for i in 0..1000 {
+        let middle = random_place(mut chance, 20.0)
+        let radius = chance.between(0.1, 3.0)
+        let shape = any_shape(mut chance, i)
+        let pose = pose_of(middle, chance.between(-3.0, 3.0))
+        let (near, over): (Vec<(rubra.core.Entity, f32)>, Vec<rubra.core.Entity>) = ([], [])
+        let (nearest, nearest_to) = (radius, radius)
+        for slot in 1..s.world.bodies.len() {
+            let (least, gap) = (std.f32.INFINITY, std.f32.INFINITY)
+            each_piece(s.world, { piece, body =>
+                if body != slot { return }
+                least = std.f32.min(least, nearest_on(s.world, piece, middle).distance)
+                gap = std.f32.min(gap, gap_to_shape(s.world, piece, shape, pose).distance)
+            })
+            if least <= radius { near.push((s.world.owners[slot], least)) }
+            if gap <= 0.0 { over.push(s.world.owners[slot]) }
+            nearest = std.f32.min(nearest, least)
+            nearest_to = std.f32.min(nearest_to, gap)
+        }
+        let count: u64 = 0
+        s.world.around(middle, radius, { one =>
+            count += 1
+            assert near.any({ other => other.0 == one.entity && other.1 == one.distance })
+        })
+        assert count == near.len()
+        count = 0
+        let angle = std.f32.atan2(pose.sin, pose.cos)
+        s.world.in_shape(shape, middle, angle, { one =>
+            count += 1
+            // The angle is worked out again, so what only just touches may or may not.
+            assert over.contains(one.entity) || one.depth < 0.0001
+        })
+        assert count <= over.len() + 1 && count + 1 >= over.len()
+        found += near.len()
+        let best = s.world.nearest(middle, radius)
+        assert best.is_some() == !near.is_empty()
+        if best is .Some(one) { assert one.distance == nearest }
+        let best_to = s.world.nearest_to(shape, middle, angle, radius)
+        if best_to is .Some(one) { assert abs(one.distance - nearest_to) < 0.0001 }
+    }
+    assert found > 1000
+}
+
+test "physics2d.casts: a moved shape stops where it touches, at the first thing in its way" {
+    let (s, _) = crowd(9)
+    let chance = rubra.core.Random.new(10)
+    let (met, free): (u64, u64) = (0, 0)
+    for i in 0..2000 {
+        let shape = any_shape(mut chance, i)
+        let from = random_place(mut chance, 20.0)
+        let angle = chance.between(-3.0, 3.0)
+        let along = random_place(mut chance, 1.0).normalize_or_zero()
+        // One that begins in something is for the test after this one.
+        if s.world.nearest_to(shape, from, angle, 0.01).is_some() { continue }
+        let hit = s.world.sweep(shape, from, angle, along, 15.0)
+        let far = if hit is .Some(h) { h.distance } else { 15.0 }
+        // Nothing with an inside is in the way before that, and at the end it touches.
+        let solid = Search { ..Search {} }
+        for k in 0..40 {
+            let at = from.add(along.scale(far * k.to_f32() / 40.0))
+            s.world.in_shape(shape, at, angle, { one =>
+                assert is_line_of(s.world, one.entity) || one.depth < 0.001
+            }, solid)
+        }
+        if hit is .Some(h) {
+            met += 1
+            let end = from.add(along.scale(h.distance))
+            let gap = s.world.nearest_to(shape, end, angle, 1.0)
+            assert gap is .Some(near) && near.distance < 0.0011
+            assert h.normal.dot(along) < 0.0
+            let every: Vec<Hit> = []
+            s.world.sweep_all(mut every, shape, from, angle, along, 15.0)
+            assert abs(every[0].distance - h.distance) < 0.0001
+        } else {
+            free += 1
+        }
+    }
+    assert met > 500 && free > 100
+}
+
+priv fn is_line_of(world: World, entity: rubra.core.Entity) -> bool {
+    let .Some(body) = world.body(entity) else { return false }
+    body.shape is .Chain(_)
+}
+
+test "physics2d.casts: what begins in something gets nowhere, unless it goes out" {
+    let s = empty_scene()
+    let wall = put_in(mut s, Body.fixed(.Box(vec(1.0, 1.0)), math.Vec2.ZERO))
+    assert s.world.sweep(.Ball(0.5), vec(1.2, 0.0), 0.0, math.Vec2.NEG_X, 5.0) is .Some(hit)
+        && hit.entity == wall && hit.distance == 0.0 && hit.is_inside && hit.normal.x > 0.999
+    assert s.world.sweep(.Ball(0.5), vec(1.2, 0.0), 0.0, math.Vec2.X, 5.0).is_none()
+    assert s.world.raycast(vec(0.5, 0.0), math.Vec2.X) is .Some(h) && h.is_inside && h.distance == 0.0
+    // On the surface it may slide along.
+    assert s.world.sweep(.Ball(0.5), vec(0.0, -1.5), 0.0, math.Vec2.X, 5.0).is_none()
+}
+
+test "physics2d.casts: a flat angle does not let a shape stop early or go through" {
+    let s = empty_scene()
+    let _ = put_in(mut s, Body.fixed(.Box(vec(100.0, 1.0)), vec(0.0, 1.0)))
+    for i in 0..50 {
+        let sink = 0.002 * (i + 1).to_f32()
+        let along = vec(1.0, sink).normalize_or_zero()
+        let hit = s.world.sweep(.Ball(0.3), vec(-80.0, -0.4), 0.0, along, 150.0)
+        // A tenth of a metre above it, less the half millimetre that is kept.
+        assert hit is .Some(h) && abs(h.distance * along.y - 0.1) < 0.0006
+    }
+}
+
+test "physics2d.casts: a sharp box is not stopped by the seams of the floor that it lies on" {
+    for lift in [0.0f32, 0.0001, 0.0004, -0.0001, -0.0004] {
+        let s = empty_scene()
+        for i in 0..10 { let _ = put_in(mut s, Body.fixed(.Box(vec(0.5, 0.5)), vec(i.to_f32(), 0.5))) }
+        let wall = put_in(mut s, Body.fixed(.Box(vec(0.5, 0.5)), vec(6.0, -0.5)))
+        for k in 0..200 {
+            let x = 0.013 * k.to_f32()
+            let hit = s.world.sweep(.Box(vec(0.3, 0.4)), vec(x, -0.4 - lift), 0.0, math.Vec2.X, 9.0)
+            assert hit is .Some(h) && h.entity == wall && abs(h.distance - (5.2 - x)) < 0.001
+        }
+    }
+}
+
+test "physics2d.casts: the layers at a point, and how far two bodies are apart" {
+    let s = on_ground()
+    let pool = put_in(mut s, Body.water(.Box(vec(3.0, 1.0)), vec(0.0, -1.0)))
+    let e = put_in(mut s, Body { filter: Filter.PROP, ..crate_at(1.0, -4.0) })
+    assert s.world.contents(vec(0.0, -0.5)) == WATER && s.world.contents(vec(0.0, 0.5)) == SOLID
+    assert s.world.contents(vec(9.0, -5.0)) == 0
+    assert s.world.gap(pool, e) is .Some(gap) && abs(gap.distance - 1.5) < 0.0001 && gap.normal.y < -0.999
+    let one = Shape.Box(vec(1.0, 1.0)).gap(math.Vec2.ZERO, 0.0, .Ball(0.5), vec(4.0, 5.0), 0.0)
+    assert abs(one.distance - 4.5) < 0.0001 && one.at.distance(vec(1.0, 1.0)) < 0.0001
+}
+
+test "physics2d.trees: whoever is near is never missed" {
+    let near: u64 = 0
+    for seed in 20..26 { near += linked_in(crowd(seed).0.world) }
+    assert near > 60
+}
+
+/// How many pairs of pieces touch, all of which have to have a link.
+priv fn linked_in(world: World) -> u64 {
+    let near: u64 = 0
+    each_piece(world, { a, slot_a =>
+        each_piece(world, { b, slot_b =>
+            if a >= b || slot_a == slot_b { return }
+            if world.bodies[slot_a].kind is .Fixed && world.bodies[slot_b].kind is .Fixed { return }
+            let one: view Form = world.pieces[a.to_u64()].form
+            let two: view Form = world.pieces[b.to_u64()].form
+            let (pose_a, pose_b) = (world.states[slot_a].pose, world.states[slot_b].pose)
+            if touch(one, pose_a, two, pose_b, 0.0).count == 0 { return }
+            near += 1
+            assert world.links.any({ link => link_key(link) == key_of(a, b) })
+        })
+    })
+    near
+}
+
+// Each hangs on the one before, unless somebody takes care.
+test "physics2d.trees: thousands that come in along a line are found, by a tree that stays flat" {
+    let s = empty_scene()
+    for i in 0..3000 { let _ = put_in(mut s, Body.fixed(.Ball(0.3), vec(i.to_f32(), 0.0))) }
+    for i in 0..300 {
+        let hit = s.world.raycast(vec(i.to_f32() * 10.0, -9.0), math.Vec2.Y)
+        assert hit is .Some(h) && abs(h.distance - 8.7) < 0.0001
+    }
+    let every: Vec<Hit> = []
+    s.world.raycast_all(mut every, vec(-1.0, 0.0), math.Vec2.X)
+    assert every.len() == 3000
+    let tree: view BoundsTree = s.world.trees[0]
+    let deepest: u64 = 0
+    for node in tree.nodes {
+        let (above, levels): (u32, u64) = (node.parent, 0)
+        while above != NO_CHILD {
+            above = tree.nodes[above.to_u64()].parent
+            levels += 1
+        }
+        deepest = std.num.max(deepest, levels)
+    }
+    assert deepest <= MOST_LEVELS + 16
+}
+
+test "physics2d.trees: what is fixed, driven and loose lies in trees of its own" {
+    let s = on_ground()
+    for i in 0..50 { let _ = put_in(mut s, crate_at(i.to_f32() * 2.0, -0.5)) }
+    let lift = put_in(mut s, Body.driven(.Box(vec(1.0, 0.1)), vec(-9.0, -3.0), vec(1.0, 0.0)))
+    play(mut s, 1)
+    let before = s.world.trees[0].changes
+    play(mut s, 300)
+    // However much moves, the ground is sorted once.
+    assert s.world.trees[0].changes == before
+    assert s.world.trees[0].count == 1 && s.world.trees[1].count == 1 && s.world.trees[2].count == 50
+    assert s.world.edit(lift, { mut b => b.kind = .Fixed })
+    assert s.world.trees[0].count == 2 && s.world.trees[1].count == 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn look_without_memory(world: World) -> u64 {
+    let count: u64 = 0
+    for i in 0..100 {
+        let from = vec(i.to_f32() * 0.1 - 5.0, -20.0)
+        if world.raycast(from, math.Vec2.Y).is_some() { count += 1 }
+        if world.sweep(.Ball(0.2), from, 0.0, math.Vec2.Y, 30.0).is_some() { count += 1 }
+        if world.nearest(from, 30.0, Search { only_fixed: true }).is_some() { count += 1 }
+    }
+    count
+}
+
+test "physics2d.casts: rays and sweeps ask for no memory" {
+    let s = on_ground()
+    for i in 0..30 { let _ = put_in(mut s, crate_at((i % 10).to_f32() - 5.0, -0.5 - (i / 10).to_f32())) }
+    play(mut s, 60)
+    assert look_without_memory(s.world) == 300
+}

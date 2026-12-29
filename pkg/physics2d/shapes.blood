@@ -1,0 +1,168 @@
+/// What solid things look like. Units are metres and radians, or whatever else a world counts in.
+namespace rubra.physics2d
+
+/// What is thinner has next to no weight, and nothing can be worked out about how it moves.
+priv const LEAST_SIZE: f32 = 0.0005
+
+/// A shape around the place of its body.
+pub enum Shape {
+    /// With this radius.
+    Ball(f32)
+    /// With half of the size along each side.
+    Box(math.Vec2)
+    /// A line along `y` that reaches `half` up and down, with `radius` around it.
+    Capsule { half: f32, radius: f32 }
+    /// Up to eight corners, and edges that may be round. See `Polygon.around`.
+    Polygon(Polygon)
+    /// Several shapes that stay together, such as the head and the handle of a hammer.
+    Compound(Vec<Part>)
+    /// Ground made of lines. Only what does not fall can have it.
+    Chain(Chain)
+}
+
+/// One of the shapes of a compound. It may be a compound itself, up to sixteen in each other.
+pub struct Part {
+    pub shape: Shape
+    pub position: math.Vec2 = math.Vec2.ZERO
+    pub angle: f32 = 0.0
+    /// How dense it is beside the other parts: a head of 10 on a handle of 1 is ten times as heavy for its
+    /// size.
+    pub density: f32 = 1.0
+    /// What it is made of, when that is something else than its body.
+    pub material: Option<Material> = .None
+}
+
+/// Whether each part has a size, so that it can fall and be pushed.
+pub fn Shape.is_solid(shape: Shape) -> bool {
+    match shape {
+        .Ball(radius) => radius >= LEAST_SIZE && std.f32.is_finite(radius)
+        .Box(half) => half.x >= LEAST_SIZE && half.y >= LEAST_SIZE && half.is_finite()
+        .Capsule { half, radius } => {
+            half >= LEAST_SIZE && radius >= LEAST_SIZE && std.f32.is_finite(half + radius)
+        }
+        .Polygon(polygon) => polygon.core.count >= 3 && polygon.core.least >= LEAST_SIZE
+        .Compound(parts) => !parts.is_empty() && parts.all { part => is_solid_part(part) }
+        .Chain(_) => false
+    }
+}
+
+priv fn is_solid_part(part: Part) -> bool {
+    part.density > 0.0 && std.f32.is_finite(part.density) && is_in_place(part) && part.shape.is_solid()
+}
+
+priv fn is_in_place(part: Part) -> bool { part.position.is_finite() && std.f32.is_finite(part.angle) }
+
+/// Whether it can be used for a body that nothing pushes, which may also be made of lines.
+priv fn is_shape(shape: Shape) -> bool {
+    match shape {
+        .Chain(chain) => chain.is_sound()
+        .Compound(parts) => {
+            !parts.is_empty() && parts.all { part => is_in_place(part) && is_shape(part.shape) }
+        }
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Polygon(_) => shape.is_solid()
+    }
+}
+
+/// How deep compounds lie in each other.
+priv fn nesting(shape: Shape) -> u64 {
+    match shape {
+        .Compound(parts) => {
+            let most: u64 = 0
+            for part in parts { most = std.num.max(most, nesting(part.shape)) }
+            most + 1
+        }
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Polygon(_) | .Chain(_) => 0
+    }
+}
+
+/// One of the pieces that a shape comes down to, as the body sees it.
+@derive(Copy, Eq)
+priv struct Form {
+    core: Core
+    /// What a line knows of its chain, and nothing for all other pieces.
+    line: Option<Neighbours>
+    material: Option<Material>
+    density: f32
+}
+
+/// Shows all pieces of a shape, always in the same order.
+priv fn each_form(shape: Shape, visit: Form -> ()) {
+    each_form_at(shape, Form { core: NO_CORE, line: .None, material: .None, density: 1.0 }, NO_POSE, visit)
+}
+
+priv fn each_form_at(shape: Shape, like: Form, pose: Pose, visit: Form -> ()) {
+    match shape {
+        .Compound(parts) => {
+            for part in parts {
+                let material = if part.material.is_some() { part.material } else { like.material }
+                let inner = Form { material, density: like.density * part.density, ..like }
+                each_form_at(part.shape, inner, pose_within(pose, pose_of(part.position, part.angle)), visit)
+            }
+        }
+        .Chain(chain) => {
+            each_line(chain, pose, { core, line, material =>
+                let made_of = if material.is_some() { material } else { like.material }
+                visit(Form { core, line: .Some(line), material: made_of, density: like.density })
+            })
+        }
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Polygon(_) => {
+            visit(Form { core: core_at(simple_core(shape), pose), ..like })
+        }
+    }
+}
+
+/// The core of a shape that has only one.
+priv fn simple_core(shape: Shape) -> Core {
+    match shape {
+        .Ball(radius) => point_core(math.Vec2.ZERO, radius)
+        .Box(half) => box_core(half, 0.0)
+        .Capsule { half, radius } => line_core(math.Vec2.new(0.0, -half), math.Vec2.new(0.0, half), radius)
+        .Polygon(polygon) => polygon.core
+        .Compound(_) | .Chain(_) => NO_CORE
+    }
+}
+
+priv fn weight_of_shape(shape: Shape) -> Weight {
+    let all = NO_WEIGHT
+    each_form(shape, { form =>
+        if form.line.is_none() {
+            let own = weight_of(form.core)
+            let dense = Weight { area: own.area * form.density, spread: own.spread * form.density, ..own }
+            all = both_weights(all, dense)
+        }
+    })
+    all
+}
+
+/// Square metres. In a compound a part counts as often as it is denser than others, and lines have none.
+pub fn Shape.area(shape: Shape) -> f32 { weight_of_shape(shape).area }
+
+/// The point around which it turns when it flies freely, as the body sees it. For balls, boxes and capsules
+/// that is the place of the body.
+pub fn Shape.middle(shape: Shape) -> math.Vec2 {
+    match shape {
+        .Ball(_) | .Box(_) | .Capsule { .. } => math.Vec2.ZERO
+        .Polygon(_) | .Compound(_) | .Chain(_) => weight_of_shape(shape).middle
+    }
+}
+
+/// How hard it is to turn around its middle, with `mass` spread evenly.
+pub fn Shape.inertia(shape: Shape, mass: f32) -> f32 {
+    let weight = weight_of_shape(shape)
+    if weight.area > 0.0 { mass * weight.spread / weight.area } else { 0.0 }
+}
+
+/// From the place of the body to the point that is furthest from it.
+pub fn Shape.reach(shape: Shape) -> f32 {
+    let most: f32 = 0.0
+    each_form(shape, { form => most = std.f32.max(most, reach_from(form.core, math.Vec2.ZERO)) })
+    most
+}
+
+/// The rectangle around a shape that is turned and placed.
+pub fn Shape.bounds(shape: Shape, position: math.Vec2, angle: f32) -> rubra.core.Rect {
+    let pose = pose_of(position, angle)
+    let all = NO_BOUNDS
+    each_form(shape, { form => all = both_bounds(all, bounds_of(form.core, pose)) })
+    rect_of(all)
+}

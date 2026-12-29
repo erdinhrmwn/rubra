@@ -1,0 +1,347 @@
+/// Text on a sheet, sharp at every size.
+///
+/// Small letters are worked out once for each size, dot by dot, and kept on a page: a picture that the card
+/// has. They stand on whole dots, with four steps to the side. Large ones, and those that are turned or
+/// slanted, are filled as shapes in each frame, as their edges fall on other dots each time.
+namespace rubra.draw2d
+
+/// The dots along each side of a page.
+priv const PAGE_SIDE: u64 = 1024
+/// When letters need more pages than this, all of them begin anew with the next frame.
+priv const MOST_PAGES: u64 = 4
+/// Letters with an em of more dots than this are filled as shapes.
+priv const LARGEST_KEPT: f32 = 96.0
+/// Sizes are kept in steps of so many parts of a dot, and places to the side in as many.
+priv const STEPS_OF_SIZE: f32 = 4.0
+priv const STEPS_ASIDE: f32 = 4.0
+/// Dots left empty between two letters on a page.
+priv const ROOM_BETWEEN: u64 = 1
+
+/// Fonts that were given to a sheet with `keep_fonts`.
+@derive(Copy, Eq)
+pub struct FontsId { index: u32 }
+
+/// The font inside, which needs no file.
+pub const PLAIN_FONTS: FontsId = FontsId { index: 0 }
+/// The same with thicker lines, for headlines and buttons.
+pub const BOLD_FONTS: FontsId = FontsId { index: 1 }
+
+/// Where a letter lies on the pages. One without any dots, such as a space, has no size.
+@derive(Copy)
+priv struct KeptLetter {
+    page: u32
+    x: u32
+    y: u32
+    wide: u32
+    high: u32
+    /// Its upper left corner, in dots from the place where the letter stands.
+    left: i32
+    top: i32
+}
+
+/// All that a sheet keeps for its texts.
+priv struct Letters {
+    sets: Vec<Fonts>
+    layout: Layout
+    /// By `letter_mark`.
+    known: Map<u64, KeptLetter>
+    /// Outlines of letters that are filled as shapes, by `outline_mark`, in parts of the em.
+    shapes: Map<u64, u64>
+    outlines: Vec<Path>
+    pages: Vec<ImageId>
+    /// Where the next letter goes on the last page, and how high the row there is.
+    x: u64
+    y: u64
+    row: u64
+    is_full: bool
+    cover: Vec<u8>
+    dots: Vec<u8>
+}
+
+priv fn no_letters() -> Letters {
+    Letters {
+        sets: [Fonts.new(), bold_fonts()]
+        layout: Layout.new()
+        known: Map.new()
+        shapes: Map.new()
+        outlines: []
+        pages: []
+        x: 0
+        y: 0
+        row: 0
+        is_full: false
+        cover: []
+        dots: []
+    }
+}
+
+priv fn bold_fonts() -> Fonts { Fonts { all: [Font.plain(BOLD_THICKNESS)] } }
+
+/// Keeps fonts for texts on this sheet.
+///
+///     let latin = rubra.draw2d.Font.read(std.sys.Fs.read("title.ttf")?)?
+///     let title = sheet.keep_fonts(rubra.draw2d.Fonts.of(move latin))
+///     sheet.text("Collect the Balls", place, 48.0, rubra.core.Colour.GOLD, title)
+pub fn Sheet.keep_fonts(mut sheet: Sheet, move fonts: Fonts) -> FontsId {
+    sheet.letters.sets.push(move fonts)
+    FontsId { index: (sheet.letters.sets.len() - 1).to_u32() }
+}
+
+/// Fonts that were kept, such as to lay out a text by hand.
+pub fn Sheet.fonts(
+    sheet: Sheet,
+    id: FontsId = PLAIN_FONTS,
+) -> view Fonts from { sheet } requires id.index.to_u64() < sheet.letters.sets.len() {
+    sheet.letters.sets[id.index.to_u64()]
+}
+
+/// Writes a text. `place` is the upper left corner of its first line, and `size` the points in one em.
+///
+///     sheet.text("Score $score", math.Vec2.new(12.0, 12.0), 24.0, rubra.core.Colour.WHITE)
+pub fn Sheet.text(
+    mut sheet: Sheet,
+    text: str,
+    place: math.Vec2,
+    size: f32,
+    colour: rubra.core.Colour,
+    fonts: FontsId = PLAIN_FONTS,
+) requires size > 0.0 {
+    sheet.write(text, place, TextStyle { size }, colour, fonts)
+}
+
+/// Writes a text in lines that wrap, stand in the middle, and so on, as `style` says.
+pub fn Sheet.write(
+    mut sheet: Sheet,
+    text: str,
+    place: math.Vec2,
+    style: TextStyle,
+    colour: rubra.core.Colour,
+    fonts: FontsId = PLAIN_FONTS,
+) requires fonts.index.to_u64() < sheet.letters.sets.len() {
+    let layout = std.mem.replace(mut sheet.letters.layout, Layout {})
+    layout.set(sheet.letters.sets[fonts.index.to_u64()], text, style)
+    sheet.layout(layout, place, colour, fonts)
+    sheet.letters.layout = move layout
+}
+
+/// Writes a text at a place of the sheet, such as the upper right corner, `room` points away from its edges.
+///
+///     sheet.label("Lives $lives", .UpperRight, 24.0, rubra.core.Colour.WHITE)
+pub fn Sheet.label(
+    mut sheet: Sheet,
+    text: str,
+    spot: Spot,
+    size: f32,
+    colour: rubra.core.Colour,
+    room: f32 = 12.0,
+    fonts: FontsId = PLAIN_FONTS,
+) requires size > 0.0 && fonts.index.to_u64() < sheet.letters.sets.len() {
+    let align: TextAlign = match spot {
+        .UpperLeft | .Left | .LowerLeft => .Left
+        .Upper | .Middle | .Lower => .Middle
+        .UpperRight | .Right | .LowerRight => .Right
+    }
+    let layout = std.mem.replace(mut sheet.letters.layout, Layout {})
+    layout.set(sheet.letters.sets[fonts.index.to_u64()], text, TextStyle { size, align })
+    let area = sheet.spot(spot, layout.wide, layout.high, room)
+    sheet.layout(layout, math.Vec2.new(area.x, area.y), colour, fonts)
+    sheet.letters.layout = move layout
+}
+
+/// How wide and how high a text gets, in points, without writing it.
+pub fn Sheet.size_of_text(
+    mut sheet: Sheet,
+    text: str,
+    style: TextStyle,
+    fonts: FontsId = PLAIN_FONTS,
+) -> math.Vec2 requires fonts.index.to_u64() < sheet.letters.sets.len() {
+    sheet.letters.layout.set(sheet.letters.sets[fonts.index.to_u64()], text, style)
+    math.Vec2.new(sheet.letters.layout.wide, sheet.letters.layout.high)
+}
+
+/// Writes a text that is laid out already, with its upper left corner at `place`. It has to be laid out with
+/// the same fonts.
+pub fn Sheet.layout(
+    mut sheet: Sheet,
+    layout: Layout,
+    place: math.Vec2,
+    colour: rubra.core.Colour,
+    fonts: FontsId = PLAIN_FONTS,
+) requires fonts.index.to_u64() < sheet.letters.sets.len() {
+    let placing = sheet.placing
+    let dots_of_em = layout.size * placing.x.x * sheet.sharpness
+    let is_straight = placing.x.y == 0.0 && placing.y.x == 0.0 && placing.x.x == placing.y.y
+    if is_straight && dots_of_em > 0.0 && dots_of_em <= LARGEST_KEPT {
+        let size = std.f32.max(std.f32.round(dots_of_em * STEPS_OF_SIZE), 1.0).to_u64()
+        for letter in layout.letters {
+            let there = placing.place(place.add(letter.place)).scale(sheet.sharpness)
+            put_kept_letter(mut sheet, letter, fonts, size, there, colour)
+        }
+        return
+    }
+    for letter in layout.letters {
+        let stands = Affine.resized(math.Vec2.splat(layout.size)).then(Affine.moved(place.add(letter.place)))
+        sheet.placing = stands.then(placing)
+        fill_letter(mut sheet, letter, fonts, colour)
+    }
+    sheet.placing = placing
+}
+
+/// Puts a letter from its page onto whole dots. `there` is where it stands, in dots.
+priv fn put_kept_letter(
+    mut sheet: Sheet,
+    letter: Letter,
+    fonts: FontsId,
+    size: u64,
+    there: math.Vec2,
+    colour: rubra.core.Colour,
+) {
+    // What is no place, or lies far outside, is left out.
+    let most = MOST_DOTS_OF_IMAGE.to_f32()
+    if !(std.f32.abs(there.x) < 2.0 * most && std.f32.abs(there.y) < 2.0 * most) { return }
+    let steps = std.f32.round(there.x * STEPS_ASIDE)
+    let whole = std.f32.floor(steps / STEPS_ASIDE)
+    let aside = (steps - whole * STEPS_ASIDE).to_u64()
+    let kept = kept_letter(mut sheet, letter, fonts, size, aside)
+    if kept.wide == 0 { return }
+
+    let (x, y) = (whole + kept.left.to_f32(), std.f32.round(there.y) + kept.top.to_f32())
+    let (wide, high) = (kept.wide.to_f32(), kept.high.to_f32())
+    let (from_x, from_y) = (kept.x.to_f32(), kept.y.to_f32())
+    let light = light_of(colour, sheet.mixing)
+    let (dot, side) = (1.0 / sheet.sharpness, 1.0 / PAGE_SIDE.to_f32())
+    for (right, down) in [(0.0f32, 0.0f32), (wide, 0.0), (wide, high), (0.0, high)] {
+        let place = math.Vec2.new(x + right, y + down).scale(dot)
+        let uv = math.Vec2.new(from_x + right, from_y + down).scale(side)
+        add_corner(mut sheet, place, uv, light, PLAIN_CORNER)
+    }
+    begin_order(mut sheet, .Some(sheet.letters.pages[kept.page.to_u64()]), 6)
+    close_square(mut sheet)
+}
+
+/// A number for a letter of a font at a size and a step to the side.
+priv fn letter_mark(letter: Letter, fonts: FontsId, size: u64, aside: u64) -> u64 {
+    outline_mark(letter, fonts) << 12 | size << 2 | aside
+}
+
+/// Letters have numbers below 65,536, and nobody uses 1,024 fonts or sets of them.
+priv fn outline_mark(letter: Letter, fonts: FontsId) -> u64 {
+    assert letter.font < 1024 && fonts.index < 1024 && letter.number < 65536
+    fonts.index.to_u64() << 26 | letter.font << 16 | letter.number
+}
+
+/// A letter on its page, which is worked out when it is first asked for.
+priv fn kept_letter(mut sheet: Sheet, letter: Letter, fonts: FontsId, size: u64, aside: u64) -> KeptLetter {
+    let mark = letter_mark(letter, fonts, size, aside)
+    if sheet.letters.known.lookup(mark) is .Some(known) { return known }
+
+    let nothing = KeptLetter { page: 0, x: 0, y: 0, wide: 0, high: 0, left: 0, top: 0 }
+    let outline = sheet.letters.sets[fonts.index.to_u64()].font(letter.font).outline(letter.number)
+    let grown = Affine.resized(math.Vec2.splat(size.to_f32() / STEPS_OF_SIZE))
+    let placing = grown.then(Affine.moved(math.Vec2.new(aside.to_f32() / STEPS_ASIDE, 0.0)))
+    let .Some(around) = outline.through(placing).bounds() else {
+        sheet.letters.known.insert(mark, nothing)
+        return nothing
+    }
+    let (left, top) = (std.f32.floor(around.x), std.f32.floor(around.y))
+    let wide = (std.f32.ceil(around.x + around.wide) - left).to_u64()
+    let high = (std.f32.ceil(around.y + around.high) - top).to_u64()
+    if wide == 0 || high == 0 || wide > PAGE_SIDE || high > PAGE_SIDE {
+        sheet.letters.known.insert(mark, nothing)
+        return nothing
+    }
+    let within = placing.then(Affine.moved(math.Vec2.new(-left, -top)))
+    let cover = std.mem.take(mut sheet.letters.cover)
+    outline.cover_into(within, .NotZero, wide, high, mut cover, mut sheet.path_room)
+    let (page, x, y) = room_on_page(mut sheet, wide, high)
+    write_on_page(mut sheet, page, x, y, wide, high, cover)
+    sheet.letters.cover = move cover
+    let kept = KeptLetter {
+        page: page.to_u32()
+        x: x.to_u32()
+        y: y.to_u32()
+        wide: wide.to_u32()
+        high: high.to_u32()
+        left: left.to_i32()
+        top: top.to_i32()
+    }
+    sheet.letters.known.insert(mark, kept)
+    kept
+}
+
+/// Finds a place for a letter: in the row that is being filled, in a new row, or on a new page.
+priv fn room_on_page(mut sheet: Sheet, wide: u64, high: u64) -> (u64, u64, u64) {
+    if sheet.letters.x + wide > PAGE_SIDE {
+        sheet.letters.x = 0
+        sheet.letters.y += sheet.letters.row + ROOM_BETWEEN
+        sheet.letters.row = 0
+    }
+    if sheet.letters.pages.is_empty() || sheet.letters.y + high > PAGE_SIDE {
+        let empty = Vec.filled<u8>(PAGE_SIDE * PAGE_SIDE * BYTES_OF_DOT, 0)
+        // Letters stand on whole dots, so nothing has to be smoothed.
+        let look = Look { is_blocky: true, has_sizes: false }
+        let page = sheet.keep_dots(move empty, PAGE_SIDE, PAGE_SIDE, look, true)
+        sheet.only_grows(page)
+        sheet.letters.pages.push(page)
+        sheet.letters.is_full = sheet.letters.pages.len() > MOST_PAGES
+        sheet.letters.x = 0
+        sheet.letters.y = 0
+        sheet.letters.row = 0
+    }
+    let place = (sheet.letters.pages.len() - 1, sheet.letters.x, sheet.letters.y)
+    sheet.letters.x += wide + ROOM_BETWEEN
+    sheet.letters.row = std.num.max(sheet.letters.row, high)
+    place
+}
+
+/// Writes white dots that are as solid as they are covered.
+priv fn write_on_page(
+    mut sheet: Sheet,
+    page: u64,
+    x: u64,
+    y: u64,
+    wide: u64,
+    high: u64,
+    cover: Vec<u8>,
+) {
+    let dots = std.mem.take(mut sheet.letters.dots)
+    dots.clear()
+    for solid in cover {
+        for part in multiplied(sheet.lights, [255, 255, 255, solid]) { dots.push(part) }
+    }
+    sheet.change_dots(sheet.letters.pages[page], x, y, wide, high, dots, true)
+    sheet.letters.dots = move dots
+}
+
+/// Fills a letter as a shape. `sheet.placing` takes parts of the em to the sheet.
+priv fn fill_letter(mut sheet: Sheet, letter: Letter, fonts: FontsId, colour: rubra.core.Colour) {
+    let mark = outline_mark(letter, fonts)
+    let number = sheet.letters.shapes.lookup(mark) ?? sheet.letters.outlines.len()
+    if number == sheet.letters.outlines.len() {
+        let font = sheet.letters.sets[fonts.index.to_u64()].font(letter.font)
+        sheet.letters.outlines.push(font.outline(letter.number))
+        sheet.letters.shapes.insert(mark, number)
+    }
+    // Taken out while the sheet draws it, and put back.
+    let outline = std.mem.replace(mut sheet.letters.outlines[number], Path.new())
+    sheet.path(outline, colour)
+    sheet.letters.outlines[number] = move outline
+}
+
+/// Begins with an empty page when there were too many. It is called between two frames, as the letters of a
+/// frame have to stay until it is drawn.
+priv fn empty_full_pages(mut sheet: Sheet) {
+    if !sheet.letters.is_full { return }
+    for i in 0..sheet.letters.pages.len() {
+        // Pictures have their numbers for good, so an old page stays as a single dot that nobody draws.
+        let page = sheet.letters.pages[i].index.to_u64()
+        sheet.images[page].dots = [0, 0, 0, 0]
+        sheet.images[page].wide = 1
+        sheet.images[page].high = 1
+        sheet.images[page].mark = 0
+        sheet.images[page].changed = .None
+    }
+    sheet.letters.pages.clear()
+    sheet.letters.known.clear()
+    sheet.letters.is_full = false
+}

@@ -1,0 +1,229 @@
+namespace rubra.physics2d
+
+/// A plank of a bridge or an arm: `half` long to both sides, and thin.
+priv fn plank(half: f32, at: math.Vec2) -> Body { Body.loose(.Box(vec(half, 0.05)), at, 500.0) }
+
+priv fn mass_of(s: Scene, e: rubra.core.Entity) -> f32 {
+    let .Some(body) = s.world.body(e) else { return 0.0 }
+    body.mass
+}
+
+priv fn inertia_of(s: Scene, e: rubra.core.Entity) -> f32 {
+    let .Some(body) = s.world.body(e) else { return 0.0 }
+    body.inertia
+}
+
+test "physics2d.joints: a motor turns as fast as it is told, and a load that is too heavy stops it" {
+    let s = empty_scene()
+    s.world.may_sleep = false
+    let pin = nail(mut s, math.Vec2.ZERO)
+    let wheel = put_in(mut s, Body.loose(.Ball(0.5), math.Vec2.ZERO, 100.0))
+    let hinge = Joint.hinge(pin, wheel, math.Vec2.ZERO)
+    let axle = join(mut s, Joint { motor_speed: 6.0, motor_strength: 20.0, ..hinge })
+    let inertia = inertia_of(s, wheel)
+    play(mut s, 6)
+    // As long as it gets faster the motor gives all that it has.
+    assert abs(spin(s, wheel) - 20.0 / inertia * 0.1) < 0.01
+    assert abs(load_on(s, axle).twist - 20.0) < 0.01
+    play(mut s, 200)
+    assert abs(spin(s, wheel) - 6.0) < 0.001
+    // A brake that takes 12 is no matter, and one that takes 30 is stronger.
+    for (against, wanted) in [(12.0f32, 6.0f32), (30.0, -10.0 / inertia)] {
+        let before = spin(s, wheel)
+        for _ in 0..60 {
+            assert s.world.twist(wheel, -against)
+            play(mut s, 1)
+        }
+        let gained = spin(s, wheel) - (if against < 20.0 { 0.0 } else { before })
+        assert abs(gained - wanted) < 0.02
+    }
+}
+
+test "physics2d.joints: a door opens only as far as it may, and a spring shuts it again" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec2.ZERO
+    let wall = nail(mut s, math.Vec2.ZERO)
+    let door = put_in(mut s, plank(0.5, vec(0.5, 0.0)))
+    let hinge = Joint.hinge(wall, door, math.Vec2.ZERO)
+    let _ = join(mut s, Joint { least: -0.2, most: 1.5, hertz: 1.0, damping: 1.0, ..hinge })
+    let widest: f32 = 0.0
+    for _ in 0..60 {
+        assert s.world.twist(door, 500.0)
+        play(mut s, 1)
+        widest = std.f32.max(widest, angle(s, door))
+    }
+    assert widest < 1.51 && angle(s, door) > 1.49
+    play(mut s, 180)
+    // It falls asleep when it only creeps on by a few millimetres.
+    assert abs(angle(s, door)) < 0.015
+    // The other way as well.
+    assert s.world.turn(door, -200.0)
+    let least: f32 = 0.0
+    for _ in 0..30 {
+        play(mut s, 1)
+        least = std.f32.min(least, angle(s, door))
+    }
+    assert least > -0.205 && least < -0.17
+}
+
+test "physics2d.joints: a slider goes along its line alone, and its motor lifts what it can" {
+    let s = empty_scene()
+    s.world.may_sleep = false
+    let post = nail(mut s, math.Vec2.ZERO)
+    let lift = put_in(mut s, Body.loose(.Box(vec(0.5, 0.1)), vec(0.0, 0.0), 1.0).with_mass(10.0))
+    let rail = Joint {
+        least: -4.0
+        most: 1.0
+        motor_speed: -2.0
+        motor_strength: 150.0
+        ..Joint.slider(post, lift, math.Vec2.ZERO, vec(0.0, 1.0))
+    }
+    let e = join(mut s, rail)
+    // Something heavy at its end tries to tip it over.
+    let _ = put_in(mut s, Body.loose(.Box(vec(0.1, 0.1)), vec(0.3, -0.2), 1.0).with_mass(2.0))
+    play(mut s, 60)
+    assert abs(speed(s, lift).y + 2.0) < 0.001
+    assert abs(angle(s, lift)) < 0.0001 && abs(place(s, lift).x) < 0.0001
+    assert abs(load_on(s, e).force.y + 12.0 * EARTH) < 1.0
+    // It holds against the tipping: 2 kg at 0.3 m.
+    assert abs(load_on(s, e).twist + 2.0 * EARTH * 0.3) < 0.5
+    play(mut s, 200)
+    assert abs(place(s, lift).y + 4.0) < 0.001 && abs(speed(s, lift).y) < 0.01
+    // Without its motor it falls down to the lower end.
+    assert s.world.edit_joint(e, { mut j => j.motor_strength = 0.0 })
+    play(mut s, 200)
+    assert abs(place(s, lift).y - 1.0) < 0.001
+}
+
+test "physics2d.joints: a rope is loose until it is not" {
+    let s = empty_scene()
+    s.world.may_sleep = false
+    let pin = nail(mut s, math.Vec2.ZERO)
+    let ball = put_in(mut s, Body.loose(.Ball(0.1), vec(1.0, 0.0), 1000.0))
+    let e = join(mut s, Joint.rope(pin, math.Vec2.ZERO, ball, vec(1.0, 0.0), .Some(3.0)))
+    // It falls freely until it is 3 m away, which is as long as the way down from 1 m aside.
+    let down = std.f32.sqrt(8.0)
+    let free = std.f32.sqrt(2.0 * down / EARTH)
+    let steps = (free / STEP).to_u64()
+    for i in 1..steps {
+        play(mut s, 1)
+        assert load_on(s, e).force == math.Vec2.ZERO
+        assert abs(speed(s, ball).y - EARTH * STEP * i.to_f32()) < 0.001
+    }
+    let furthest: f32 = 0.0
+    for _ in 0..1200 {
+        play(mut s, 1)
+        furthest = std.f32.max(furthest, place(s, ball).length())
+    }
+    assert furthest < 3.003
+    assert load_on(s, e).force.length() > 0.0
+}
+
+test "physics2d.joints: a rod keeps two apart and together, and lets them turn" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec2.ZERO
+    s.world.may_sleep = false
+    let one = put_in(mut s, Body.loose(.Ball(0.2), vec(-1.0, 0.0), 100.0))
+    let other = put_in(mut s, Body.loose(.Ball(0.2), vec(1.0, 0.0), 100.0))
+    let e = join(mut s, Joint.rod(one, vec(-1.0, 0.0), other, vec(1.0, 0.0)))
+    assert s.world.edit(one, { mut b => b.velocity = vec(0.0, -3.0) })
+    assert s.world.edit(other, { mut b => b.velocity = vec(0.0, 3.0) })
+    let mass = mass_of(s, one)
+    for _ in 0..600 {
+        play(mut s, 1)
+        assert abs(place(s, one).distance(place(s, other)) - 2.0) < 0.002
+    }
+    // What pulls each of them to the middle: mass times speed squared over the radius.
+    assert abs(load_on(s, e).force.length() / (mass * 9.0) - 1.0) < 0.01
+    assert speed(s, one).length() > 2.97 && speed(s, one).length() < 3.01
+}
+
+test "physics2d.joints: what is welded is as one, and gives way when it is told to" {
+    let hung: Vec<f32> = []
+    for hertz in [0.0f32, 4.0] {
+        let s = empty_scene()
+        s.world.may_sleep = false
+        let wall = put_in(mut s, Body.fixed(.Box(vec(0.5, 0.5)), vec(-0.5, 0.0)))
+        let last = wall
+        let first = NOBODY
+        for i in 0..5 {
+            let left = i.to_f32()
+            let e = put_in(mut s, plank(0.5, vec(left + 0.5, 0.0)))
+            let weld = Joint { hertz, ..Joint.weld(last, e, vec(left, 0.0)) }
+            let joint = join(mut s, weld)
+            if i == 0 { first = joint }
+            last = e
+        }
+        play(mut s, 1200)
+        hung.push(place(s, last).y)
+        // The first one carries all five, which weigh 50 kg each and hang 2.5 m out on average.
+        if hertz == 0.0 {
+            assert abs(load_on(s, first).force.y / (-250.0 * EARTH) - 1.0) < 0.001
+            assert abs(load_on(s, first).twist / (-250.0 * EARTH * 2.5) - 1.0) < 0.001
+        }
+    }
+    assert abs(hung[0]) < 0.0005 && hung[1] > 0.02
+}
+
+test "physics2d.joints: a hold brings something to its place, no harder than it may" {
+    let s = empty_scene()
+    s.world.may_sleep = false
+    let hand = put_in(mut s, Body.driven(.Ball(0.1), math.Vec2.ZERO))
+    let crate = put_in(mut s, Body.loose(.Box(vec(0.3, 0.3)), vec(3.0, 0.0), 1.0).with_mass(20.0))
+    let e = join(mut s, Joint { angle: .Some(0.5), ..Joint.hold(hand, crate, vec(1.0, -1.0), 600.0, 60.0) })
+    play(mut s, 180)
+    // It hangs in the hold as in a spring: by the pull of the Earth over the square of its swing.
+    let sag = EARTH / (std.f32.PI * 10.0 * std.f32.PI * 10.0)
+    assert place(s, crate).distance(vec(1.0, -1.0 + sag)) < 0.001 && abs(angle(s, crate) - 0.5) < 0.001
+    // Heavier than it can hold, it falls, and the hold pulls with all it has.
+    assert s.world.edit_joint(e, { mut j => j.strength = 100.0 })
+    play(mut s, 60)
+    let fell = speed(s, crate).y
+    assert abs(fell - (EARTH - 5.0)) < 0.2 && abs(load_on(s, e).force.length() - 100.0) < 0.01
+}
+
+test "physics2d.joints: bodies that are joined go through each other unless they are told to meet" {
+    for do_meet in [false, true] {
+        let s = on_ground()
+        let one = put_in(mut s, crate_at(0.0, -0.5))
+        let other = put_in(mut s, crate_at(0.0, -3.0))
+        let e = join(mut s, Joint { do_meet, ..Joint.apart(one, other) })
+        play(mut s, 120)
+        assert abs(place(s, other).y - (if do_meet { -1.5 } else { -0.5 })) < 0.01
+        // As soon as they are no longer, they push each other apart.
+        assert s.world.unjoin(e) && !s.world.unjoin(e)
+        play(mut s, 180)
+        assert place(s, one).distance(place(s, other)) > 0.98
+    }
+}
+
+test "physics2d.joints: a joint breaks at its force and at its twist, and says so once" {
+    let e: rubra.core.Entity = NOBODY
+    for (weight, breaks) in [(98.0f32, false), (102.0, true)] {
+        let s = empty_scene()
+        let pin = nail(mut s, math.Vec2.ZERO)
+        let mass = weight / EARTH
+        let crate = put_in(mut s, Body.loose(.Box(vec(0.2, 0.2)), vec(0.0, 1.0), 1.0).with_mass(mass))
+        e = join(mut s, Joint { breaks_at: 100.0, ..Joint.hinge(pin, crate, math.Vec2.ZERO) })
+        let told: u64 = 0
+        for _ in 0..60 {
+            play(mut s, 1)
+            for broken in s.world.broken {
+                told += 1
+                assert broken.joint == e && broken.one == pin && broken.other == crate
+                assert abs(broken.load.force.y + weight) < 1.0
+            }
+        }
+        assert told == (if breaks { 1 } else { 0 }) && s.world.joint(e).is_some() == !breaks
+        assert (place(s, crate).y > 2.0) == breaks
+    }
+    // An arm of 1 m with 10 kg at its end is twisted by 98 Nm.
+    for (holds, breaks) in [(100.0f32, false), (96.0, true)] {
+        let s = empty_scene()
+        let wall = nail(mut s, math.Vec2.ZERO)
+        let crate = put_in(mut s, Body.loose(.Box(vec(0.2, 0.2)), vec(1.0, 0.0), 1.0).with_mass(10.0))
+        e = join(mut s, Joint { twists_off_at: holds, ..Joint.weld(wall, crate, math.Vec2.ZERO) })
+        play(mut s, 60)
+        assert s.world.joint(e).is_none() == breaks
+    }
+}

@@ -1,0 +1,152 @@
+/// How a shape touches a line of a chain, so that nothing catches where two lines meet.
+///
+/// Something that slides over a floor of several lines is always a little in them, and at the end of each
+/// line it would seem to run into the next one. So a line only pushes in ways that the whole chain could
+/// push: straight out, or around a corner that sticks out, as far as the next line looks.
+namespace rubra.physics2d
+
+/// Lines that turn by less than this go straight on.
+priv const STRAIGHT_ON: f32 = 0.01
+
+/// What becomes of a touch near the end of a line.
+@derive(Copy)
+priv enum Verdict {
+    /// The chain could push this way.
+    Keep
+    /// It could not, but the line itself may push straight out.
+    Straighten
+    /// It is for the next line.
+    Leave
+}
+
+/// Where `b` touches a line, both seen from the same place. `side` says from where it came before, or is 0
+/// when that is not known. What is further away than `near` is told as if the line were alone.
+priv fn touch_line(line: Core, known: Neighbours, b: Core, reach: f32, near: f32, side: f32) -> Touch {
+    let height = line.outs[0].dot(b.middle.sub(line.corners[0]))
+    let is_behind = if side != 0.0 { side < 0.0 } else { height < 0.0 }
+    if is_behind && !known.has_two_sides {
+        // To come before it, its middle has to go that far at least, and out of the front. From where it
+        // comes is not settled until then.
+        let behind = beside(line.outs[1], std.f32.abs(height))
+        behind.side = 0.0
+        return behind
+    }
+
+    let seen = if is_behind { turned_line(line) } else { line }
+    let found = touch_cores(seen, b, reach)
+    found.side = if is_behind { -1.0 } else { 1.0 }
+    if found.count == 0 || nearest_gap(found) > near { return found }
+    let (before, after) = if is_behind { (known.after, known.before) } else { (known.before, known.after) }
+    match judge(seen, before, after, found.normal) {
+        .Keep => found
+        .Leave => gone_past(found)
+        .Straighten => {
+            let straight = straight_out(seen, b, reach)
+            straight.side = found.side
+            if straight.count > 0 { straight } else { gone_past(found) }
+        }
+    }
+}
+
+/// A touch that is none for this line.
+priv fn gone_past(found: Touch) -> Touch {
+    let other = beside(found.normal, nearest_gap(found))
+    other.side = found.side
+    other
+}
+
+priv fn turned_line(line: Core) -> Core {
+    let other = line
+    other.corners[0] = line.corners[1]
+    other.corners[1] = line.corners[0]
+    other.outs[0] = line.outs[1]
+    other.outs[1] = line.outs[0]
+    other
+}
+
+priv fn judge(
+    line: Core,
+    before: Option<math.Vec2>,
+    after: Option<math.Vec2>,
+    normal: math.Vec2,
+) -> Verdict {
+    let front = line.outs[0]
+    let along = quarter(front)
+    let aside = normal.dot(along)
+    let is_front = normal.dot(front) > 0.0
+    if std.f32.abs(aside) < SAME_WAY && is_front { return .Keep }
+
+    let neighbour = if aside > 0.0 { after } else { before }
+    // At its open end a line may be hit from the side as well.
+    let .Some(beyond) = neighbour else { return if is_front { .Keep } else { .Straighten } }
+    // Both ends are looked at in the same way: `turns` is above 0 where the chain turns away.
+    let (way, sign): (math.Vec2, f32) = if aside > 0.0 {
+        (beyond.sub(line.corners[1]).normalize_or_zero(), 1.0)
+    } else {
+        (line.corners[0].sub(beyond).normalize_or_zero(), -1.0)
+    }
+    let turns = cross(along, way) * sign
+    if turns < STRAIGHT_ON { return .Straighten }
+    if cross(normal, out_of(way)) * sign > -STRAIGHT_ON { .Keep } else { .Leave }
+}
+
+/// What of `b` lies right over a line, pushed straight out of its front.
+priv fn straight_out(line: Core, b: Core, reach: f32) -> Touch {
+    if b.count > 1 { return clip(line, lowest_over(line, 0, b), b, reach) }
+    let from = line.corners[0]
+    let off = b.corners[0].sub(from)
+    let (front, along) = (line.outs[0], quarter(line.outs[0]))
+    let x = off.dot(along)
+    let gap = off.dot(front) - line.radius - b.radius
+    if x < 0.0 || x > line.corners[1].sub(from).dot(along) || gap > reach { return no_touch(0.0) }
+    let at = from.add(along.scale(x)).add(front.scale(line.radius + gap / 2.0))
+    one_spot(front, at, gap, OF_SECOND)
+}
+
+/// Where two pieces touch, or will when they come closer by `reach`. `near` and `side` are as for a line.
+/// Places are given from where `a` is, in the directions of the world.
+priv fn touch(
+    a: Form,
+    a_pose: Pose,
+    b: Form,
+    b_pose: Pose,
+    reach: f32,
+    side: f32 = 0.0,
+    near: f32 = std.f32.INFINITY,
+) -> Touch {
+    if a.line is .Some(known) {
+        // Two lines have nothing to push each other with.
+        if b.line.is_some() { return no_touch(std.f32.INFINITY) }
+        let other = core_at(b.core, pose_seen(a_pose, b_pose))
+        return seen_outside(a_pose, touch_line(a.core, known, other, reach, near, side), math.Vec2.ZERO)
+    }
+    if b.line is .Some(known) {
+        let other = core_at(a.core, pose_seen(b_pose, a_pose))
+        let found = flipped(touch_line(b.core, known, other, reach, near, side))
+        return seen_outside(b_pose, found, b_pose.position.sub(a_pose.position))
+    }
+    // A ball is only a point to look at, wherever the other one is.
+    let between = b_pose.position.sub(a_pose.position)
+    if b.core.count == 1 {
+        let middle = inward(a_pose, between.add(outward(b_pose, b.core.corners[0])))
+        return seen_outside(a_pose, touch_round(a.core, middle, b.core.radius, reach), math.Vec2.ZERO)
+    }
+    if a.core.count == 1 {
+        let middle = inward(b_pose, outward(a_pose, a.core.corners[0]).sub(between))
+        return seen_outside(b_pose, flipped(touch_round(b.core, middle, a.core.radius, reach)), between)
+    }
+    let other = core_at(b.core, pose_seen(a_pose, b_pose))
+    seen_outside(a_pose, touch_cores(a.core, other, reach), math.Vec2.ZERO)
+}
+
+priv fn seen_outside(pose: Pose, touch: Touch, more: math.Vec2) -> Touch {
+    let other = touch
+    other.normal = outward(pose, touch.normal)
+    for i in 0..touch.count { other.spots[i].at = outward(pose, touch.spots[i].at).add(more) }
+    other
+}
+
+priv fn nearest_gap(touch: Touch) -> f32 {
+    if touch.count == 2 { return std.f32.min(touch.spots[0].gap, touch.spots[1].gap) }
+    touch.spots[0].gap
+}

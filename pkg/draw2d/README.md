@@ -1,18 +1,196 @@
 # rubra.draw2d
 
-> **Not built yet.** Its first stage is 4. The page follows [the outline for packages](../../docs/package-page.md), and grows with the package.
-
-Draws everything flat: sprites, tiles, shapes, sharp text, bars over a 3D game, and effects over the whole picture.
+Draws everything flat: sprites, tiles, shapes, sharp text, bars over a 3D game, and effects over the whole picture. A game fills a `Sheet` in each frame, and the package for its system
+puts that on the screen.
 
 **When to leave it out:** In a 3D game without any text or bars.
 
-**Needs, once complete:** [`rubra.core`](../core/README.md), [`rubra.shader`](../shader/README.md).
+## Smallest example
+
+A round badge with the score on it. It prints how red the middle of the badge's edge is, from 0 to 255.
+
+```blood
+namespace badge
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, rubra.metal.Metal } {
+        let sheet = rubra.draw2d.Sheet.new()
+        sheet.area(rubra.draw2d.Area.new(20.0, 20.0, 160.0, 60.0), rubra.core.Colour.RED, 12.0)
+        sheet.text("Score 120", math.Vec2.new(40.0, 38.0), 24.0, rubra.core.Colour.WHITE)
+
+        let .Ok(card) = try rubra.metal.open() else { return 1 }
+        let .Ok(shot) = try card.shoot_sheet(sheet, 200, 100) else { return 1 }
+        std.sys.Stdio.eprintln("${shot.at(25, 50).r}")
+    }
+    0
+}
+```
+
+## What it can do
+
+Places are in points from the upper left corner, with x to the right and y down. A window brings a sheet, `window.sheet`, that lies over its 3D picture, is as sharp as the display, and is empty again in each
+frame. What comes later lies on top.
+
+### Write the score
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, score: u64, lives: u64 -->
+```blood
+let white = rubra.core.Colour.WHITE
+sheet.text("Score $score", math.Vec2.new(12.0, 12.0), 24.0, white)
+sheet.label("Lives $lives", .UpperRight, 24.0, white)
+let style = rubra.draw2d.TextStyle { size: 18.0, align: .Middle, widest: .Some(300.0) }
+sheet.write("Lines wrap where there is no more room.", math.Vec2.new(40.0, 80.0), style, white)
+```
+
+The font inside needs no file. It has English, the languages of western and middle Europe, and signs such as € → ✓. `BOLD_FONTS` is the same with thicker lines. Letters are worked out for each size,
+so they are sharp at any size, and also when they are turned.
+
+### Use your own fonts
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, latin: [u8], japanese: [u8] -->
+```blood
+let font = rubra.draw2d.Font.read(latin) catch { why => return }
+let fonts = rubra.draw2d.Fonts.of(move font)
+let second = rubra.draw2d.Font.read(japanese) catch { why => return }
+let _ = fonts.add(move second)
+let title = sheet.keep_fonts(move fonts)
+sheet.text("Rubra", math.Vec2.new(20.0, 20.0), 48.0, rubra.core.Colour.GOLD, title)
+```
+
+`.ttf`, `.otf` and collections. What the first font lacks comes from the next, and at last from the font inside. Letters join and marks stand where the font says, and Arabic and Hebrew run to the left.
+`Layout` lays a text out by itself: `byte_at` says which letter is under the mouse, and `cursor` where to write.
+
+### Draw boxes, circles and lines
+
+| What | How |
+|---|---|
+| Rectangles, also with round corners, and their edges | `area`, `frame`, `area_down`, `area_across`, `area_of_colours` |
+| Circles, ellipses, rings, glows | `circle`, `ellipse` with a thickness, `circle_outwards` |
+| Lines, thick, dashed or bent | `line`, and `lines` or `trace` with a `Pen` |
+| Any shape, with holes | `polygon`, or a `Path` of lines, curves, arcs and stars with `path` |
+| Bars for health and loading | `bar` |
+| Whether they touch | `circle_touches_area`, `polygons_touch`, `Path.holds` and more |
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, health: f32 -->
+```blood
+sheet.bar(sheet.spot(.UpperLeft, 200.0, 16.0), health)
+let badge = rubra.draw2d.Path.new()
+badge.star(math.Vec2.new(60.0, 60.0), 50.0, 22.0, 5)
+badge.circle(math.Vec2.new(60.0, 60.0), 12.0)
+sheet.path(badge, rubra.core.Colour.GOLD, .EvenOdd)
+let pen = rubra.draw2d.Pen { wide: 4.0, ends: .Round, dashes: [12.0, 8.0] }
+sheet.lines([math.Vec2.new(10.0, 90.0), math.Vec2.new(60.0, 20.0)], pen, rubra.core.Colour.WHITE)
+```
+
+### Make a flat world
+
+A camera follows softly and stays within the level. Everything that is drawn between the two changes of `placing` lies in the world, and the rest on the screen.
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, mut camera: rubra.draw2d.Camera, map: rubra.draw2d.TileMap, set: rubra.draw2d.TileSet, hero: rubra.draw2d.Sprites, mut player: rubra.draw2d.Player, mut body: rubra.draw2d.Area, mut speed: math.Vec2, mut dust: rubra.draw2d.Particles, seconds: f32 -->
+```blood
+let slid = map.slide(body, speed.scale(seconds))
+body = slid.area
+if slid.is_below { speed.y = 0.0 }
+player.advance(hero, seconds)
+dust.step_against(seconds) { from, to => map.between(from, to) }
+let feet = math.Vec2.new(body.x + body.wide / 2.0, body.y + body.high)
+camera.follow(feet, seconds)
+
+sheet.placing = camera.placing(sheet)
+sheet.tiles(map, set)
+sheet.sprite(hero, player, feet)
+sheet.particles(dust)
+sheet.placing = rubra.draw2d.Affine.SAME
+```
+
+| What | How |
+|---|---|
+| Pictures | `keep_file` or `keep_dots` once, then `picture`. `change_dots` changes a part of one |
+| Pictures made by code | `Dots`: checks, colours that run, noise, blur, normals from heights, PNG files |
+| Numbers for a shader | `Look.is_numbers`, for pictures that hold amounts and no colours |
+| Many small pictures in one | `keep_parts` with `grid`, which keeps them apart so that no seam is seen |
+| Figures | `Sprites` with `Movement`s and events, `Player`, and `Rule`s by which one movement gives way to another |
+| Tiles | `TileMap` with layers, solid places and `slide`; `TileSet.animate` for water |
+| Frames and buttons | `NinePatch`, whose corners stay as they are |
+| Sparks, smoke, ribbons | `Particles` and `Trail`, with the words of [`rubra.draw`](../draw/README.md) |
+
+### Mix, cut and mask
+
+`sheet.mixing` says how what comes next is mixed: over, added, multiplied, screened, subtracted. `sheet.cut` lets nothing out of a rectangle, and a mask out of any shape:
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, map: rubra.draw2d.ImageId, area: rubra.draw2d.Area -->
+```blood
+sheet.begin_mask()
+sheet.circle(math.Vec2.new(700.0, 80.0), 60.0, rubra.core.Colour.WHITE)
+sheet.show_inside()
+sheet.picture(map, area)
+sheet.end_mask()
+```
+
+### Change the whole picture
+
+An effect changes everything that is there by then, the 3D picture as well. What is drawn later stays as it is, such as a sharp score.
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, bar: rubra.draw2d.Area -->
+```blood
+sheet.effect(.Bloom(rubra.draw2d.Bloom {}))
+sheet.effect(.Tone(rubra.draw2d.Tone {}))
+sheet.area(bar, rubra.core.Colour.RED)
+```
+
+There are `Glow` and `Bloom` for bright things, `Television`, `Fringes`, `Grade`, `Ripples`, `Edges`, `Tone`, `Blur`, `Corners` and `Mist` that go by depth, `Sharpen`, `Reflections` and `Smooth`. Without any, nothing costs more.
+
+### Draw into a picture
+
+`window.target` makes a picture to draw into, with a sheet or with a 3D picture seen from elsewhere: a map in the corner, a mirror, the screen of a camera. `sheet.keep_target` makes a picture for the sheet of
+it. `Card` and `Painter` have the same.
+
+### Write a shader
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, picture: rubra.draw2d.ImageId, area: rubra.draw2d.Area -->
+```blood
+let blinks = "fn painted(seen: Seen, own: vec4f) -> vec4f { return own * (0.5 + 0.5 * sin(seconds() * 5.0)); }"
+let waves = sheet.keep_shader(blinks) catch { wrong => return }
+sheet.shader = .Some(waves)
+sheet.picture(picture, area)
+sheet.shader = .None
+```
+
+`sheet.values` are numbers for the shader, and `sheet.numbers` some for each thing. A shader can look at the picture behind it and at the depth of the 3D picture. A mistake is told with its line.
+
+## Limits
+
+- Text: no Indic, Khmer, Myanmar or Tibetan scripts, no emoji in colour, no variable fonts but their usual cut, and no tables that only Apple uses. Lines wrap at spaces, hyphens and between East Asian letters.
+- A letter of more than 96 dots is filled as a shape in each frame, and so is one that is turned.
+- Thousands of long lines that all cross each other take very long to fill. Fill such a thing once, into a picture.
+- Pictures and targets have at most 16,384 dots along a side, and 4,096 on the CPU. A set has at most 65,534 kinds of tiles.
+- `Glow` and `Blur` look at some places around each dot, which are seen as a pattern around a very bright lamp. `Bloom` has none.
+- `Reflections` and `Corners` only know what is on the screen.
+- Only a card of Apple's was tried.
+
+## How fast it is
+
+A frame with 20,000 sprites that go around and turn, and 200 texts whose numbers change each time, in 2560 by 1440 dots with 4 samples for each. It was measured on 30 December 2026 on a MacBook with an M5, with Blood
+0.0.26, and is the middle of three runs of `rubra bench flat`, which measures it again.
+
+| Engine | ms for a frame |
+|---|---:|
+| Rubra, on one thread | 1.83 |
+| Bevy 0.20.1 at its fastest: without smooth edges, on all threads | 1.96 (+7%) |
+| Bevy 0.20.1 with smooth edges as in Rubra, on all threads | 3.30 (+80%) |
+| Bevy 0.20.1 without smooth edges, on one thread | 3.38 (+85%) |
+| Bevy 0.20.1 with smooth edges, on one thread | 3.93 (+115%) |
+
+Half of the time in Rubra goes into filling the sheet, on one thread. Below 10% it is close to a draw.
+
+## What it needs
+
+[`rubra.core`](../core/README.md) and [`rubra.shader`](../shader/README.md). Of Blood's own packages: `image`, `math` and `noise`.
 
 ## What is missing
 
-Everything. Each name is a line of [PARITY.md](../../PARITY.md).
+Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 4 | `draw2d.camera`, `draw2d.shapes`, `draw2d.touching`, `draw2d.paths`, `draw2d.pictures`, `draw2d.textures`, `draw2d.nine-patches`, `draw2d.sprites`, `draw2d.tiles`, `draw2d.particles`, `draw2d.trails`, `draw2d.targets`, `draw2d.masks`, `draw2d.blending`, `draw2d.fonts`, `draw2d.sharp-text`, `draw2d.text-layout`, `draw2d.effects`, `draw2d.software`, `game.sheet` |
 | 16 | `draw2d.bones`, `draw2d.lights` |

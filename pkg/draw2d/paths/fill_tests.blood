@@ -1,0 +1,380 @@
+namespace rubra.draw2d
+
+/// Triangles put on a picture the way a graphics card does it, one dot after the other.
+priv struct Drawn {
+    wide: u64
+    high: u64
+    covers: Vec<f64>
+    /// How many triangles were put on each dot.
+    layers: Vec<u32>
+}
+
+/// Cards know corners to 1/256 of a dot.
+priv const CARD_STEPS: f64 = 256.0
+
+/// Draws pieces whose places are in points with `dots` dots, all moved by `by` dots.
+priv fn drawn(pieces: Pieces, dots: f64, by: math.Vec2, wide: u64, high: u64) -> Drawn {
+    let into = Drawn {
+        wide
+        high
+        covers: Vec.filled(wide * high, 0.0)
+        layers: Vec.filled(wide * high, 0)
+    }
+    for i in 0..pieces.triangles.len() / 3 {
+        let (xs, ys, covers) = ([0i64, 0, 0], [0i64, 0, 0], [0.0f64, 0.0, 0.0])
+        for corner in 0..3 {
+            let at = pieces.triangles[i * 3 + corner]
+            let place = pieces.places[at]
+            xs[corner] = std.f64.round((place.x.to_f64() * dots + by.x.to_f64()) * CARD_STEPS).to_i64()
+            ys[corner] = std.f64.round((place.y.to_f64() * dots + by.y.to_f64()) * CARD_STEPS).to_i64()
+            covers[corner] = pieces.covers[at].to_f64()
+        }
+        draw_triangle(mut into, xs, ys, covers)
+    }
+    into
+}
+
+priv fn draw_triangle(mut into: Drawn, xs: [i64; 3], ys: [i64; 3], covers: [f64; 3]) {
+    let size = (xs[1] - xs[0]) * (ys[2] - ys[0]) - (ys[1] - ys[0]) * (xs[2] - xs[0])
+    if size == 0 { return }
+
+    // The other way around when it goes against the clock.
+    let order = if size > 0 { [0u64, 1, 2] } else { [0u64, 2, 1] }
+    let (left, right) = ends_of(xs)
+    let (top, bottom) = ends_of(ys)
+    let first_row = std.num.max(top / 256 - 1, 0).to_u64()
+    let last_row = std.num.min(std.num.max(bottom / 256 + 1, 0).to_u64(), into.high)
+    let first_column = std.num.max(left / 256 - 1, 0).to_u64()
+    let last_column = std.num.min(std.num.max(right / 256 + 1, 0).to_u64(), into.wide)
+    for row in first_row..last_row {
+        for column in first_column..last_column {
+            let (x, y) = (column.to_i64() * 256 + 128, row.to_i64() * 256 + 128)
+            let (cover, is_in) = (0.0f64, true)
+            for i in 0..3 {
+                let (a, b, across) = (order[(i + 1) % 3], order[(i + 2) % 3], order[i])
+                let (way_x, way_y) = (xs[b] - xs[a], ys[b] - ys[a])
+                let side = way_x * (y - ys[a]) - way_y * (x - xs[a])
+                // A dot right on an edge belongs to the triangle that has it above or to the left.
+                let is_owner = way_y < 0 || (way_y == 0 && way_x > 0)
+                if side < 0 || (side == 0 && !is_owner) { is_in = false }
+                cover += covers[across] * side.to_f64() / std.i64.abs(size).to_f64()
+            }
+            if !is_in { continue }
+
+            into.covers[row * into.wide + column] = cover
+            into.layers[row * into.wide + column] += 1
+        }
+    }
+}
+
+priv fn ends_of(all: [i64; 3]) -> (i64, i64) {
+    let least = std.num.min(all[0], std.num.min(all[1], all[2]))
+    (least, std.num.max(all[0], std.num.max(all[1], all[2])))
+}
+
+/// How far the drawn cover is from the true one.
+@derive(Copy)
+priv struct Offness {
+    /// Over the dots that are covered in part.
+    average: f64 = 0.0
+    most: f64 = 0.0
+    edge_dots: u64 = 0
+    /// Raster that got more than one triangle, and covered ones that got none.
+    doubled: u64 = 0
+    missed: u64 = 0
+    triangles: u64 = 0
+}
+
+/// The same against the exact cover of each dot, for pictures that would take long to count.
+priv fn exact_offness(path: Path, how: Filling, wide: u64) -> Offness {
+    let pieces = Pieces {}
+    path.fill_into(Affine.SAME, how, mut pieces, mut PathRoom.new())
+    let covers: Vec<u8> = []
+    let in_dots = Affine.resized(math.Vec2.splat(how.dots))
+    path.cover_into(in_dots, how.rule, wide, wide, mut covers, mut PathRoom.new())
+    let truth = [cover.to_f64() / 255.0 for cover in covers]
+    compared(pieces, drawn(pieces, how.dots.to_f64(), math.Vec2.ZERO, wide, wide), truth)
+}
+
+/// Fills a path, draws it on a square picture with a side of `wide` dots, and counts what is truly covered at
+/// 16 times 16 places in each dot.
+priv fn offness(
+    path: Path,
+    affine: Affine,
+    how: Filling,
+    wide: u64,
+    by: math.Vec2 = math.Vec2.ZERO,
+) -> Offness {
+    let pieces = Pieces {}
+    path.fill_into(affine, how, mut pieces, mut PathRoom.new())
+    let in_dots = affine.then(Affine.resized(math.Vec2.splat(how.dots))).then(Affine.moved(by))
+    let truth = counted_cover(path, in_dots, how.rule, wide, wide, 16)
+    compared(pieces, drawn(pieces, how.dots.to_f64(), by, wide, wide), truth)
+}
+
+priv fn compared(pieces: Pieces, picture: Drawn, truth: Vec<f64>) -> Offness {
+    let off = Offness { triangles: pieces.triangles.len() / 3 }
+    for i in 0..truth.len() {
+        let wanted = truth[i]
+        let difference = std.f64.abs(picture.covers[i] - wanted)
+        off.most = std.f64.max(off.most, difference)
+        if picture.layers[i] > 1 { off.doubled += 1 }
+        if picture.layers[i] == 0 && wanted > 0.05 { off.missed += 1 }
+        if wanted <= 0.0 || wanted > 0.999 { continue }
+
+        off.average += difference
+        off.edge_dots += 1
+    }
+    off.average /= std.num.max(off.edge_dots, 1).to_f64()
+    off
+}
+
+/// Shapes that are hard to fill, each within 200 times 200.
+priv fn hard_shapes() -> Vec<(str, Path, Inside)> {
+    let all: Vec<(str, Path, Inside)> = []
+    all.push(("star", crossed_star(100.0, 95.0), .NotZero))
+    all.push(("star, even and odd", crossed_star(100.0, 95.0), .EvenOdd))
+    let leaning = Affine.turned(0.1).then(Affine.moved(math.Vec2.new(41.3, 30.2)))
+    all.push(("letter", letter().through(leaning), .NotZero))
+    all.push(("small letter", letter().through(Affine.resized(math.Vec2.splat(0.14))), .NotZero))
+    all.push(("sliver", shape_of([(3.3, 10.2), (190.0, 77.0), (4.0, 11.4)]), .NotZero))
+    all.push(("half a dot", shape_of([(3.3, 10.2), (190.0, 77.0), (190.0, 77.55), (3.3, 10.75)]), .NotZero))
+    let upright = shape_of([(50.3, 10.0), (50.8, 10.0), (50.8, 190.0), (50.3, 190.0)])
+    all.push(("upright half a dot", move upright, .NotZero))
+    let halves = shape_of([(20.0, 30.0), (180.0, 61.0), (90.0, 170.0)])
+    halves.add(shape_of([(20.0, 30.0), (90.0, 170.0), (10.0, 180.0)]))
+    all.push(("two that touch", move halves, .NotZero))
+    let halves = shape_of([(20.0, 30.0), (180.0, 61.0), (90.0, 170.0)])
+    halves.add(shape_of([(180.0, 61.0), (20.0, 30.0), (170.0, 10.0)]))
+    all.push(("two that touch, even and odd", move halves, .EvenOdd))
+    all.push(("spiral", spiral(3.1), .NotZero))
+    all.push(("tight spiral", spiral(1.1), .NotZero))
+    all.push(("tangle", tangle(24, 200.0, 5), .NotZero))
+    all.push(("tangle, even and odd", tangle(24, 200.0, 6), .EvenOdd))
+    all.push(("thousands of corners", coast(4000), .NotZero))
+    let ring = Path.new()
+    ring.ring(math.Vec2.splat(100.0), 60.0, 90.0)
+    all.push(("ring", move ring, .NotZero))
+    let badge = Path.new()
+    badge.rectangle(Area.new(10.0, 20.0, 150.5, 90.25), RoundCorners { upper_left: 30.0, lower_right: 4.0 })
+    all.push(("badge", move badge, .NotZero))
+    all
+}
+
+priv fn shape_of(corners: [(f32, f32)]) -> Path {
+    let path = Path.new()
+    for i in 0..corners.len() {
+        let (x, y) = corners[i]
+        if i == 0 { path.move_to(math.Vec2.new(x, y)) } else { path.line_to(math.Vec2.new(x, y)) }
+    }
+    path.close()
+    path
+}
+
+/// An outline that goes around once with this many corners, some far out and some far in.
+priv fn coast(corners: u64) -> Path {
+    let random = rubra.core.Random.new(8)
+    let path = Path.new()
+    for i in 0..corners {
+        let angle = std.f32.TAU * i.to_f32() / corners.to_f32()
+        let far = 70.0 + 20.0 * std.f32.sin(angle * 9.0) + random.between(-6.0, 6.0)
+        let place = math.Vec2.splat(100.0).add(on_circle(angle).scale(far))
+        if i == 0 { path.move_to(place) } else { path.line_to(place) }
+    }
+    path.close()
+    path
+}
+
+/// A band of this width that winds around itself, with a gap as wide as the band.
+priv fn spiral(wide: f32) -> Path {
+    let path = Path.new()
+    let count: u64 = 600
+    for i in 0..2 * count {
+        let (step, radius) = if i < count { (i, 0.0f32) } else { (2 * count - 1 - i, wide) }
+        let angle = step.to_f32() * 0.05
+        let far = 8.0 + radius + angle / std.f32.TAU * 2.0 * wide
+        let place = math.Vec2.splat(100.0).add(on_circle(angle).scale(far))
+        if i == 0 { path.move_to(place) } else { path.line_to(place) }
+    }
+    path.close()
+    path
+}
+
+test "draw2d.paths: soft edges are right within 1 of 100 on average and 12 at worst, on shapes hard to fill" {
+    for (name, path, rule) in hard_shapes() {
+        let off = offness(path, Affine.SAME, Filling { rule }, 200)
+        // The limits of the task. What was measured is up to 0.9 and 8.9, where most of the 8.9 is the count.
+        let is_right = off.average < 0.01 && off.most < 0.12 && off.edge_dots > 50
+        if !is_right { let _ = dbg("$name ${off.average} ${off.most} ${off.edge_dots}") }
+        assert is_right
+    }
+}
+
+test "draw2d.paths: enlarged three times the edges are as right, with long bands in place of single dots" {
+    for (name, path, rule) in hard_shapes() {
+        let off = exact_offness(path, Filling { rule, dots: 3.0 }, 600)
+        // The bands are off by 4 of 100 at worst, and a curve by 2 more.
+        let is_right = off.average < 0.01 && off.most < 0.06 && off.edge_dots > 150
+        if !is_right { let _ = dbg("$name ${off.average} ${off.most} ${off.edge_dots}") }
+        assert is_right
+    }
+    // Only a dot for each corner would be 8 triangles for each dot along the edge.
+    let star = exact_offness(crossed_star(100.0, 95.0), Filling { dots: 3.0 }, 600)
+    assert star.triangles < star.edge_dots
+}
+
+test "draw2d.paths: triangles share their corners, so that a card has less to do" {
+    let pieces = Pieces {}
+    let line = shape_of([(3.3, 10.2), (190.0, 77.0), (190.0, 87.0), (3.3, 20.0)])
+    line.fill_into(Affine.SAME, Filling {}, mut pieces, mut PathRoom.new())
+    // Only squares do not share theirs. Measured are 323 corners for 282 triangles, and 445 without sharing.
+    assert pieces.places.len() < pieces.triangles.len() / 3 * 5 / 4
+}
+
+test "draw2d.paths: triangles leave no gaps and never lie over each other" {
+    for (name, path, rule) in hard_shapes() {
+        for (dots, by) in [(1.0f32, 0.0f32), (1.7, 0.0), (1.0, 0.37)] {
+            let wide = (200.0 * dots).to_u64() + 1
+            let off = offness(path, Affine.SAME, Filling { rule, dots }, wide, math.Vec2.splat(by))
+            let is_whole = off.doubled == 0 && off.missed == 0
+            if !is_whole { let _ = dbg("$name $dots $by: doubled ${off.doubled} missed ${off.missed}") }
+            assert is_whole
+        }
+    }
+}
+
+/// Up to four outlines over each other, whose corners lie on multiples of `step`.
+priv fn snapped(mut random: rubra.core.Random, step: f32) -> Path {
+    let path = Path.new()
+    for _ in 0..1 + random.below(4) {
+        for i in 0..3 + random.below(5) {
+            let place = math.Vec2.new(random.between(2.0, 60.0), random.between(2.0, 60.0))
+            let place = place.scale(1.0 / step).round().scale(step)
+            if i == 0 {
+                path.move_to(place)
+            } else if random.below(4) == 0 {
+                path.bend_to(place.add(math.Vec2.new(random.between(-9.0, 9.0), 3.0)), place)
+            } else {
+                path.line_to(place)
+            }
+        }
+        path.close()
+    }
+    path
+}
+
+test "draw2d.paths: outlines are filled as rightly when corners and lines lie on each other or on dots" {
+    let random = rubra.core.Random.new(99)
+    for i in 0..600 {
+        let path = snapped(mut random, [1.0f32, 0.5, 4.0][i % 3])
+        let rule = if i % 2 == 0 { Inside.NotZero } else { Inside.EvenOdd }
+        let off = exact_offness(path, Filling { rule }, 64)
+        // Of 12000 such pictures none was off by more than 7.1 of 100.
+        assert off.most < 0.08 && off.average < 0.01 && off.doubled == 0 && off.missed == 0
+    }
+}
+
+/// The sum of the cover over all dots, which is the size of what is drawn.
+priv fn drawn_size(path: Path, wide: u64) -> f64 {
+    let pieces = Pieces {}
+    path.fill_into(Affine.SAME, Filling {}, mut pieces, mut PathRoom.new())
+    let sum: f64 = 0.0
+    for cover in drawn(pieces, 1.0, math.Vec2.ZERO, wide, wide).covers {
+        sum += cover
+    }
+    sum
+}
+
+test "draw2d.paths: a line gets lighter as it gets thinner, and does not vanish" {
+    for wide in [2.0f32, 1.0, 0.5, 0.1, 0.02] {
+        let line = shape_of([(10.0, 10.3), (90.0, 40.3), (90.0, 40.3 + wide), (10.0, 10.3 + wide)])
+        let size = 80.0 * wide.to_f64()
+        assert std.f64.abs(drawn_size(line, 100) / size - 1.0) < 0.02
+    }
+}
+
+test "draw2d.paths: a sharp corner ends where it should, without a spike" {
+    let path = shape_of([(10.0, 50.0), (80.0, 48.0), (10.0, 46.0)])
+    let pieces = Pieces {}
+    path.fill_into(Affine.SAME, Filling {}, mut pieces, mut PathRoom.new())
+    let furthest: f32 = 0.0
+    for i in 0..pieces.places.len() {
+        if pieces.covers[i] > 0.0 { furthest = std.f32.max(furthest, pieces.places[i].x) }
+    }
+    // Half a dot is how far out a dot can lie and still be touched.
+    assert furthest > 79.0 && furthest <= 80.5
+}
+
+test "draw2d.paths: moved, turned, mirrored and slanted, a path is filled as rightly" {
+    let ways = [
+        Affine.turned(0.7).then(Affine.moved(math.Vec2.new(90.0, 20.0)))
+        Affine.resized(math.Vec2.new(-1.3, 0.6)).then(Affine.moved(math.Vec2.new(130.0, 20.0)))
+        Affine.slanted(0.5, 0.2).then(Affine.moved(math.Vec2.new(20.0, 20.0)))
+    ]
+    for affine in ways {
+        let off = offness(letter(), affine, Filling {}, 200)
+        assert off.average < 0.01 && off.most < 0.12 && off.edge_dots > 300
+    }
+}
+
+test "draw2d.paths: damaged numbers do no harm" {
+    let (pieces, room) = (Pieces {}, PathRoom.new())
+    let path = Path.new()
+    for bad in [std.f32.NAN, std.f32.INFINITY, std.f32.MAX] {
+        path.line_to(math.Vec2.new(10.0, bad))
+        path.line_to(math.Vec2.new(10.0, 10.0))
+        path.curve_to(math.Vec2.new(bad, 3.0), math.Vec2.new(30.0, -bad), math.Vec2.new(50.0, 20.0))
+        path.bend_to(math.Vec2.new(20.0, 90.0), math.Vec2.new(bad, bad))
+        path.line_to(math.Vec2.new(30.0, 40.0))
+        path.close()
+    }
+    path.fill_into(Affine.SAME, Filling { loose: std.f32.NAN }, mut pieces, mut room)
+    assert pieces.places.all { place => place.is_finite() }
+    assert pieces.covers.all { cover => cover >= 0.0 && cover <= 1.0 }
+    pieces.clear()
+    let nowhere = Affine.resized(math.Vec2.splat(std.f32.NAN))
+    letter().fill_into(nowhere, Filling {}, mut pieces, mut room)
+    assert pieces.triangles.is_empty()
+
+    // What was sound in it is still there.
+    let path = shape_of([(10.0, 10.0), (50.0, 10.0), (std.f32.NAN, 3.0), (50.0, 50.0), (10.0, 50.0)])
+    assert std.f64.abs(drawn_size(path, 60) - 1600.0) < 0.1
+}
+
+test "draw2d.paths: of something huge only what is seen is made" {
+    let path = Path.new()
+    path.circle(math.Vec2.new(0.0, 500_000.0), 500_000.0)
+    let (pieces, room) = (Pieces {}, PathRoom.new())
+    let seen = Area.new(-100.0, -10.0, 200.0, 100.0)
+    path.fill_into(Affine.SAME, Filling { seen: .Some(seen) }, mut pieces, mut room)
+    let picture = drawn(pieces, 1.0, math.Vec2.new(100.0, 10.0), 200, 100)
+    let sum: f64 = 0.0
+    for cover in picture.covers {
+        sum += cover
+    }
+    // The upper edge of so large a circle sinks by only a hundredth of a dot here.
+    assert std.f64.abs(sum - 200.0 * 90.0) < 10.0
+    assert pieces.triangles.len() < 3 * 2000
+}
+
+test "draw2d.paths: moved by whole dots the same triangles are still right" {
+    let off = offness(letter(), Affine.SAME, Filling {}, 200, math.Vec2.new(41.0, 17.0))
+    assert off.average < 0.01 && off.most < 0.12 && off.edge_dots > 300
+}
+
+@budget(max_heap_allocs: 0)
+priv fn fill_again(path: Path, how: Filling, mut pieces: Pieces, mut room: PathRoom) {
+    pieces.clear()
+    path.fill_into(Affine.SAME, how, mut pieces, mut room)
+}
+
+test "draw2d.paths: filling the same path again asks for no memory" {
+    for (_, path, rule) in hard_shapes() {
+        let how = Filling { rule, dots: 2.0 }
+        let (pieces, room) = (Pieces {}, PathRoom.new())
+        path.fill_into(Affine.SAME, how, mut pieces, mut room)
+        let before = pieces.places.clone()
+        fill_again(path, how, mut pieces, mut room)
+        assert pieces.places == before && before.len() > 0
+    }
+}

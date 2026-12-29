@@ -84,7 +84,8 @@ assert shot.at(64, 64) == rubra.core.Colour.RED
 ```
 
 `Shot.to_png` makes a file of it. Everything that `rubra.draw` has is drawn: lights, materials with their pictures, shadows, skies, fog, glass, sparks, loose shapes, and shaders of the
-game. They are the same shaders as on the card, and not written a second time.
+game. So is all of `rubra.draw2d`, with text, masks, targets and effects: `shoot_sheet` draws a sheet alone, and `shoot_both` one over a picture. They are the same shaders as on the card, and
+not written a second time.
 
 ### See whether anything looks different
 
@@ -106,7 +107,7 @@ assert shot.compare(before, 2).dots < 5
 - **One sum for one system.** The CPU rounds as it does on every computer of its kind. A sum that was written down on one kind was not tried on another.
 - A picture has at most 4096 dots along a side.
 - A painter forgets no picture and no shader, so it is for tests and not for days.
-- Nothing but `rubra.draw` is drawn. The packages for flat pictures come with their stage.
+- Targets are drawn at once and in full, so large ones are slow.
 
 ## How fast it is
 

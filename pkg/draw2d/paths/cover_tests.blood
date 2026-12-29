@@ -1,0 +1,180 @@
+namespace rubra.draw2d
+
+/// How much of each dot is covered, from counting `finely` times `finely` places in it. This is the plain way
+/// that the exact one is held against: each row of places on its own, with all lines of the path.
+priv fn counted_cover(
+    path: Path,
+    affine: Affine,
+    rule: Inside,
+    wide: u64,
+    high: u64,
+    finely: u64,
+) -> Vec<f64> {
+    let lines = Lines.new()
+    path.lines_into(affine, 0.000_2, mut lines)
+    let covers: Vec<f64> = Vec.filled(wide * high, 0.0)
+    let share = 1.0 / (finely * finely).to_f64()
+    for level in 0..high * finely {
+        let y = (level.to_f64() + 0.5) / finely.to_f64()
+        let crossings = crossings_at(lines, y)
+        let (next, turns) = (0u64, 0i32)
+        for column in 0..wide * finely {
+            let x = (column.to_f64() + 0.5) / finely.to_f64()
+            while next < crossings.len() && crossings[next].x < x {
+                turns += crossings[next].turns
+                next += 1
+            }
+            if is_inside(rule, turns) { covers[level / finely * wide + column / finely] += share }
+        }
+    }
+    covers
+}
+
+@derive(Copy)
+priv struct Crossing {
+    x: f64
+    turns: i32
+}
+
+priv fn crossings_at(lines: Lines, y: f64) -> Vec<Crossing> {
+    let found: Vec<Crossing> = []
+    for stretch in lines.outlines {
+        for i in stretch.from..stretch.to {
+            let from = lines.places[i]
+            let to = lines.places[if i + 1 < stretch.to { i + 1 } else { stretch.from }]
+            let (ay, by) = (from.y.to_f64(), to.y.to_f64())
+            if (ay < y) == (by < y) { continue }
+
+            let part = (y - ay) / (by - ay)
+            let x = from.x.to_f64() + part * (to.x.to_f64() - from.x.to_f64())
+            found.push(Crossing { x, turns: if ay < by { 1 } else { -1 } })
+        }
+    }
+    found.sort_unstable_by { a, b => by_size(a.x, b.x) }
+    found
+}
+
+/// The largest difference between the exact cover and the counted one, in steps of 255.
+priv fn most_off(path: Path, affine: Affine, rule: Inside, wide: u64, high: u64, finely: u64) -> f64 {
+    let counted = counted_cover(path, affine, rule, wide, high, finely)
+    let covers: Vec<u8> = []
+    path.cover_into(affine, rule, wide, high, mut covers, mut PathRoom.new())
+    let most: f64 = 0.0
+    for i in 0..covers.len() {
+        most = std.f64.max(most, std.f64.abs(covers[i].to_f64() - counted[i] * 255.0))
+    }
+    most
+}
+
+priv fn crossed_star(middle: f32, radius: f32) -> Path {
+    let path = Path.new()
+    let places: Vec<math.Vec2> = []
+    for i in 0..5 {
+        let angle = 0.3 + i.to_f32() * 0.8 * std.f32.PI
+        places.push(math.Vec2.splat(middle).add(on_circle(angle).scale(radius)))
+    }
+    path.polygon(places)
+    path
+}
+
+/// A capital B with round bellies and two holes, 70 wide and 100 high.
+priv fn letter() -> Path {
+    let path = Path.new()
+    path.move_to(math.Vec2.new(0.0, 0.0))
+    path.line_to(math.Vec2.new(38.0, 0.0))
+    path.curve_to(math.Vec2.new(72.0, 0.0), math.Vec2.new(72.0, 44.0), math.Vec2.new(48.0, 48.0))
+    path.curve_to(math.Vec2.new(80.0, 52.0), math.Vec2.new(78.0, 100.0), math.Vec2.new(40.0, 100.0))
+    path.line_to(math.Vec2.new(0.0, 100.0))
+    path.close()
+    path.move_to(math.Vec2.new(16.0, 14.0))
+    path.line_to(math.Vec2.new(16.0, 42.0))
+    path.bend_to(math.Vec2.new(50.0, 44.0), math.Vec2.new(50.0, 28.0))
+    path.bend_to(math.Vec2.new(50.0, 14.0), math.Vec2.new(34.0, 14.0))
+    path.close()
+    path.move_to(math.Vec2.new(16.0, 56.0))
+    path.line_to(math.Vec2.new(16.0, 86.0))
+    path.bend_to(math.Vec2.new(54.0, 88.0), math.Vec2.new(54.0, 71.0))
+    path.bend_to(math.Vec2.new(54.0, 56.0), math.Vec2.new(36.0, 56.0))
+    path.close()
+    path
+}
+
+test "draw2d.paths: each dot of a mask is covered as much as it truly is, at any size, place and turn" {
+    for high in [8.0f32, 13.0, 32.0] {
+        for turn in [0.0f32, 0.2] {
+            let affine = Affine.resized(math.Vec2.splat(high / 100.0))
+                .then(Affine.turned(turn))
+                .then(Affine.moved(math.Vec2.new(high * 0.8 * turn + 0.37, 0.61)))
+            let wide = high.to_u64() + 2
+            // Half a step is lost by rounding and half by curves made into lines. At a level edge the count
+            // itself is off by up to 1/512, which is half a step as well.
+            assert most_off(letter(), affine, .NotZero, wide, wide, 256) < 1.0
+        }
+    }
+}
+
+test "draw2d.paths: large letters agree with 64 times 64 places counted in each dot" {
+    let affine = Affine.resized(math.Vec2.splat(1.2)).then(Affine.moved(math.Vec2.new(0.37, 0.61)))
+    // With 64 rows a count is off by up to 1/128 at a level edge, which is 2 of 255 steps.
+    assert most_off(letter(), affine, .NotZero, 96, 122, 64) < 1.0 + 255.0 / 128.0
+}
+
+test "draw2d.paths: outlines that cross fill each dot by either rule" {
+    for rule in [Inside.NotZero, .EvenOdd] {
+        assert most_off(crossed_star(16.0, 15.0), Affine.SAME, rule, 32, 32, 128) < 1.0
+        assert most_off(tangle(60, 30.0, 7), Affine.SAME, rule, 30, 30, 128) < 1.5
+    }
+    let covers = mask_of(crossed_star(16.0, 15.0), .NotZero, 32, 32)
+    assert covers[16 * 32 + 16] == 255
+    let covers = mask_of(crossed_star(16.0, 15.0), .EvenOdd, 32, 32)
+    assert covers[16 * 32 + 16] == 0
+}
+
+test "draw2d.paths: letters whose parts lie over each other get no darker there" {
+    let path = Path.new()
+    path.rectangle(Area.new(1.0, 1.0, 1.5, 3.0))
+    let once = mask_of(path, .NotZero, 4, 5)
+    path.rectangle(Area.new(1.0, 1.0, 1.5, 3.0))
+    assert mask_of(path, .NotZero, 4, 5) == once
+    // Half of a dot, and not two times half of it.
+    assert once[2 * 4 + 2] == 128 && once[2 * 4 + 1] == 255
+}
+
+test "draw2d.paths: a mask can be a small part from the middle of something large" {
+    let path = Path.new()
+    path.circle(math.Vec2.ZERO, 1000.0)
+    let covers = mask_of(path, .NotZero, 3, 3)
+    assert covers.all { cover => cover == 255 }
+    path.circle(math.Vec2.ZERO, 900.0)
+    let covers = mask_of(path, .EvenOdd, 3, 3)
+    assert covers.all { cover => cover == 0 }
+}
+
+/// Lines to and fro between random places, which go on crossing each other.
+priv fn tangle(corners: u64, wide: f32, seed: u64) -> Path {
+    let random = rubra.core.Random.new(seed)
+    let path = Path.new()
+    let places = [math.Vec2.new(random.between(0.0, wide), random.between(0.0, wide)) for _ in 0..corners]
+    path.polygon(places)
+    path
+}
+
+priv fn mask_of(path: Path, rule: Inside, wide: u64, high: u64) -> Vec<u8> {
+    let covers: Vec<u8> = []
+    path.cover_into(Affine.SAME, rule, wide, high, mut covers, mut PathRoom.new())
+    covers
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cover_again(path: Path, mut covers: Vec<u8>, mut room: PathRoom) {
+    path.cover_into(Affine.SAME, .NotZero, 80, 102, mut covers, mut room)
+}
+
+test "draw2d.paths: the same letter again asks for no memory" {
+    let (covers, room): (Vec<u8>, PathRoom) = ([], PathRoom.new())
+    letter().cover_into(Affine.SAME, .NotZero, 80, 102, mut covers, mut room)
+    let before = covers.clone()
+    let path = letter()
+    cover_again(path, mut covers, mut room)
+    assert covers == before
+}

@@ -1,0 +1,151 @@
+/// Shaders of the game for things on a sheet, on the card and on the CPU.
+namespace rubra.metal
+
+test "draw2d.shaders: a shader changes the colour of whatever is drawn, with its own numbers for each thing" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let sheet = rubra.draw2d.Sheet.new(80.0, 40.0)
+        sheet.seconds = 0.25
+        let shader = sheet.keep_shader("""
+fn painted(seen: Seen, own: vec4f) -> vec4f {
+    // Red by the thing, green by all, blue by the time.
+    return vec4f(seen.numbers.x, values[2].y, seconds(), 1.0) * own.a;
+}
+""")?
+        sheet.circle(at(70.0, 30.0), 6.0, rubra.core.Colour.WHITE)
+        sheet.shader = .Some(shader)
+        sheet.values[2].y = 0.5
+        for i in 0..4 {
+            sheet.numbers = math.Vec4.new(i.to_f32() / 4.0, 0.0, 0.0, 0.0)
+            sheet.circle(at(i.to_f32() * 20.0 + 10.0, 10.0), 8.0, rubra.core.Colour.WHITE)
+        }
+        assert sheet.kept_orders().len() == 2
+        for shot in shots_of(mut two, sheet, 80, 40)? {
+            for i in 0..4u64 {
+                let light = shot.at(i * 20 + 10, 10).to_light()
+                assert is_close(light.x, i.to_f32() / 4.0) && is_close(light.y, 0.5)
+                assert is_close(light.z, 0.25)
+                // The edges stay soft and round.
+                assert shot.at(i * 20 + 2, 2) == rubra.core.Colour.BLACK
+            }
+            assert shot.at(70, 30) == rubra.core.Colour.WHITE
+        }
+        two.card.close()
+    }
+}
+
+/// Everything behind it with other colours, and moved a little to the left.
+priv const GLASS: str = """
+fn painted(seen: Seen, own: vec4f) -> vec4f {
+    return vec4f(1.0 - behind_at(seen.dot.xy + vec2f(10.0, 0.0)).rgb, 1.0);
+}
+"""
+
+test "draw2d.shaders: something sees the picture behind it as it was before, also other glass" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let sheet = rubra.draw2d.Sheet.new(60.0, 40.0)
+        let glass = sheet.keep_shader(GLASS)?
+        sheet.fill(rubra.core.Colour.BLACK)
+        sheet.area(area(30.0, 0.0, 30.0, 40.0), rubra.core.Colour.WHITE)
+        sheet.shader = .Some(glass)
+        sheet.area(area(5.0, 5.0, 40.0, 30.0), rubra.core.Colour.WHITE)
+        // The second lies on the first, and sees what that made of the picture.
+        sheet.area(area(10.0, 10.0, 20.0, 20.0), rubra.core.Colour.WHITE)
+        assert sheet.needs().looks == 2
+        for shot in shots_of(mut two, sheet, 60, 40)? {
+            for x in 0..60u64 {
+                let is_white = x >= 30
+                assert (light_at(shot, x, 2) > 0.99) == is_white
+                let first = if x >= 5 && x < 45 { x + 10 < 30 } else { is_white }
+                assert (light_at(shot, x, 7) > 0.99) == first
+                let there = if x + 10 >= 5 && x + 10 < 45 { x + 20 < 30 } else { x + 10 >= 30 }
+                if x >= 10 && x < 30 { assert (light_at(shot, x, 20) > 0.99) != there }
+            }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.shaders: many things that look behind themselves are drawn at once while they do not overlap" {
+    let sheet = rubra.draw2d.Sheet.new(200.0, 200.0)
+    let glass = sheet.keep_shader(GLASS)?
+    sheet.shader = .Some(glass)
+    // Tiles side by side share their edges only.
+    for i in 0..49 {
+        let place = area((i % 7).to_f32() * 20.0, (i / 7).to_f32() * 20.0, 20.0, 20.0)
+        sheet.area(place, rubra.core.Colour.WHITE)
+    }
+    assert sheet.needs().looks == 1 && sheet.kept_orders().len() == 1
+    sheet.shader = .None
+    sheet.circle(at(5.0, 5.0), 3.0, rubra.core.Colour.WHITE)
+    sheet.shader = .Some(glass)
+    sheet.area(area(150.0, 150.0, 20.0, 20.0), rubra.core.Colour.WHITE)
+    // It has to see the circle.
+    assert sheet.needs().looks == 2
+}
+
+test "draw2d.shaders: a shader over a 3D picture knows how far away that is" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let picture = plan()
+        let white = picture.keep_material(rubra.model.Material { is_unlit: true })
+        picture.cube(vec(0.0, 3.5, 0.0), 2.0, rubra.core.Colour.WHITE, white)
+        let sheet = rubra.draw2d.Sheet.new(60.0, 60.0)
+        sheet.shader = .Some(sheet.keep_shader("""
+fn painted(seen: Seen, own: vec4f) -> vec4f {
+    let far = depth_below(seen.dot.xy);
+    return vec4f(vec3f(select(far / 10.0, 0.0, far > 900.0)), 1.0);
+}
+""")?)
+        sheet.fill(rubra.core.Colour.WHITE)
+        for lens in [rubra.draw.Lens.Flat { high: 10.0 }, rubra.draw.Lens.Wide { fov: 1.0 }] {
+            picture.eye.lens = lens
+            let shots = [
+                two.card.shoot_both(picture, sheet, 60, 60)?
+                two.painter.shoot_both(picture, sheet, 60, 60)?
+            ]
+            // The upper side of the cube is at 4.5 metres, and the eye at 10.
+            for shot in shots { assert is_close(light_at(shot, 30, 30), 0.55) && light_at(shot, 3, 3) == 0.0 }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.shaders: a shader looks into the picture of a thing, wherever it wants" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let sheet = rubra.draw2d.Sheet.new(16.0, 16.0)
+        let id = sheet.keep_dots(two_halves(), 8, 8, rubra.draw2d.Look { is_blocky: true })
+        sheet.shader = .Some(sheet.keep_shader("""
+fn painted(seen: Seen, own: vec4f) -> vec4f {
+    let turned = picture_at(vec2f(1.0 - seen.uv.x, seen.uv.y));
+    let place = place_of(seen) / size_of_picture();
+    return vec4f(turned.rgb, 1.0) * select(0.0, 1.0, place.y < 1.0);
+}
+""")?)
+        sheet.picture(id, area(0.0, 0.0, 16.0, 16.0))
+        for shot in shots_of(mut two, sheet, 16, 16)? {
+            assert shot.at(2, 2).b == 255 && shot.at(13, 2).r == 255 && shot.at(2, 12).b == 0
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.shaders: a mistake is told with the line in the shader of the game" {
+    let sheet = rubra.draw2d.Sheet.new()
+    let wrong = "fn painted(seen: Seen, own: vec4f) -> vec4f {\n    let a = own;\n    return nobody;\n}\n"
+    let .Err(mistake) = try sheet.keep_shader(wrong) else { return assert false }
+    assert mistake.line == 3 && mistake.why.contains("nobody")
+    let other_wrong = "\nfn painted(seen: Seen) -> vec4f { return seen.colour; }"
+    let .Err(other) = try sheet.keep_shader(other_wrong) else { return assert false }
+    assert other.line == 2
+    let .Err(missing) = try sheet.keep_shader("fn paints() -> f32 { return 1.0; }") else {
+        return assert false
+    }
+    assert missing.why.contains("painted")
+    // The same shader is only kept once.
+    let one = sheet.keep_shader(GLASS)?
+    let again = sheet.keep_shader(GLASS)?
+    assert one == again && sheet.kept_shaders().len() == 1
+}

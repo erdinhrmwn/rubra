@@ -1,0 +1,278 @@
+/// Runs the small programs that PostScript letters are written as, which gives their outlines.
+namespace rubra.draw2d
+
+/// A letter while it is drawn. Numbers are gathered until a sign says what to do with them.
+priv struct LetterRun {
+    path: Path
+    at: math.Vec2 = math.Vec2.ZERO
+    numbers: [f32; 48] = [0.0; 48]
+    count: u64 = 0
+    /// How many edges the letter has named, which says how long the signs are that choose among them.
+    edges: u64 = 0
+    is_open: bool = false
+    /// Whether the numbers before the first sign were looked at. An extra one there is the width.
+    has_begun: bool = false
+    is_over: bool = false
+    signs_left: u64 = MOST_LETTER_SIGNS
+}
+
+/// Signs and numbers in one letter, with all routines that it calls. A routine that calls others many
+/// times could go on for hours otherwise.
+priv const MOST_LETTER_SIGNS: u64 = 1_000_000
+/// How deep routines can call others, as Adobe's report 5177 has it.
+priv const DEEPEST_ROUTINE: u64 = 10
+
+/// The outline of a letter, in parts of the em with y down.
+priv fn postscript_outline(font: PostScript, cff: [u8], number: u64, per_em: f32) -> Path
+fails { FontRefused } {
+    let run = LetterRun { path: Path.new() }
+    let group = group_of(font, cff, number)
+    run_letter(font, cff, group, piece_in(font.letters, cff, number)?, 0, mut run)?
+    if run.is_open { run.path.close() }
+
+    let scale = group.scale / per_em
+    let path = Path.new()
+    for step in run.path.steps {
+        path.steps.push(match step {
+            .Move(a) => .Move(letter_place(a, scale))
+            .Line(a) => .Line(letter_place(a, scale))
+            .Bend(a, b) => .Bend(letter_place(a, scale), letter_place(b, scale))
+            .Curve(a, b, c) => .Curve(letter_place(a, scale), letter_place(b, scale), letter_place(c, scale))
+            .Close => .Close
+        })
+    }
+    path
+}
+
+priv fn letter_place(place: math.Vec2, scale: f32) -> math.Vec2 {
+    math.Vec2.new(place.x * scale, 0.0 - place.y * scale)
+}
+
+/// Runs a letter, or a routine that it calls.
+priv fn run_letter(
+    font: PostScript,
+    cff: [u8],
+    group: LetterGroup,
+    program: [u8],
+    depth: u64,
+    mut run: LetterRun,
+) fails { FontRefused } {
+    if depth > DEEPEST_ROUTINE { fail .Damaged("a letter calls routines without an end") }
+
+    let at: u64 = 0
+    while at < program.len() && !run.is_over {
+        if run.signs_left == 0 { fail .TooLarge("a letter has more than $MOST_LETTER_SIGNS signs") }
+        run.signs_left -= 1
+
+        let sign = octet_at(program, at)
+        at += 1
+        if sign >= 32 || sign == 28 {
+            if run.count == run.numbers.len() { fail .Damaged("a letter has too many numbers in a row") }
+            run.numbers[run.count] = letter_number(program, sign, mut at)
+            run.count += 1
+            continue
+        }
+
+        match sign {
+            11 => return
+            10 => run_letter(font, cff, group, routine(group.routines, cff, mut run)?, depth + 1, mut run)?
+            29 => run_letter(font, cff, group, routine(font.routines, cff, mut run)?, depth + 1, mut run)?
+            // Four numbers here would name two letters to put together, such as e and its mark.
+            14 if run.count >= 4 => fail .Unknown("a letter is put together as in fonts from before 1998")
+            14 => run.is_over = true
+            19 | 20 => {
+                name_edges(mut run)
+                at += (run.edges + 7) / 8
+            }
+            12 => {
+                bend_flat(octet_at(program, at), mut run)?
+                at += 1
+            }
+            _ => draw_sign(sign, mut run)?
+        }
+        enough_room(run.path.steps.len())?
+    }
+}
+
+priv fn letter_number(program: [u8], sign: u64, mut at: u64) -> f32 {
+    let from = at
+    if sign == 28 {
+        at += 2
+        return signed_short_at(program, from).to_f32()
+    }
+    if sign == 255 {
+        at += 4
+        return long_at(program, from).to_i32().to_f32() / 65_536.0
+    }
+    small_number(program, sign, mut at).to_f32()
+}
+
+/// The routine whose number was written last. Numbers begin below 0, so that the first ones are short.
+priv fn routine(list: PieceList, cff: [u8], mut run: LetterRun) -> [u8] from { cff } fails { FontRefused } {
+    if run.count == 0 { fail .Damaged("a letter calls a routine without saying which") }
+
+    run.count -= 1
+    let middle = if list.count < 1_240 { 107i64 } else if list.count < 33_900 { 1_131 } else { 32_768 }
+    let number = run.numbers[run.count].to_i64() + middle
+    if number < 0 { fail .Damaged("a letter calls a routine that is not there") }
+    let piece = piece_in(list, cff, number.to_u64())?
+    piece
+}
+
+/// Edges only matter for hinting, which this package leaves out. But their number has to be known.
+priv fn name_edges(mut run: LetterRun) {
+    run.edges += run.count / 2
+    run.has_begun = true
+    run.count = 0
+}
+
+/// Begins an outline. `wanted` numbers belong to it, and one more before them is the width.
+priv fn begin_outline(mut run: LetterRun, wanted: u64) -> u64 fails { FontRefused } {
+    if run.count < wanted { fail .Damaged("a letter says too little on where it goes") }
+    if run.is_open { run.path.close() }
+    run.is_open = true
+    let from = run.count - wanted
+    run.has_begun = true
+    from
+}
+
+priv fn move_by(mut run: LetterRun, x: f32, y: f32) {
+    run.at = run.at.add(math.Vec2.new(x, y))
+    run.path.move_to(run.at)
+}
+
+priv fn line_by(mut run: LetterRun, x: f32, y: f32) {
+    run.at = run.at.add(math.Vec2.new(x, y))
+    run.path.line_to(run.at)
+}
+
+/// A curve, by how far each of its three places lies from the one before.
+priv fn curve_by(mut run: LetterRun, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) {
+    let out = run.at.add(math.Vec2.new(ax, ay))
+    let back = out.add(math.Vec2.new(bx, by))
+    run.at = back.add(math.Vec2.new(cx, cy))
+    run.path.curve_to(out, back, run.at)
+}
+
+/// One curve from six numbers that lie in a row.
+priv fn curve_from(mut run: LetterRun, i: u64) {
+    let n = run.numbers
+    curve_by(mut run, n[i], n[i + 1], n[i + 2], n[i + 3], n[i + 4], n[i + 5])
+}
+
+/// Everything that draws, or that begins an outline.
+priv fn draw_sign(sign: u64, mut run: LetterRun) fails { FontRefused } {
+    let n = run.numbers
+    let count = run.count
+    match sign {
+        1 | 3 | 18 | 23 => return name_edges(mut run)
+        21 => {
+            let i = begin_outline(mut run, 2)?
+            move_by(mut run, n[i], n[i + 1])
+        }
+        22 => {
+            let i = begin_outline(mut run, 1)?
+            move_by(mut run, n[i], 0.0)
+        }
+        4 => {
+            let i = begin_outline(mut run, 1)?
+            move_by(mut run, 0.0, n[i])
+        }
+        _ if !run.is_open => fail .Damaged("a letter draws before it says where it begins")
+        5 => for i in 0..count / 2 { line_by(mut run, n[i * 2], n[i * 2 + 1]) }
+        6 | 7 => for i in 0..count {
+            let is_flat = (i % 2 == 0) == (sign == 6)
+            if is_flat { line_by(mut run, n[i], 0.0) } else { line_by(mut run, 0.0, n[i]) }
+        }
+        8 => for i in 0..count / 6 { curve_from(mut run, i * 6) }
+        24 => {
+            if count < 8 { fail .Damaged("a letter says too little on a curve") }
+            let curves = (count - 2) / 6
+            for i in 0..curves { curve_from(mut run, i * 6) }
+            line_by(mut run, n[curves * 6], n[curves * 6 + 1])
+        }
+        25 => {
+            if count < 8 { fail .Damaged("a letter says too little on a curve") }
+            let lines = (count - 6) / 2
+            for i in 0..lines { line_by(mut run, n[i * 2], n[i * 2 + 1]) }
+            curve_from(mut run, lines * 2)
+        }
+        26 | 27 => curves_along(mut run, sign == 26)
+        30 | 31 => curves_in_turn(mut run, sign == 31)
+        _ => fail .Unknown("a letter uses the sign $sign, which is not known")
+    }
+    run.count = 0
+}
+
+/// Curves that leave and arrive in the same direction: up and down, or to the sides.
+priv fn curves_along(mut run: LetterRun, is_upright: bool) {
+    let n = run.numbers
+    let i = run.count % 4 % 2
+    let aside = if i == 1 { n[0] } else { 0.0 }
+    while i + 4 <= run.count {
+        if is_upright {
+            curve_by(mut run, aside, n[i], n[i + 1], n[i + 2], 0.0, n[i + 3])
+        } else {
+            curve_by(mut run, n[i], aside, n[i + 1], n[i + 2], n[i + 3], 0.0)
+        }
+        aside = 0.0
+        i += 4
+    }
+}
+
+/// Curves that leave in one direction and arrive in the other, and change that each time.
+priv fn curves_in_turn(mut run: LetterRun, begins_flat: bool) {
+    let n = run.numbers
+    let is_flat = begins_flat
+    let i: u64 = 0
+    while i + 4 <= run.count {
+        // Only the last curve can end askew.
+        let askew = if run.count - i == 5 { n[i + 4] } else { 0.0 }
+        if is_flat {
+            curve_by(mut run, n[i], 0.0, n[i + 1], n[i + 2], askew, n[i + 3])
+        } else {
+            curve_by(mut run, 0.0, n[i], n[i + 1], n[i + 2], n[i + 3], askew)
+        }
+        is_flat = !is_flat
+        i += 4
+    }
+}
+
+/// Two curves that together are nearly flat, written in four ways.
+priv fn bend_flat(sign: u64, mut run: LetterRun) fails { FontRefused } {
+    let n = run.numbers
+    let wanted: u64 = match sign {
+        34 => 7
+        35 => 12
+        36 => 9
+        37 => 11
+        _ => fail .Unknown("a letter works out numbers, as only some fonts from before 2000 do")
+    }
+    if run.count < wanted || !run.is_open { fail .Damaged("a letter says too little on a curve") }
+
+    match sign {
+        34 => {
+            curve_by(mut run, n[0], 0.0, n[1], n[2], n[3], 0.0)
+            curve_by(mut run, n[4], 0.0, n[5], 0.0 - n[2], n[6], 0.0)
+        }
+        35 => {
+            curve_from(mut run, 0)
+            curve_from(mut run, 6)
+        }
+        36 => {
+            curve_by(mut run, n[0], n[1], n[2], n[3], n[4], 0.0)
+            curve_by(mut run, n[5], 0.0, n[6], n[7], n[8], 0.0 - n[1] - n[3] - n[7])
+        }
+        _ => {
+            let x = n[0] + n[2] + n[4] + n[6] + n[8]
+            let y = n[1] + n[3] + n[5] + n[7] + n[9]
+            curve_from(mut run, 0)
+            if x.abs() > y.abs() {
+                curve_by(mut run, n[6], n[7], n[8], n[9], n[10], 0.0 - y)
+            } else {
+                curve_by(mut run, n[6], n[7], n[8], n[9], 0.0 - x, n[10])
+            }
+        }
+    }
+    run.count = 0
+}

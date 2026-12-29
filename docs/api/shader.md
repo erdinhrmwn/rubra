@@ -202,6 +202,9 @@ pub struct Image {
     /// How far away something is, for each dot from the upper left, layer after layer. A picture of colours
     /// has none.
     pub depths: Vec<f32>
+    /// Red, green, blue and how solid it is for each dot, as amounts of light that may go beyond 1. Only a
+    /// picture from `with_light` has these.
+    pub lights: Vec<f32>
 }
 ```
 
@@ -249,6 +252,20 @@ pub fn Image.with_depths(
 ```
 
 Room for depths, which are all the same at first.
+
+## Image.with_light
+
+```blood
+pub fn Image.with_light(
+    move lights: Vec<f32>,
+    wide: u64,
+    high: u64,
+    has_sizes: bool = false,
+) -> Image requires wide > 0 && high > 0 && lights.len() == wide * high * PARTS_OF_DOT
+```
+
+A picture of light in the place of colours, with four numbers for each dot. With `has_sizes` smaller ones
+are made of it.
 
 ## Given
 

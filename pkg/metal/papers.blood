@@ -1,0 +1,114 @@
+/// What is drawn on before a picture is done: samples with their depths, and pictures in between. They are
+/// kept from frame to frame.
+namespace rubra.metal
+
+/// How light is kept in what is drawn on.
+@derive(Copy, Eq, Hash)
+priv struct Form {
+    /// Whether light may go beyond white, which takes twice the room.
+    is_bright: bool = false
+    /// Whether it is kept how solid each dot is, as in a target that is seen through.
+    has_holes: bool = false
+}
+
+priv fn format_of(form: Form) -> u64 { if form.is_bright { BRIGHT } else { FOR_EYES } }
+
+/// Which paper. Those that are alike have different numbers.
+@derive(Copy, Eq, Hash)
+priv struct PaperKey {
+    wide: u64
+    high: u64
+    format: u64
+    samples: u64 = 1
+    /// Whether samples outlive the pass that draws them. What has one sample for each dot always does.
+    is_kept: bool = true
+    number: u64 = 0
+}
+
+/// Numbers of papers that hold depths: of solid things while the rest is drawn, and of the whole 3D picture.
+priv const DEPTH_OF_SOLIDS: u64 = 0
+priv const DEPTH_OF_ALL: u64 = 1
+/// Two pictures take turns: while one is looked into, the next one is made. Smaller ones come behind them.
+priv const PICTURES_IN_TURN: u64 = 2
+
+/// A paper, which is made when there is none like it yet. No order holds on to what was on it.
+priv fn paper_for(mut card: Card, key: PaperKey) -> Obj needs { Metal } fails { Problem } {
+    if card.papers.lookup(key) is .Some(known) {
+        card.papers.insert(key, LoadedImage { used: card.shots, ..known })
+        return known.texture
+    }
+    let made = texture_of(card.device, key.format, key.wide, key.high, key.samples, key.is_kept)?
+    card.papers.insert(key, LoadedImage { texture: made, used: card.shots })
+    made
+}
+
+/// Lets go of papers that were not used for a while, or of all of them. While a window is pulled larger none
+/// of the old ones fit any more, and there would soon be very many.
+priv fn forget_papers(mut card: Card, are_all_old: bool = false) needs { Metal } {
+    let old = [
+        key for key in card.papers.keys_view()
+        if are_all_old || is_paper_old(card.papers.lookup(key), card.shots)
+    ]
+    for key in old {
+        if card.papers.remove(key) is .Some(paper) { Metal.release(paper.texture) }
+    }
+}
+
+priv fn is_paper_old(paper: Option<LoadedImage>, shots: u64) -> bool {
+    paper is .Some(one) && one.used + PICTURES_KEPT < shots
+}
+
+/// One pass over the whole picture: what is there before it, and what becomes of it.
+@derive(Copy)
+priv struct Pass {
+    samples: Obj
+    depths: Obj
+    /// The colour of an empty picture, or nothing to go on with what is there.
+    clear: Option<math.Vec4>
+    /// What the samples are joined onto, and whether another pass goes on with them.
+    joined: Option<Obj>
+    is_kept: bool
+    /// The same for depths.
+    has_depths: bool = false
+    depth_joined: Option<Obj> = .None
+    are_depths_kept: bool = false
+}
+
+/// Begins a pass. Whoever calls it ends the painter.
+priv fn begin_pass(orders: Obj, pass: Pass) -> Obj needs { Metal } {
+    let how = Metal.new(Metal.pass_class())
+    defer Metal.release(how)
+    let (colours, depth) = (Metal.at(Metal.colours(how), 0), Metal.depth(how))
+    Metal.set_texture(colours, pass.samples)
+    Metal.set_texture(depth, pass.depths)
+    if pass.clear is .Some(c) {
+        let clear = Clear { red: c.x.to_f64(), green: c.y.to_f64(), blue: c.z.to_f64(), alpha: c.w.to_f64() }
+        Metal.set_before(colours, CLEAR)
+        Metal.set_clear(colours, clear)
+    } else {
+        Metal.set_before(colours, GO_ON)
+    }
+    Metal.set_before(depth, if pass.has_depths { GO_ON } else { CLEAR })
+    Metal.set_clear_depth(depth, 0.0)
+    set_end(colours, pass.joined, pass.is_kept)
+    set_end(depth, pass.depth_joined, pass.are_depths_kept)
+    Metal.painter(orders, how)
+}
+
+priv fn set_end(part: Obj, joined: Option<Obj>, is_kept: bool) needs { Metal } {
+    let .Some(onto) = joined else { return Metal.set_after(part, if is_kept { KEEP } else { FORGET }) }
+    Metal.set_joined(part, onto)
+    Metal.set_after(part, if is_kept { KEEP_AND_JOIN_SAMPLES } else { JOIN_SAMPLES })
+}
+
+/// Begins a pass that makes a picture with one sample for each dot out of others. What was on it only stays
+/// when something is added to that.
+priv fn begin_change(orders: Obj, onto: Obj, adds: bool) -> Obj needs { Metal } {
+    let how = Metal.new(Metal.pass_class())
+    defer Metal.release(how)
+    let colours = Metal.at(Metal.colours(how), 0)
+    Metal.set_texture(colours, onto)
+    Metal.set_before(colours, if adds { GO_ON } else { FORGET })
+    Metal.set_after(colours, KEEP)
+    Metal.painter(orders, how)
+}

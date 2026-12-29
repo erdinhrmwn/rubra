@@ -1,0 +1,174 @@
+/// How rules of a font find the letters that they are about.
+namespace rubra.draw2d
+
+/// A letter that a rule asks for. Places are within the table of the rule.
+@derive(Copy)
+priv enum WantedLetter {
+    Number(u64)
+    /// A letter of this class, in the list of classes at this place.
+    Class { list: u64, class: u64 }
+    /// A letter in the list at this place.
+    Listed(u64)
+}
+
+/// Signs of a rule that say which letters it looks past.
+priv const PAST_BASES: u64 = 2
+priv const PAST_JOINED: u64 = 4
+priv const PAST_MARKS: u64 = 8
+priv const PAST_ALL_KINDS: u64 = PAST_BASES | PAST_JOINED | PAST_MARKS
+priv const ONLY_MARKS_OF_SET: u64 = 16
+priv const ONLY_MARKS_OF_CLASS: u64 = 0xFF00
+
+/// Where a letter stands in a list of letters, or `NO_LETTER`.
+priv fn listed_at(table: [u8], list: u64, number: u64) -> u64 {
+    if list == 0 { return NO_LETTER }
+
+    let form = short_at(table, list)
+    let low: u64 = 0
+    let high = short_at(table, list + 2)
+    if form == 1 {
+        while low < high {
+            let middle = (low + high) / 2
+            let found = short_at(table, list + 4 + middle * 2)
+            if found == number { return middle }
+            if found < number { low = middle + 1 } else { high = middle }
+        }
+        return NO_LETTER
+    }
+    if form != 2 { return NO_LETTER }
+    while low < high {
+        let middle = (low + high) / 2
+        let range = list + 4 + middle * 6
+        let first = short_at(table, range)
+        if number < first {
+            high = middle
+        } else if number > short_at(table, range + 2) {
+            low = middle + 1
+        } else {
+            return short_at(table, range + 4) + number - first
+        }
+    }
+    NO_LETTER
+}
+
+/// The class of a letter in a list of classes. All letters that it does not name are of class 0.
+priv fn class_in(table: [u8], list: u64, number: u64) -> u64 {
+    if list == 0 { return 0 }
+
+    let form = short_at(table, list)
+    if form == 1 {
+        let first = short_at(table, list + 2)
+        let is_there = number >= first && number - first < short_at(table, list + 4)
+        return if is_there { short_at(table, list + 6 + (number - first) * 2) } else { 0 }
+    }
+    if form != 2 { return 0 }
+
+    let low: u64 = 0
+    let high = short_at(table, list + 2)
+    while low < high {
+        let middle = (low + high) / 2
+        let range = list + 4 + middle * 6
+        if number < short_at(table, range) {
+            high = middle
+        } else if number > short_at(table, range + 2) {
+            low = middle + 1
+        } else {
+            return short_at(table, range + 4)
+        }
+    }
+    0
+}
+
+/// A place that a table names at `at`, counted from `base`, or 0 for none.
+priv fn spot_in(table: [u8], base: u64, at: u64) -> u64 {
+    let away = short_at(table, at)
+    if away == 0 { 0 } else { base + away }
+}
+
+priv fn is_wanted(table: [u8], number: u64, wanted: WantedLetter) -> bool {
+    match wanted {
+        .Number(other) => number == other
+        .Class { list, class } => class_in(table, list, number) == class
+        .Listed(list) => listed_at(table, list, number) != NO_LETTER
+    }
+}
+
+/// What the font says about the use of a letter. Fonts that say nothing get `guess`.
+priv fn kind_in_font(font: Font, number: u64, guess: LetterKind) -> LetterKind {
+    let gdef = table_of(font, font.tables.gdef)
+    let classes = spot_in(gdef, 0, 4)
+    if classes == 0 { return guess }
+    match class_in(gdef, classes, number) {
+        1 => .Base
+        2 => .Joined
+        3 => .Mark
+        4 => .Part
+        _ => .Unknown
+    }
+}
+
+/// Whether the rule at work looks past a letter because of what it is.
+priv fn is_passed(font: Font, run: ShapeRun, i: u64) -> bool {
+    let letter = run.letters[i]
+    if letter.is_gone { return true }
+    match letter.kind {
+        .Base => run.signs & PAST_BASES != 0
+        .Joined => run.signs & PAST_JOINED != 0
+        .Mark => {
+            if run.signs & PAST_MARKS != 0 { return true }
+            let has_set = run.signs & ONLY_MARKS_OF_SET != 0
+            if has_set { return !is_in_mark_set(font, run.mark_set, letter.number) }
+            let class = run.signs >> 8
+            if class == 0 { return false }
+            let gdef = table_of(font, font.tables.gdef)
+            class_in(gdef, spot_in(gdef, 0, 10), letter.number) != class
+        }
+        _ => false
+    }
+}
+
+priv fn is_in_mark_set(font: Font, set: u64, number: u64) -> bool {
+    let gdef = table_of(font, font.tables.gdef)
+    let sets = spot_in(gdef, 0, 12)
+    if sets == 0 || set >= short_at(gdef, sets + 2) { return false }
+
+    let away = long_at(gdef, sets + 4 + set * 4)
+    away != 0 && listed_at(gdef, sets + away, number) != NO_LETTER
+}
+
+/// Whether a sign that nobody sees may stand between two letters that a rule wants side by side.
+priv fn is_veiled(run: ShapeRun, i: u64, is_around: bool) -> bool {
+    match run.letters[i].veil {
+        .Nothing => false
+        .Joins => is_around || run.looks_past_joiners
+        .Parts => is_around || run.is_placing
+        .Other => true
+    }
+}
+
+/// The next letter after `from`, or before it, when it is the wanted one, and else `NO_LETTER`. `is_around`
+/// is for letters that a rule only looks at, before and after the ones that it changes.
+priv fn step_to(
+    font: Font,
+    table: [u8],
+    mut run: ShapeRun,
+    from: u64,
+    is_back: bool,
+    wanted: WantedLetter,
+    is_around: bool,
+) -> u64 {
+    let i = from
+    loop {
+        if is_back {
+            if i == 0 { return NO_LETTER }
+            i -= 1
+        } else {
+            i += 1
+            if i >= run.letters.len() { return NO_LETTER }
+        }
+        if !may_look(mut run) { return NO_LETTER }
+        if is_passed(font, run, i) { continue }
+        if is_wanted(table, run.letters[i].number, wanted) { return i }
+        if !is_veiled(run, i, is_around) { return NO_LETTER }
+    }
+}

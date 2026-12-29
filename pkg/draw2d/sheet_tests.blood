@@ -1,0 +1,90 @@
+/// What a sheet hands over to whoever draws it.
+namespace rubra.draw2d
+
+priv fn at(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+
+/// The numbers of a corner in a row: its place and the one in the picture, its light, its place in the box
+/// and half of that, and its shape.
+priv const NUMBERS_OF_CORNER: u64 = 16
+
+/// All corners as plain numbers.
+priv fn corner_numbers(sheet: Sheet) -> Vec<f32> {
+    let all: Vec<f32> = []
+    for corner in sheet.kept_corners() {
+        for four in [corner.place_and_uv, corner.light, corner.in_box, corner.shape] {
+            for number in std.simd.f32x4.to_array(four) { all.push(number) }
+        }
+    }
+    all
+}
+
+test "draw2d.shapes: the shader for sheets has no mistake in it" {
+    let shader = rubra.shader.read(sheet_shader()) catch {
+        wrong => {
+            assert wrong.why.is_empty() && wrong.line == 0
+            return
+        }
+    }
+    assert shader.to_metal().contains("fragment")
+}
+
+test "draw2d.shapes: what looks alike is drawn at once, and what comes later lies on top" {
+    let sheet = Sheet.new(100.0, 100.0)
+    let picture = sheet.keep_dots([255, 0, 0, 255], 1, 1)
+    for i in 0..10 { sheet.circle(at(i.to_f32() * 10.0, 5.0), 4.0, rubra.core.Colour.RED) }
+    sheet.line(at(0.0, 0.0), at(5.0, 5.0), rubra.core.Colour.BLUE)
+    assert sheet.kept_orders().len() == 1 && sheet.kept_orders()[0].count == 11 * 6
+    sheet.picture(picture, Area.new(0.0, 0.0, 10.0, 10.0))
+    sheet.area(Area.new(0.0, 0.0, 10.0, 10.0), rubra.core.Colour.RED)
+    let orders = sheet.kept_orders()
+    assert orders.len() == 3 && orders[1].image == .Some(picture) && orders[2].first == 12 * 6
+    sheet.clear()
+    assert sheet.is_empty() && sheet.kept_images().len() == 1
+}
+
+test "draw2d.textures: only the part of a picture that changed is told, until the next frame" {
+    let sheet = Sheet.new()
+    let id = sheet.keep_dots(Vec.filled(8 * 8 * 4, 255), 8, 8)
+    let first = sheet.kept_images()[0].mark
+    sheet.change_dots(id, 2, 3, 2, 1, [0, 0, 0, 255, 0, 0, 0, 255])
+    sheet.change_dots(id, 5, 1, 1, 1, [0, 0, 0, 255])
+    let kept: view KeptImage = sheet.kept_images()[0]
+    assert kept.mark != first && kept.mark_before == first
+    assert kept.changed == Option<(u64, u64, u64, u64)>.Some((2, 1, 6, 4))
+    assert kept.dots[(3 * 8 + 2) * 4] == 0 && kept.dots[(3 * 8 + 4) * 4] == 255
+    sheet.clear()
+    assert sheet.kept_images()[0].changed.is_none()
+    assert sheet.kept_images()[0].mark_before == sheet.kept_images()[0].mark
+}
+
+@budget(max_heap_allocs: 0)
+priv fn draw_again(mut sheet: Sheet, picture: ImageId) { draw_much(mut sheet, picture) }
+
+priv fn draw_much(mut sheet: Sheet, picture: ImageId) {
+    sheet.clear()
+    for i in 0..200 {
+        let x = i.to_f32()
+        sheet.area(Area.new(x, x, 10.0, 10.0), rubra.core.Colour.RED, 2.0)
+        sheet.line(at(x, 0.0), at(0.0, x), rubra.core.Colour.BLUE, 2.0)
+        sheet.picture(picture, Area.new(x, x, 10.0, 10.0))
+    }
+}
+
+test "better.no-alloc: a sheet that shows as much as the one before asks for no memory" {
+    let sheet = Sheet.new()
+    let picture = sheet.keep_dots([255, 0, 0, 255], 1, 1)
+    draw_much(mut sheet, picture)
+    draw_again(mut sheet, picture)
+    assert sheet.kept_orders().len() == 400
+}
+
+test "draw2d.camera: a move that is taken back leaves everything where it was" {
+    let one = Affine.turned(0.7).then(Affine.resized(at(2.0, 3.0))).then(Affine.moved(at(5.0, -4.0)))
+    let .Some(back) = one.back() else { return assert false }
+    for (x, y) in [(0.0f32, 0.0f32), (3.0, -7.0), (100.0, 0.5)] {
+        assert back.place(one.place(at(x, y))).distance(at(x, y)) < 0.0002
+    }
+    // A quarter of a turn takes x to y, as y goes down and a turn goes with the clock.
+    assert Affine.turned(std.f32.PI / 2.0).way(math.Vec2.X).distance(math.Vec2.Y) < 0.00001
+    assert Affine.resized(at(0.0, 1.0)).back().is_none()
+}

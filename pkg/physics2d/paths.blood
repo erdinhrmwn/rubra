@@ -1,0 +1,133 @@
+/// Lifts and other things that are sent somewhere, and take along who stands on them.
+namespace rubra.physics2d
+
+/// How to go from stop to stop.
+@derive(Copy)
+pub struct Travel {
+    /// Metres per second.
+    pub speed: f32 = 1.0
+    /// Seconds to stay at each stop.
+    pub wait: f32 = 0.0
+    /// Once, again from the first stop, or back the way it came.
+    pub repeats: rubra.core.Repeat = .Once
+}
+
+priv fn is_travel(how: Travel) -> bool { how.speed > 0.0 && how.wait >= 0.0 }
+
+/// Something on its way.
+priv struct Trip {
+    slot: u32
+    stops: Vec<math.Vec2>
+    how: Travel
+    /// The stop that it goes to, and whether it is on the way back.
+    next: u64
+    is_back: bool
+    waiting: f32
+}
+
+/// Sends a driven body from stop to stop, whatever is in its way. It begins where it is. Returns whether
+/// there is such a body.
+///
+///     world.send(lift, [low, high].to_vec(), rubra.physics2d.Travel { speed: 2.0, repeats: .ToAndFro })
+pub fn World.send(
+    mut world: World,
+    entity: rubra.core.Entity,
+    move stops: Vec<math.Vec2>,
+    how: Travel = Travel {},
+) -> bool requires is_travel(how) {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    if !(world.bodies[slot].kind is .Driven) || stops.is_empty() { return false }
+    drop_trip(mut world, slot)
+    world.trips.push(Trip {
+        slot: slot.to_u32()
+        stops: move stops
+        how
+        next: 0
+        is_back: false
+        waiting: 0.0
+    })
+    true
+}
+
+/// Stops a body that was sent somewhere, right where it is.
+pub fn World.halt(mut world: World, entity: rubra.core.Entity) -> bool {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    if !drop_trip(mut world, slot) { return false }
+    drive(mut world, slot, math.Vec2.ZERO)
+    true
+}
+
+/// Whether a body is still on its way to some stop.
+pub fn World.travels(world: World, entity: rubra.core.Entity) -> bool {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    world.trips.any({ trip => trip.slot == slot.to_u32() })
+}
+
+priv fn drop_trip(mut world: World, slot: u64) -> bool {
+    let before = world.trips.len()
+    world.trips.retain({ trip => trip.slot != slot.to_u32() })
+    world.trips.len() < before
+}
+
+/// Gives everything that was sent somewhere the speed with which it ends this step where it should.
+priv fn go_on_trips(mut world: World, seconds: f32) {
+    if world.trips.is_empty() { return }
+    for i in 0..world.trips.len() {
+        let slot = world.trips[i].slot.to_u64()
+        let place = world.bodies[slot].position
+        let (goal, is_over) = go_on_trip(mut world.trips[i], place, seconds)
+        drive(mut world, slot, goal.sub(place).scale(1.0 / seconds))
+        if is_over { world.trips[i].slot = NONE }
+    }
+    world.trips.retain({ trip => trip.slot != NONE })
+}
+
+/// Where a body is after `seconds` more on its trip, and whether that is over. What is left of a step at a
+/// stop goes into the way to the next one, so that it is never late.
+priv fn go_on_trip(mut trip: Trip, from: math.Vec2, seconds: f32) -> (math.Vec2, bool) {
+    let place = from
+    let left = seconds
+    // A trip with all stops in one place would go round for ever within a step.
+    for _ in 0..=trip.stops.len() {
+        let rest = std.num.min(trip.waiting, left)
+        trip.waiting -= rest
+        left -= rest
+        if left <= 0.0 { return (place, false) }
+        // It is over in the first step in which it has nowhere to go, and so comes to rest.
+        if trip.next >= trip.stops.len() { return (place, place == from) }
+        let way = trip.stops[trip.next].sub(place)
+        let far = way.length()
+        let can = trip.how.speed * left
+        if far > can { return (place.add(way.scale(can / far)), false) }
+        place = trip.stops[trip.next]
+        left -= far / trip.how.speed
+        trip.waiting = trip.how.wait
+        choose_next(mut trip)
+    }
+    (place, false)
+}
+
+priv fn choose_next(mut trip: Trip) {
+    let count = trip.stops.len()
+    match trip.how.repeats {
+        .Once => trip.next += 1
+        .Again => trip.next = (trip.next + 1) % count
+        .ToAndFro => {
+            if count == 1 { return }
+            if trip.next + 1 == count { trip.is_back = true }
+            if trip.next == 0 { trip.is_back = false }
+            trip.next = if trip.is_back { trip.next - 1 } else { trip.next + 1 }
+        }
+    }
+}
+
+/// Changes the speed of something driven.
+priv fn drive(mut world: World, slot: u64, velocity: math.Vec2) {
+    world.bodies[slot].velocity = velocity
+    let moves = is_on_its_way(world.bodies[slot])
+    if moves != world.moves[slot] {
+        world.moves[slot] = moves
+        world.is_seated = false
+        world.motions[slot] = AT_REST
+    }
+}

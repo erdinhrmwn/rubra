@@ -56,35 +56,31 @@ priv fn release_lists(lists: Lists) needs { Metal } {
     for one in [lists.loose_corners, lists.loose_triangles] { Metal.release(one) }
 }
 
-/// Paper that is kept between two passes, and the depths of the solid things with one for each dot.
-@derive(Copy)
-priv struct DeepPaper { samples: Obj, depths: Obj, solid: Obj, wide: u64, high: u64 }
-
-priv fn release_deep(deep: DeepPaper) needs { Metal } {
-    for one in [deep.samples, deep.depths, deep.solid] { Metal.release(one) }
-}
-
-priv fn deep_paper(mut card: Card, wide: u64, high: u64) -> DeepPaper needs { Metal } fails { Problem } {
-    if card.deep is .Some(known) {
-        if known.wide == wide && known.high == high { return known }
-        release_deep(known)
-        card.deep = .None
-    }
-    let made = DeepPaper {
-        samples: texture_of(card.device, FOR_EYES, wide, high, SAMPLES, true)?
-        depths: texture_of(card.device, DEPTH_FLOAT, wide, high, SAMPLES, true)?
-        solid: texture_of(card.device, DEPTH_FLOAT, wide, high, 1, true)?
-        wide
-        high
-    }
-    card.deep = .Some(made)
-    made
-}
-
-/// Where a pass begins and ends. A picture has one pass, or two when a shader asks for the depth of what is
-/// solid.
+/// Which things a pass has. A picture has one pass, or two when a shader asks for the depth of what is solid.
 @derive(Copy, Eq)
-priv enum Pass { Whole, Solid, SeeThrough }
+priv enum Seeing { Whole, Solid, SeeThrough }
+
+/// Orders the 3D picture, which has been laid out, and what of the sheet goes along with it. `end` says what
+/// becomes of it, and `depth` where it is kept how far away everything is.
+priv fn order_picture(
+    mut card: Card,
+    orders: Obj,
+    picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
+    over: Option<(view rubra.draw2d.Sheet, rubra.draw2d.Stretch)>,
+    sheet_lists: SheetLists,
+    around: Around,
+    end: End,
+    depth: Option<Obj>,
+) needs { Metal } fails { Problem } {
+    let lists = lists_of(card, picture, frame)?
+    let drawn = try {
+        order_shadows(mut card, orders, picture, frame, lists.poses)?
+        order_seen(mut card, orders, picture, frame, lists, over, sheet_lists, around, end, depth)?
+    }
+    release_lists(lists)
+    drawn?
+}
 
 priv fn order_seen(
     mut card: Card,
@@ -92,75 +88,73 @@ priv fn order_seen(
     picture: rubra.draw.Picture,
     frame: rubra.draw.Frame,
     lists: Lists,
-    paper: Paper,
-    onto: Obj,
+    over: Option<(view rubra.draw2d.Sheet, rubra.draw2d.Stretch)>,
+    sheet_lists: SheetLists,
+    around: Around,
+    end: End,
+    depth: Option<Obj>,
 ) needs { Metal } fails { Problem } {
-    if !frame.needs_depth {
-        let papers = (paper.samples, paper.depths, onto)
-        return order_pass(mut card, orders, picture, frame, lists, .Whole, papers)?
+    let clear: Option<math.Vec4> = .Some(light_behind(picture, around.form))
+    let solid = card.no_depth
+    let last = Pass { clear, depth_joined: depth, ..papers_of(mut card, around, end, frame.needs_depth)? }
+    let part: Seeing = .Whole
+    if frame.needs_depth {
+        let (wide, high) = (around.wide, around.high)
+        solid = paper_for(mut card, PaperKey { wide, high, format: DEPTH_FLOAT, number: DEPTH_OF_SOLIDS })?
+        let kept = PaperKey { wide, high, format: DEPTH_FLOAT, samples: SAMPLES }
+        last.depths = paper_for(mut card, kept)?
+        let first = Pass {
+            joined: .None
+            is_kept: true
+            depth_joined: .Some(solid)
+            are_depths_kept: true
+            ..last
+        }
+        let painter = begin_pass(orders, first)
+        let nowhere = card.no_depth
+        let drawn = try order_part(mut card, painter, picture, frame, lists, .Solid, nowhere, around.form)
+        Metal.end(painter)
+        drawn?
+        last.clear = .None
+        last.has_depths = true
+        part = .SeeThrough
     }
-    let deep = deep_paper(mut card, paper.wide, paper.high)?
-    order_pass(mut card, orders, picture, frame, lists, .Solid, (deep.samples, deep.depths, deep.solid))?
-    order_pass(mut card, orders, picture, frame, lists, .SeeThrough, (deep.samples, deep.depths, onto))?
-}
-
-/// `papers` are the samples, their depths, and what they are joined onto: the picture, or in the first of two
-/// passes the depths of what is solid.
-priv fn order_pass(
-    mut card: Card,
-    orders: Obj,
-    picture: rubra.draw.Picture,
-    frame: rubra.draw.Frame,
-    lists: Lists,
-    pass: Pass,
-    papers: (Obj, Obj, Obj),
-) needs { Metal } fails { Problem } {
-    let how = begin_and_end(picture, pass, papers)
-    defer Metal.release(how)
-    let painter = Metal.painter(orders, how)
+    let painter = begin_pass(orders, last)
     // A painter that was begun has to be ended, also when something went wrong.
     let drawn = try {
-        give_all(mut card, painter, picture, frame, lists, pass)?
-        if pass != .SeeThrough {
-            order_things(mut card, painter, picture, frame.solids, lists.solids, lists)?
-            if frame.has_sky { order_sky(card, painter) }
-        }
-        if pass != .Solid {
-            order_things(mut card, painter, picture, frame.see_through, lists.see_through, lists)?
-        }
+        order_part(mut card, painter, picture, frame, lists, part, solid, around.form)?
+        order_over(mut card, painter, over, sheet_lists, around)?
     }
     Metal.end(painter)
     drawn?
 }
 
-/// What is there before a pass, and what is kept after it.
-priv fn begin_and_end(
-    picture: rubra.draw.Picture,
-    pass: Pass,
-    papers: (Obj, Obj, Obj),
-) -> Obj needs { Metal } {
-    let how = Metal.new(Metal.pass_class())
+/// The light of an empty picture. Only a target can be seen through where nothing is.
+priv fn light_behind(picture: rubra.draw.Picture, form: Form) -> math.Vec4 {
     let behind = if picture.sky is .Plain(colour) { colour } else { rubra.core.Colour.BLACK }
     let light = behind.to_light()
-    let (red, green, blue) = (light.x.to_f64(), light.y.to_f64(), light.z.to_f64())
-    let colours = Metal.at(Metal.colours(how), 0)
-    let depth = Metal.depth(how)
-    Metal.set_texture(colours, papers.0)
-    Metal.set_texture(depth, papers.1)
-    Metal.set_before(colours, if pass == .SeeThrough { GO_ON } else { CLEAR })
-    Metal.set_before(depth, if pass == .SeeThrough { GO_ON } else { CLEAR })
-    Metal.set_clear(colours, Clear { red, green, blue, alpha: 1.0 })
-    Metal.set_clear_depth(depth, 0.0)
-    if pass == .Solid {
-        Metal.set_after(colours, KEEP)
-        Metal.set_joined(depth, papers.2)
-        Metal.set_after(depth, KEEP_AND_JOIN_SAMPLES)
-    } else {
-        Metal.set_joined(colours, papers.2)
-        Metal.set_after(colours, JOIN_SAMPLES)
-        Metal.set_after(depth, FORGET)
+    if !form.has_holes { return light.truncate().extend(1.0) }
+    light.truncate().scale(light.w).extend(light.w)
+}
+
+priv fn order_part(
+    mut card: Card,
+    painter: Obj,
+    picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
+    lists: Lists,
+    part: Seeing,
+    solid: Obj,
+    form: Form,
+) needs { Metal } fails { Problem } {
+    give_all(mut card, painter, picture, frame, lists, solid)?
+    if part != .SeeThrough {
+        order_things(mut card, painter, picture, frame.solids, lists.solids, lists, form)?
+        if frame.has_sky { order_sky(mut card, painter, form)? }
     }
-    how
+    if part != .Solid {
+        order_things(mut card, painter, picture, frame.see_through, lists.see_through, lists, form)?
+    }
 }
 
 /// Hands over what is the same for everything in a pass.
@@ -170,7 +164,7 @@ priv fn give_all(
     picture: rubra.draw.Picture,
     frame: rubra.draw.Frame,
     lists: Lists,
-    pass: Pass,
+    solid: Obj,
 ) needs { Metal } fails { Problem } {
     let bytes = frame.globals.len() * BYTES_OF_FLOAT
     Metal.set_front(painter, AGAINST_THE_CLOCK)
@@ -188,15 +182,14 @@ priv fn give_all(
     Metal.give_sampler_to_corners(painter, card.sky_sampler, rubra.draw.SKY_SAMPLER_AT)
     Metal.give_texture(painter, card.shadows, rubra.draw.SHADOWS_AT)
     Metal.give_sampler(painter, card.shadow_sampler, rubra.draw.SHADOW_SAMPLER_AT)
-    let solid = if pass == .SeeThrough && card.deep is .Some(deep) { deep.solid } else { card.no_depth }
     Metal.give_texture(painter, solid, rubra.draw.SOLID_DEPTH_AT)
     Metal.give_buffer_to_dots(painter, lists.cells, 0, rubra.draw.CELLS_AT)
     Metal.give_buffer_to_dots(painter, lists.lamps, 0, rubra.draw.LAMPS_AT)
 }
 
 /// The sky comes after all solid things, so that only dots are worked out where nothing is.
-priv fn order_sky(card: Card, painter: Obj) needs { Metal } {
-    Metal.use_pipeline(painter, card.sky)
+priv fn order_sky(mut card: Card, painter: Obj, form: Form) needs { Metal } fails { Problem } {
+    Metal.use_pipeline(painter, sky_pipeline(mut card, form)?)
     Metal.use_depth(painter, card.depth_of_sky)
     Metal.hide(painter, NO_SIDE)
     Metal.draw_plain(painter, TRIANGLES, 0, 3)
@@ -209,6 +202,7 @@ priv fn order_things(
     batch: rubra.draw.Batch,
     things: Things,
     lists: Lists,
+    form: Form,
 ) needs { Metal } fails { Problem } {
     let before: Option<(u64, bool, bool)> = .None
     for i in 0..batch.orders.len() {
@@ -217,7 +211,7 @@ priv fn order_things(
         if before != .Some((one.material, is_loose, is_rich)) {
             let material: view rubra.draw.KeptMaterial = picture.kept_materials()[one.material]
             let purpose: Purpose = if is_loose { .Loose } else { .Things }
-            use_material(mut card, painter, picture, material, purpose, is_rich)?
+            use_material(mut card, painter, picture, material, purpose, is_rich, form)?
             before = .Some((one.material, is_loose, is_rich))
         }
         if one.mesh is .Some(mesh) {
@@ -276,8 +270,9 @@ priv fn use_material(
     material: rubra.draw.KeptMaterial,
     purpose: Purpose,
     is_rich: bool,
+    form: Form,
 ) needs { Metal } fails { Problem } {
-    Metal.use_pipeline(painter, pipeline_for(mut card, picture, material, purpose, is_rich)?)
+    Metal.use_pipeline(painter, pipeline_for(mut card, picture, material, purpose, is_rich, form)?)
     Metal.use_depth(painter, card.depths[depth_number(material.states)])
     Metal.hide(painter, match material.states.side {
         .Outside => BACK

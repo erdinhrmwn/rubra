@@ -1,0 +1,266 @@
+/// Which rules of a font are used for which script. That is worked out once, when the font is read.
+namespace rubra.draw2d
+
+/// Letters that a rule can begin with, roughly: a letter that is not in here is none of them. It saves
+/// looking through most lists.
+@derive(Copy)
+priv struct LetterSieve { fine: u64 = 0, coarse: u64 = 0 }
+
+priv fn may_hold(sieve: LetterSieve, number: u64) -> bool {
+    sieve.fine >> (number & 63) & 1 == 1 && sieve.coarse >> (number >> 6 & 63) & 1 == 1
+}
+
+/// Adds all letters from `first` to `last`.
+priv fn add_to_sieve(mut sieve: LetterSieve, first: u64, last: u64) {
+    if last < first { return }
+    let fine_count = std.num.min(last - first, 63)
+    for number in first..=first + fine_count { sieve.fine |= 1u64 << (number & 63) }
+    let coarse_count = std.num.min((last >> 6) - (first >> 6), 63)
+    for number in (first >> 6)..=(first >> 6) + coarse_count { sieve.coarse |= 1u64 << (number & 63) }
+}
+
+/// A rule, when it is used, and for which letters.
+@derive(Copy)
+priv struct RuleUse {
+    rule: u64
+    /// Arabic has rules that have to be through with the whole text before others begin.
+    stage: u64
+    wants: u32
+    minds_joiners: bool
+    sieve: LetterSieve = LetterSieve {}
+}
+
+/// The rules for one script, as a part of the list of all rules.
+@derive(Copy)
+priv struct RuleRange { from: u64 = 0, past: u64 = 0 }
+
+/// The rules of a font for all scripts.
+priv struct RulePlans {
+    uses: Vec<RuleUse> = []
+    /// For each script, by its number.
+    replacing: [RuleRange; 19] = [RuleRange {}; 19]
+    placing: [RuleRange; 19] = [RuleRange {}; 19]
+    /// Scripts for which the font has kerning, or places for marks, in `GPOS`.
+    kerns: u64 = 0
+    places_marks: u64 = 0
+}
+
+/// Uses of rules that are kept of one font, and letters that are looked at for sieves.
+priv const MOST_USES: u64 = 65_536
+priv const MOST_SIEVED: u64 = 2_000_000
+
+/// Names of groups of rules, as numbers of four letters.
+priv const KERN_RULES: u64 = 0x6B65726E
+priv const MARK_RULES: u64 = 0x6D61726B
+/// The script whose rules are used when a font names none of the wanted one.
+priv const ANY_SCRIPT: u64 = 0x44464C54
+priv const ANY_SCRIPT_SMALL: u64 = 0x64666C74
+priv const LATIN_SCRIPT: u64 = 0x6C61746E
+
+/// How a group of rules is used: in which stage, and by which letters.
+@derive(Copy)
+priv struct RuleGroupUse { stage: u64, wants: u32 }
+
+/// When a group of rules is used that puts letters in the place of others, or nothing for one that a text
+/// has to ask for, such as small capitals.
+priv fn replacing_use(name: str, joins: bool) -> Option<RuleGroupUse> {
+    let stage: u64 = match name {
+        "ltra" | "ltrm" | "rtla" => 0
+        "ccmp" | "locl" => 1
+        "isol" => 2
+        "fina" => 3
+        "medi" => 4
+        "init" => 5
+        "rlig" => 6
+        "calt" => 7
+        "rclt" | "liga" | "clig" | "mset" => 8
+        _ => return .None
+    }
+    let wants = match name {
+        "ltra" | "ltrm" => ONLY_RIGHTWARD
+        "rtla" => ONLY_LEFTWARD
+        "isol" => FORM_ALONE
+        "fina" => FORM_LAST
+        "medi" => FORM_MIDDLE
+        "init" => FORM_FIRST
+        "liga" | "clig" => FOR_BEAUTY
+        _ => FORM_ANY
+    }
+    let is_form = stage >= 2 && stage <= 5 || name == "mset"
+    if !joins && is_form { return .None }
+    .Some(RuleGroupUse { stage: if joins { stage } else { 1 }, wants })
+}
+
+priv fn placing_use(name: str) -> Option<RuleGroupUse> {
+    match name {
+        "kern" | "mark" | "mkmk" | "curs" | "dist" | "abvm" | "blwm" => {
+            .Some(RuleGroupUse { stage: 0, wants: FORM_ANY })
+        }
+        _ => .None
+    }
+}
+
+/// Works out the rules of a font for all scripts.
+priv fn read_plans(gsub: [u8], gpos: [u8]) -> RulePlans {
+    let plans = RulePlans {}
+    let budget = MOST_SIEVED
+    for script in 0..SCRIPT_NAMES.len() {
+        let twin = twin_of(gsub, script)
+        plans.replacing[script] = if twin < script {
+            plans.replacing[twin]
+        } else {
+            plan_script(gsub, script, false, mut plans, mut budget)
+        }
+        let other_twin = twin_of(gpos, script)
+        if other_twin < script {
+            plans.placing[script] = plans.placing[other_twin]
+            plans.kerns |= (plans.kerns >> other_twin & 1) << script
+            plans.places_marks |= (plans.places_marks >> other_twin & 1) << script
+        } else {
+            plans.placing[script] = plan_script(gpos, script, true, mut plans, mut budget)
+        }
+    }
+    plans
+}
+
+/// The first script that uses the same rules in the same way. Most fonts name only a few scripts, and have
+/// one list for all others.
+priv fn twin_of(table: [u8], script: u64) -> u64 {
+    let own = groups_of_script(table, script)
+    for other in 0..script {
+        let is_same = groups_of_script(table, other) == own && joins_letters(other) == joins_letters(script)
+        if is_same { return other }
+    }
+    script
+}
+
+/// The list of groups of rules for a script, which is 0 when the font has none.
+priv fn groups_of_script(table: [u8], script: u64) -> u64 {
+    let scripts = spot_in(table, 0, 4)
+    if scripts == 0 { return 0 }
+
+    let wanted: [u64; 4] = [SCRIPT_NAMES[script].to_u64(), ANY_SCRIPT, ANY_SCRIPT_SMALL, LATIN_SCRIPT]
+    for name in wanted {
+        for i in 0..short_at(table, scripts) {
+            let entry = scripts + 2 + i * 6
+            if long_at(table, entry) != name { continue }
+            let found = spot_in(table, scripts, entry + 4)
+            return spot_in(table, found, found)
+        }
+    }
+    0
+}
+
+/// Adds the rules for one script to the list, in the order in which they are used.
+priv fn plan_script(
+    table: [u8],
+    script: u64,
+    is_placing: bool,
+    mut plans: RulePlans,
+    mut budget: u64,
+) -> RuleRange {
+    let range = RuleRange { from: plans.uses.len(), past: plans.uses.len() }
+    let groups = spot_in(table, 0, 6)
+    let own = groups_of_script(table, script)
+    if groups == 0 || own == 0 { return range }
+
+    // One group may be needed whatever a text wants, and stands before the others.
+    let minds_joiners = joins_letters(script)
+    let uses: Vec<RuleUse> = []
+    for i in 0..=short_at(table, own + 4) {
+        let number = short_at(table, if i == 0 { own + 2 } else { own + 4 + i * 2 })
+        if number >= short_at(table, groups) { continue }
+
+        let entry = groups + 2 + number * 6
+        let name = long_at(table, entry)
+        let known = if is_placing {
+            placing_use(tag_name(name))
+        } else {
+            replacing_use(tag_name(name), minds_joiners)
+        }
+        let use = if i == 0 { known ?? RuleGroupUse { stage: 1, wants: FORM_ANY } } else {
+            let .Some(use) = known else { continue }
+            use
+        }
+        if is_placing && name == KERN_RULES { plans.kerns |= 1u64 << script }
+        if is_placing && name == MARK_RULES { plans.places_marks |= 1u64 << script }
+        let group = spot_in(table, groups, entry + 4)
+        for k in 0..short_at(table, group + 2) {
+            if plans.uses.len() + uses.len() >= MOST_USES { break }
+            let rule = short_at(table, group + 4 + k * 2)
+            uses.push(RuleUse { rule, stage: use.stage, wants: use.wants, minds_joiners })
+        }
+    }
+    tidy_uses(mut uses)
+    for use in uses {
+        let sieve = sieve_of(table, use.rule, is_placing, mut budget)
+        plans.uses.push(RuleUse { sieve, ..use })
+    }
+    range.past = plans.uses.len()
+    range
+}
+
+/// Whether letters of a script have other forms at the end of a word than in its middle.
+priv fn joins_letters(script: u64) -> bool {
+    match script {
+        SCRIPT_ARABIC | SCRIPT_SYRIAC | SCRIPT_NKO | SCRIPT_ADLAM | SCRIPT_MANDAIC => true
+        _ => false
+    }
+}
+
+/// Sorts rules by when they are used, and makes one of those that are named more than once.
+priv fn tidy_uses(mut uses: Vec<RuleUse>) {
+    uses.sort_by { a, b =>
+        if a.stage == b.stage { a.rule.cmp(b.rule) } else { a.stage.cmp(b.stage) }
+    }
+    let kept: u64 = 0
+    for i in 0..uses.len() {
+        let is_same = kept > 0 && uses[kept - 1].rule == uses[i].rule && uses[kept - 1].stage == uses[i].stage
+        if is_same {
+            uses[kept - 1].wants |= uses[i].wants
+            continue
+        }
+        uses[kept] = uses[i]
+        kept += 1
+    }
+    uses.truncate(kept)
+}
+
+/// Gathers the letters that a rule can begin with.
+priv fn sieve_of(table: [u8], number: u64, is_placing: bool, mut budget: u64) -> LetterSieve {
+    let everything = LetterSieve { fine: std.u64.MAX, coarse: std.u64.MAX }
+    let rule = rule_at(table, number)
+    if rule == 0 { return LetterSieve {} }
+
+    let sieve = LetterSieve {}
+    for i in 0..short_at(table, rule + 4) {
+        let part = part_of_rule(table, rule, i, is_placing)
+        if part.at == 0 { continue }
+        let list = first_list(table, part, is_placing)
+        let form = short_at(table, list)
+        let count = short_at(table, list + 2)
+        if count + 1 > budget { return everything }
+        budget -= count + 1
+        for k in 0..count {
+            if form == 1 {
+                let letter = short_at(table, list + 4 + k * 2)
+                add_to_sieve(mut sieve, letter, letter)
+            } else {
+                let range = list + 4 + k * 6
+                add_to_sieve(mut sieve, short_at(table, range), short_at(table, range + 2))
+            }
+        }
+    }
+    sieve
+}
+
+/// Where a part of a rule lists the letters that it can begin with.
+priv fn first_list(table: [u8], part: RulePart, is_placing: bool) -> u64 {
+    let around: u64 = if is_placing { 7 } else { 5 }
+    let form = short_at(table, part.at)
+    let looks_around = part.form == around || part.form == around + 1
+    if form != 3 || !looks_around { return spot_in(table, part.at, part.at + 2) }
+    // The lists of a rule in its third form stand after how many there are of them.
+    if part.form == around { return spot_in(table, part.at, part.at + 6) }
+    spot_in(table, part.at, part.at + 6 + short_at(table, part.at + 2) * 2)
+}

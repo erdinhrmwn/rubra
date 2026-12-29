@@ -1,0 +1,237 @@
+/// Solves the joints of a web at once and exactly. See webs.blood for who that is.
+namespace rubra.physics2d
+
+/// By how much joints give way to their load, as a part of how easily their bodies move. That is far less
+/// than can be seen. But a bridge without any slack would be pulled endlessly tight if they did not, and
+/// could not come to rest.
+priv const GIVES: f64 = 0.0001
+/// The same when they are only to keep still. Where a loop holds something twice there would be no answer
+/// without it.
+priv const GIVES_CALMLY: f64 = 0.00001
+
+/// Lets all webs push, so that nothing they hold moves on in a way in which it is held. With their springs
+/// they also take back what they are off by now.
+priv fn solve_webs(mut world: World, is_calm: bool) {
+    if world.knots.is_empty() || world.holds.is_empty() { return }
+    for i in 0..world.knots.len() {
+        let hold = world.knots[i].hold
+        if hold == NONE { continue }
+        look_at_knot(mut world.knots[i], world.holds[hold.to_u64()], world.motions, is_calm)
+    }
+    for i in 0..world.knots.len() { fill_ties(world.knots, world.holds, mut world.ties, i) }
+    take_apart(mut world.knots, mut world.ties, world.crossings)
+    find_pushes(mut world.knots, world.ties)
+    for i in 0..world.knots.len() {
+        let hold = world.knots[i].hold
+        if hold == NONE { continue }
+        push_knot(world.knots[i], mut world.holds[hold.to_u64()], mut world.motions)
+    }
+}
+
+/// Which push of a joint each of its ways stands for.
+priv fn roles_of(kind: JointKind) -> [u64; 3] {
+    match kind {
+        .Hinge | .Weld | .Hold => [HOLDS_X, HOLDS_Y, TURNS]
+        .Slider | .Wheel => [ACROSS, TURNS, TURNS]
+        .Rod | .Spring | .Rope | .Apart => [SPRINGS, SPRINGS, SPRINGS]
+    }
+}
+
+/// Notes in which ways a joint holds right now, and how fast its two bodies move along them.
+priv fn look_at_knot(mut knot: Knot, hold: Hold, motions: [Motion], is_calm: bool) {
+    let (one, other): (view Motion, view Motion) = (motions[hold.a.to_u64()], motions[hold.b.to_u64()])
+    let two = Two { a: one.speed, b: other.speed }
+    let reach = reach_now(hold, one.moved, other.moved)
+    let off: [f32; 3] = [0.0; 3]
+    match hold.kind {
+        .Hinge | .Weld | .Hold => {
+            let (p, q) = (reach.arm_a, reach.arm_b)
+            knot.ways = [
+                Axis { line: math.Vec2.X, spin_a: -p.y, spin_b: -q.y },
+                Axis { line: math.Vec2.Y, spin_a: p.x, spin_b: q.x },
+                TURNING,
+            ]
+            off = [reach.way.x, reach.way.y, reach.turned]
+            knot.count = if hold.kind is .Weld { 3 } else { 2 }
+        }
+        .Slider | .Wheel => {
+            let across = across_of(hold, reach)
+            knot.ways = [across, TURNING, NO_AXIS]
+            off = [reach.way.dot(across.line), reach.turned, 0.0]
+            knot.count = if hold.kind is .Slider { 2 } else { 1 }
+        }
+        .Rod | .Spring | .Rope | .Apart => {
+            let (way, long) = line_of(reach)
+            knot.ways = [way, NO_AXIS, NO_AXIS]
+            off = [long - hold.long, 0.0, 0.0]
+            knot.count = 1
+        }
+    }
+    let rate = if is_calm { 0.0 } else { hold.firm.rate }
+    let roles = roles_of(hold.kind)
+    knot.push = [0.0; 3]
+    knot.mass = NO_BLOCK
+    for i in 0..3 {
+        // Ways that it does not hold in stand for themselves, and nothing is pushed there.
+        if i >= knot.count {
+            knot.mass.rows[i][i] = 1.0
+            continue
+        }
+        knot.push[i] = -(speed_along(two, knot.ways[i]) + rate * off[i]).to_f64()
+        for j in 0..knot.count {
+            let shown = shown_by(knot.ways[i], knot.ways[j], hold.ease_a, true, true)
+                + shown_by(knot.ways[i], knot.ways[j], hold.ease_b, false, false)
+            knot.mass.rows[i][j] = shown
+        }
+        let gives = knot.mass.rows[i][i] * (if is_calm { GIVES_CALMLY } else { GIVES })
+        knot.mass.rows[i][i] += gives
+        if !is_calm { knot.push[i] -= gives * hold.pushes[roles[i]].to_f64() }
+    }
+}
+
+/// How fast a body moves along the one way when it is pushed by 1 along the other. `is_first` says for each
+/// whether the body is the first one of that joint.
+priv fn shown_by(one: Axis, two: Axis, ease: simd<f32, 4>, one_is_first: bool, two_is_first: bool) -> f64 {
+    let spin_one = if one_is_first { one.spin_a } else { one.spin_b }
+    let spin_two = if two_is_first { two.spin_a } else { two.spin_b }
+    let straight = (one.line.x * two.line.x * lane(ease, 0)).to_f64()
+        + (one.line.y * two.line.y * lane(ease, 1)).to_f64()
+    straight + (spin_one * spin_two).to_f64() * lane(ease, 2).to_f64()
+}
+
+/// Works out how what a joint pushes shows in the later ones on its bodies.
+priv fn fill_ties(knots: [Knot], holds: [Hold], mut ties: [Tie], at: u64) {
+    let knot: view Knot = knots[at]
+    for i in knot.first.to_u64()..knot.end.to_u64() {
+        ties[i].block = NO_BLOCK
+        let other: view Knot = knots[ties[i].to.to_u64()]
+        if knot.hold == NONE || other.hold == NONE { continue }
+        let (one, two): (view Hold, view Hold) = (holds[knot.hold.to_u64()], holds[other.hold.to_u64()])
+        for (slot, ease, is_first) in [(one.a, one.ease_a, true), (one.b, one.ease_b, false)] {
+            if slot == two.a { add_shown(mut ties[i].block, knot, other, ease, is_first, true) }
+            if slot == two.b { add_shown(mut ties[i].block, knot, other, ease, is_first, false) }
+        }
+    }
+}
+
+priv fn add_shown(
+    mut block: Block,
+    knot: Knot,
+    other: Knot,
+    ease: simd<f32, 4>,
+    is_first: bool,
+    is_first_there: bool,
+) {
+    let sign: f64 = if is_first == is_first_there { 1.0 } else { -1.0 }
+    for i in 0..knot.count {
+        for j in 0..other.count {
+            block.rows[i][j] += sign * shown_by(knot.ways[i], other.ways[j], ease, is_first, is_first_there)
+        }
+    }
+}
+
+/// Takes one joint after the other out of the equations of all later ones.
+priv fn take_apart(mut knots: [Knot], mut ties: [Tie], crossings: [u32]) {
+    let next: u64 = 0
+    for i in 0..knots.len() {
+        let (first, end) = (knots[i].first.to_u64(), knots[i].end.to_u64())
+        let mass = turned_over(knots[i].mass)
+        knots[i].mass = mass
+        if knots[i].hold == NONE {
+            // Nothing in it, as it rests.
+            next += (end - first) * (end - first + 1) / 2 - (end - first)
+            continue
+        }
+        for one in first..end {
+            let before = ties[one].block
+            let share = times(mass, before)
+            take_away(mut knots[ties[one].to.to_u64()].mass, before, share)
+            for two in (one + 1)..end {
+                let at = crossings[next].to_u64()
+                next += 1
+                // The later one still has its own block, as they are gone through in order.
+                let later = ties[two].block
+                take_away(mut ties[at].block, share, later)
+            }
+            ties[one].block = share
+        }
+    }
+}
+
+/// Finds what each joint has to push, from the equations taken apart.
+priv fn find_pushes(mut knots: [Knot], ties: [Tie]) {
+    for i in 0..knots.len() {
+        let push = knots[i].push
+        for at in knots[i].first.to_u64()..knots[i].end.to_u64() {
+            let (to, rows) = (ties[at].to.to_u64(), ties[at].block.rows)
+            for j in 0..3 {
+                knots[to].push[j] -= rows[0][j] * push[0] + rows[1][j] * push[1] + rows[2][j] * push[2]
+            }
+        }
+        knots[i].push = through(knots[i].mass, push)
+    }
+    for back in 0..knots.len() {
+        let i = knots.len() - 1 - back
+        for at in knots[i].first.to_u64()..knots[i].end.to_u64() {
+            let other = knots[ties[at].to.to_u64()].push
+            let less = through(ties[at].block, other)
+            for j in 0..3 { knots[i].push[j] -= less[j] }
+        }
+    }
+}
+
+priv fn push_knot(knot: Knot, mut hold: Hold, mut motions: [Motion]) {
+    let (a, b) = (hold.a.to_u64(), hold.b.to_u64())
+    let two = Two { a: motions[a].speed, b: motions[b].speed }
+    let roles = roles_of(hold.kind)
+    for i in 0..knot.count {
+        let push = knot.push[i].to_f32()
+        hold.pushes[roles[i]] += push
+        push_two(mut hold, mut two, knot.ways[i], push)
+    }
+    motions[a].speed = two.a
+    motions[b].speed = two.b
+}
+
+priv fn through(block: Block, v: [f64; 3]) -> [f64; 3] {
+    let r: view [[f64; 3]; 3] = block.rows
+    [
+        r[0][0] * v[0] + r[0][1] * v[1] + r[0][2] * v[2],
+        r[1][0] * v[0] + r[1][1] * v[1] + r[1][2] * v[2],
+        r[2][0] * v[0] + r[2][1] * v[1] + r[2][2] * v[2],
+    ]
+}
+
+priv fn times(a: Block, b: Block) -> Block {
+    let sum = NO_BLOCK
+    for i in 0..3 {
+        for j in 0..3 {
+            sum.rows[i][j] = a.rows[i][0] * b.rows[0][j] + a.rows[i][1] * b.rows[1][j]
+                + a.rows[i][2] * b.rows[2][j]
+        }
+    }
+    sum
+}
+
+/// Takes `a` on its side times `b` away from a block.
+priv fn take_away(mut block: Block, a: Block, b: Block) {
+    for i in 0..3 {
+        for j in 0..3 {
+            block.rows[i][j] -= a.rows[0][i] * b.rows[0][j] + a.rows[1][i] * b.rows[1][j]
+                + a.rows[2][i] * b.rows[2][j]
+        }
+    }
+}
+
+/// The block that undoes this one, which reads the same on its side.
+priv fn turned_over(block: Block) -> Block {
+    let (a, b, c) = (block.rows[0][0], block.rows[0][1], block.rows[0][2])
+    let (d, e, f) = (block.rows[1][1], block.rows[1][2], block.rows[2][2])
+    let (first, second, third) = (d * f - e * e, c * e - b * f, b * e - c * d)
+    let size = a * first + b * second + c * third
+    if size == 0.0 { return NO_BLOCK }
+    let over = 1.0 / size
+    let (yy, yz, zz) = ((a * f - c * c) * over, (b * c - a * e) * over, (a * d - b * b) * over)
+    let (xx, xy, xz) = (first * over, second * over, third * over)
+    Block { rows: [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]] }
+}

@@ -1,0 +1,399 @@
+namespace rubra.physics2d
+
+priv const STEP: f32 = 1.0 / 60.0
+
+priv fn vec(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
+
+priv fn abs(x: f32) -> f32 { std.f32.abs(x) }
+
+/// A world with a way to make entities for it.
+priv struct Scene { world: World, all: rubra.core.Entities }
+
+priv fn empty_scene(metre: f32 = 1.0) -> Scene {
+    Scene { world: World.new(metre), all: rubra.core.Entities.new() }
+}
+
+/// On ground whose top is at 0.
+priv fn on_ground(metre: f32 = 1.0) -> Scene {
+    let s = empty_scene(metre)
+    let _ = put_in(mut s, Body.fixed(.Box(vec(200.0, 1.0).scale(metre)), vec(0.0, metre)))
+    s
+}
+
+priv fn put_in(mut s: Scene, body: Body) -> rubra.core.Entity {
+    let e = s.all.spawn()
+    s.world.add(e, body)
+    e
+}
+
+/// A box with sides of a metre.
+priv fn crate_at(x: f32, y: f32) -> Body { Body.loose(.Box(math.Vec2.splat(0.5)), vec(x, y), 500.0) }
+
+priv fn play(mut s: Scene, steps: u64) {
+    for _ in 0..steps { s.world.step(STEP) }
+}
+
+priv fn place(s: Scene, e: rubra.core.Entity) -> math.Vec2 {
+    let .Some(body) = s.world.body(e) else { return math.Vec2.splat(std.f32.NAN) }
+    body.position
+}
+
+priv fn speed(s: Scene, e: rubra.core.Entity) -> math.Vec2 {
+    let .Some(body) = s.world.body(e) else { return math.Vec2.splat(std.f32.NAN) }
+    body.velocity
+}
+
+priv fn angle(s: Scene, e: rubra.core.Entity) -> f32 {
+    let .Some(body) = s.world.body(e) else { return std.f32.NAN }
+    body.angle
+}
+
+/// How far boxes are from where they belong at most, up or down and to the side.
+@derive(Copy)
+priv struct Off { height: f32, aside: f32 }
+
+priv fn off_by(s: Scene, boxes: Vec<rubra.core.Entity>, places: Vec<math.Vec2>) -> Off {
+    let worst = Off { height: 0.0, aside: 0.0 }
+    for i in 0..places.len() {
+        let away = place(s, boxes[i]).sub(places[i])
+        worst.height = std.f32.max(worst.height, abs(away.y))
+        worst.aside = std.f32.max(worst.aside, abs(away.x))
+    }
+    worst
+}
+
+priv fn build(mut s: Scene, places: Vec<math.Vec2>, metre: f32 = 1.0) -> Vec<rubra.core.Entity> {
+    let shape = math.Vec2.splat(0.5 * metre)
+    [ put_in(mut s, Body.loose(.Box(shape), p, 500.0)) for p in places ]
+}
+
+/// The same after some steps, with nothing asleep, for boxes that belong at `goals`.
+priv fn worst_after(starts: Vec<math.Vec2>, goals: Vec<math.Vec2>, steps: u64) -> Off {
+    let s = on_ground()
+    s.world.may_sleep = false
+    let boxes = build(mut s, starts)
+    play(mut s, steps)
+    off_by(s, boxes, goals)
+}
+
+/// Boxes above each other, with `gap` between them.
+priv fn tower(high: u64, gap: f32 = 0.0) -> Vec<math.Vec2> {
+    [ vec(0.0, -0.5 - i.to_f32() * (1.0 + gap)) for i in 0..high ]
+}
+
+/// `wide` boxes in the lowest row, and one less in each above.
+priv fn pyramid(wide: u64, gap: f32 = 0.0) -> Vec<math.Vec2> {
+    let places: Vec<math.Vec2> = []
+    for level in 0..wide {
+        let row = wide - level
+        for i in 0..row {
+            let x = (i.to_f32() - (row - 1).to_f32() / 2.0) * 1.025
+            places.push(vec(x, -0.5 - level.to_f32() * (1.0 + gap)))
+        }
+    }
+    places
+}
+
+/// How far a pile may be off: 5 mm in height for each box, and to the side what nobody sees.
+priv fn stands(off: Off) -> bool { off.height < 0.005 && off.aside < 0.03 }
+
+test "physics2d.solver: a tower of 20 stands for a minute" {
+    assert stands(worst_after(tower(20), tower(20), 3600))
+}
+
+test "physics2d.solver: a tower of 40 stands for a minute" {
+    assert stands(worst_after(tower(40), tower(40), 3600))
+}
+
+test "physics2d.solver: a pyramid of 20 rows stands for a minute" {
+    assert stands(worst_after(pyramid(20), pyramid(20), 3600))
+}
+
+test "physics2d.solver: a pyramid of 100 rows stands" {
+    assert stands(worst_after(pyramid(100), pyramid(100), 120))
+}
+
+// Nobody hands the weight down here, as each box falls onto the one below. The contacts have to find out
+// what they carry.
+test "physics2d.solver: towers and pyramids that fall into place end up as high as they should" {
+    assert stands(worst_after(tower(20, 0.005), tower(20), 1200))
+    assert stands(worst_after(tower(40, 0.005), tower(40), 1800))
+    assert stands(worst_after(pyramid(20, 0.005), pyramid(20), 1200))
+}
+
+test "physics2d.solver: piles go to sleep, and lie as they should when they do" {
+    let goals = [tower(20), tower(40), pyramid(20), tower(20), pyramid(20)]
+    let starts = [tower(20), tower(40), pyramid(20), tower(20, 0.005), pyramid(20, 0.005)]
+    for i in 0..5 {
+        let s = on_ground()
+        let boxes = build(mut s, starts[i])
+        play(mut s, 900)
+        assert s.world.numbers().awake == 0 && stands(off_by(s, boxes, goals[i]))
+    }
+}
+
+test "physics2d.solver: a game that counts in dots has stacks as steady as one in metres" {
+    let dots: f32 = 32.0
+    for sleeps in [false, true] {
+        let s = on_ground(dots)
+        s.world.may_sleep = sleeps
+        let places = [ p.scale(dots) for p in tower(20) ]
+        let boxes = build(mut s, places, dots)
+        play(mut s, 1800)
+        let off = off_by(s, boxes, places)
+        assert stands(Off { height: off.height / dots, aside: off.aside / dots })
+        assert !sleeps || s.world.numbers().awake == 0
+    }
+}
+
+test "physics2d.solver: when a tower loses its upper half the rest stays where it is" {
+    let s = on_ground()
+    let places = tower(20)
+    let boxes = build(mut s, places)
+    play(mut s, 120)
+    for i in 10..20 { assert s.world.remove(boxes[i]) }
+    assert !s.world.sleeps(boxes[9])
+    play(mut s, 600)
+    assert stands(off_by(s, boxes.slice(0, 10), places.slice(0, 10)))
+    assert s.world.numbers().awake == 0
+}
+
+test "physics2d.solver: a falling ball follows the formula from school" {
+    let s = empty_scene()
+    let ball = put_in(mut s, Body.loose(.Ball(0.5), vec(0.0, -100.0), 1000.0))
+    play(mut s, 120)
+    // Half of 9.81 · 2² is 19.62. Small steps come to that times (1 + 1 / 480).
+    assert abs(place(s, ball).y + 80.38) < 0.05
+    assert abs(speed(s, ball).y - 19.62) < 0.001
+}
+
+test "physics2d.solver: every shape comes to rest on the ground at the right height" {
+    let corners = [vec(-0.5, 0.2), vec(0.5, 0.2), vec(0.0, -0.4)]
+    let wedge = Polygon.around(corners.to_vec()) ?? Polygon.regular(3, 1.0)
+    let shapes: Vec<(Shape, f32)> = [
+        (.Ball(0.5), 0.5)
+        (.Box(vec(0.3, 0.7)), 0.7)
+        (.Capsule { half: 0.5, radius: 0.3 }, 0.8)
+        (.Polygon(wedge), 0.2)
+        (.Polygon(Polygon.rounded_box(vec(0.6, 0.4), 0.1)), 0.4)
+    ]
+    for i in 0..shapes.len() {
+        let height = shapes[i].1
+        let s = on_ground()
+        let e = put_in(mut s, Body.loose(shapes[i].0.clone(), vec(0.0, -height - 0.3), 700.0))
+        play(mut s, 180)
+        assert abs(place(s, e).y + height) < 0.001
+    }
+}
+
+test "physics2d.solver: a bounce comes back as high as the square of the bounciness says" {
+    let s = on_ground()
+    let ball = put_in(mut s, Body { bounce: 0.5, ..Body.loose(.Ball(0.5), vec(0.0, -4.5), 100.0) })
+    let highest: f32 = 0.0
+    let has_met = false
+    for _ in 0..200 {
+        play(mut s, 1)
+        if speed(s, ball).y < 0.0 { has_met = true }
+        if has_met { highest = std.f32.min(highest, place(s, ball).y) }
+        if has_met && speed(s, ball).y > 0.0 { break }
+    }
+    // It fell by 4 m, and comes back by a quarter of that.
+    assert abs(highest + 1.5) < 0.05
+}
+
+test "physics2d.solver: a crate on a slope slides when it is steeper than friction holds, and not before" {
+    // Friction of 0.5 holds up to atan(0.5), which is 26.6 degrees.
+    for (degrees, slides) in [(24.0f32, false), (29.0, true)] {
+        let tilt = degrees * std.f32.PI / 180.0
+        let s = empty_scene()
+        let _ = put_in(mut s, Body { angle: tilt, ..Body.fixed(.Box(vec(50.0, 1.0)), math.Vec2.ZERO) })
+        let (sin, cos) = std.f32.sin_cos(tilt)
+        let start = vec(sin, -cos).scale(1.5)
+        let e = put_in(mut s, Body { angle: tilt, ..crate_at(start.x, start.y) })
+        play(mut s, 120)
+        let went = place(s, e).distance(start)
+        // Down the slope it speeds up with g · (sin - 0.5 · cos).
+        let far = if slides { 2.0 * 9.81 * (sin - 0.5 * cos) } else { 0.0 }
+        assert abs(went - far) < 0.02 + far * 0.03
+    }
+}
+
+test "physics2d.solver: what hits a pile of the same mass in a line hands its speed on" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec2.ZERO
+    let ball = Body { bounce: 1.0, ..Body.loose(.Ball(0.5), math.Vec2.ZERO, 100.0) }
+    let first = put_in(mut s, Body { velocity: vec(5.0, 0.0), ..ball.clone() })
+    let last = put_in(mut s, Body { position: vec(3.0, 0.0), ..ball })
+    play(mut s, 60)
+    assert abs(speed(s, first).x) < 0.05 && abs(speed(s, last).x - 5.0) < 0.05
+}
+
+test "physics2d.solver: small balls at 200 metres per second go through nothing" {
+    let s = empty_scene()
+    // A thin wall of its own, a line, and a crate of a paper's thickness, each with its own ball.
+    let _ = put_in(mut s, Body.fixed(.Box(vec(0.001, 5.0)), vec(30.0, 0.0)))
+    let line = Chain { has_two_sides: true, ..Chain.open([vec(30.0, 15.0), vec(30.0, 5.0)].to_vec()) }
+    let _ = put_in(mut s, Body.ground(move line))
+    let _ = put_in(mut s, Body.driven(.Box(vec(0.001, 5.0)), vec(30.0, 20.0)))
+    s.world.gravity = math.Vec2.ZERO
+    let chance = rubra.core.Random.new(4)
+    let balls: Vec<rubra.core.Entity> = []
+    for i in 0..60 {
+        let y = (i % 3).to_f32() * 10.0 + chance.between(-3.0, 3.0)
+        let ball = Body.loose(.Ball(0.01), vec(chance.between(-20.0, 0.0), y), 1000.0)
+        balls.push(put_in(mut s, Body { velocity: vec(200.0, 0.0), ..ball }))
+    }
+    for _ in 0..30 {
+        play(mut s, 1)
+        for ball in balls { assert place(s, ball).x < 30.0 }
+    }
+}
+
+/// How high the floor of thin lines is at `x`: a sine of which every fourth metre is a corner.
+priv fn floor_at(x: f32) -> f32 {
+    let part = (x + 40.0) / 4.0
+    let first = std.f32.floor(part)
+    let (left, right) = (std.f32.sin(first), std.f32.sin(first + 1.0))
+    left + (right - left) * (part - first)
+}
+
+test "physics2d.solver: fast boxes and balls that spin do not go through a floor of thin lines" {
+    for seed in 0..12 {
+        let s = empty_scene()
+        let points = [ vec(-40.0 + i.to_f32() * 4.0, std.f32.sin(i.to_f32())) for i in 0..21 ]
+        let _ = put_in(mut s, Body.ground(.open(points)))
+        let chance = rubra.core.Random.new(seed)
+        let all: Vec<rubra.core.Entity> = []
+        for _ in 0..40 {
+            let from = vec(chance.between(-20.0, 20.0), chance.between(-60.0, -20.0))
+            let shape: Shape = if seed % 2 == 0 { .Box(vec(0.05, 0.05)) } else { .Ball(0.03) }
+            let velocity = vec(chance.between(-40.0, 40.0), 200.0)
+            let body = Body { velocity, ..Body.loose(shape, from, 1000.0) }
+            all.push(put_in(mut s, Body { spin: chance.between(-50.0, 50.0), ..body }))
+        }
+        let is_out: Vec<bool> = Vec.filled(all.len(), false)
+        for _ in 0..180 {
+            play(mut s, 1)
+            for i in 0..all.len() {
+                let at = place(s, all[i])
+                // Those that hop off at the ends fall on.
+                if abs(at.x) > 39.0 { is_out[i] = true }
+                assert is_out[i] || at.y < floor_at(at.x) + 0.02
+            }
+        }
+        assert is_out.count({ out => out }) < 30
+    }
+}
+
+test "physics2d.solver: what flies over a hill in one step does not land within it" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec2.ZERO
+    let hill = [vec(-20.0, 0.0), vec(-1.0, 0.0), vec(0.0, -1.0), vec(1.0, 0.0), vec(20.0, 0.0)]
+    let _ = put_in(mut s, Body.ground(.open(hill.to_vec())))
+    let balls: Vec<rubra.core.Entity> = []
+    for i in 0..40 {
+        // Each comes over the top at another height, and goes down behind it.
+        let over = vec(0.0, -1.05 - i.to_f32() * 0.01)
+        let way = vec(1.0, 0.8).normalize_or_zero()
+        let ball = Body.loose(.Ball(0.02), over.sub(way.scale(0.5 + i.to_f32() * 0.08)), 1000.0)
+        balls.push(put_in(mut s, Body { velocity: way.scale(200.0), ..ball }))
+    }
+    for _ in 0..5 {
+        play(mut s, 1)
+        for ball in balls {
+            let at = place(s, ball)
+            assert at.y < -std.f32.max(1.0 - abs(at.x), 0.0)
+        }
+    }
+}
+
+test "physics2d.solver: how gaps change while things turn is worked out along the arc" {
+    let s = on_ground()
+    let _ = put_in(mut s, crate_at(0.0, -0.5))
+    play(mut s, 1)
+    let batch = s.world.batches[0]
+    let turn: f32 = 0.1
+    s.world.motions[batch.b[0].to_u64()].moved = numbers(0.0, 0.0, turn, 0.0)
+    s.world.motions[batch.a[0].to_u64()].moved = ZEROS
+    let (a, b) = (batch.a, batch.b)
+    measure_opened(mut batch, s.world.motions, a, b)
+    // The middle of its lower side goes up and to the left: half a metre from its middle, by 1 - cos.
+    let exact = 0.5 * (1.0 - std.f32.cos(turn))
+    assert abs(lane(batch.opened, 0) - exact) < 0.0001 && lane(batch.opened_along, 0) == turn
+}
+
+test "physics2d.solver: the same steps end in the same bits" {
+    let sums: Vec<u64> = []
+    for _ in 0..2 {
+        let s = heap(3)
+        play(mut s, 240)
+        sums.push(s.world.sum())
+    }
+    assert sums[0] == sums[1]
+}
+
+/// Things of all shapes above each other in a pit.
+priv fn heap(seed: u64) -> Scene {
+    let s = empty_scene()
+    let pit = [vec(-6.0, -12.0), vec(-6.0, 0.0), vec(6.0, 0.0), vec(6.0, -12.0)]
+    let _ = put_in(mut s, Body.ground(.open(pit.to_vec())))
+    let chance = rubra.core.Random.new(seed)
+    for i in 0..120 {
+        let shape = any_shape(mut chance, i)
+        let at = vec(chance.between(-5.0, 5.0), -1.0 - i.to_f32() * 0.4)
+        let body = Body.loose(move shape, at, 600.0)
+        let _ = put_in(mut s, Body { angle: chance.between(-3.0, 3.0), ..body })
+    }
+    s
+}
+
+/// Up to about a metre long, of the kind with this number.
+priv fn any_shape(mut chance: rubra.core.Random, kind: u64) -> Shape {
+    match kind % 6 {
+        0 => Shape.Ball(chance.between(0.1, 0.5))
+        1 => Shape.Box(vec(chance.between(0.1, 0.5), chance.between(0.1, 0.5)))
+        2 => Shape.Capsule { half: chance.between(0.05, 0.4), radius: chance.between(0.05, 0.3) }
+        3 => Shape.Polygon(Polygon.regular(3 + kind % 6, chance.between(0.2, 0.5), chance.between(0.0, 0.1)))
+        4 => {
+            let points: Vec<math.Vec2> = []
+            for _ in 0..5 { points.push(vec(chance.between(-0.5, 0.5), chance.between(-0.5, 0.5))) }
+            Shape.Polygon(Polygon.around(points) ?? Polygon.regular(5, 0.4))
+        }
+        _ => Shape.Compound(
+            [
+                Part { shape: .Box(vec(chance.between(0.2, 0.5), 0.1)) }
+                Part { shape: .Ball(0.2), position: vec(0.3, chance.between(-0.3, 0.3)), density: 3.0 }
+            ],
+        )
+    }
+}
+
+test "physics2d.solver: a heap of all shapes comes to rest in its pit, and falls asleep" {
+    let s = heap(5)
+    play(mut s, 1800)
+    let numbers = s.world.numbers()
+    assert numbers.awake == 0 && numbers.touching > 100
+    s.world.each({ _, body => assert abs(body.middle().x) < 6.0 && body.middle().y < 0.01 })
+    // Hardly anything is in anything else. One of the angled things may have got hooked on another one.
+    let (all, deep, hooked): (u64, u64, u64) = (0, 0, 0)
+    s.world.contacts({ contact =>
+        all += 1
+        if contact.gap < -0.01 { deep += 1 }
+        if contact.gap < -0.05 { hooked += 1 }
+    })
+    assert deep * 20 < all && hooked <= 2
+}
+
+@budget(max_heap_allocs: 0)
+priv fn go_on_without_memory(mut world: World) {
+    for _ in 0..60 { world.step(STEP) }
+}
+
+test "physics2d.solver: a step that goes on as before asks for no memory" {
+    let s = heap(7)
+    s.world.may_sleep = false
+    let _ = put_in(mut s, Body.area(.Box(vec(6.0, 3.0)), vec(0.0, -3.0)))
+    play(mut s, 900)
+    go_on_without_memory(mut s.world)
+    assert s.world.numbers().touching > 100
+}

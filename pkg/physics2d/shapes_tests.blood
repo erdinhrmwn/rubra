@@ -1,0 +1,164 @@
+namespace rubra.physics2d
+
+/// Area, middle and inertia, counted square by square.
+priv fn counted(shape: Shape, squares: u64) -> Weight {
+    let area = shape.bounds(math.Vec2.ZERO, 0.0)
+    let (wide, high) = (area.width / squares.to_f32(), area.height / squares.to_f32())
+    let all = NO_WEIGHT
+    let (sum, spread): (math.Vec2, f32) = (math.Vec2.ZERO, 0.0)
+    for x in 0..squares {
+        for y in 0..squares {
+            let at = vec(area.x + (x.to_f32() + 0.5) * wide, area.y + (y.to_f32() + 0.5) * high)
+            let dense: f32 = 0.0
+            each_form(shape, { form =>
+                if near_of(form.core, at).distance <= form.core.radius { dense += form.density }
+            })
+            let part = dense * wide * high
+            all.area += part
+            sum = sum.add(at.scale(part))
+            spread += part * at.length_sq()
+        }
+    }
+    let middle = sum.scale(1.0 / all.area)
+    Weight { area: all.area, middle, spread: spread - all.area * middle.length_sq() }
+}
+
+test "physics2d.shapes: size, middle and inertia are what counting little squares gives" {
+    let chance = rubra.core.Random.new(1)
+    for i in 0..36 {
+        let shape = any_shape(mut chance, i)
+        let (known, wanted) = (weight_of_shape(shape), counted(shape, 200))
+        assert abs(known.area - wanted.area) < 0.015 * wanted.area
+        assert known.middle.distance(wanted.middle) < 0.004
+        assert abs(known.spread - wanted.spread) < 0.03 * wanted.spread
+        assert abs(shape.inertia(10.0) - 10.0 * known.spread / known.area) < 0.001
+    }
+}
+
+test "physics2d.shapes: a string around points finds the corners, and no others" {
+    let corners = [vec(0.0, 0.0), vec(1.0, 0.0), vec(1.0, 1.0), vec(0.0, 1.0)]
+    let square = [corners[2], vec(0.5, 0.0), corners[0], corners[1], vec(0.4, 0.6), corners[2], corners[3]]
+    let polygon = Polygon.around(square.to_vec()) ?? Polygon.regular(3, 1.0)
+    assert polygon.len() == 4
+    for i in 0..4 { assert corners.to_vec().contains(polygon.corner(i)) }
+    // In a line, or with too many corners, there is none.
+    assert Polygon.around([vec(0.0, 0.0), vec(1.0, 1.0), vec(3.0, 3.0)].to_vec()).is_none()
+    let ring = [ pose_of(math.Vec2.ZERO, i.to_f32() * 0.6).cos for i in 0..10 ]
+    let round = [ vec(ring[i], pose_of(math.Vec2.ZERO, i.to_f32() * 0.6).sin) for i in 0..10 ]
+    assert Polygon.around(round).is_none()
+    assert Polygon.around(round.slice(0, 8)) is .Some(eight) && eight.len() == 8
+    let nothing: Vec<math.Vec2> = []
+    assert Polygon.around(nothing).is_none()
+}
+
+test "physics2d.shapes: something with a heavy end turns around that, and stands on its place" {
+    let hammer = Shape.Compound(
+        [
+            Part { shape: .Box(vec(0.5, 0.05)) }
+            Part { shape: .Box(vec(0.1, 0.2)), position: vec(0.6, 0.0), density: 10.0 }
+        ],
+    )
+    // 0.1 square metres around 0, and 0.08 around 0.6 that are ten times as dense.
+    let middle = 0.8 * 0.6 / 0.9
+    assert abs(hammer.middle().x - middle) < 0.0001 && abs(hammer.middle().y) < 0.0001
+    let s = empty_scene()
+    s.world.gravity = math.Vec2.ZERO
+    let e = put_in(mut s, Body { spin: 2.0, ..Body.loose(move hammer, vec(1.0, 1.0), 100.0) })
+    for _ in 0..200 {
+        play(mut s, 1)
+        // Its middle stays, and its place goes around that.
+        let .Some(body) = s.world.body(e) else { break }
+        assert body.middle().distance(vec(1.0 + middle, 1.0)) < 0.0001
+        assert abs(body.position.distance(body.middle()) - middle) < 0.0001
+    }
+}
+
+test "physics2d.shapes: a compound lies on the ground with the part that reaches down furthest" {
+    let table = Shape.Compound(
+        [
+            Part { shape: .Box(vec(1.0, 0.1)), position: vec(0.0, -0.9) }
+            Part { shape: .Box(vec(0.1, 0.4)), position: vec(-0.8, -0.4) }
+            Part { shape: .Box(vec(0.1, 0.4)), position: vec(0.8, -0.4) }
+        ],
+    )
+    let s = on_ground()
+    let e = put_in(mut s, Body.loose(move table, vec(0.0, -0.5), 300.0))
+    // A ball below it, which its legs leave room for, and one on top.
+    let below = put_in(mut s, Body.loose(.Ball(0.2), vec(0.0, -0.2), 300.0))
+    let above = put_in(mut s, Body.loose(.Ball(0.2), vec(0.0, -2.0), 300.0))
+    play(mut s, 240)
+    assert place(s, e).length() < 0.003 && abs(angle(s, e)) < 0.002
+    assert abs(place(s, below).y + 0.2) < 0.002
+    assert abs(place(s, above).y + 1.2) < 0.003
+}
+
+test "physics2d.shapes: round corners let a box roll over a step that stops a sharp one" {
+    let went: Vec<f32> = []
+    for shape in [Shape.Box(vec(0.3, 0.3)), Shape.Polygon(Polygon.rounded_box(vec(0.3, 0.3), 0.2))] {
+        let s = on_ground()
+        let _ = put_in(mut s, Body.fixed(.Box(vec(2.0, 0.03)), vec(3.0, -0.03)))
+        let body = Body { friction: 0.0, ..Body.loose(shape.clone(), vec(0.0, -0.3), 100.0) }
+        let e = put_in(mut s, Body { velocity: vec(3.0, 0.0), locks: Locks.UPRIGHT, ..body })
+        play(mut s, 60)
+        went.push(place(s, e).x)
+    }
+    assert went[0] < 0.71 && went[1] > 1.5
+}
+
+// A plain search over many directions says how far apart two shapes are at least, or how deep.
+test "physics2d.shapes: gaps between shapes are what looking from every direction finds" {
+    let chance = rubra.core.Random.new(3)
+    for i in 0..3000 {
+        let (a, b) = (a_core(mut chance, i), a_core(mut chance, i / 7))
+        let pose = pose_of(random_place(mut chance, 1.5), chance.between(-3.0, 3.0))
+        let other = core_at(b, pose)
+        let gap = gap_of_cores(a, other)
+        let widest = std.f32.NEG_INFINITY
+        for k in 0..720 {
+            let (sin, cos) = std.f32.sin_cos(k.to_f32() * std.f32.PI / 360.0)
+            let way = vec(cos, sin)
+            widest = std.f32.max(widest, -highest(other, way.neg()) - highest(a, way))
+        }
+        // Between two of the directions it may be a little more, and never less. They are half a degree
+        // apart, and all corners are within a metre and a half.
+        assert gap.distance > widest - 0.0001 && gap.distance < widest + 0.0065
+        assert abs(gap.other_at.sub(gap.at).dot(gap.normal) - gap.distance) < 0.0001
+        assert abs(gap.other_at.distance(gap.at) - abs(gap.distance)) < 0.0001
+    }
+}
+
+/// How far a core reaches in a direction.
+priv fn highest(core: Core, way: math.Vec2) -> f32 {
+    let most = std.f32.NEG_INFINITY
+    for i in 0..core.count { most = std.f32.max(most, core.corners[i].dot(way)) }
+    most + core.radius
+}
+
+priv fn a_core(mut chance: rubra.core.Random, kind: u64) -> Core {
+    let shape = any_shape(mut chance, kind % 5)
+    simple_core(shape)
+}
+
+test "physics2d.shapes: what touches says so, and where it is pushed out it is free" {
+    let chance = rubra.core.Random.new(5)
+    let met: u64 = 0
+    for i in 0..3000 {
+        let (a, b) = (a_core(mut chance, i), a_core(mut chance, i / 7))
+        let pose = pose_of(random_place(mut chance, 1.0), chance.between(-3.0, 3.0))
+        let other = core_at(b, pose)
+        let apart = gap_of_cores(a, other).distance
+        let found = touch_cores(a, other, 0.0)
+        // Sharp corners that hardly meet go past each other.
+        if abs(apart) < 0.002 { continue }
+        assert (found.count > 0) == (apart < 0.0)
+        if found.count == 0 { continue }
+        met += 1
+        let out = found.normal.scale(-nearest_gap(found) + 0.0005)
+        let free = core_at(other, Pose { position: out, ..NO_POSE })
+        assert gap_of_cores(a, free).distance > -0.0005
+        // The same from the other side.
+        let turned = flipped(touch_cores(other, a, 0.0))
+        assert turned.count == found.count && turned.normal.dot(found.normal) > 0.0
+    }
+    assert met > 800
+}

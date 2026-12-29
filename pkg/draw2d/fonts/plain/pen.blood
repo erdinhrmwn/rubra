@@ -1,0 +1,181 @@
+/// Draws lines with a thickness and round ends, and gives them as outlines.
+namespace rubra.draw2d
+
+/// A piece of a line that is drawn: a curve, or a straight one whose pulls lie at its ends. `out` and `back`
+/// are the ways it leaves and arrives, with a length of 1.
+@derive(Copy)
+priv struct PenPart {
+    from: math.Vec2
+    pull: math.Vec2
+    push: math.Vec2
+    to: math.Vec2
+    out: math.Vec2
+    back: math.Vec2
+}
+
+/// Outlines of pen that are being made.
+priv struct PenLines {
+    path: Path = Path.new()
+    /// The pieces of the stroke that is drawn right now, which hang together.
+    parts: Vec<PenPart> = []
+    /// Half of the thickness.
+    half: f32
+}
+
+/// A ring of letters is a little squarer than a circle, which leaves more room in it.
+priv const PEN_RING: f32 = 0.6
+/// Pieces that turn by less than this go on without a corner. It is the sine of about 3 degrees.
+priv const NO_JOIN: f32 = 0.05
+
+priv fn font_vec(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+
+/// The way that points left of this one.
+priv fn pen_left(way: math.Vec2) -> math.Vec2 { font_vec(0.0 - way.y, way.x) }
+
+/// Adds a straight piece.
+priv fn pen_line(mut pen: PenLines, from: math.Vec2, to: math.Vec2) {
+    let way = to.sub(from).normalize_or_zero()
+    if way.length_sq() == 0.0 { return }
+    pen.parts.push(PenPart { from, pull: from, push: to, to, out: way, back: way })
+}
+
+/// Adds a curve, in two halves, as the outline of a shorter curve comes out more exactly.
+priv fn pen_curve(mut pen: PenLines, a: math.Vec2, b: math.Vec2, c: math.Vec2, d: math.Vec2) {
+    let ab = a.add(b).scale(0.5)
+    let bc = b.add(c).scale(0.5)
+    let cd = c.add(d).scale(0.5)
+    let abc = ab.add(bc).scale(0.5)
+    let bcd = bc.add(cd).scale(0.5)
+    let middle = abc.add(bcd).scale(0.5)
+    pen_half_curve(mut pen, a, ab, abc, middle)
+    pen_half_curve(mut pen, middle, bcd, cd, d)
+}
+
+priv fn pen_half_curve(mut pen: PenLines, a: math.Vec2, b: math.Vec2, c: math.Vec2, d: math.Vec2) {
+    let out = b.sub(a).normalize_or_zero()
+    let back = d.sub(c).normalize_or_zero()
+    pen.parts.push(PenPart { from: a, pull: b, push: c, to: d, out, back })
+}
+
+/// Ends the stroke, and adds its outline to the path. A ring gets one outline on each side.
+priv fn pen_end(mut pen: PenLines, is_ring: bool) {
+    let count = pen.parts.len()
+    if count == 0 { return }
+
+    let first = pen.parts[0]
+    let last = pen.parts[count - 1]
+    pen.path.move_to(first.from.add(pen_left(first.out).scale(pen.half)))
+    for i in 0..count {
+        pen_side(mut pen, pen.parts[i])
+        let next = if i + 1 < count { pen.parts[i + 1] } else { first }
+        if i + 1 < count || is_ring { pen_corner(mut pen, pen.parts[i].to, pen.parts[i].back, next.out) }
+    }
+    if is_ring {
+        pen.path.close()
+        let back = last.back.neg()
+        pen.path.move_to(last.to.add(pen_left(back).scale(pen.half)))
+    } else {
+        pen_turn(mut pen, last.to, last.back, last.back.neg())
+    }
+    for k in 0..count {
+        let i = count - 1 - k
+        let part = pen.parts[i]
+        pen_side(mut pen, pen_turned(part))
+        let next = if i > 0 { pen.parts[i - 1] } else { last }
+        if i > 0 || is_ring { pen_corner(mut pen, part.from, part.out.neg(), next.back.neg()) }
+    }
+    if !is_ring { pen_turn(mut pen, first.from, first.out.neg(), first.out) }
+    pen.path.close()
+    pen.parts.clear()
+}
+
+/// The same piece, from its end to its start.
+priv fn pen_turned(part: PenPart) -> PenPart {
+    PenPart {
+        from: part.to
+        pull: part.push
+        push: part.pull
+        to: part.from
+        out: part.back.neg()
+        back: part.out.neg()
+    }
+}
+
+/// Goes along the left side of a piece.
+priv fn pen_side(mut pen: PenLines, part: PenPart) {
+    let from = part.from.add(pen_left(part.out).scale(pen.half))
+    let to = part.to.add(pen_left(part.back).scale(pen.half))
+    let is_straight = part.pull.sub(part.from).length_sq() == 0.0 && part.push.sub(part.to).length_sq() == 0.0
+    if is_straight {
+        pen.path.line_to(to)
+        return
+    }
+
+    // The outer side of a curve is longer and the inner one shorter, and the pulls with them.
+    let grown = to.sub(from).length() / part.to.sub(part.from).length().max(0.001)
+    let pull = from.add(part.pull.sub(part.from).scale(grown))
+    let push = to.add(part.push.sub(part.to).scale(grown))
+    pen.path.curve_to(pull, push, to)
+}
+
+/// Goes from one piece to the next on the left side, where they meet at `place`.
+priv fn pen_corner(mut pen: PenLines, place: math.Vec2, before: math.Vec2, after: math.Vec2) {
+    let cross = before.x * after.y - before.y * after.x
+    let is_ahead = before.dot(after) > 0.0
+    if is_ahead && cross.abs() < NO_JOIN { return }
+    if cross <= 0.0 {
+        pen_turn(mut pen, place, before, after)
+        return
+    }
+    // On the inner side both pieces overlap, and that stays filled by the rule "not zero".
+    pen.path.line_to(place.add(pen_left(after).scale(pen.half)))
+}
+
+/// Goes round a place clockwise, at half of the thickness, from the left of one way to the left of another.
+priv fn pen_turn(mut pen: PenLines, place: math.Vec2, before: math.Vec2, after: math.Vec2) {
+    let cross = before.y * after.x - before.x * after.y
+    let angle = cross.atan2(before.dot(after))
+    // The end of a stroke turns by half a circle, which could come out as either way round.
+    if angle <= 0.0 { angle += std.f32.TAU }
+    let steps = (angle / 1.6).ceil().max(1.0)
+    let step = angle / steps
+    let reach = (step * 0.25).tan() * 4.0 / 3.0 * pen.half
+    let way = before
+    for _ in 0..steps.to_u64() {
+        let next = font_vec(
+            way.x * step.cos() + way.y * step.sin(),
+            way.y * step.cos() - way.x * step.sin(),
+        )
+        let from = place.add(pen_left(way).scale(pen.half))
+        let to = place.add(pen_left(next).scale(pen.half))
+        pen.path.curve_to(from.add(way.scale(reach)), to.sub(next.scale(reach)), to)
+        way = next
+    }
+}
+
+/// Adds a dot, which is a stroke that goes nowhere.
+priv fn pen_dot(mut pen: PenLines, middle: math.Vec2, half: f32) {
+    let across = pen.half
+    pen.half = half
+    let right = font_vec(1.0, 0.0)
+    pen.path.move_to(middle.add(pen_left(right).scale(half)))
+    pen_turn(mut pen, middle, right, right.neg())
+    pen_turn(mut pen, middle, right.neg(), right)
+    pen.path.close()
+    pen.half = across
+}
+
+/// Adds a ring that fills a rectangle.
+priv fn pen_ring(mut pen: PenLines, low: math.Vec2, high: math.Vec2) {
+    let middle = low.add(high).scale(0.5)
+    let pull = high.sub(low).scale(0.5 * PEN_RING)
+    let (up, right) = (font_vec(middle.x, high.y), font_vec(high.x, middle.y))
+    let (down, left) = (font_vec(middle.x, low.y), font_vec(low.x, middle.y))
+    let aside = font_vec(pull.x, 0.0)
+    let above = font_vec(0.0, pull.y)
+    pen_curve(mut pen, up, up.add(aside), right.add(above), right)
+    pen_curve(mut pen, right, right.sub(above), down.add(aside), down)
+    pen_curve(mut pen, down, down.sub(aside), left.sub(above), left)
+    pen_curve(mut pen, left, left.add(above), up.sub(aside), up)
+    pen_end(mut pen, true)
+}

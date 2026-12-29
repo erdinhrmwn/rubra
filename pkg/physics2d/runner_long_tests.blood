@@ -1,0 +1,174 @@
+namespace rubra.physics2d
+
+/// A closed room of tiles with walls, floors, shafts and platforms at random.
+priv fn random_level(mut chance: rubra.core.Random, wide: u64, high: u64) -> Tiles {
+    let tiles = Tiles.new(wide, high, 1.0)
+    for y in 0..high {
+        for x in 0..wide {
+            let is_edge = x == 0 || y == 0 || x + 1 == wide || y + 1 == high
+            let is_start = x < 5 && y < 5
+            let luck = chance.fraction()
+            if is_edge || !is_start && luck < 0.16 {
+                tiles.set(x, y, .Full(if luck < 0.02 { Material.ICE } else { Material.GRASS }))
+            } else if !is_start && luck < 0.24 {
+                tiles.set(x, y, .Platform(Material.WOOD))
+            }
+        }
+    }
+    tiles
+}
+
+/// Such a room with slopes and lifts in it as well.
+priv fn random_place_to_run(mut chance: rubra.core.Random, wide: u64, high: u64) -> (Scene, Tiles) {
+    let s = empty_scene()
+    let tiles = random_level(mut chance, wide, high)
+    if tiles.shape() is .Some(shape) { let _ = put_in(mut s, Body.fixed(move shape, math.Vec2.ZERO)) }
+    for _ in 0..4 {
+        let at = vec(chance.between(6.0, wide.to_f32() - 2.0), chance.between(6.0, high.to_f32() - 2.0))
+        let points = [vec(-2.0, 0.0), vec(2.0, 0.0), vec(2.0, chance.between(-3.0, -0.4))]
+        let ramp = Polygon.around(points.to_vec())
+        if ramp is .Some(it) { let _ = put_in(mut s, Body.fixed(.Polygon(it), at)) }
+    }
+    (move s, move tiles)
+}
+
+/// Whether the middle of somebody is in a full tile. A line has no inside, so nothing else would tell that
+/// they went through one.
+priv fn is_in_tile(t: Track, tiles: Tiles) -> bool {
+    let .Some(body) = t.s.world.body(t.me) else { return true }
+    full_with(tiles, body.position.x.to_u64(), body.position.y.to_u64()).is_some()
+}
+
+/// Presses and lets go of buttons as somebody does who has no idea.
+priv fn press_anything(mut runner: Runner, mut chance: rubra.core.Random) {
+    match chance.below(24) {
+        0 | 1 => runner.steer(6.0)
+        2 | 3 => runner.steer(-6.0)
+        4 => runner.steer(0.0)
+        5 | 6 | 7 => runner.jump()
+        8 => runner.end_jump()
+        9 => runner.duck(chance.below(2) == 0)
+        10 => runner.drop()
+        11 => {
+            if chance.below(6) == 0 { runner.launch(random_place(mut chance, 20.0)) }
+        }
+        _ => ()
+    }
+}
+
+test "physics2d.characters: in ten minutes of anything nobody ever ends within a wall" {
+    let (jumps, landings, hangs, ducks) = (0u64, 0u64, 0u64, 0u64)
+    let far: f32 = 0.0
+    for seed in 0..10 {
+        let chance = rubra.core.Random.new(seed + 900)
+        let rate = [30.0f32, 60.0, 60.0, 144.0][seed % 4]
+        let build = Build { round: [0.0f32, 0.05, 0.3][seed % 3], air_jumps: (seed % 2).to_u32() }
+        let (s, tiles) = random_place_to_run(mut chance, 40, 24)
+        let t = track_in(move s, vec(2.5, 3.0), build)
+        for _ in 0..(60.0 * rate).to_u64() {
+            ask(mut t, { mut r => press_anything(mut r, mut chance) })
+            let before = feet(t)
+            go(mut t, 1, 1.0 / rate)
+            let now = me(t)
+            if now.jumped().is_some() { jumps += 1 }
+            if now.landed().is_some() { landings += 1 }
+            if now.way() == .Hanging { hangs += 1 }
+            if now.is_ducking() { ducks += 1 }
+            far += feet(t).distance(before)
+            assert depth_in_walls(t) < 0.001 && !now.is_crushed() && !is_in_tile(t, tiles)
+            assert feet(t).x > 1.29 && feet(t).x < 38.71 && feet(t).y > 1.99 && feet(t).y < 23.001
+        }
+    }
+    // It was no rest.
+    assert jumps > 500 && landings > 500 && hangs > 300 && ducks > 2000 && far > 1000.0
+}
+
+test "physics2d.characters: nor do several with lifts, crates and each other" {
+    for seed in 0..4 {
+        let chance = rubra.core.Random.new(seed + 70)
+        let (s, tiles) = random_place_to_run(mut chance, 30, 20)
+        for i in 0..6 { let _ = put_in(mut s, crate_at(3.0 + i.to_f32() * 0.1, 2.0 + i.to_f32() * 0.3)) }
+        let lift = put_in(mut s, Body.driven(.Box(vec(1.0, 0.1)), vec(3.0, 4.9)))
+        let how = Travel { speed: 2.0, wait: 0.5, repeats: .ToAndFro }
+        let _ = s.world.send(lift, [vec(3.0, 17.0), vec(20.0, 17.0), vec(3.0, 4.9)].to_vec(), how)
+        let t = track_in(move s, vec(2.0, 4.0))
+        let all: Vec<rubra.core.Entity> = [t.me]
+        for i in 1..5 { all.push(join_track(mut t, vec(1.5 + i.to_f32() * 0.65, 4.0), Build {})) }
+        for _ in 0..1800 {
+            for e in all { let _ = t.runners.edit(e, { mut r => press_anything(mut r, mut chance) }) }
+            go(mut t, 1)
+            for e in all {
+                t.me = e
+                assert feet(t).x > 1.2 && feet(t).x < 28.8 && feet(t).y > 1.9 && feet(t).y < 19.1
+                // Half a ton that pushes them into a wall gets this far, and is undone in the next step.
+                assert depth_in_walls(t) < 0.08 && !is_in_tile(t, tiles)
+            }
+        }
+    }
+}
+
+/// The same minute of somebody at random, with crates. Returns the sum of the world after each second.
+priv fn random_minute(mut t: Track, mut chance: rubra.core.Random, steps: u64) -> Vec<u64> {
+    let sums: Vec<u64> = []
+    for i in 0..steps {
+        ask(mut t, { mut r => press_anything(mut r, mut chance) })
+        go(mut t, 1)
+        if i % 30 == 0 { sums.push(t.s.world.sum()) }
+    }
+    sums
+}
+
+test "physics2d.characters: the same steps give the same to the last digit, also after going back" {
+    let all: Vec<Vec<u64>> = []
+    for _ in 0..2 {
+        let chance = rubra.core.Random.new(5)
+        let (s, _) = random_place_to_run(mut chance, 30, 20)
+        for i in 0..5 { let _ = put_in(mut s, crate_at(2.6, 1.6 + i.to_f32() * 0.7)) }
+        let t = track_in(move s, vec(4.0, 4.0))
+        all.push(random_minute(mut t, mut chance, 1200))
+    }
+    assert all[0] == all[1]
+
+    let chance = rubra.core.Random.new(6)
+    let (s, _) = random_place_to_run(mut chance, 30, 20)
+    let t = track_in(move s, vec(4.0, 4.0))
+    let _ = random_minute(mut t, mut chance, 300)
+    let before = t.s.world.snapshot()
+    let copied = me(t)
+    let again = rubra.core.Random.new(77)
+    let first = random_minute(mut t, mut again, 300)
+    let is_back = try {
+        t.s.world.restore(before.view_of())?
+        true
+    } catch {
+        rubra.physics2d.BadSnapshot { .. } => false
+    }
+    let _ = t.runners.insert(t.me, copied)
+    let once_more = rubra.core.Random.new(77)
+    assert is_back && random_minute(mut t, mut once_more, 300) == first
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_without_memory(mut t: Track, steps: u64) { run_jumping(mut t, steps) }
+
+priv fn run_jumping(mut t: Track, steps: u64) {
+    for i in 0..steps {
+        if i % 50 == 0 { ask(mut t, { mut r => r.jump() }) }
+        run(mut t.runners, mut t.s.world, STEP)
+        t.s.world.step(STEP)
+    }
+}
+
+test "physics2d.characters: running asks for no memory" {
+    let s = slope_up(30.0, 20.0)
+    let lift = put_in(mut s, Body.driven(.Box(vec(1.0, 0.1)), vec(-6.0, -0.1)))
+    let how = Travel { speed: 2.0, repeats: .ToAndFro }
+    let _ = s.world.send(lift, [vec(-6.0, -3.0), vec(-6.0, -0.1)].to_vec(), how)
+    let _ = put_in(mut s, crate_at(-1.0, -0.5))
+    let t = track_in(move s, vec(-3.0, 0.0))
+    ask(mut t, { mut r => r.steer(6.0) })
+    run_jumping(mut t, 600)
+    ask(mut t, { mut r => r.steer(-6.0) })
+    run_without_memory(mut t, 600)
+    assert feet(t).x < 3.0
+}

@@ -1,0 +1,256 @@
+namespace rubra.physics2d
+
+test "physics2d.characters: somebody ducks under a low ceiling, and gets up where there is room" {
+    let s = on_ground()
+    // 1.2 m of room from 2 to 6.
+    let _ = put_in(mut s, Body.fixed(.Box(vec(2.0, 1.0)), vec(4.0, -2.2)))
+    let t = track_in(move s, math.Vec2.ZERO)
+    ask(mut t, { mut r => r.steer(3.0) })
+    go(mut t, 90)
+    assert abs(feet(t).x - 1.7) < 0.001 && me(t).height() == 1.75
+    ask(mut t, { mut r => r.duck(true) })
+    go(mut t, 30)
+    assert me(t).is_ducking() && me(t).height() == 1.0 && feet(t).x > 2.9 && abs(feet(t).y) < 0.001
+    ask(mut t, { mut r => r.duck(false) })
+    for _ in 0..90 {
+        go(mut t, 1)
+        // A step of 5 cm after the last bit of the ceiling.
+        assert me(t).is_ducking() == (feet(t).x < 6.35) && depth_in_walls(t) < 0.001
+        assert me(t).ground().is_some()
+    }
+    assert feet(t).x > 6.5 && me(t).height() == 1.75
+}
+
+test "physics2d.characters: up through a platform, stand on it, and down only on purpose" {
+    let tiles = Tiles.new(8, 6, 1.0)
+    for x in 0..8 {
+        tiles.set(x, 5, .Full(Material.DIRT))
+        tiles.set(x, 3, .Platform(Material.WOOD))
+        tiles.set(x, 2, .Platform(Material.WOOD))
+    }
+    let s = empty_scene()
+    let shape = tiles.shape() ?? Shape.Ball(1.0)
+    let _ = put_in(mut s, Body.fixed(move shape, vec(-4.0, -5.0)))
+    let _ = put_in(mut s, Body.platform(vec(2.0, 0.1), vec(0.0, -3.9)))
+    let t = track_in(move s, math.Vec2.ZERO)
+    go(mut t, 2)
+    for height in [2.0f32, 4.0] {
+        let start = feet(t).x
+        let (high, _) = hop(mut t, STEP)
+        assert abs(high - 2.2) < 0.01 && abs(feet(t).y + height) < 0.001 && feet(t).x == start
+        assert me(t).ground() is .Some(ground) && ground.is_platform
+        go(mut t, 30)
+        assert abs(feet(t).y + height) < 0.001
+    }
+    for height in [3.0f32, 2.0, 0.0, 0.0] {
+        ask(mut t, { mut r => r.drop() })
+        go(mut t, 60)
+        // One at a time, and never through the ground.
+        assert abs(feet(t).y + height) < 0.001 && me(t).is_standing()
+    }
+}
+
+/// Somebody on a lift, right after `seconds` on it.
+priv fn on_lift(stops: Vec<math.Vec2>, how: Travel, seconds: f32, build: Build = Build {}) -> Track {
+    let s = empty_scene()
+    let lift = put_in(mut s, Body.driven(.Box(vec(1.5, 0.1)), vec(0.0, 0.1)))
+    let t = track_in(move s, math.Vec2.ZERO, build)
+    go(mut t, 3)
+    let _ = t.s.world.send(lift, stops.clone(), how)
+    for _ in 0..(seconds / STEP).to_u64() {
+        go(mut t, 1)
+        let .Some(body) = t.s.world.body(lift) else { break }
+        let top = body.position.sub(vec(0.0, 0.1))
+        // Neither in it nor above it, and never beside where they stood.
+        assert feet(t).distance(top) < 0.001 && me(t).ground().is_some() && me(t).way() == .Running
+        assert me(t).landed().is_none()
+    }
+    t
+}
+
+test "physics2d.characters: a lift takes somebody along in all directions, also where it turns back" {
+    let how = Travel { speed: 3.0, wait: 0.1, repeats: .ToAndFro }
+    for stop in [vec(0.0, -3.9), vec(0.0, 5.1), vec(4.0, 0.1), vec(3.0, -2.9), vec(-3.0, 4.1)] {
+        let _ = on_lift([stop, vec(0.0, 0.1)].to_vec(), how, 5.0)
+    }
+}
+
+test "physics2d.characters: whoever jumps off a lift keeps its speed" {
+    let fast = Travel { speed: 4.0 }
+    let aside = on_lift([vec(90.0, 0.1)].to_vec(), fast, 0.5)
+    let (start, height) = (feet(aside).x, feet(aside).y)
+    let (high, took) = hop(mut aside, STEP)
+    // It comes down where it stood on it.
+    assert abs(feet(aside).x - start - 4.0 * took) < 0.001 && abs(high - 2.2) < 0.01
+    assert abs(feet(aside).y - height) < 0.001 && abs(me(aside).velocity().x - 4.0) < 0.0001
+    // With the 4 m/s of the lift a jump up begins faster, and one from a lift that goes down is no lower.
+    let up = on_lift([vec(0.0, -90.0)].to_vec(), fast, 0.5)
+    let begins = std.f32.sqrt(2.0 * 19.62 * 2.2) + 4.0
+    let (higher, _) = hop(mut up, 1.0 / 120.0)
+    assert abs(higher - begins * begins / 39.24) < 0.01
+    let down = on_lift([vec(0.0, 90.0)].to_vec(), fast, 0.5)
+    let (same, _) = hop(mut down, 1.0 / 120.0)
+    assert abs(same - 2.2) < 0.01
+}
+
+test "physics2d.characters: a platform that turns carries somebody round, and slides them off when steep" {
+    let s = empty_scene()
+    let wheel = put_in(mut s, Body { spin: 0.4, ..Body.driven(.Box(vec(4.0, 0.2)), math.Vec2.ZERO) })
+    let t = track_in(move s, vec(2.0, -0.2))
+    let held: u64 = 0
+    for _ in 0..240 {
+        go(mut t, 1)
+        let .Some(body) = t.s.world.body(wheel) else { break }
+        if me(t).ground().is_none() { break }
+        held += 1
+        // Its lower corner is on the board, which goes down on the right.
+        let below = body.to_body(feet(t).add(vec(-0.3, 0.0)))
+        assert abs(below.y + 0.2) < 0.03 && abs(below.x - 1.7) < 0.11
+    }
+    // 50 degrees at 0.4 radians per second.
+    assert abs(held.to_f32() * STEP - 0.87 / 0.4) < 0.04 && me(t).way() == .Sliding
+}
+
+test "physics2d.characters: between a lift and a ceiling somebody is told to be crushed, and not in a wall" {
+    let s = on_ground()
+    let _ = put_in(mut s, Body.fixed(.Box(vec(3.0, 0.5)), vec(0.0, -4.5)))
+    let lift = put_in(mut s, Body.driven(.Box(vec(1.5, 0.1)), vec(0.0, -0.1)))
+    let how = Travel { speed: 1.0, repeats: .ToAndFro }
+    let _ = s.world.send(lift, [vec(0.0, -2.9), vec(0.0, -0.1)].to_vec(), how)
+    let t = track_in(move s, vec(0.0, -0.2))
+    let crushed: u64 = 0
+    for _ in 0..672 {
+        go(mut t, 1)
+        if me(t).is_crushed() { crushed += 1 }
+        assert depth_in_walls(t) < 0.01 && abs(feet(t).x) < 0.001
+    }
+    // Twice, each time from 2.25 up to 3 and back down.
+    assert abs(crushed.to_f32() * STEP - 3.0) < 0.1 && me(t).ground().is_some()
+}
+
+test "physics2d.characters: a wall that moves pushes somebody along, and crushes them against another" {
+    // The other is a box, or only a line that would never tell that somebody was pressed through it.
+    let line = Chain.open([vec(5.0, 0.0), vec(5.0, -10.0)].to_vec())
+    for other in [Body.fixed(.Box(vec(1.0, 5.0)), vec(6.0, -5.0)), Body.ground(move line)] {
+        let s = on_ground()
+        let _ = put_in(mut s, other)
+        let _ = put_in(mut s, Body.driven(.Box(vec(1.0, 5.0)), vec(-3.0, -5.1), vec(2.0, 0.0)))
+        let t = track_in(move s, math.Vec2.ZERO)
+        for i in 0..150 {
+            go(mut t, 1)
+            assert depth_in_walls(t) < 0.001 && !me(t).is_crushed()
+            let face = -2.0 + 2.0 * (i + 1).to_f32() * STEP
+            if face > -0.3 { assert abs(feet(t).x - 0.3 - face) < 0.002 }
+        }
+        go(mut t, 55)
+        assert me(t).is_crushed() && depth_in_walls(t) < 0.01 && abs(feet(t).x - 4.7) < 0.02
+    }
+}
+
+test "physics2d.characters: any direction can be up, and turning gravity turns somebody" {
+    let first = math.Vec2.ZERO
+    for i in 0..8 {
+        let angle = i.to_f32() * std.f32.PI / 4.0
+        let turn = pose_of(math.Vec2.ZERO, angle)
+        let s = empty_scene()
+        let points = [vec(-9.0, 0.0), vec(2.0, 0.0), vec(4.0, -1.0), vec(4.0, -9.0)]
+        let _ = put_in(mut s, Body.ground(.open([ outward(turn, p) for p in points ])))
+        s.world.gravity = outward(turn, vec(0.0, 9.81))
+        let build = Build { up: .Some(outward(turn, math.Vec2.NEG_Y)) }
+        let t = track_in(move s, math.Vec2.ZERO, build)
+        // Half of them find out by themselves where up is.
+        if i % 2 == 0 { ask(mut t, { mut r => r.build.up = .None }) }
+        ask(mut t, { mut r => r.steer(6.0) })
+        go(mut t, 20)
+        ask(mut t, { mut r => r.jump() })
+        go(mut t, 20)
+        let there = inward(turn, feet(t))
+        if i == 0 { first = there }
+        assert there.distance(first) < 0.003 && there.y < -1.0
+        go(mut t, 60)
+        assert me(t).ground().is_some()
+    }
+    // A room in which gravity turns over: from the floor to the ceiling, and it runs there as well.
+    let s = on_ground()
+    let _ = put_in(mut s, Body.fixed(.Box(vec(20.0, 1.0)), vec(0.0, -7.0)))
+    let t = track_in(move s, math.Vec2.ZERO)
+    go(mut t, 5)
+    t.s.world.gravity = vec(0.0, -9.81)
+    ask(mut t, { mut r => r.steer(3.0) })
+    go(mut t, 90)
+    // To the right as somebody sees it whose head hangs down.
+    assert abs(feet(t).y + 6.0) < 0.001 && feet(t).x < -2.0 && me(t).ground().is_some()
+}
+
+test "physics2d.characters: a game in dots plays the same" {
+    let dots = track_in(on_ground(16.0), math.Vec2.ZERO, Build {}.scaled(16.0))
+    let metres = track()
+    // A step of 15 cm, and then a wall.
+    for (half, at) in [(vec(3.0, 0.15), vec(9.0, 0.0)), (vec(1.0, 4.0), vec(17.0, 0.0))] {
+        let _ = put_in(mut dots.s, Body.fixed(.Box(half.scale(16.0)), at.scale(16.0)))
+        let _ = put_in(mut metres.s, Body.fixed(.Box(half), at))
+    }
+    for i in 0..200 {
+        if i == 30 || i == 90 {
+            ask(mut dots, { mut r => r.jump() })
+            ask(mut metres, { mut r => r.jump() })
+        }
+        if i == 95 {
+            ask(mut dots, { mut r => r.end_jump() })
+            ask(mut metres, { mut r => r.end_jump() })
+        }
+        ask(mut dots, { mut r => r.steer(96.0) })
+        ask(mut metres, { mut r => r.steer(6.0) })
+        go(mut dots, 1)
+        go(mut metres, 1)
+        assert feet(dots).scale(1.0 / 16.0).distance(feet(metres)) < 0.002
+    }
+    assert feet(metres).x > 15.6 && me(dots).wall().is_some()
+}
+
+test "physics2d.characters: whoever runs off the edge of a lift that rises goes on upwards" {
+    let t = on_lift([vec(0.0, -90.0)].to_vec(), Travel { speed: 4.0 }, 0.5)
+    ask(mut t, { mut r => r.steer(6.0) })
+    for _ in 0..120 {
+        if me(t).ground().is_none() { break }
+        go(mut t, 1)
+    }
+    // Only gravity has slowed it since, for a step or two.
+    let rise = -me(t).velocity().y
+    assert me(t).ground().is_none() && rise > 3.0 && rise < 4.01
+}
+
+test "physics2d.characters: a steep slope is no wall to hold on to" {
+    // A wall may lean by 20 degrees.
+    for degrees in [60.0f32, 72.0, 85.0] {
+        let s = empty_scene()
+        let slope = Body.fixed(.Box(vec(40.0, 1.0)), math.Vec2.ZERO)
+        let _ = put_in(mut s, Body { angle: degrees / 180.0 * std.f32.PI, ..slope })
+        // It goes down to the right, and they come from there.
+        let t = track_in(move s, vec(3.0, -6.0))
+        ask(mut t, { mut r => r.steer(-6.0) })
+        let hangs = false
+        for _ in 0..90 {
+            go(mut t, 1)
+            if me(t).wall().is_some() { hangs = true }
+        }
+        assert hangs == (degrees > 70.0)
+    }
+}
+
+test "physics2d.characters: an area notices who runs through it, once in and once out" {
+    let t = track()
+    let coin = put_in(mut t.s, Body.area(.Box(vec(0.5, 1.0)), vec(4.0, -0.5)))
+    ask(mut t, { mut r => r.steer(6.0) })
+    let (comes, goes): (u64, u64) = (0, 0)
+    for _ in 0..120 {
+        go(mut t, 1)
+        for visit in t.s.world.entered {
+            if visit.area == coin && visit.guest == t.me { comes += 1 }
+        }
+        for visit in t.s.world.left {
+            if visit.area == coin && visit.guest == t.me { goes += 1 }
+        }
+    }
+    assert feet(t).x > 6.0 && comes == 1 && goes == 1
+}

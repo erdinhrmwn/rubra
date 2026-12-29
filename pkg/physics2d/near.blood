@@ -1,0 +1,268 @@
+/// Which pieces of bodies are near each other. Every piece has a rectangle in a tree with some room around
+/// it, and only when it leaves that is anything looked for.
+namespace rubra.physics2d
+
+/// A fast body gets room for so many steps in the direction that it goes.
+priv const STEPS_AHEAD: f32 = 5.0
+
+/// A ball, a polygon or a line that a body in the world is made of.
+@derive(Copy)
+priv struct Piece {
+    form: Form
+    body: u32
+    /// The next piece of the same body, or `NONE`.
+    next: u32
+    /// Which one of its body it is, from 0.
+    number: u32
+    material: Material
+    friction: f32
+    bounce: f32
+}
+
+/// Two pieces whose rectangles in the trees touch.
+@derive(Copy)
+priv struct Link {
+    /// The lower number first.
+    a: u32
+    b: u32
+    /// The slots of their bodies, and the epochs of these when the two were last looked at closely.
+    body_a: u32
+    body_b: u32
+    epoch_a: u32
+    epoch_b: u32
+    /// Where their patch is while they touch, or `NONE`.
+    patch: u32
+    /// Whether that has a single spot.
+    is_one: bool
+    /// Whether one of them is an area, which only notices, and whether the other is in it.
+    is_visit: bool
+    is_inside: bool
+    /// Whether one of them was put somewhere else, so that they have to be looked at even when they rest.
+    is_stale: bool
+    /// Whether one is a platform that the other is on its way through.
+    passes: bool
+    /// The way from one body to the other when they were last looked at without touching, how far apart they
+    /// were then, and what both had turned by. Until they have moved by that they cannot touch.
+    place: math.Vec2
+    apart: f32
+    turned: f64
+    /// The same said by the ways of both alone, wherever they went: before those come to this nothing has to
+    /// be asked about them at all.
+    apart_until: f64
+}
+
+priv const NO_LINK: Link = Link {
+    a: NONE
+    b: NONE
+    body_a: 0
+    body_b: 0
+    epoch_a: 0
+    epoch_b: 0
+    patch: NONE
+    is_one: false
+    is_visit: false
+    is_inside: false
+    is_stale: false
+    passes: false
+    place: math.Vec2 { x: 0.0, y: 0.0 }
+    apart: 0.0
+    turned: 0.0
+    apart_until: 0.0
+}
+
+priv fn key_of(a: u32, b: u32) -> u64 { std.num.min(a, b).to_u64() << 32 | std.num.max(a, b).to_u64() }
+
+priv fn link_key(link: Link) -> u64 { link.a.to_u64() << 32 | link.b.to_u64() }
+
+/// The slots of the two bodies of a link.
+@inline(always)
+priv fn bodies_of(link: Link) -> (u64, u64) { (link.body_a.to_u64(), link.body_b.to_u64()) }
+
+priv fn tree_of(body: Body) -> u64 {
+    match body.kind {
+        .Fixed => 0
+        .Driven => 1
+        .Loose => 2
+    }
+}
+
+/// Sees whether all pieces of a body stay in their rectangles during the next step, and gives new ones to
+/// those that do not.
+priv fn make_room(mut world: World, slot: u64, seconds: f32) {
+    let body: view Body = world.bodies[slot]
+    let state: view State = world.states[slot]
+    let velocity = if world.moves[slot] { body.velocity } else { math.Vec2.ZERO }
+    let fall = if state.is_loose { world.gravity.scale(body.weightiness * seconds) } else { math.Vec2.ZERO }
+    let going = velocity.add(fall)
+    let turning = std.f32.abs(body.spin) * state.reach * seconds
+    let reach = world.sizes.reach
+    let (pose, at_tree) = (state.pose, tree_of(body))
+    let room = std.f32.INFINITY
+    let at = state.first
+    while at != NONE {
+        let piece = at.to_u64()
+        let bounds = bounds_of(world.pieces[piece].form.core, pose)
+        let known = world.trees[at_tree].bounds.get_cloned(piece) ?? NO_BOUNDS
+        let stays = hangs_in(world.trees[at_tree], piece)
+            && holds_bounds(known, swept(bounds, going.scale(seconds), turning + reach))
+        let around = if stays {
+            known
+        } else {
+            swept(bounds, going.scale(seconds * STEPS_AHEAD), world.sizes.room + reach + turning)
+        }
+        if !stays {
+            put_leaf(mut world.trees[at_tree], at, around)
+            mark_changed(mut world, piece)
+        }
+        room = std.f32.min(room, room_in(around, bounds))
+        at = world.pieces[piece].next
+    }
+    world.states[slot].room = room
+}
+
+priv fn mark_changed(mut world: World, piece: u64) {
+    if world.is_changed[piece] { return }
+    world.is_changed[piece] = true
+    world.changed.push(piece.to_u32())
+}
+
+/// How far a rectangle may go in any direction before it leaves another one.
+priv fn room_in(outer: Bounds, inner: Bounds) -> f32 {
+    let least = inner.min.sub(outer.min).min(outer.max.sub(inner.max))
+    std.f32.min(least.x, least.y)
+}
+
+/// Finds out who is near whom, as far as that may have changed.
+priv fn find_near(mut world: World) {
+    if world.changed.is_empty() { return }
+    know_apart(mut world)
+    for i in 0..world.trees.len() { tidy_tree(mut world.trees[i]) }
+    let found = std.mem.take(mut world.found)
+    found.clear()
+    for piece in world.changed { find_partners(mut found, world, piece) }
+    found.sort_unstable()
+    world.found = move found
+    merge_links(mut world)
+    for piece in world.changed { world.is_changed[piece.to_u64()] = false }
+    world.changed.clear()
+}
+
+priv fn find_partners(mut found: Vec<u64>, world: World, piece: u32) {
+    let me = piece.to_u64()
+    let slot = world.pieces[me].body
+    if slot == NONE { return }
+    let mine = tree_of(world.bodies[slot.to_u64()])
+    // Two that are fixed have nothing to do with each other.
+    let first: u64 = if mine == 0 { 1 } else { 0 }
+    for tree in first..world.trees.len() {
+        each_in_bounds(world.trees[tree], world.trees[mine].bounds[me], { other =>
+            // When both have changed, only the lower one looks for the other.
+            if other == piece || other < piece && world.is_changed[other.to_u64()] { return }
+            if belong_together(world, slot.to_u64(), other.to_u64()) { found.push(key_of(piece, other)) }
+        })
+    }
+}
+
+/// Whether a body and a piece have anything to do with each other at all.
+priv fn belong_together(world: World, a: u64, piece: u64) -> bool {
+    let b = world.pieces[piece].body.to_u64()
+    if a == b { return false }
+    let (one, two): (view Body, view Body) = (world.bodies[a], world.bodies[b])
+    let is_visit = one.is_area && !two.is_area && !(two.kind is .Fixed) && !two.is_ghost
+        || two.is_area && !one.is_area && !(one.kind is .Fixed) && !one.is_ghost
+    let is_push = (one.kind is .Loose || two.kind is .Loose) && !one.is_ghost && !two.is_ghost
+    if !is_visit && !is_push || are_apart(world, a, b) { return false }
+    can_meet(one, world.owners[a], two, world.owners[b])
+}
+
+/// Takes out of the list of links who is no longer near, and puts in who is now, both in order. The order
+/// does not depend on where anybody is: contacts that are worked on in a changing order shake a stack.
+priv fn merge_links(mut world: World) {
+    world.fresh.clear()
+    let (kept, at): (u64, u64) = (0, 0)
+    for i in 0..world.links.len() {
+        let link: view Link = world.links[i]
+        // Only what changed was looked for.
+        let is_touched = world.is_changed[link.a.to_u64()] || world.is_changed[link.b.to_u64()]
+        if is_touched {
+            let (key, patch) = (link_key(link), link.patch)
+            while at < world.found.len() && world.found[at] < key {
+                world.fresh.push(world.found[at])
+                at += 1
+            }
+            if at == world.found.len() || world.found[at] != key {
+                part(mut world, patch)
+                continue
+            }
+            at += 1
+        }
+        if kept != i {
+            let same = world.links[i]
+            world.links[kept] = same
+        }
+        kept += 1
+    }
+    world.links.truncate(kept)
+    while at < world.found.len() {
+        world.fresh.push(world.found[at])
+        at += 1
+    }
+    put_in_fresh(mut world)
+}
+
+/// Puts new links into the list from its end on, so that each of the old ones is moved once at most.
+priv fn put_in_fresh(mut world: World) {
+    let (old, fresh) = (world.links.len(), world.fresh.len())
+    if fresh == 0 { return }
+    for i in 0..fresh {
+        let link = new_link(world, world.fresh[i])
+        world.links.push(link)
+    }
+    let (from, left, to) = (old, fresh, old + fresh)
+    while left > 0 {
+        let key = world.fresh[left - 1]
+        to -= 1
+        if from > 0 && link_key(world.links[from - 1]) > key {
+            from -= 1
+            let same = world.links[from]
+            world.links[to] = same
+        } else {
+            left -= 1
+            let link = new_link(world, key)
+            world.links[to] = link
+        }
+    }
+}
+
+priv fn new_link(world: World, key: u64) -> Link {
+    let (a, b) = ((key >> 32).to_u32(), (key & 0xFFFF_FFFF).to_u32())
+    let (body_a, body_b) = (world.pieces[a.to_u64()].body, world.pieces[b.to_u64()].body)
+    let is_visit = world.bodies[body_a.to_u64()].is_ghost || world.bodies[body_b.to_u64()].is_ghost
+    Link { a, b, body_a, body_b, is_visit, is_stale: true, ..NO_LINK }
+}
+
+/// Forgets who was near a body, as that is taken out or became something else.
+priv fn drop_links(mut world: World, slot: u64) {
+    for i in 0..world.links.len() {
+        let link = world.links[i]
+        let (a, b) = bodies_of(link)
+        if a == slot || b == slot { part(mut world, link.patch) }
+    }
+    let me = slot.to_u32()
+    let kept = std.mem.take(mut world.links)
+    kept.retain({ link =>
+        link.body_a != me && link.body_b != me
+    })
+    world.links = move kept
+}
+
+/// Lets all links of a body be looked at again, as it was put somewhere else.
+priv fn look_again(mut world: World, slot: u64) {
+    for i in 0..world.links.len() {
+        let (a, b) = bodies_of(world.links[i])
+        if a != slot && b != slot { continue }
+        world.links[i].is_stale = true
+        world.links[i].apart = 0.0
+        world.links[i].apart_until = 0.0
+    }
+}

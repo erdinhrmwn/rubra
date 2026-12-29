@@ -1,0 +1,198 @@
+/// Effects that look how far away the 3D picture is, on the card and on the CPU.
+namespace rubra.metal
+
+priv const SIDE: u64 = 100
+
+/// A picture with an effect from both, which may differ by 3 of 255 in a few dots of a hundred at an edge.
+priv fn seen_with(
+    mut two: Two,
+    picture: rubra.draw.Picture,
+    effect: rubra.draw2d.Effect,
+) -> [rubra.draw.Shot; 2] needs { Metal } fails { Problem, rubra.headless.Problem } {
+    let sheet = rubra.draw2d.Sheet.new(SIDE.to_f32(), SIDE.to_f32())
+    sheet.effect(effect)
+    let one = two.card.shoot_both(picture, sheet, SIDE, SIDE)?
+    let other = two.painter.shoot_both(picture, sheet, SIDE, SIDE)?
+    assert one.compare(other, 3).dots < 30
+    [one, other]
+}
+
+/// Ground of one colour, seen slantwise, and nothing on it. No light falls on anything.
+priv fn ground(colour: rubra.core.Colour) -> (rubra.draw.Picture, rubra.draw.MaterialId) {
+    let picture = rubra.draw.Picture.new()
+    picture.sky = .Plain(rubra.core.Colour.BLACK)
+    picture.sun(math.Vec3.NEG_Y, rubra.core.Colour.WHITE, 0.0)
+    picture.look(vec(0.0, 3.0, 6.0), math.Vec3.ZERO)
+    let even = picture.keep_material(rubra.model.Material { is_unlit: true })
+    picture.plane(math.Vec3.ZERO, 40.0, colour, even)
+    (picture, even)
+}
+
+/// The dot where a place in the world is seen.
+priv fn dot_of(picture: rubra.draw.Picture, place: math.Vec3) -> (u64, u64) {
+    let at = picture.eye.dot_of(place, SIDE, SIDE) ?? math.Vec2.ZERO
+    (at.x.to_u64(), at.y.to_u64())
+}
+
+test "draw2d.effects: open ground keeps its light, and a corner loses some, most close to it" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let (picture, even) = ground(rubra.core.Colour.WHITE)
+        let effect: rubra.draw2d.Effect = .Corners(rubra.draw2d.Corners { radius: 1.0, strength: 1.0 })
+        for shot in seen_with(mut two, picture, effect)? {
+            // Right up to the edges of the picture, but for the last rows, which have no neighbour below.
+            for i in 0..SIDE * (SIDE - 4) {
+                let (x, y) = (i % SIDE, i / SIDE)
+                assert y < 40 || light_at(shot, x, y) > 0.98
+            }
+        }
+        // A wall behind it.
+        picture.cube(vec(0.0, 5.0, -6.0), 10.0, rubra.core.Colour.WHITE, even)
+        for shot in seen_with(mut two, picture, effect)? {
+            let lights = [0.0f32; 3]
+            for (i, z) in [(0u64, -0.9f32), (1, -0.5), (2, 1.5)] {
+                let (x, y) = dot_of(picture, vec(0.0, 0.0, z))
+                lights[i] = light_at(shot, x, y)
+            }
+            let (close, further, far) = (lights[0], lights[1], lights[2])
+            assert close < 0.75 && close > 0.3 && further > close + 0.05 && far > 0.98
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: something small throws a shadow where it touches the ground, away from the sun" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let (picture, even) = ground(rubra.core.Colour.WHITE)
+        picture.shadows.is_on = false
+        picture.look(vec(0.0, 1.5, 3.0), math.Vec3.ZERO)
+        // The sun stands on the left.
+        picture.sun(vec(1.0, -1.0, 0.0), rubra.core.Colour.WHITE, 1.0)
+        picture.cube(vec(0.0, 0.25, 0.0), 0.5, rubra.core.Colour.WHITE, even)
+        let effect: rubra.draw2d.Effect = .Corners(rubra.draw2d.Corners {
+            strength: 0.0
+            contact: 0.6
+            contact_long: 0.5
+            contact_thick: 0.6
+        })
+        for shot in seen_with(mut two, picture, effect)? {
+            let (right, left) = (dot_of(picture, vec(0.36, 0.0, 0.1)), dot_of(picture, vec(-0.4, 0.0, 0.1)))
+            assert light_at(shot, right.0, right.1) < 0.6 && light_at(shot, left.0, left.1) > 0.98
+            // It is as long as asked for: half a metre along rays that fall at 45 degrees.
+            let end = dot_of(picture, vec(1.0, 0.0, 0.1))
+            assert light_at(shot, end.0, end.1) > 0.98
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: mist hides by how much of it lies on the way" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let colour = rubra.core.Colour.new(180, 200, 220)
+        let mist = rubra.draw2d.Mist { thick: 0.1, begins: 3.0, most: 0.8, on_sky: 0.5, colour, rays: 0.0 }
+        let picture = plan()
+        let dark = picture.keep_material(rubra.model.Material { is_unlit: true })
+        for lens in [rubra.draw.Lens.Flat { high: 10.0 }, rubra.draw.Lens.Wide { fov: 1.0 }] {
+            picture.eye.lens = lens
+            picture.clear()
+            picture.plane(vec(0.0, 1.0, 0.0), 4.0, rubra.core.Colour.BLACK, dark)
+            for shot in seen_with(mut two, picture, .Mist(mist))? {
+                // The ground is 9 metres below the eye, of which 6 are misty.
+                let hidden = 0.8 * (1.0 - std.f32.exp(-0.6))
+                assert is_light(shot.at(50, 50), colour.to_light().truncate().scale(hidden))
+                assert is_light(shot.at(2, 2), colour.to_light().truncate().scale(0.4))
+            }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: rays of the sun shine through mist where the sky is open, and not behind a wall" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let picture = rubra.draw.Picture.new()
+        picture.sky = .Plain(rubra.core.Colour.BLACK)
+        picture.look(vec(0.0, 1.0, 5.0), vec(0.0, 1.0, 0.0))
+        // Right in front of the eye, a little above.
+        picture.sun(vec(0.0, -0.2, 1.0), rubra.core.Colour.WHITE, 1.0)
+        let colour = rubra.core.Colour.BLACK
+        let mist = rubra.draw2d.Mist { colour, on_sky: 1.0, rays: 0.5, closeness: 8.0 }
+        let before = [0.0f32, 0.0]
+        for has_wall in [false, true] {
+            picture.clear()
+            // It hides the sun and everything on its right.
+            let even = picture.keep_material(rubra.model.Material { is_unlit: true })
+            if has_wall { picture.cube(vec(5.0, 1.0, -5.0), 11.0, rubra.core.Colour.BLACK, even) }
+            let shots = seen_with(mut two, picture, .Mist(mist))?
+            for i in 0..2u64 {
+                let (close, aside) = (light_at(shots[i], 40, 33), light_at(shots[i], 5, 33))
+                // Most around the sun itself, by the eighth power of the cosine to it.
+                if !has_wall { assert close > aside && aside > 0.05 && light_at(shots[i], 50, 33) > 0.43 }
+                if has_wall { assert light_at(shots[i], 70, 33) < 0.05 && close < before[i] }
+                before[i] = close
+            }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: wet ground shows what stands on it upside down, and a wall shows nothing" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let (picture, even) = ground(rubra.core.Colour.BLACK)
+        picture.look(vec(0.0, 2.0, 6.0), vec(0.0, 0.5, 0.0))
+        // Red below and blue above.
+        picture.cube(vec(0.0, 0.5, 0.0), 1.0, rubra.core.Colour.new(255, 0, 0), even)
+        picture.cube(vec(0.0, 1.5, 0.0), 1.0, rubra.core.Colour.new(0, 0, 255), even)
+        let effect: rubra.draw2d.Effect = .Reflections(rubra.draw2d.Reflections {
+            strength: 1.0
+            straight_on: 1.0
+            fades: 0.0
+            reach: 20.0
+        })
+        for shot in seen_with(mut two, picture, effect)? {
+            // A place on the front of the cubes is seen in the ground where its mirror image would be.
+            for (height, is_red) in [(0.3f32, true), (0.7, true), (1.3, false)] {
+                let (x, y) = dot_of(picture, vec(0.1, -height, 0.5))
+                let got = shot.at(x, y)
+                assert if is_red { got.r > 200 && got.b == 0 } else { got.b > 200 && got.r == 0 }
+            }
+            // Beside them the ground shows the empty sky, and they themselves stay as they are.
+            let (side_x, side_y) = dot_of(picture, vec(1.5, -0.5, 0.5))
+            assert shot.at(side_x, side_y) == rubra.core.Colour.BLACK
+            let (x, y) = dot_of(picture, vec(0.0, 0.5, 0.5))
+            assert shot.at(x, y) == rubra.core.Colour.new(255, 0, 0)
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: every effect looks the same on the card and on the CPU, over a whole street" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let picture = street()
+        let all: Vec<rubra.draw2d.Effect> = [
+            .Corners(rubra.draw2d.Corners {}), .Reflections(rubra.draw2d.Reflections {})
+            .Mist(rubra.draw2d.Mist {}), .Glow(rubra.draw2d.Glow {}), .Bloom(rubra.draw2d.Bloom {})
+            .Tone(rubra.draw2d.Tone {}), .Smooth(rubra.draw2d.Smooth {}), .Sharpen(rubra.draw2d.Sharpen {})
+            .Blur(rubra.draw2d.Blur {}), .Grade(rubra.draw2d.Grade {}), .Fringes(rubra.draw2d.Fringes {})
+            .Ripples(rubra.draw2d.Ripples {}), .Edges(rubra.draw2d.Edges {})
+            .Television(rubra.draw2d.Television {})
+        ]
+        // Each alone, and then all of them one after the other.
+        for i in 0..all.len() + 1 {
+            let sheet = rubra.draw2d.Sheet.new(120.0, 75.0)
+            for k in 0..all.len() {
+                if k == i || i == all.len() { sheet.effect(all[k]) }
+            }
+            draw_bars(mut sheet)
+            let one = two.card.shoot_both(picture, sheet, 120, 75)?
+            let other = two.painter.shoot_both(picture, sheet, 120, 75)?
+            // Where a shader decides between two ways, the last digit may tip it over.
+            assert one.compare(other, 3).dots < 30
+        }
+        two.card.close()
+    }
+}

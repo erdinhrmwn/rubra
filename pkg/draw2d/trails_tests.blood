@@ -1,0 +1,144 @@
+/// Ribbons that follow what moves, end where they should, and never tear or twist.
+namespace rubra.draw2d
+
+/// A trail behind something that went along `places`, which took `seconds` from one to the next.
+priv fn trail_along(kind: TrailKind, places: [math.Vec2], seconds: f32) -> Trail {
+    let trail = Trail.new(kind)
+    for place in places {
+        trail.step(seconds)
+        trail.push(place)
+    }
+    trail
+}
+
+priv fn corner_at(sheet: Sheet, corner: u64) -> math.Vec2 {
+    let numbers = corner_numbers(sheet)
+    at(numbers[corner * NUMBERS_OF_CORNER], numbers[corner * NUMBERS_OF_CORNER + 1])
+}
+
+/// From one edge of the ribbon to the other at one of its places.
+priv fn across_at(sheet: Sheet, i: u64) -> math.Vec2 {
+    corner_at(sheet, i * 2 + 1).sub(corner_at(sheet, i * 2))
+}
+
+test "draw2d.trails: every place is where the thing was so long ago, and its end is as old as it may be" {
+    for rate in FRAME_RATES {
+        // Half a second at 400 points per second are 200 points.
+        let trail = Trail.new(TrailKind { life: 0.5 })
+        for frame in 0..=rate {
+            trail.step(1.0 / rate.to_f32())
+            trail.push(at(400.0 * frame.to_f32() / rate.to_f32(), 7.0))
+        }
+        assert trail.sample(trail.count() - 1).place.distance(at(400.0, 7.0)) < 0.01
+        assert trail.sample(0).place.distance(at(200.0, 7.0)) < 0.05
+        for i in 0..trail.count() {
+            let one = trail.sample(i)
+            assert std.f32.abs(one.place.x - (400.0 - 400.0 * one.age)) < 0.05
+        }
+    }
+}
+
+test "draw2d.trails: places too close together are not kept, and the trail still reaches the thing" {
+    let trail = Trail.new(TrailKind { life: 100.0, apart: 9.99 })
+    for i in 0..=100 {
+        trail.push(at(i.to_f32(), 0.0))
+        assert trail.sample(trail.count() - 1).place.x == i.to_f32()
+    }
+    assert trail.count() == 11
+    // Whoever stands still or trembles leaves no more of them.
+    for i in 0..1000 { trail.push(at(100.0 + (i % 2).to_f32(), 0.0)) }
+    assert trail.count() == 12
+    // The oldest go when there is no room for more.
+    let short = Trail.new(TrailKind { life: 100.0 }, 4)
+    for i in 0..10 { short.push(at(i.to_f32() * 10.0, 0.0)) }
+    assert short.count() == 4 && short.sample(0).place.x == 60.0
+    short.clear()
+    assert short.count() == 0
+}
+
+test "draw2d.trails: it shrinks into a thing that stops, and vanishes when nobody pushes" {
+    let places = [ at(i.to_f32() * 10.0, 0.0) for i in 0..=20 ]
+    let trail = trail_along(TrailKind { life: 1.0 }, places, 0.1)
+    let here = trail.sample(trail.count() - 1).place
+    assert std.f32.abs(trail.sample(0).place.distance(here) - 100.0) < 0.05
+    // After 0.35 seconds of standing still, 65 points are left.
+    for _ in 0..7 {
+        trail.step(0.05)
+        trail.push(here)
+    }
+    assert std.f32.abs(trail.sample(0).place.distance(here) - 65.0) < 0.05
+    trail.step(1.01)
+    assert trail.count() == 0
+}
+
+test "draw2d.trails: it gets narrower and fades evenly towards its end" {
+    let sheet = Sheet.new()
+    let kind = TrailKind {
+        life: 1.0
+        width: 20.0
+        grows_to: 0.5
+        colour: rubra.core.Colour.new(255, 0, 0)
+        fades_to: .Some(rubra.core.Colour.new(0, 0, 255, 0))
+    }
+    let trail = trail_along(kind, [ at(i.to_f32() * 10.0, 50.0) for i in 0..=20 ], 0.1)
+    sheet.trail(trail)
+    let count = trail.count()
+    let corners = corner_numbers(sheet)
+    assert count == 11 && corners.len() == count * 2 * NUMBERS_OF_CORNER
+    assert sheet.kept_orders()[0].count == (count - 1) * 6
+    for i in 0..count {
+        // The end is the first that was pushed.
+        let past = 1.0 - i.to_f32() / 10.0
+        assert across_at(sheet, i).distance(at(0.0, 20.0 * (1.0 - past / 2.0))) < 0.001
+        for edge in 0..2 {
+            let first = (i * 2 + edge) * NUMBERS_OF_CORNER
+            assert std.f32.abs(corners[first + 2] - past) < 0.0001 && corners[first + 3] == edge.to_f32()
+            let solid = 1.0 - past
+            for (k, light) in [(4u64, solid * solid), (5, 0.0), (6, past * solid), (7, solid)] {
+                assert std.f32.abs(corners[first + k] - light) < 0.0001
+            }
+        }
+    }
+}
+
+test "draw2d.trails: it is as wide in a bend as it is straight, and is never crossed like a bow" {
+    let sheet = Sheet.new()
+    let kind = TrailKind { life: 1000.0, width: 10.0, grows_to: 1.0, apart: 0.1 }
+    let circle = [ way_of(i.to_f32() * 0.1).scale(50.0) for i in 0..=100 ]
+    let trail = trail_along(kind, circle, 0.001)
+    sheet.trail(trail)
+    for i in 1..trail.count() - 1 {
+        // The ribbon lies across the way out from the middle of the circle.
+        let out = trail.sample(i).place.normalize_or_zero()
+        assert std.f32.abs(std.f32.abs(across_at(sheet, i).dot(out)) - 10.0) < 0.01
+    }
+    // There, a corner, straight back over itself, and standing still.
+    let sharp: Vec<math.Vec2> = [
+        at(0.0, 0.0)
+        at(50.0, 0.0)
+        at(50.0, 40.0)
+        at(50.0, 0.0)
+        at(50.0, 0.0)
+        at(0.0, 1.0)
+    ]
+    let zigzag = trail_along(kind, sharp, 0.001)
+    sheet.clear()
+    sheet.trail(zigzag)
+    for i in 1..zigzag.count() { assert across_at(sheet, i).dot(across_at(sheet, i - 1)) >= -0.001 }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn go_and_draw(mut sheet: Sheet, mut trail: Trail, place: math.Vec2) {
+    trail.step(0.016)
+    trail.push(place)
+    sheet.clear()
+    sheet.trail(trail)
+}
+
+test "draw2d.trails: a trail that goes on asks for no memory" {
+    let sheet = Sheet.new()
+    let trail = trail_along(TrailKind { life: 100.0 }, [ at(i.to_f32() * 5.0, 0.0) for i in 0..200 ], 0.01)
+    sheet.trail(trail)
+    for i in 200..260 { go_and_draw(mut sheet, mut trail, at(i.to_f32() * 5.0, 0.0)) }
+    assert trail.count() == 128 && sheet.kept_orders()[0].count == 127 * 6
+}

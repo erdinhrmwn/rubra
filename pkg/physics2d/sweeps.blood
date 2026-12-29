@@ -1,0 +1,152 @@
+/// Moving a shape through the world until it hits something, as for a camera, a ball that is thrown, or
+/// somebody who feels for the ground.
+namespace rubra.physics2d
+
+/// How close a shape that is moved along a line comes to what it hits, in metres.
+priv const CLOSE: f32 = 0.0005
+priv const MOST_MOVES: u64 = 64
+/// Whoever goes into a surface by less than this for each metre goes along it.
+priv const ALONG: f32 = 0.00001
+
+/// The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
+/// distance is how far it gets. One that overlaps something from the start gets nowhere, unless it goes out.
+pub fn World.sweep(
+    world: World,
+    shape: Shape,
+    from: math.Vec2,
+    angle: f32,
+    direction: math.Vec2,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Hit> {
+    let .Some(along) = direction.try_normalize() else { return .None }
+    sweep_where(world, shape, pose_of(from, angle), along, far, search, { _, _ => true })
+}
+
+/// Everything that a shape hits when it is moved like that and goes through it all, the nearest first, into
+/// `hits`, which is emptied before. Each body is in it once.
+pub fn World.sweep_all(
+    world: World,
+    mut hits: Vec<Hit>,
+    shape: Shape,
+    from: math.Vec2,
+    angle: f32,
+    direction: math.Vec2,
+    far: f32,
+    search: Search = Search {},
+) {
+    hits.clear()
+    let .Some(along) = direction.try_normalize() else { return }
+    let pose = pose_of(from, angle)
+    each_form(shape, { form =>
+        let area = swept(bounds_of(form.core, pose), along.scale(far), 0.0)
+        each_seen(world, area, search, { piece =>
+            if sweep_to(world, piece, form, pose, along, far) is .Some(hit) { hits.push(hit) }
+        })
+    })
+    keep_first_hits(mut hits)
+}
+
+/// The first hit that counts. `counts` gets the number of the piece as well.
+priv fn sweep_where(
+    world: World,
+    shape: Shape,
+    pose: Pose,
+    along: math.Vec2,
+    far: f32,
+    search: Search,
+    counts: (u32, Hit) -> bool,
+) -> Option<Hit> {
+    let best: Option<Hit> = .None
+    each_form(shape, { form =>
+        let area = swept(bounds_of(form.core, pose), along.scale(far), 0.0)
+        each_seen(world, area, search, { piece =>
+            // Those that are as far away are looked at as well, as the first that came is to be found.
+            let most = if best is .Some(known) { known.distance } else { far }
+            let .Some(hit) = sweep_to(world, piece, form, pose, along, most) else { return }
+            if best is .Some(known) && !comes_before(hit, known) { return }
+            if hit_holds(world, piece, hit, search) && counts(piece, hit) { best = .Some(hit) }
+        })
+    })
+    best
+}
+
+/// Shows every piece in a rectangle that a search sees.
+priv fn each_seen(world: World, area: Bounds, search: Search, visit: u32 -> ()) {
+    // What is loose lies in the last of them.
+    let count = if search.only_fixed { world.trees.len() - 1 } else { world.trees.len() }
+    for i in 0..count {
+        each_in_bounds(world.trees[i], area, { piece =>
+            let slot = world.pieces[piece.to_u64()].body.to_u64()
+            if is_seen(search, world.owners[slot], world.bodies[slot]) { visit(piece) }
+        })
+    }
+}
+
+/// Finds the place where the two touch from how fast they came closer so far.
+///
+/// Two shapes without dents that go past each other in a straight line come closer ever more slowly, and
+/// never faster. So going on as fast as between the last two looks never goes too far, and it arrives at any
+/// angle. Going on by the distance alone takes ever smaller moves towards a wall that is met at a flat angle.
+priv fn sweep_to(
+    world: World,
+    piece: u32,
+    moved: Form,
+    pose: Pose,
+    along: math.Vec2,
+    far: f32,
+) -> Option<Hit> {
+    let form: view Form = world.pieces[piece.to_u64()].form
+    let still = world.states[world.pieces[piece.to_u64()].body.to_u64()].pose
+    let close = CLOSE * world.sizes.metre
+    let side: f32 = 0.0
+    if form.line is .Some(line) {
+        let height = outward(still, form.core.outs[0]).dot(
+            placed(pose, moved.core.middle).sub(placed(still, form.core.corners[0])),
+        )
+        if height < 0.0 && !line.has_two_sides { return .None }
+        side = if height < 0.0 { -1.0 } else { 1.0 }
+    }
+    let come: f32 = 0.0
+    let before: Option<(f32, f32)> = .None
+    for _ in 0..MOST_MOVES {
+        let here = Pose { position: pose.position.add(along.scale(come)), ..pose }
+        let gap = gap_of_forms(form.core, still, moved.core, here).distance
+        if gap <= close {
+            let found = touch(form, still, moved, here, close, side)
+            if found.count > 0 { return hit_after(world, piece, still, found, along, come) }
+        }
+        let next = if before is .Some(last) {
+            let nearer = (last.1 - gap) / (come - last.0)
+            // From here on it only goes away.
+            if nearer <= 0.0 { return .None }
+            come + std.f32.max((gap - close / 2.0) / nearer, close)
+        } else {
+            come + std.f32.max(gap, close)
+        }
+        before = .Some((come, gap))
+        come = next
+        if come > far { return .None }
+    }
+    .None
+}
+
+priv fn hit_after(
+    world: World,
+    piece: u32,
+    pose: Pose,
+    found: Touch,
+    along: math.Vec2,
+    come: f32,
+) -> Option<Hit> {
+    // Whatever it goes along, or touches from the start and leaves behind, is not in its way.
+    if found.normal.dot(along) >= -ALONG { return .None }
+    let is_inside = come == 0.0 && nearest_gap(found) < -CLOSE * world.sizes.metre
+    let at = pose.position.add(deepest_spot(found).at)
+    .Some(make_hit(world, piece, come, at, found.normal, is_inside))
+}
+
+priv fn deepest_spot(touch: Touch) -> Spot {
+    let (one, other) = (touch.spots[0], touch.spots[1])
+    if touch.count == 2 && other.gap < one.gap { other } else { one }
+}

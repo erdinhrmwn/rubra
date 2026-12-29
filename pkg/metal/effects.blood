@@ -1,0 +1,155 @@
+/// Orders effects over the whole picture, pass after pass.
+namespace rubra.metal
+
+/// How what a pass makes is put onto what is there.
+@derive(Copy, Eq, Hash)
+priv enum Laying {
+    /// In its place.
+    Over
+    Added
+    /// For masks: leaves only what both let through, or what the new one lets through and the old one does
+    /// not.
+    Both
+    OnlyNew
+}
+
+@derive(Copy, Eq, Hash)
+priv struct ChangeKey { kind: rubra.draw2d.PassKind, format: u64, samples: u64, laying: Laying }
+
+/// A pass that makes a picture out of others, before it is ordered.
+@derive(Copy)
+priv struct Change {
+    kind: rubra.draw2d.PassKind
+    source: Obj
+    second: Obj
+    depth: Obj
+    numbers: [f32; 40]
+}
+
+/// Orders all effects before a stretch but for the very last pass, which it gives back: that one may go
+/// straight into the next picture. `turn` says which of the two pictures there is by then.
+priv fn order_effects(
+    mut card: Card,
+    orders: Obj,
+    sheet: rubra.draw2d.Sheet,
+    stretch: rubra.draw2d.Stretch,
+    around: Around,
+    mut turn: u64,
+    onto: Onto,
+) -> Change needs { Metal } fails { Problem } {
+    let bright = Form { is_bright: true, has_holes: onto.form.has_holes }
+    let source = around.behind
+    let made: Option<Change> = .None
+    // The pass before, which is only ordered once it is known that another one follows.
+    let into: (Obj, bool) = (source, false)
+    for number in stretch.effects.0..stretch.effects.1 {
+        let kept: view rubra.draw2d.KeptEffect = sheet.kept_effects()[number]
+        for i in 0..kept.effect.pass_count(sheet.sharpness) {
+            if made is .Some(before) {
+                order_change(mut card, orders, before, into.0, bright, into.1)?
+                if i == 0 { source = into.0 }
+            }
+            let pass = kept.effect.pass(i, sheet.sharpness)
+            let second = if pass.has_second { halving(mut card, 1, onto)? } else { card.blank }
+            made = .Some(Change {
+                kind: pass.kind
+                source: if pass.reads == 0 { source } else { halving(mut card, pass.reads, onto)? }
+                second
+                depth: around.depth
+                numbers: pass.numbers(sheet, around.below, kept.cut, onto.wide, onto.high)
+            })
+            let is_last = number + 1 == stretch.effects.1 && i + 1 == kept.effect.pass_count(sheet.sharpness)
+            if is_last { break }
+            if pass.writes == 0 {
+                turn = 1 - turn
+                into = (picture_in_turn(mut card, turn, bright, onto)?, false)
+            } else {
+                into = (halving(mut card, pass.writes, onto)?, pass.adds)
+            }
+        }
+    }
+    let .Some(last) = made else { fail Problem { why: "there is no effect to draw" } }
+    last
+}
+
+/// A smaller picture in between.
+priv fn halving(mut card: Card, number: u64, onto: Onto) -> Obj needs { Metal } fails { Problem } {
+    let (wide, high) = rubra.draw2d.size_of_halving(onto.wide, onto.high, number)
+    paper_for(mut card, PaperKey { wide, high, format: BRIGHT, number: PICTURES_IN_TURN + number })?
+}
+
+/// Orders one pass onto a picture that has one sample for each dot.
+priv fn order_change(
+    mut card: Card,
+    orders: Obj,
+    change: Change,
+    onto: Obj,
+    form: Form,
+    adds: bool = false,
+) needs { Metal } fails { Problem } {
+    let laying: Laying = if adds { .Added } else { .Over }
+    let key = ChangeKey { kind: change.kind, format: format_of(form), samples: 1, laying }
+    let pipeline = change_pipeline(mut card, key)?
+    let painter = begin_change(orders, onto, adds)
+    draw_change(card, painter, change, pipeline)
+    Metal.end(painter)
+}
+
+/// Draws one pass over all samples of a picture that is being drawn.
+priv fn cover_with(
+    mut card: Card,
+    painter: Obj,
+    change: Change,
+    form: Form,
+) needs { Metal } fails { Problem } {
+    let key = ChangeKey { kind: change.kind, format: format_of(form), samples: SAMPLES, laying: .Over }
+    let pipeline = change_pipeline(mut card, key)?
+    Metal.use_depth(painter, card.depths[0])
+    draw_change(card, painter, change, pipeline)
+}
+
+priv fn draw_change(card: Card, painter: Obj, change: Change, pipeline: Obj) needs { Metal } {
+    Metal.use_pipeline(painter, pipeline)
+    Metal.hide(painter, NO_SIDE)
+    let bytes = change.numbers.len() * BYTES_OF_FLOAT
+    Metal.give_dots(painter, change.numbers, bytes, rubra.draw2d.PASS_AT)
+    Metal.give_texture(painter, change.source, rubra.draw2d.PASS_IMAGE_AT)
+    Metal.give_texture(painter, change.second, rubra.draw2d.SECOND_IMAGE_AT)
+    Metal.give_texture(painter, change.depth, rubra.draw2d.PASS_DEPTH_AT)
+    Metal.give_sampler(painter, card.samplers[EDGE_SAMPLER], rubra.draw2d.PASS_SAMPLER_AT)
+    Metal.draw_plain(painter, TRIANGLES, 0, 3)
+}
+
+priv fn change_pipeline(mut card: Card, key: ChangeKey) -> Obj needs { Metal } fails { Problem } {
+    if card.changes.lookup(key) is .Some(known) { return known }
+    let shader = rubra.shader.read(rubra.draw2d.pass_shader(key.kind)) catch {
+        wrong => fail Problem { why: "line ${wrong.line} of an effect: ${wrong.why}" }
+    }
+    let library = library_of(card.device, shader)?
+    defer Metal.release(library)
+    let (see, paint) = (function_of(library, "cover")?, function_of(library, "change")?)
+    defer Metal.release(see)
+    defer Metal.release(paint)
+    let how = Metal.new(Metal.pipeline_class())
+    defer Metal.release(how)
+    Metal.set_corners(how, see)
+    Metal.set_dots(how, paint)
+    Metal.set_samples_drawn(how, key.samples)
+    if key.samples > 1 { Metal.set_depth_format(how, DEPTH_FLOAT) }
+    let colours = Metal.at(Metal.colours(how), 0)
+    Metal.set_dot_format(colours, key.format)
+    Metal.set_mixes(colours, key.laying != .Over)
+    let (new, old) = match key.laying {
+        .Over | .Added => (ALL_OF_IT, ALL_OF_IT)
+        .Both => (NOTHING_OF_IT, BY_NEW_LIGHT)
+        .OnlyNew => (REST_OF_OLD_LIGHT, NOTHING_OF_IT)
+    }
+    Metal.set_new_part(colours, new)
+    Metal.set_old_part(colours, old)
+    let error: u64 = 0
+    let .Some(made) = Metal.pipeline(card.device, how, mut error) else {
+        fail Problem { why: "the card refused an effect: ${said(error)}" }
+    }
+    card.changes.insert(key, made)
+    made
+}

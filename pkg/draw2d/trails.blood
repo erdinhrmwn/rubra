@@ -1,0 +1,184 @@
+/// Ribbons behind things that move over something flat, such as a blade, a comet or a tyre. They are as those
+/// of `rubra.draw`, in points.
+namespace rubra.draw2d
+
+/// Below this a way has no side that is better than another.
+priv const LEAST_SIDE: f32 = 0.001
+
+/// What a trail is like. A game may change it while the trail grows: a place keeps the width and the colour
+/// that were set when it was pushed.
+@derive(Copy)
+pub struct TrailKind {
+    /// Seconds until a place on it is gone.
+    pub life: f32 = 0.5
+    /// Points from edge to edge where the thing is.
+    pub width: f32 = 8.0
+    /// How many times that wide it is at its end. 0 ends in a point.
+    pub grows_to: f32 = 0.0
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+    /// Its colour at the end, or nothing when it is to keep its colour and vanish slowly.
+    pub fades_to: Option<rubra.core.Colour> = .None
+    /// Points between two places that are kept. Fewer places cost less, and more make a rounder bend.
+    pub apart: f32 = 3.0
+}
+
+/// A place that a trail goes through.
+@derive(Copy)
+pub struct TrailSample {
+    pub place: math.Vec2
+    /// Seconds since the thing was there.
+    pub age: f32
+    /// Points from edge to edge, before the trail grows or shrinks towards its end.
+    pub width: f32
+    /// Amounts of light, and how solid it is, before it fades.
+    pub light: math.Vec4
+}
+
+/// The ribbon behind one thing, with room for so many places and never more.
+///
+///     let comet = rubra.draw2d.Trail.new(rubra.draw2d.TrailKind { width: 12.0 })
+///     // In every frame:
+///     comet.step(clock.seconds)
+///     comet.push(place)
+///     sheet.trail(comet)
+pub struct Trail {
+    pub kind: TrailKind
+    /// A ring: the oldest is at `oldest`, and those after it are younger.
+    priv samples: Vec<TrailSample>
+    priv oldest: u64
+    priv count: u64
+}
+
+/// A trail with room for `most` places. When there are more, the oldest are gone early.
+pub fn Trail.new(kind: TrailKind = TrailKind {}, most: u64 = 128) -> Trail requires most >= 2 {
+    let empty = TrailSample { place: math.Vec2.ZERO, age: 0.0, width: 0.0, light: math.Vec4.ZERO }
+    Trail { kind, samples: Vec.filled(most, empty), oldest: 0, count: 0 }
+}
+
+/// Says where the thing is now. Call it in every frame, also when the thing stands still. The trail always
+/// reaches the thing, but a new place is only kept when it is far enough from the one before.
+pub fn Trail.push(mut trail: Trail, place: math.Vec2) {
+    if !place.is_finite() { return }
+    let light = trail.kind.colour.to_light()
+    let now = TrailSample { place, age: 0.0, width: trail.kind.width, light }
+    if trail.follows(place) {
+        let last = trail.slot(trail.count - 1)
+        trail.samples[last] = now
+        return
+    }
+    if trail.count == trail.samples.len() {
+        trail.oldest = trail.slot(1)
+        trail.count -= 1
+    }
+    let next = trail.slot(trail.count)
+    trail.samples[next] = now
+    trail.count += 1
+}
+
+/// Whether the newest place only moves along with the thing, as it is too close to the one before it to stay.
+priv fn Trail.follows(trail: Trail, place: math.Vec2) -> bool {
+    if trail.count == 0 { return false }
+    let newest = trail.samples[trail.slot(trail.count - 1)].place
+    if newest == place { return true }
+    if trail.count == 1 { return false }
+    newest.distance(trail.samples[trail.slot(trail.count - 2)].place) < trail.kind.apart
+}
+
+/// Lets the seconds of a step pass. The end of the trail follows evenly, at any frame rate.
+pub fn Trail.step(mut trail: Trail, seconds: f32) {
+    if !(seconds > 0.0 && seconds.is_finite()) { return }
+    let life = trail.kind.life
+    for i in 0..trail.count {
+        let at = trail.slot(i)
+        trail.samples[at].age += seconds
+    }
+    // A piece of ribbon is there until its younger end is too old as well.
+    while trail.count > 0 && trail.samples[trail.slot(std.num.min(trail.count - 1, 1))].age >= life {
+        trail.oldest = trail.slot(1)
+        trail.count -= 1
+    }
+    if trail.count < 2 { return }
+
+    // The oldest place moves up to where the thing was `life` seconds ago.
+    let (last, next) = (trail.oldest, trail.slot(1))
+    let (old, young) = (trail.samples[last], trail.samples[next])
+    if old.age <= life { return }
+    let part = (old.age - life) / (old.age - young.age)
+    trail.samples[last] = TrailSample {
+        place: old.place.lerp(young.place, part)
+        age: life
+        width: std.f32.lerp(old.width, young.width, part)
+        light: old.light.lerp(young.light, part)
+    }
+}
+
+/// How many places it goes through.
+pub fn Trail.count(trail: Trail) -> u64 { trail.count }
+
+/// One of the places, the oldest first.
+pub fn Trail.sample(trail: Trail, i: u64) -> TrailSample requires i < trail.count {
+    trail.samples[trail.slot(i)]
+}
+
+/// Forgets where the thing was. Call it when the thing is set somewhere else, or the trail goes there too.
+pub fn Trail.clear(mut trail: Trail) { trail.count = 0 }
+
+/// Draws a trail as a ribbon, in its colour or with a picture. From left to right that goes from the thing to
+/// the end of the trail, and from top to bottom from one edge to the other.
+pub fn Sheet.trail(mut sheet: Sheet, trail: Trail, image: Option<ImageId> = .None) {
+    if trail.count < 2 { return }
+    let kind = trail.kind
+    let last_light = kind.fades_to.map { move end => end.to_light() }
+    let mixing = sheet.mixing
+    let side = trail.first_side()
+    let run = begin_run(sheet, image)
+    let base = next_corner(sheet)
+    for i in 0..trail.count {
+        let one = trail.sample(i)
+        side = side_after(side, trail.way_at(i))
+        let past = if kind.life > 0.0 { std.f32.min(one.age / kind.life, 1.0) } else { 1.0 }
+        let end = last_light ?? one.light.truncate().extend(0.0)
+        let light = light_shown(one.light.lerp(end, past), mixing)
+        let edge = side.scale(one.width * std.f32.lerp(1.0, kind.grows_to, past) / 2.0)
+        for (place, across) in [(one.place.add(edge), 0.0f32), (one.place.sub(edge), 1.0f32)] {
+            let uv = math.Vec2.new(past, across)
+            add_corner(mut sheet, sheet.placing.place(place), uv, light, PLAIN_CORNER)
+        }
+        if i == 0 { continue }
+        let first = base + (i * 2 - 2).to_u32()
+        for corner in [0u32, 1, 2, 2, 1, 3] { sheet.triangles.push(first + corner) }
+    }
+    end_run(mut sheet, run)
+}
+
+/// The side of the first piece that has one.
+priv fn Trail.first_side(trail: Trail) -> math.Vec2 {
+    for i in 0..trail.count {
+        let way = trail.way_at(i)
+        if way.length() >= LEAST_SIDE { return math.Vec2.new(way.y, -way.x).normalize_or_zero() }
+    }
+    math.Vec2.NEG_Y
+}
+
+/// The side of the ribbon at the next place. It never flips over from one place to the next, or the piece
+/// between them would be crossed like a bow.
+priv fn side_after(before: math.Vec2, way: math.Vec2) -> math.Vec2 {
+    if way.length() < LEAST_SIDE { return before }
+    let side = math.Vec2.new(way.y, -way.x).normalize_or_zero()
+    if side.dot(before) < 0.0 { side.neg() } else { side }
+}
+
+/// The way of the ribbon at a place: half way between those of the pieces before and after it.
+priv fn Trail.way_at(trail: Trail, i: u64) -> math.Vec2 {
+    let here = trail.sample(i).place
+    let before = if i > 0 { here.sub(trail.sample(i - 1).place).normalize_or_zero() } else { math.Vec2.ZERO }
+    if i + 1 == trail.count { return before }
+    let after = trail.sample(i + 1).place.sub(here).normalize_or_zero()
+    let both = before.add(after)
+    // Straight back the way it came.
+    if both.length() < LEAST_SIDE { return after }
+    both.normalize_or_zero()
+}
+
+/// Where in the ring the place is that comes `i` after the oldest.
+priv fn Trail.slot(trail: Trail, i: u64) -> u64 { (trail.oldest + i) % trail.samples.len() }

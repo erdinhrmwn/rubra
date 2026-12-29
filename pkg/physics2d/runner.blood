@@ -1,0 +1,311 @@
+/// Somebody who runs, jumps and slides along walls, seen from the side. Keep a `Runner` for each in a
+/// `Store`, next to their bodies in the world, and call `run` right before each step of it.
+namespace rubra.physics2d
+
+/// How somebody is made. As it is, 1.75 m high, in a world that counts in metres. See `Build.scaled`.
+@derive(Copy)
+pub struct Build {
+    /// From the soles to the top of the head, and the same while ducking.
+    pub height: f32 = 1.75
+    pub ducked_height: f32 = 1.0
+    pub wide: f32 = 0.6
+    /// How round the corners are: 0 for a box, and half of `wide` for a capsule.
+    pub round: f32 = 0.05
+    /// Kilograms.
+    pub mass: f32 = 75.0
+    /// Newtons with which loose things are pushed at most.
+    pub strength: f32 = 600.0
+    /// Metres per second. Only `steer` decides how fast somebody goes. This is there to be passed to it.
+    pub run_speed: f32 = 6.0
+    /// How fast the speed changes on the ground, in metres per second each second: towards what is wanted,
+    /// and when it brakes or turns. With `INFINITY` it does so at once.
+    pub grip: f32 = 50.0
+    pub brake: f32 = 70.0
+    /// The same in the air. With 0 as brake somebody flies on who does not steer.
+    pub air_grip: f32 = 35.0
+    pub air_brake: f32 = 15.0
+    /// Whether they are as fast along a slope as on level ground. Else they are as fast as seen from above.
+    pub is_even: bool = true
+    /// Steeper ground than this does not hold, in radians. 50 degrees.
+    pub steepest: f32 = 0.87
+    /// What is no higher than this is run up and down without a jump.
+    pub stair: f32 = 0.2
+    /// Heads and feet that hit a corner by less than this are moved past it.
+    pub corner: f32 = 0.15
+
+    /// How strongly the gravity of the world pulls them. A jump feels better when it is over sooner than
+    /// that of a stone.
+    pub weightiness: f32 = 2.0
+    /// How much more it does so on the way down, and on the way up when the button was let go.
+    pub fall_weight: f32 = 1.4
+    pub let_go_weight: f32 = 3.0
+    /// For somebody who should float at the top of a jump: slower than `top_speed`, up or down, gravity
+    /// counts `top_weight` times.
+    pub top_speed: f32 = 0.0
+    pub top_weight: f32 = 0.5
+    /// Nobody falls faster than this.
+    pub fall_speed: f32 = 18.0
+
+    /// How high a jump comes while the button is held.
+    pub jump_height: f32 = 2.2
+    /// How fast it begins, when that should not follow from the height.
+    pub jump_speed: Option<f32> = .None
+    /// Jumps that are left in the air.
+    pub air_jumps: u32 = 0
+    /// Seconds after the edge of the ground, or after a wall, in which a jump still works, and seconds
+    /// before them in which it is remembered.
+    pub late_jump: f32 = 0.1
+    pub early_jump: f32 = 0.12
+
+    /// How fast somebody slides down a wall towards which they steer. `INFINITY` for no hold at all.
+    pub wall_speed: f32 = 2.0
+    /// How high a jump off a wall comes, and how fast it leads away from there. With 0 there is none.
+    pub wall_jump_height: f32 = 2.0
+    pub wall_jump_speed: f32 = 6.0
+    /// Seconds after it in which steering back to the wall does nothing.
+    pub wall_jump_seconds: f32 = 0.15
+
+    /// Which way is up. When nothing is said that is where the gravity of the world does not pull to, so a
+    /// game may turn that. Else gravity counts as strongly, towards the other way.
+    pub up: Option<math.Vec2> = .None
+    pub filter: Filter = Filter.PLAYER
+}
+
+/// The same somebody for a world with `metre` units in a metre.
+///
+///     let build = rubra.physics2d.Build {}.scaled(16.0)
+pub fn Build.scaled(build: Build, metre: f32) -> Build requires metre > 0.0 {
+    let jump_speed: Option<f32> = if build.jump_speed is .Some(speed) { .Some(speed * metre) } else { .None }
+    Build {
+        height: build.height * metre
+        ducked_height: build.ducked_height * metre
+        wide: build.wide * metre
+        round: build.round * metre
+        strength: build.strength * metre
+        run_speed: build.run_speed * metre
+        grip: build.grip * metre
+        brake: build.brake * metre
+        air_grip: build.air_grip * metre
+        air_brake: build.air_brake * metre
+        stair: build.stair * metre
+        corner: build.corner * metre
+        top_speed: build.top_speed * metre
+        fall_speed: build.fall_speed * metre
+        jump_height: build.jump_height * metre
+        jump_speed
+        wall_speed: build.wall_speed * metre
+        wall_jump_height: build.wall_jump_height * metre
+        wall_jump_speed: build.wall_jump_speed * metre
+        ..build
+    }
+}
+
+/// The body of somebody who stands at `feet`.
+pub fn Build.body_at(build: Build, feet: math.Vec2) -> Body requires is_possible(build) {
+    let up = (build.up ?? math.Vec2.NEG_Y).try_normalize() ?? math.Vec2.NEG_Y
+    let place = feet.add(up.scale(build.height / 2.0))
+    let body = Body.loose(shape_of(build, build.height), place, 1.0).with_mass(build.mass)
+    Body {
+        angle: angle_for(up)
+        locks: Locks.UPRIGHT
+        filter: build.filter
+        // It is moved by its legs alone, and nothing that it brushes against may slow it down.
+        friction: 0.0
+        weightiness: 0.0
+        material: Material.FLESH
+        ..body
+    }
+}
+
+/// How fast a jump has to begin to come as high as `jump_height` where things fall with `gravity`.
+pub fn Build.speed_to_jump(build: Build, gravity: f32) -> f32 {
+    build.jump_speed ?? speed_for_height(build, build.jump_height, gravity * build.weightiness)
+}
+
+priv fn is_possible(build: Build) -> bool {
+    let is_sized = build.wide > 0.0 && build.round >= 0.0 && build.round * 2.0 <= build.wide
+    let is_tall = build.height >= build.ducked_height && build.ducked_height > build.round * 2.0
+    let holds = build.grip >= 0.0 && build.brake >= 0.0 && build.air_grip >= 0.0 && build.air_brake >= 0.0
+    let falls = build.weightiness >= 0.0 && build.top_weight > 0.0 && build.top_speed >= 0.0
+        && build.fall_weight >= 0.0 && build.let_go_weight >= 0.0 && build.fall_speed > 0.0
+    let reaches = build.stair >= 0.0 && build.corner >= 0.0 && build.wall_speed >= 0.0
+        && build.steepest > 0.0 && build.steepest < std.f32.PI / 2.0
+    is_sized && is_tall && holds && falls && reaches && build.mass > 0.0 && build.strength >= 0.0
+}
+
+/// A box with round corners, and a capsule where these are all of it.
+priv fn shape_of(build: Build, height: f32) -> Shape {
+    let half = math.Vec2.new(build.wide / 2.0, height / 2.0)
+    if build.round < LEAST_SIZE { return .Box(half) }
+    if build.round * 2.0 >= build.wide { return .Capsule { half: half.y - half.x, radius: half.x } }
+    .Polygon(Polygon.rounded_box(half, build.round))
+}
+
+/// How a body is turned whose head is `up`.
+priv fn angle_for(up: math.Vec2) -> f32 { std.f32.atan2(up.x, -up.y) }
+
+/// What somebody stands on.
+@derive(Copy)
+pub struct Ground {
+    pub entity: rubra.core.Entity
+    pub at: math.Vec2
+    pub normal: math.Vec2
+    pub material: Material
+    pub tag: u64
+    /// Which piece of the body it is, from 0: a part of a compound, or a line of a chain.
+    pub part: u32
+    /// How fast it goes along under them.
+    pub velocity: math.Vec2
+    /// Whether it gives way when somebody stands on it.
+    pub is_loose: bool
+    pub is_slippery: bool
+    /// Whether `drop` leads down through it.
+    pub is_platform: bool
+}
+
+/// A wall beside somebody that is upright, or nearly so.
+@derive(Copy)
+pub struct Wall {
+    pub entity: rubra.core.Entity
+    /// 1 when it is on the right hand of who looks at the screen with their head up, and -1 on the left.
+    pub side: f32
+    pub at: math.Vec2
+    pub normal: math.Vec2
+    pub material: Material
+    pub tag: u64
+    /// How fast it moves.
+    pub velocity: math.Vec2
+    /// Whether it is as smooth as ice, so that nobody can hold on to it.
+    pub is_slippery: bool
+}
+
+/// Something that somebody ran, fell or jumped against.
+@derive(Copy)
+pub struct Bump {
+    pub hit: Hit
+    /// How fast they came towards it.
+    pub speed: f32
+    /// Whether they were not at it a step before, such as for a sound.
+    pub is_new: bool
+}
+
+/// How somebody gets along.
+@derive(Copy, Eq, Show)
+pub enum Way {
+    /// On the ground, also when they stand.
+    Running
+    /// In the air, also on the way up.
+    Falling
+    /// Slowly down along a wall. See `Runner.wall`.
+    Hanging
+    /// Down a slope that is too steep to stand on.
+    Sliding
+    /// With a velocity of the game's own. See `Runner.fly`.
+    Flying
+}
+
+/// Where a jump began.
+@derive(Copy, Eq, Show)
+pub enum Jump {
+    FromGround
+    FromWall
+    InAir
+}
+
+/// Somebody who runs, with what they want and what came of it. It has all that is remembered about them, so
+/// a copy of it goes with a snapshot of the world.
+@derive(Copy)
+pub struct Runner {
+    pub build: Build
+    priv wish: f32
+    priv facing: f32
+    priv turns_along: bool
+    priv wants_to_duck: bool
+    priv wants_to_drop: bool
+    priv is_held: bool
+    priv flight: Option<math.Vec2>
+    priv thrown: Option<math.Vec2>
+
+    /// Seconds since a jump was asked for, since they stood on something and since they were at a wall.
+    priv since_wish: f32
+    priv since_ground: f32
+    priv since_wall: f32
+    /// Seconds since the last jump.
+    priv since_jump: f32
+    /// Seconds in which steering towards `last_side` does nothing.
+    priv locked: f32
+    /// Seconds in which steering does nothing at all.
+    priv stunned: f32
+    priv last_side: f32
+    /// Which side a steep slope leads down to that they slide on.
+    priv downhill: f32
+    priv jumps_left: u32
+    priv is_jumping: bool
+    priv is_cut: bool
+    /// Seconds and metres in which platforms let them through.
+    priv drops: f32
+    priv drop_way: f32
+
+    /// How fast they are beside what carries them, and how fast that is.
+    priv velocity: math.Vec2
+    priv ride: math.Vec2
+    /// What the body was told in the last step. Whatever is different after it came from somebody else.
+    priv given: math.Vec2
+    priv goal: math.Vec2
+    priv is_new: bool
+
+    priv is_ducking: bool
+    priv way: Way
+    priv ground: Option<Ground>
+    priv wall: Option<Wall>
+    priv landed: Option<f32>
+    priv jumped: Option<Jump>
+    priv bumps: [Option<Bump>; 4]
+    priv is_crushed: bool
+}
+
+/// Longer ago than anything that is asked for.
+priv const AGES: f32 = 1000.0
+/// Shorter times without ground than this are only bumps.
+priv const SHORT_HOP: f32 = 0.05
+
+/// Somebody who stands still and looks to the right.
+pub fn Runner.new(build: Build) -> Runner requires is_possible(build) {
+    Runner {
+        build
+        wish: 0.0
+        facing: 1.0
+        turns_along: true
+        wants_to_duck: false
+        wants_to_drop: false
+        is_held: false
+        flight: .None
+        thrown: .None
+        since_wish: AGES
+        since_ground: AGES
+        since_wall: AGES
+        since_jump: AGES
+        locked: 0.0
+        stunned: 0.0
+        last_side: 0.0
+        downhill: 0.0
+        jumps_left: build.air_jumps
+        is_jumping: false
+        is_cut: false
+        drops: 0.0
+        drop_way: 0.0
+        velocity: math.Vec2.ZERO
+        ride: math.Vec2.ZERO
+        given: math.Vec2.ZERO
+        goal: math.Vec2.ZERO
+        is_new: true
+        is_ducking: false
+        way: .Falling
+        ground: .None
+        wall: .None
+        landed: .None
+        jumped: .None
+        bumps: [Option.None; 4]
+        is_crushed: false
+    }
+}

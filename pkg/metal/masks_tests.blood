@@ -1,0 +1,127 @@
+/// Masks on the card and on the CPU.
+namespace rubra.metal
+
+priv const MAP: rubra.draw2d.Area = rubra.draw2d.Area { x: 0.0, y: 0.0, wide: 60.0, high: 60.0 }
+
+test "draw2d.masks: something is only seen inside of a shape, or only outside of it" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let (red, blue) = (rubra.core.Colour.new(255, 0, 0), rubra.core.Colour.new(0, 0, 255))
+        let sheet = rubra.draw2d.Sheet.new(60.0, 60.0)
+        sheet.begin_mask()
+        // The shape itself is never seen, whatever its colour is.
+        sheet.circle(at(30.0, 30.0), 20.0, rubra.core.Colour.GREEN)
+        sheet.show_inside()
+        sheet.area(MAP, red)
+        sheet.show_outside()
+        sheet.area(MAP, blue)
+        sheet.end_mask()
+        sheet.area(area(0.0, 0.0, 5.0, 5.0), rubra.core.Colour.WHITE)
+        for shot in shots_of(mut two, sheet, 60, 60)? {
+            let (inner, outer) = (0.0f32, 0.0f32)
+            for i in 0..60 * 60u64 {
+                let light = shot.at(i % 60, i / 60).to_light()
+                inner += light.x
+                outer += light.z
+                // Both fill each other up to all there is, but for what the second hides of the first.
+                assert light.y > 0.5 || light.x + light.z > 0.74 && light.x + light.z < 1.01
+            }
+            let round = std.f32.PI * 20.0 * 20.0
+            // Of a part x of a dot the blue hides 1 - x again. Over an edge that is a sixth of a dot on
+            // average.
+            let hidden = 2.0 * std.f32.PI * 20.0 / 6.0
+            assert is_close(inner, round + 25.0 - hidden, 4.0) && is_close(outer, 3600.0 - round, 4.0)
+            assert shot.at(30, 30) == red && shot.at(30, 6) == blue
+            assert shot.at(2, 2) == rubra.core.Colour.WHITE
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.masks: a mask within another one lets through only what both do, and the outer one goes on" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let white = rubra.core.Colour.WHITE
+        for is_inside in [true, false] {
+            let sheet = rubra.draw2d.Sheet.new(60.0, 60.0)
+            sheet.begin_mask()
+            sheet.area(area(10.0, 0.0, 30.0, 60.0), white)
+            sheet.show_inside()
+            sheet.begin_mask()
+            sheet.area(area(20.0, 0.0, 30.0, 60.0), white)
+            if is_inside { sheet.show_inside() } else { sheet.show_outside() }
+            sheet.area(area(0.0, 0.0, 60.0, 30.0), rubra.core.Colour.new(255, 0, 0))
+            sheet.end_mask()
+            sheet.area(area(0.0, 40.0, 60.0, 20.0), rubra.core.Colour.new(0, 0, 255))
+            sheet.end_mask()
+            for shot in shots_of(mut two, sheet, 60, 60)? {
+                for x in 0..60u64 {
+                    let is_red = x >= 10 && x < 40 && (x >= 20) == is_inside
+                    assert (shot.at(x, 10).r == 255) == is_red
+                    assert (shot.at(x, 50).b == 255) == (x >= 10 && x < 40)
+                }
+            }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.masks: half of a shape lets half of everything through, however it is mixed" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let (below, above) = (rubra.core.Colour.new(180, 90, 200), rubra.core.Colour.new(120, 220, 60))
+        let (old, new) = (below.to_light().y, above.to_light().y)
+        for mixing in [rubra.draw2d.Mixing.Over, .Added, .Multiplied, .Screened, .Subtracted] {
+            let sheet = rubra.draw2d.Sheet.new(20.0, 20.0)
+            sheet.fill(below)
+            sheet.mixing = mixing
+            sheet.begin_mask()
+            // A picture gives a mask its shape by how solid it is.
+            let dots = sheet.keep_dots([255, 255, 255, 128], 1, 1)
+            sheet.picture(dots, area(0.0, 0.0, 20.0, 20.0))
+            sheet.show_inside()
+            assert sheet.mixing == mixing
+            sheet.area(area(0.0, 0.0, 20.0, 20.0), above)
+            sheet.end_mask()
+            let half: f32 = 128.0 / 255.0
+            let wanted = match mixing {
+                .Over | .Prepared => old * (1.0 - half) + new * half
+                .Added => old + new * half
+                .Multiplied => old * (1.0 - half) + old * new * half
+                .Screened => old + new * half - old * new * half
+                .Subtracted => std.f32.max(old - new * half, 0.0)
+            }
+            for shot in shots_of(mut two, sheet, 20, 20)? {
+                assert is_close(shot.at(10, 10).to_light().y, std.f32.min(wanted, 1.0), 0.008)
+            }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.masks: a mask lies over a 3D picture and in a target alike, and is cut to a rectangle as well" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let picture = plan()
+        let sheet = rubra.draw2d.Sheet.new(40.0, 40.0)
+        sheet.begin_mask()
+        sheet.cut = .Some(area(0.0, 0.0, 20.0, 40.0))
+        sheet.circle(at(20.0, 20.0), 10.0, rubra.core.Colour.WHITE)
+        sheet.cut = .None
+        sheet.show_inside()
+        sheet.fill(rubra.core.Colour.WHITE)
+        sheet.end_mask()
+        let target = target_of(mut two, 40, 40)?
+        into(mut two, target, sheet)?
+        let shots = [
+            two.card.shoot_both(picture, sheet, 40, 40)?, two.painter.shoot_both(picture, sheet, 40, 40)?
+            two.card.read_target(target)?, two.painter.read_target(target)?
+        ]
+        for shot in shots {
+            assert shot.at(15, 20) == rubra.core.Colour.WHITE && shot.at(25, 20) != rubra.core.Colour.WHITE
+            assert shot.at(3, 20) != rubra.core.Colour.WHITE
+        }
+        assert shots[2].at(25, 20).a == 0 && shots[3].at(25, 20).a == 0
+        two.card.close()
+    }
+}

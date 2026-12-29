@@ -1,0 +1,256 @@
+namespace rubra.draw2d
+
+/// How close a place is to the path.
+priv fn distance_to(lines: Lines, place: math.Vec2) -> f32 {
+    let least = std.f32.INFINITY
+    for stretch in lines.outlines {
+        let count = stretch.to - stretch.from
+        for i in 0..if stretch.is_closed { count } else { count - 1 } {
+            let from = lines.places[stretch.from + i]
+            let way = lines.places[place_in(stretch, i + 1)].sub(from)
+            let part = std.f32.clamp(place.sub(from).dot(way) / way.length_sq(), 0.0, 1.0)
+            least = std.f32.min(least, place.distance(from.add(way.scale(part))))
+        }
+    }
+    least
+}
+
+/// What a round pen covers, counted at 16 times 16 places in each dot: all that is no further from the path
+/// than half of its width.
+priv fn counted_pen(path: Path, half: f32, wide: u64) -> Vec<f64> {
+    let lines = Lines.new()
+    path.lines_into(Affine.SAME, 0.01, mut lines)
+    let covers: Vec<f64> = Vec.filled(wide * wide, 0.0)
+    for row in 0..wide {
+        for column in 0..wide {
+            let corner = math.Vec2.new(column.to_f32(), row.to_f32())
+            let middle = distance_to(lines, corner.add(math.Vec2.splat(0.5)))
+            // Far from the edge of the line all of a dot is the same.
+            if std.f32.abs(middle - half) > 0.75 {
+                covers[row * wide + column] = if middle < half { 1.0 } else { 0.0 }
+                continue
+            }
+            let found: u64 = 0
+            for i in 0..256 {
+                let inside = math.Vec2.new((i % 16).to_f32() + 0.5, (i / 16).to_f32() + 0.5).scale(1.0 / 16.0)
+                if distance_to(lines, corner.add(inside)) <= half { found += 1 }
+            }
+            covers[row * wide + column] = found.to_f64() / 256.0
+        }
+    }
+    covers
+}
+
+priv fn traced(path: Path, pen: Pen, how: Filling = Filling {}) -> Pieces {
+    let pieces = Pieces {}
+    path.trace_into(Affine.SAME, pen, how, mut pieces, mut PathRoom.new())
+    pieces
+}
+
+/// A curve with a loop, a sharp corner and a line that goes back over the loop.
+priv fn doodle() -> Path {
+    let path = Path.new()
+    path.move_to(math.Vec2.new(10.0, 70.0))
+    path.curve_to(math.Vec2.new(110.0, 10.0), math.Vec2.new(-10.0, 0.0), math.Vec2.new(75.0, 60.0))
+    path.line_to(math.Vec2.new(80.0, 15.0))
+    path.line_to(math.Vec2.new(12.0, 40.0))
+    path.through(Affine.resized(math.Vec2.splat(0.6)).then(Affine.moved(math.Vec2.splat(5.0))))
+}
+
+test "draw2d.paths: a pen covers all within half of its width, once, also where it crosses its own line" {
+    for (wide, closes) in [(0.4f32, false), (5.0, true), (20.0, false)] {
+        let path = doodle()
+        if closes { path.close() }
+        let pieces = traced(path, Pen { wide, ends: .Round, corners: .Round })
+        let picture = drawn(pieces, 1.0, math.Vec2.ZERO, 64, 64)
+        let off = compared(pieces, picture, counted_pen(path, wide / 2.0, 64))
+        assert off.average < 0.01 && off.most < 0.12 && off.edge_dots > 200
+        assert off.doubled == 0 && off.missed == 0
+    }
+}
+
+/// The size of what a pen leaves along lines between these places, in dots.
+priv fn traced_size(places: [(f32, f32)], pen: Pen) -> f32 {
+    let path = Path.new()
+    for i in 0..places.len() {
+        let (x, y) = places[i]
+        if i == 0 { path.move_to(math.Vec2.new(x, y)) } else { path.line_to(math.Vec2.new(x, y)) }
+    }
+    // Close to its curve, as the lines within a circle would take 1 of 100 from its size.
+    size_of(traced(path, pen, Filling { loose: 0.002 }))
+}
+
+priv fn size_of(pieces: Pieces) -> f32 {
+    let sum: f64 = 0.0
+    for cover in drawn(pieces, 1.0, math.Vec2.ZERO, 128, 128).covers {
+        sum += cover
+    }
+    sum.to_f32()
+}
+
+priv fn is_nearly(size: f32, wanted: f32) -> bool { std.f32.abs(size - wanted) < wanted * 0.005 }
+
+test "draw2d.paths: a line ends flat, round or square" {
+    let line = [(20.0f32, 30.0f32), (60.0, 30.0)]
+    assert is_nearly(traced_size(line, Pen { wide: 6.0 }), 240.0)
+    assert is_nearly(traced_size(line, Pen { wide: 6.0, ends: .Square }), 240.0 + 36.0)
+    assert is_nearly(traced_size(line, Pen { wide: 6.0, ends: .Round }), 240.0 + 9.0 * std.f32.PI)
+    // A line without a length is a dot.
+    let dot = [(20.0f32, 30.0f32), (20.0, 30.0)]
+    assert traced_size(dot, Pen { wide: 6.0 }) == 0.0
+    assert is_nearly(traced_size(dot, Pen { wide: 6.0, ends: .Square }), 36.0)
+    assert is_nearly(traced_size(dot, Pen { wide: 6.0, ends: .Round }), 9.0 * std.f32.PI)
+}
+
+test "draw2d.paths: a corner is pointed, round or cut" {
+    // Two lines of 30 with a width of 10 share 25 at a right corner, and the outer side leaves 25 to fill.
+    let both = 2.0f32 * 300.0 - 25.0
+    let (below, corner, right) = ((40.0f32, 70.0f32), (40.0f32, 40.0f32), (70.0f32, 40.0f32))
+    for bent in [[below, corner, right], [right, corner, below]] {
+        assert is_nearly(traced_size(bent, Pen { wide: 10.0 }), both + 25.0)
+        assert is_nearly(traced_size(bent, Pen { wide: 10.0, corners: .Cut }), both + 12.5)
+        let round = Pen { wide: 10.0, corners: .Round }
+        assert is_nearly(traced_size(bent, round), both + 25.0 * std.f32.PI / 4.0)
+    }
+}
+
+test "draw2d.paths: a line that goes right back on itself keeps its round ends" {
+    let path = Path.new()
+    path.move_to(math.Vec2.new(40.0, 40.0))
+    path.line_to(math.Vec2.new(40.0, 60.0))
+    path.close()
+    let pen = Pen { wide: 10.0, corners: .Round }
+    assert is_nearly(size_of(traced(path, pen, Filling { loose: 0.002 })), 200.0 + 25.0 * std.f32.PI)
+}
+
+test "draw2d.paths: a very sharp corner is cut unless a longer point is allowed" {
+    let path = Path.new()
+    path.move_to(math.Vec2.new(20.0, 40.0))
+    path.line_to(math.Vec2.new(60.0, 45.0))
+    path.line_to(math.Vec2.new(20.0, 50.0))
+    // The sides rise by 1 in 8, so the point lies half of the width times the root of 65 beyond the corner.
+    let point = 60.0 + 2.0 * std.f32.sqrt(65.0)
+    let outline = Path.new()
+    let room = PathRoom.new()
+    path.outline_into(Pen { wide: 4.0, point_limit: 9.0 }, 1.0, mut outline, mut room)
+    assert std.f32.abs(right_of(outline) - point) < 0.01
+    path.outline_into(Pen { wide: 4.0 }, 1.0, mut outline, mut room)
+    assert right_of(outline) < 60.5
+}
+
+priv fn right_of(path: Path) -> f32 {
+    let .Some(area) = path.bounds() else { return std.f32.NAN }
+    area.x + area.wide
+}
+
+test "draw2d.paths: dashes and gaps are as long as asked for, and begin where asked for" {
+    let line = [(10.0f32, 30.0f32), (110.0, 30.0)]
+    // From 0 to 10, 15 to 25, and so on up to 90 to 100.
+    assert is_nearly(traced_size(line, Pen { wide: 4.0, dashes: [10.0, 5.0] }), 7.0 * 40.0)
+    // 5 are left of the first one, and 6 whole ones follow.
+    assert is_nearly(traced_size(line, Pen { wide: 4.0, dashes: [10.0, 5.0], dash_start: 5.0 }), 65.0 * 4.0)
+    assert is_nearly(traced_size(line, Pen { wide: 4.0, dashes: [10.0, 5.0], dash_start: -10.0 }), 65.0 * 4.0)
+    assert is_nearly(traced_size(line, Pen { wide: 4.0, dashes: [10.0] }), 50.0 * 4.0)
+    // An odd number of them, begun after the first: a gap of 30, a dash of 30, a gap of 30, and 10 of a dash.
+    assert is_nearly(traced_size(line, Pen { wide: 4.0, dashes: [30.0], dash_start: 30.0 }), 40.0 * 4.0)
+    // Round dots, one every 10, from the first place on.
+    let dots = Pen { wide: 4.0, dashes: [0.0, 10.0], ends: .Round }
+    assert is_nearly(traced_size(line, dots), 10.0 * 4.0 * std.f32.PI)
+    // What makes no sense is no reason for the line to vanish.
+    for dashes in [[0.0f32, 0.0], [-3.0, 4.0], [std.f32.NAN, 1.0], [0.000_001, 0.000_001]] {
+        assert is_nearly(traced_size(line, Pen { wide: 4.0, dashes: dashes.to_vec() }), 400.0)
+    }
+}
+
+test "draw2d.paths: a dash goes around corners, also where a closed outline begins" {
+    let square = Path.new()
+    square.rectangle(Area.new(20.0, 20.0, 40.0, 40.0))
+    // Dashes of 20 around each corner, with gaps of 20 between them.
+    let pen = Pen { wide: 6.0, dashes: [20.0, 20.0], dash_start: 10.0 }
+    let picture = drawn(traced(square, pen), 1.0, math.Vec2.ZERO, 80, 80)
+    for (x, y) in [(17u64, 17u64), (62, 17), (62, 62), (17, 62)] {
+        assert picture.covers[y * 80 + x] > 0.99
+    }
+    for (x, y) in [(40u64, 20u64), (60, 40), (40, 60), (20, 40)] {
+        assert picture.covers[y * 80 + x] == 0.0
+    }
+    // 4 times 20 long, with the corner that a point adds and the one that both sides share alike.
+    assert is_nearly(size_of(traced(square, pen)), 4.0 * 20.0 * 6.0)
+
+    // One dash that is longer than the whole way closes like a line without dashes.
+    let endless = Pen { wide: 6.0, dashes: [500.0, 1.0] }
+    assert is_nearly(size_of(traced(square, endless)), 160.0 * 6.0)
+}
+
+test "draw2d.paths: the width of a pen is seen through the same turn and size as the path" {
+    let path = Path.new()
+    path.move_to(math.Vec2.new(10.0, 10.0))
+    path.line_to(math.Vec2.new(30.0, 10.0))
+    let pieces = Pieces {}
+    let affine = Affine.resized(math.Vec2.new(2.0, 3.0))
+    path.trace_into(affine, Pen { wide: 2.0 }, Filling {}, mut pieces, mut PathRoom.new())
+    assert is_nearly(size_of(pieces), 2.0 * 20.0 * 3.0 * 2.0)
+}
+
+test "draw2d.paths: a wide pen along a small curve stays round on its outer side" {
+    let path = Path.new()
+    let middle = math.Vec2.splat(64.0)
+    path.circle(middle, 1.0)
+    let outline = Path.new()
+    path.outline_into(Pen { wide: 20.0 }, 1.0, mut outline, mut PathRoom.new())
+    let lines = Lines.new()
+    outline.lines_into(Affine.SAME, LOOSE, mut lines)
+    let stretch = lines.outlines[0]
+    let (most, least) = (0.0f32, std.f32.INFINITY)
+    for i in 0..stretch.to - stretch.from {
+        let (from, to) = (lines.places[stretch.from + i], lines.places[place_in(stretch, i + 1)])
+        most = std.f32.max(most, from.distance(middle))
+        least = std.f32.min(least, from.lerp(to, 0.5).distance(middle))
+    }
+    // Once what a curve may be off, and once more for half of the pen.
+    assert most > 10.9 && most - least < 2.0 * LOOSE
+}
+
+/// A few short lines and curves around the middle of a picture that is 40 wide.
+priv fn scribble(mut random: rubra.core.Random) -> Path {
+    let path = Path.new()
+    path.move_to(math.Vec2.splat(20.0))
+    let reach = [3.0f32, 12.0][random.below(2)]
+    for _ in 0..3 + random.below(5) {
+        let from = path.end() ?? math.Vec2.ZERO
+        let way = math.Vec2.new(random.between(-reach, reach), random.between(-reach, reach))
+        let place = from.add(way).clamp(math.Vec2.splat(12.0), math.Vec2.splat(28.0))
+        let pull = from.add(math.Vec2.new(way.y, 3.0))
+        if random.below(3) == 0 { path.bend_to(pull, place) } else { path.line_to(place) }
+    }
+    if random.below(2) == 0 { path.close() }
+    path
+}
+
+test "draw2d.paths: a pen that is wider than its lines are long leaves no holes" {
+    let random = rubra.core.Random.new(5)
+    for i in 0..40 {
+        let path = scribble(mut random)
+        let wide = [3.0f32, 8.0, 16.0][i % 3]
+        let pieces = traced(path, Pen { wide, ends: .Round, corners: .Round })
+        let picture = drawn(pieces, 1.0, math.Vec2.ZERO, 40, 40)
+        let off = compared(pieces, picture, counted_pen(path, wide / 2.0, 40))
+        assert off.most < 0.12 && off.doubled == 0 && off.missed == 0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn trace_again(path: Path, pen: Pen, mut pieces: Pieces, mut room: PathRoom) {
+    pieces.clear()
+    path.trace_into(Affine.SAME, pen, Filling {}, mut pieces, mut room)
+}
+
+test "draw2d.paths: drawing along the same path again asks for no memory" {
+    let pen = Pen { wide: 3.0, ends: .Round, dashes: [6.0, 4.0] }
+    let (pieces, room) = (Pieces {}, PathRoom.new())
+    let path = doodle()
+    path.trace_into(Affine.SAME, pen, Filling {}, mut pieces, mut room)
+    let before = pieces.places.clone()
+    trace_again(path, pen, mut pieces, mut room)
+    assert pieces.places == before && before.len() > 0
+}

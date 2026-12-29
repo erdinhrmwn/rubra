@@ -1,0 +1,164 @@
+/// Whole outlines at once: circles, rectangles, polygons, stars, slices and rings.
+namespace rubra.draw2d
+
+/// How round each corner of a rectangle is. The numbers are the radii.
+@derive(Copy, Eq)
+pub struct RoundCorners {
+    pub upper_left: f32 = 0.0
+    pub upper_right: f32 = 0.0
+    pub lower_right: f32 = 0.0
+    pub lower_left: f32 = 0.0
+}
+
+/// All four corners are as round as each other.
+pub fn RoundCorners.all(radius: f32) -> RoundCorners {
+    RoundCorners { upper_left: radius, upper_right: radius, lower_right: radius, lower_left: radius }
+}
+
+/// The path after `affine`: moved, turned, resized or slanted.
+pub fn Path.through(path: Path, affine: Affine) -> Path {
+    Path { steps: [through(step, affine) for step in path.steps] }
+}
+
+/// Adds all outlines of another path, moved, turned, resized or slanted.
+pub fn Path.add(mut path: Path, other: Path, affine: Affine = Affine.SAME) {
+    for step in other.steps {
+        path.steps.push(through(step, affine))
+    }
+}
+
+/// Forgets all outlines, and keeps the memory for the next ones.
+pub fn Path.clear(mut path: Path) { path.steps.clear() }
+
+/// Adds a circle.
+pub fn Path.circle(mut path: Path, middle: math.Vec2, radius: f32) {
+    path.ellipse(middle, math.Vec2.splat(radius))
+}
+
+/// Adds an ellipse with radii along its own x and y, which is turned as a whole by `turn`.
+pub fn Path.ellipse(mut path: Path, middle: math.Vec2, radii: math.Vec2, turn: f32 = 0.0) {
+    let round = Affine.resized(radii).then(Affine.turned(turn)).then(Affine.moved(middle))
+    path.move_to(round.place(math.Vec2.X))
+    add_arc(mut path, round, 0.0, FULL)
+    path.close()
+}
+
+/// Adds a rectangle, with round corners if asked for. Corners that are too round to fit beside each other all
+/// become smaller by the same part.
+pub fn Path.rectangle(mut path: Path, area: Area, corners: RoundCorners = RoundCorners {}) {
+    let fits = fitting(area, corners)
+    let (left, top) = (area.x, area.y)
+    let (right, bottom) = (area.x + area.wide, area.y + area.high)
+    let quarter = std.f32.HALF_PI
+    path.move_to(math.Vec2.new(left + fits.upper_left, top))
+    turn_corner(mut path, math.Vec2.new(right, top), math.Vec2.new(-1.0, 1.0), fits.upper_right, -quarter)
+    turn_corner(mut path, math.Vec2.new(right, bottom), math.Vec2.new(-1.0, -1.0), fits.lower_right, 0.0)
+    turn_corner(mut path, math.Vec2.new(left, bottom), math.Vec2.new(1.0, -1.0), fits.lower_left, quarter)
+    if fits.upper_left > 0.0 {
+        turn_corner(mut path, math.Vec2.new(left, top), math.Vec2.ONE, fits.upper_left, 2.0 * quarter)
+    }
+    path.close()
+}
+
+/// Adds a closed outline with these corners.
+pub fn Path.polygon(mut path: Path, places: [math.Vec2]) {
+    for i in 0..places.len() {
+        if i == 0 { path.move_to(places[i]) } else { path.line_to(places[i]) }
+    }
+    if places.len() > 0 { path.close() }
+}
+
+/// Adds a polygon whose `sides` are all as long as each other. Its corners lie on the circle. One of them
+/// points up, unless it is turned.
+pub fn Path.regular(mut path: Path, middle: math.Vec2, radius: f32, sides: u32, turn: f32 = 0.0) {
+    if sides < 3 { return }
+    add_spikes(mut path, middle, [radius, radius], sides, turn)
+}
+
+/// Adds a star. Its points lie on the outer circle, and the corners between them on the inner one. One point
+/// is up, unless it is turned.
+pub fn Path.star(mut path: Path, middle: math.Vec2, outer: f32, inner: f32, points: u32, turn: f32 = 0.0) {
+    if points < 2 { return }
+    add_spikes(mut path, middle, [outer, inner], points * 2, turn)
+}
+
+/// Adds a slice of a cake: from the middle to the circle at the angle `from`, along it by `by`, and back.
+pub fn Path.slice(mut path: Path, middle: math.Vec2, radius: f32, from: f32, by: f32) {
+    if is_whole_turn(by) { return path.circle(middle, radius) }
+
+    path.move_to(middle)
+    path.arc(middle, math.Vec2.splat(radius), from, by)
+    path.close()
+}
+
+/// Adds a ring, or the part of one from the angle `from` on by `by`. What is inside `inner` stays empty.
+pub fn Path.ring(
+    mut path: Path,
+    middle: math.Vec2,
+    inner: f32,
+    outer: f32,
+    from: f32 = 0.0,
+    by: f32 = std.f32.TAU,
+) {
+    let (small, large) = (math.Vec2.splat(inner), math.Vec2.splat(outer))
+    path.move_to(middle.add(on_circle(from).scale(outer)))
+    path.arc(middle, large, from, by)
+    if is_whole_turn(by) {
+        path.close()
+        path.move_to(middle.add(on_circle(from + by).scale(inner)))
+    }
+    // The inner side goes the other way around, so that both rules leave it empty.
+    path.arc(middle, small, from + by, -by)
+    path.close()
+}
+
+priv fn is_whole_turn(by: f32) -> bool { std.f32.abs(by) >= FULL }
+
+/// A closed outline whose corners lie on two circles by turns.
+priv fn add_spikes(mut path: Path, middle: math.Vec2, radii: [f32; 2], count: u32, turn: f32) {
+    for i in 0..count {
+        let angle = turn - std.f32.HALF_PI + FULL * i.to_f32() / count.to_f32()
+        let place = middle.add(on_circle(angle).scale(radii[(i % 2).to_u64()]))
+        if i == 0 { path.move_to(place) } else { path.line_to(place) }
+    }
+    path.close()
+}
+
+/// The corners with radii that fit beside each other along each side.
+priv fn fitting(area: Area, corners: RoundCorners) -> RoundCorners {
+    let c = RoundCorners {
+        upper_left: usable(corners.upper_left)
+        upper_right: usable(corners.upper_right)
+        lower_right: usable(corners.lower_right)
+        lower_left: usable(corners.lower_left)
+    }
+    let level = std.f32.max(c.upper_left + c.upper_right, c.lower_left + c.lower_right)
+    let upright = std.f32.max(c.upper_left + c.lower_left, c.upper_right + c.lower_right)
+    let part: f32 = 1.0
+    if level > area.wide { part = std.f32.max(area.wide / level, 0.0) }
+    if upright > area.high { part = std.f32.min(part, std.f32.max(area.high / upright, 0.0)) }
+    RoundCorners {
+        upper_left: c.upper_left * part
+        upper_right: c.upper_right * part
+        lower_right: c.lower_right * part
+        lower_left: c.lower_left * part
+    }
+}
+
+priv fn usable(radius: f32) -> f32 { if radius > 0.0 && std.f32.is_finite(radius) { radius } else { 0.0 } }
+
+/// Goes to a corner of a rectangle and around it, with the clock. `inwards` leads to the middle of its arc.
+priv fn turn_corner(mut path: Path, corner: math.Vec2, inwards: math.Vec2, radius: f32, from: f32) {
+    if radius <= 0.0 { return path.line_to(corner) }
+    path.arc(corner.add(inwards.scale(radius)), math.Vec2.splat(radius), from, std.f32.HALF_PI)
+}
+
+priv fn through(step: PathStep, affine: Affine) -> PathStep {
+    match step {
+        .Move(to) => .Move(affine.place(to))
+        .Line(to) => .Line(affine.place(to))
+        .Bend(pull, to) => .Bend(affine.place(pull), affine.place(to))
+        .Curve(out, back, to) => .Curve(affine.place(out), affine.place(back), affine.place(to))
+        .Close => .Close
+    }
+}

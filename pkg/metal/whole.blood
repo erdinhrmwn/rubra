@@ -1,0 +1,217 @@
+/// Orders a whole picture from its parts: the 3D picture, the sheet over it, and whatever has to happen
+/// between those. Without effects and shaders that look behind themselves it is one single pass.
+namespace rubra.metal
+
+/// What everything is drawn onto in the end.
+@derive(Copy)
+priv struct Onto { texture: Obj, wide: u64, high: u64, form: Form = Form {}, depth: Option<Obj> = .None }
+
+/// What a sheet needs to know while it is drawn, besides its own numbers.
+@derive(Copy)
+priv struct Around {
+    form: Form
+    wide: u64
+    high: u64
+    /// The picture as it is before a shader looks at it, and how far away the 3D picture is.
+    behind: Obj
+    depth: Obj
+    below: rubra.draw2d.Below
+}
+
+/// Lays a picture out and orders it with a sheet over it. Each may be left out. Whoever calls it commits the
+/// orders.
+priv fn order(
+    mut card: Card,
+    picture: Option<view rubra.draw.Picture>,
+    sheet: Option<view rubra.draw2d.Sheet>,
+    onto: Onto,
+) -> Obj needs { Metal } fails { Problem } {
+    card.shots += 1
+    let orders = Metal.orders(card.queue)
+    // The frame is taken out while the card works with it, and put back with its room.
+    let frame = std.mem.replace(mut card.frame, rubra.draw.Frame.new())
+    let made = try order_parts(mut card, orders, picture, sheet, mut frame, onto)
+    card.frame = move frame
+    made?
+    forget_old(mut card)
+    orders
+}
+
+priv fn order_parts(
+    mut card: Card,
+    orders: Obj,
+    picture: Option<view rubra.draw.Picture>,
+    sheet: Option<view rubra.draw2d.Sheet>,
+    mut frame: rubra.draw.Frame,
+    onto: Onto,
+) needs { Metal } fails { Problem } {
+    if sheet is .Some(flat) && !flat.is_empty() {
+        let lists = sheet_lists(card, flat)?
+        let drawn = try {
+            order_masks(mut card, orders, flat, lists, onto)?
+            order_below(mut card, orders, picture, .Some(flat), lists, mut frame, onto)?
+        }
+        release_sheet_lists(lists)
+        return drawn?
+    }
+    let nothing = SheetLists { corners: card.white, triangles: card.white, numbers: card.white }
+    order_below(mut card, orders, picture, .None, nothing, mut frame, onto)?
+}
+
+/// The first pass has the 3D picture, and as much of the sheet as can be drawn along with it.
+priv fn order_below(
+    mut card: Card,
+    orders: Obj,
+    picture: Option<view rubra.draw.Picture>,
+    sheet: Option<view rubra.draw2d.Sheet>,
+    lists: SheetLists,
+    mut frame: rubra.draw.Frame,
+    onto: Onto,
+) needs { Metal } fails { Problem } {
+    let around = Around {
+        form: onto.form
+        wide: onto.wide
+        high: onto.high
+        behind: card.blank
+        depth: card.no_depth
+        below: rubra.draw2d.Below {}
+    }
+    let depth = onto.depth
+    let next: Option<rubra.draw2d.Stretch> = .None
+    // What of the sheet goes along.
+    let along: Option<rubra.draw2d.Stretch> = .None
+    if sheet is .Some(flat) {
+        let first = flat.stretch(0)
+        let is_apart = first.has_effects() || first.looks || first.needs_depth
+        if is_apart { next = .Some(first) } else { along = .Some(first) }
+        if !is_apart && !first.is_last { next = .Some(flat.stretch(first.end)) }
+        around.form.is_bright = onto.form.is_bright || flat.needs().effects
+        if flat.needs().depth && picture.is_some() && depth.is_none() {
+            let key = PaperKey { wide: onto.wide, high: onto.high, format: DEPTH_FLOAT, number: DEPTH_OF_ALL }
+            depth = .Some(paper_for(mut card, key)?)
+        }
+    }
+    let end = end_before(mut card, next, 0, around.form, onto)?
+    let over: Option<(view rubra.draw2d.Sheet, rubra.draw2d.Stretch)> = .None
+    if sheet is .Some(flat) && along is .Some(stretch) { over = .Some((flat, stretch)) }
+    if picture is .Some(seen) {
+        seen.lay_out(mut frame, onto.wide, onto.high)
+        around.below = rubra.draw2d.Below.of(frame.globals)
+        order_picture(mut card, orders, seen, frame, over, lists, around, end, depth)?
+    } else {
+        let has_holes = onto.form.has_holes
+        let clear = math.Vec4.new(0.0, 0.0, 0.0, if has_holes { 0.0 } else { 1.0 })
+        let pass = papers_of(mut card, around, end, false)?
+        let painter = begin_pass(orders, Pass { clear: .Some(clear), depth_joined: depth, ..pass })
+        let drawn = try order_over(mut card, painter, over, lists, around)
+        Metal.end(painter)
+        drawn?
+    }
+    if picture.is_some() && depth is .Some(known) { around.depth = known }
+    let .Some(flat) = sheet else { return () }
+    let .Some(from) = next else { return () }
+    order_rest(mut card, orders, flat, lists, around, from, onto)?
+}
+
+/// What becomes of a pass.
+@derive(Copy)
+priv struct End { joined: Option<Obj>, is_kept: bool }
+
+/// How a pass has to end so that `next` can follow. `turn` says which of the two pictures is free.
+priv fn end_before(
+    mut card: Card,
+    next: Option<rubra.draw2d.Stretch>,
+    turn: u64,
+    form: Form,
+    onto: Onto,
+) -> End needs { Metal } fails { Problem } {
+    let .Some(stretch) = next else { return End { joined: .Some(onto.texture), is_kept: false } }
+    let has_effects = stretch.has_effects()
+    if !has_effects && !stretch.looks { return End { joined: .None, is_kept: true } }
+    End { joined: .Some(picture_in_turn(mut card, turn, form, onto)?), is_kept: !has_effects }
+}
+
+priv fn picture_in_turn(
+    mut card: Card,
+    turn: u64,
+    form: Form,
+    onto: Onto,
+) -> Obj needs { Metal } fails { Problem } {
+    let key = PaperKey { wide: onto.wide, high: onto.high, format: format_of(form), number: turn }
+    paper_for(mut card, key)?
+}
+
+/// The samples and depths for a pass that ends in this way. `goes_on` with what the pass before left there.
+priv fn papers_of(
+    mut card: Card,
+    around: Around,
+    end: End,
+    goes_on: bool,
+) -> Pass needs { Metal } fails { Problem } {
+    let is_kept = end.is_kept || goes_on
+    let (wide, high) = (around.wide, around.high)
+    let samples = PaperKey { wide, high, format: format_of(around.form), samples: SAMPLES, is_kept }
+    let depths = PaperKey { wide, high, format: DEPTH_FLOAT, samples: SAMPLES, is_kept: false }
+    Pass {
+        samples: paper_for(mut card, samples)?
+        depths: paper_for(mut card, depths)?
+        clear: if goes_on { .None } else { .Some(math.Vec4.ZERO) }
+        joined: end.joined
+        is_kept: end.is_kept
+    }
+}
+
+priv fn order_over(
+    mut card: Card,
+    painter: Obj,
+    over: Option<(view rubra.draw2d.Sheet, rubra.draw2d.Stretch)>,
+    lists: SheetLists,
+    around: Around,
+) needs { Metal } fails { Problem } {
+    let .Some((flat, stretch)) = over else { return () }
+    order_stretch(mut card, painter, flat, stretch, lists, around)?
+}
+
+/// Everything that needs the picture as it is by then: effects, and things that look behind themselves.
+priv fn order_rest(
+    mut card: Card,
+    orders: Obj,
+    sheet: rubra.draw2d.Sheet,
+    lists: SheetLists,
+    before: Around,
+    from: rubra.draw2d.Stretch,
+    onto: Onto,
+) needs { Metal } fails { Problem } {
+    let turn: u64 = 0
+    let around = before
+    let next: Option<rubra.draw2d.Stretch> = .Some(from)
+    while next is .Some(stretch) {
+        if stretch.has_effects() || stretch.looks {
+            around.behind = picture_in_turn(mut card, turn, around.form, onto)?
+        }
+        around.form.is_bright = onto.form.is_bright || stretch.is_before_effects
+        let change: Option<Change> = .None
+        if stretch.has_effects() {
+            let last = order_effects(mut card, orders, sheet, stretch, around, mut turn, onto)?
+            // Nothing is drawn over the last effect, so it needs no samples.
+            if stretch.is_empty() { return order_change(mut card, orders, last, onto.texture, onto.form)? }
+            change = .Some(last)
+            if stretch.looks {
+                turn = 1 - turn
+                around.behind = picture_in_turn(mut card, turn, around.form, onto)?
+                order_change(mut card, orders, last, around.behind, around.form)?
+                change = .Some(Change { kind: .Same, source: around.behind, ..last })
+            }
+        }
+        next = if stretch.is_last { .None } else { .Some(sheet.stretch(stretch.end)) }
+        turn = 1 - turn
+        let end = end_before(mut card, next, turn, around.form, onto)?
+        let painter = begin_pass(orders, papers_of(mut card, around, end, change.is_none())?)
+        let drawn = try {
+            if change is .Some(one) { cover_with(mut card, painter, one, around.form)? }
+            order_stretch(mut card, painter, sheet, stretch, lists, around)?
+        }
+        Metal.end(painter)
+        drawn?
+    }
+}

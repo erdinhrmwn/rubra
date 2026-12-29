@@ -1,0 +1,221 @@
+/// What every shape is made of inside: up to eight corners with something round about them. A ball has one
+/// corner, and a capsule or a line two.
+namespace rubra.physics2d
+
+/// How many corners a polygon may have.
+pub const MOST_CORNERS: u64 = 8
+
+/// Corners in the order from `x` towards `y`, and `radius` around all of it.
+@derive(Copy, Eq)
+priv struct Core {
+    corners: [math.Vec2; 8]
+    /// The way out of the side that begins at each corner.
+    outs: [math.Vec2; 8]
+    count: u64
+    radius: f32
+    /// Somewhere inside.
+    middle: math.Vec2
+    /// How far it is from the middle to the nearest side.
+    least: f32
+}
+
+priv const NO_CORE: Core = Core {
+    corners: [math.Vec2 { x: 0.0, y: 0.0 }; 8]
+    outs: [math.Vec2 { x: 0.0, y: 0.0 }; 8]
+    count: 0
+    radius: 0.0
+    middle: math.Vec2 { x: 0.0, y: 0.0 }
+    least: 0.0
+}
+
+/// Works out all about a core from its corners. Two corners make a line with two sides.
+priv fn core_of(corners: [math.Vec2; 8], count: u64, radius: f32) -> Core {
+    let core = NO_CORE
+    core.count = count
+    core.radius = radius
+    let sum = math.Vec2.ZERO
+    for i in 0..count {
+        core.corners[i] = corners[i]
+        sum = sum.add(corners[i].sub(corners[0]))
+    }
+    core.middle = corners[0].add(sum.scale(1.0 / count.to_f32()))
+    core.least = radius
+    if count == 1 { return core }
+
+    for i in 0..count {
+        let next = corners[(i + 1) % count]
+        core.outs[i] = out_of(next.sub(corners[i])).normalize_or_zero()
+    }
+    // Both sides of a line are seen from the same corner, and point away from each other exactly.
+    if count == 2 {
+        core.outs[1] = core.outs[0].neg()
+        return core
+    }
+    let least = std.f32.INFINITY
+    for i in 0..count { least = std.f32.min(least, core.outs[i].dot(corners[i].sub(core.middle))) }
+    core.least = least + radius
+    core
+}
+
+priv fn point_core(at: math.Vec2, radius: f32) -> Core {
+    let corners = NO_CORE.corners
+    corners[0] = at
+    core_of(corners, 1, radius)
+}
+
+priv fn line_core(from: math.Vec2, to: math.Vec2, radius: f32) -> Core {
+    let corners = NO_CORE.corners
+    corners[0] = from
+    corners[1] = to
+    core_of(corners, 2, radius)
+}
+
+priv fn box_core(half: math.Vec2, radius: f32) -> Core {
+    let corners = NO_CORE.corners
+    corners[0] = half.neg()
+    corners[1] = math.Vec2 { x: half.x, y: -half.y }
+    corners[2] = half
+    corners[3] = math.Vec2 { x: -half.x, y: half.y }
+    core_of(corners, 4, radius)
+}
+
+/// The same core somewhere else.
+priv fn core_at(core: Core, pose: Pose) -> Core {
+    let moved = core
+    for i in 0..core.count {
+        moved.corners[i] = placed(pose, core.corners[i])
+        moved.outs[i] = outward(pose, core.outs[i])
+    }
+    moved.middle = placed(pose, core.middle)
+    moved
+}
+
+/// How far the furthest point of it is from `point`.
+priv fn reach_from(core: Core, point: math.Vec2) -> f32 {
+    let most: f32 = 0.0
+    for i in 0..core.count { most = std.f32.max(most, core.corners[i].distance(point)) }
+    most + core.radius
+}
+
+/// Whether it is a ball with its middle there, which stays the same however it is turned around that.
+priv fn is_ball_around(core: Core, point: math.Vec2) -> bool { core.count == 1 && core.corners[0] == point }
+
+/// A rectangle by its two corners, as it is compared all the time.
+@derive(Copy, Eq)
+priv struct Bounds { min: math.Vec2, max: math.Vec2 }
+
+priv const NO_BOUNDS: Bounds = Bounds {
+    min: math.Vec2 { x: std.f32.INFINITY, y: std.f32.INFINITY }
+    max: math.Vec2 { x: std.f32.NEG_INFINITY, y: std.f32.NEG_INFINITY }
+}
+
+priv fn bounds_of(core: Core, pose: Pose) -> Bounds {
+    let first = placed(pose, core.corners[0])
+    let (min, max) = (first, first)
+    for i in 1..core.count {
+        let at = placed(pose, core.corners[i])
+        min = min.min(at)
+        max = max.max(at)
+    }
+    let around = math.Vec2.splat(core.radius)
+    Bounds { min: min.sub(around), max: max.add(around) }
+}
+
+priv fn both_bounds(a: Bounds, b: Bounds) -> Bounds {
+    Bounds { min: a.min.min(b.min), max: a.max.max(b.max) }
+}
+
+priv fn holds_bounds(outer: Bounds, inner: Bounds) -> bool {
+    outer.min.x <= inner.min.x && outer.min.y <= inner.min.y && outer.max.x >= inner.max.x
+        && outer.max.y >= inner.max.y
+}
+
+priv fn bounds_meet(a: Bounds, b: Bounds) -> bool {
+    a.min.x <= b.max.x && a.max.x >= b.min.x && a.min.y <= b.max.y && a.max.y >= b.min.y
+}
+
+/// The rectangle around another one on its way, with some room on all sides.
+priv fn swept(bounds: Bounds, way: math.Vec2, around: f32) -> Bounds {
+    let (zero, room) = (math.Vec2.ZERO, math.Vec2.splat(around))
+    Bounds {
+        min: bounds.min.sub(room).add(way.min(zero))
+        max: bounds.max.add(room).add(way.max(zero))
+    }
+}
+
+priv fn rect_of(bounds: Bounds) -> rubra.core.Rect {
+    let size = bounds.max.sub(bounds.min)
+    rubra.core.Rect.new(bounds.min.x, bounds.min.y, size.x, size.y)
+}
+
+priv fn bounds_in(area: rubra.core.Rect) -> Bounds {
+    let min = math.Vec2.new(area.x, area.y)
+    Bounds { min, max: min.add(math.Vec2.new(area.width, area.height)) }
+}
+
+/// How something is spread: how much there is, where its middle is, and how far from that it lies, as the
+/// sum over everything of the square of its distance.
+@derive(Copy)
+priv struct Weight { area: f32, middle: math.Vec2, spread: f32 }
+
+priv const NO_WEIGHT: Weight = Weight { area: 0.0, middle: math.Vec2 { x: 0.0, y: 0.0 }, spread: 0.0 }
+
+priv fn both_weights(a: Weight, b: Weight) -> Weight {
+    let area = a.area + b.area
+    if area <= 0.0 { return a }
+    let part = b.area / area
+    let apart = b.middle.sub(a.middle)
+    // Each lies further from the middle of both than from its own.
+    let more = a.area * part * apart.length_sq()
+    Weight { area, middle: a.middle.add(apart.scale(part)), spread: a.spread + b.spread + more }
+}
+
+/// The weight of a core, with its round edges.
+///
+/// It is made of triangles around the middle, a strip along each side, and a piece of a disc at each corner.
+priv fn weight_of(core: Core) -> Weight {
+    let r = core.radius
+    if core.count == 1 {
+        let area = std.f32.PI * r * r
+        return Weight { area, middle: core.corners[0], spread: area * r * r / 2.0 }
+    }
+    let all = Weight { middle: core.middle, ..NO_WEIGHT }
+    for i in 0..core.count {
+        let next = (i + 1) % core.count
+        let (p, q) = (core.corners[i].sub(core.middle), core.corners[next].sub(core.middle))
+        let area = std.f32.max(cross(p, q) / 2.0, 0.0)
+        let middle = p.add(q).scale(1.0 / 3.0)
+        let around_middle = area * (p.dot(p) + p.dot(q) + q.dot(q)) / 6.0
+        let own = around_middle - area * middle.length_sq()
+        all = both_weights(all, Weight { area, middle: core.middle.add(middle), spread: own })
+        if r > 0.0 {
+            all = both_weights(all, strip_weight(core, i, next))
+            all = both_weights(all, corner_weight(core, i, next))
+        }
+    }
+    all
+}
+
+priv fn strip_weight(core: Core, from: u64, to: u64) -> Weight {
+    let r = core.radius
+    let (a, b) = (core.corners[from], core.corners[to])
+    let long = a.distance(b)
+    let area = long * r
+    let middle = a.add(b).scale(0.5).add(core.outs[from].scale(r / 2.0))
+    Weight { area, middle, spread: area * (long * long + r * r) / 12.0 }
+}
+
+/// The piece of a disc between two sides that meet at the corner `at`.
+priv fn corner_weight(core: Core, before: u64, at: u64) -> Weight {
+    let r = core.radius
+    let (one, other) = (core.outs[before], core.outs[at])
+    let half = std.f32.atan2(std.f32.abs(cross(one, other)), one.dot(other)) / 2.0
+    if half <= 0.0 { return NO_WEIGHT }
+    let area = half * r * r
+    let out = 2.0 * r * std.f32.sin(half) / (3.0 * half)
+    // Two sides that go back along each other have their middle between them, straight on.
+    let straight_on = core.corners[at].sub(core.corners[before]).normalize_or_zero()
+    let ahead = one.add(other).try_normalize() ?? straight_on
+    let middle = core.corners[at].add(ahead.scale(out))
+    Weight { area, middle, spread: area * r * r / 2.0 - area * out * out }
+}

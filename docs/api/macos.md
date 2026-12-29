@@ -74,6 +74,90 @@ pub struct Problem { pub why: str }
 
 Why something is not possible, in words for a person.
 
+## Window.target
+
+```blood
+pub fn Window.target(
+    mut w: Window,
+    wide: u64,
+    high: u64,
+    kind: rubra.draw2d.TargetKind = rubra.draw2d.TargetKind {},
+) -> rubra.draw2d.Target needs { Host } fails { Problem }
+```
+
+Makes a picture of so many dots to draw into, such as a mirror or a map in the corner. It lasts until
+`drop_target`.
+
+```blood
+let map = window.target(200, 200)?
+let on_sheet = window.sheet.keep_target(map)
+```
+
+## Window.paint_into
+
+```blood
+pub fn Window.paint_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+) needs { Host } fails { Problem }
+```
+
+Draws a 3D picture into a target at once, in the place of what was there. Where nothing is it can be seen
+through when `picture.sky` is a plain colour that is not solid.
+
+## Window.paint_sheet_into
+
+```blood
+pub fn Window.paint_sheet_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    sheet: rubra.draw2d.Sheet,
+) needs { Host } fails { Problem }
+```
+
+The same with a sheet. Where nothing is it can be seen through.
+
+## Window.paint_both_into
+
+```blood
+pub fn Window.paint_both_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+) needs { Host } fails { Problem }
+```
+
+The same with a 3D picture and a sheet over it.
+
+## Window.read_target
+
+```blood
+pub fn Window.read_target(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+) -> rubra.draw.Shot needs { Host } fails { Problem }
+```
+
+What is in a target now, as a picture for a file.
+
+## Window.has_target
+
+```blood
+pub fn Window.has_target(w: Window, target: rubra.draw2d.Target) -> bool
+```
+
+Whether a target is still there.
+
+## Window.drop_target
+
+```blood
+pub fn Window.drop_target(mut w: Window, target: rubra.draw2d.Target) -> bool needs { Host }
+```
+
+Lets go of a target, which no sheet may show any more. Returns whether it was there.
+
 ## Window
 
 ```blood
@@ -82,6 +166,9 @@ pub struct Window {
     pub input: rubra.input.Input
     /// What is seen. It is empty again in each frame, but for the meshes that it keeps.
     pub picture: rubra.draw.Picture
+    /// What lies flat over that, such as the score, or a whole flat game. It is empty again in each frame as
+    /// well, and always as large as the window.
+    pub sheet: rubra.draw2d.Sheet
     /// What is heard. Add sounds to it once, and play them.
     pub mixer: rubra.audio.Mixer
     /// Seconds since the last frame.

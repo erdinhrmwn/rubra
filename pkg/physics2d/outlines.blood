@@ -1,0 +1,160 @@
+/// The world as lines and circles, to see what the solver sees. Any package that draws lines can show them.
+namespace rubra.physics2d
+
+/// Into how many lines the round edge around a quarter of a turn is cut.
+priv const LINES_IN_QUARTER: f32 = 6.0
+/// How long the lines are that show which way two things push each other, and how large the spots are, in
+/// metres.
+priv const NORMAL_LENGTH: f32 = 0.2
+priv const SPOT_SIZE: f32 = 0.03
+
+/// Something to draw.
+@derive(Copy, Eq)
+pub enum Outline {
+    /// From one place to another.
+    Line { from: math.Vec2, to: math.Vec2, colour: rubra.core.Colour }
+    /// Around a place.
+    Circle { middle: math.Vec2, radius: f32, colour: rubra.core.Colour }
+}
+
+/// What to show, and in which colours.
+@derive(Copy)
+pub struct Looks {
+    pub bodies: bool = true
+    pub areas: bool = true
+    /// Where things touch, and which way they push.
+    pub contacts: bool = true
+    /// Lines from the middle of a body to where a joint holds it, and from there to the other one.
+    pub joints: bool = true
+    /// The rectangles in which something is looked for around each piece.
+    pub rooms: bool = false
+    /// How fast each body is, as the way that it goes in a tenth of a second.
+    pub speeds: bool = false
+    pub fixed: rubra.core.Colour = rubra.core.Colour { r: 120, g: 200, b: 120, a: 255 }
+    pub driven: rubra.core.Colour = rubra.core.Colour { r: 120, g: 160, b: 240, a: 255 }
+    pub loose: rubra.core.Colour = rubra.core.Colour { r: 240, g: 180, b: 100, a: 255 }
+    pub asleep: rubra.core.Colour = rubra.core.Colour { r: 140, g: 140, b: 140, a: 255 }
+    pub area: rubra.core.Colour = rubra.core.Colour { r: 200, g: 120, b: 220, a: 255 }
+    pub platform: rubra.core.Colour = rubra.core.Colour { r: 220, g: 220, b: 100, a: 255 }
+    pub contact: rubra.core.Colour = rubra.core.Colour { r: 240, g: 80, b: 80, a: 255 }
+    pub joint: rubra.core.Colour = rubra.core.Colour { r: 240, g: 240, b: 240, a: 255 }
+    pub room: rubra.core.Colour = rubra.core.Colour { r: 80, g: 80, b: 110, a: 255 }
+}
+
+priv const SPEED_SECONDS: f32 = 0.1
+
+/// Shows the world as lines and circles.
+///
+///     world.outlines({ outline => draw(outline) })
+pub fn World.outlines(world: World, visit: Outline -> (), looks: Looks = Looks {}) {
+    for slot in 1..world.bodies.len() {
+        if !world.states[slot].is_there { continue }
+        let body: view Body = world.bodies[slot]
+        let is_shown = if body.is_area { looks.areas } else { looks.bodies }
+        let at = world.states[slot].first
+        while at != NONE {
+            if is_shown {
+                draw_core(piece_core(world, at), world.states[slot].pose, colour_of(world, at, looks), visit)
+            }
+            if looks.rooms { draw_room(world, at, looks.room, visit) }
+            at = world.pieces[at.to_u64()].next
+        }
+        if looks.speeds && body.velocity != math.Vec2.ZERO {
+            let from = world.states[slot].middle
+            let to = from.add(body.velocity.scale(SPEED_SECONDS))
+            visit(Outline.Line { from, to, colour: colour_of(world, world.states[slot].first, looks) })
+        }
+    }
+    if looks.contacts { draw_contacts(world, looks.contact, visit) }
+    if looks.joints { draw_joints(world, looks.joint, visit) }
+}
+
+priv fn draw_joints(world: World, colour: rubra.core.Colour, visit: Outline -> ()) {
+    for i in 0..world.bonds.len() {
+        let bond: view Bond = world.bonds[i]
+        if !bond.is_there || bond.joint.kind is .Apart { continue }
+        let (one, two): (view State, view State) = (
+            world.states[bond.a.to_u64()],
+            world.states[bond.b.to_u64()],
+        )
+        let (from, to) = (placed(one.pose, bond.on_a), placed(two.pose, bond.on_b))
+        visit(Outline.Line { from: one.middle, to: from, colour })
+        visit(Outline.Line { from, to, colour })
+        visit(Outline.Line { from: to, to: two.middle, colour })
+    }
+}
+
+priv fn colour_of(world: World, piece: u32, looks: Looks) -> rubra.core.Colour {
+    let slot = world.pieces[piece.to_u64()].body.to_u64()
+    if world.bodies[slot].is_area { return looks.area }
+    if is_platform(world, piece) { return looks.platform }
+    if world.states[slot].sleeps { return looks.asleep }
+    match world.bodies[slot].kind {
+        .Fixed => looks.fixed
+        .Driven => looks.driven
+        .Loose => looks.loose
+    }
+}
+
+priv fn draw_core(core: Core, pose: Pose, colour: rubra.core.Colour, visit: Outline -> ()) {
+    if core.count == 1 {
+        let middle = placed(pose, core.corners[0])
+        visit(Outline.Circle { middle, radius: core.radius, colour })
+        // One spoke, so that it is seen how a ball turns.
+        let to = middle.add(outward(pose, math.Vec2.X.scale(core.radius)))
+        visit(Outline.Line { from: middle, to, colour })
+        return
+    }
+    // A line without anything round has only one side to draw.
+    let sides = if core.count == 2 && core.radius == 0.0 { 1 } else { core.count }
+    for i in 0..sides {
+        let next = (i + 1) % core.count
+        let out = core.outs[i].scale(core.radius)
+        let from = placed(pose, core.corners[i].add(out))
+        let to = placed(pose, core.corners[next].add(out))
+        visit(Outline.Line { from, to, colour })
+        if core.radius > 0.0 { draw_corner(core, i, next, pose, colour, visit) }
+    }
+}
+
+/// The round edge from one side to the next.
+priv fn draw_corner(
+    core: Core,
+    side: u64,
+    next: u64,
+    pose: Pose,
+    colour: rubra.core.Colour,
+    visit: Outline -> (),
+) {
+    let (one, other) = (core.outs[side], core.outs[next])
+    // Both sides of a capsule look opposite ways, and then it is half a turn.
+    let angle = std.f32.atan2(std.f32.abs(cross(one, other)), one.dot(other))
+    let count = std.f32.ceil(angle / (std.f32.PI / 2.0) * LINES_IN_QUARTER)
+    if count < 1.0 { return }
+    let step = pose_of(math.Vec2.ZERO, angle / count)
+    let arm = one.scale(core.radius)
+    for _ in 0..count.to_u64() {
+        let after = outward(step, arm)
+        let from = placed(pose, core.corners[next].add(arm))
+        visit(Outline.Line { from, to: placed(pose, core.corners[next].add(after)), colour })
+        arm = after
+    }
+}
+
+priv fn draw_room(world: World, piece: u32, colour: rubra.core.Colour, visit: Outline -> ()) {
+    let slot = world.pieces[piece.to_u64()].body.to_u64()
+    let tree: view BoundsTree = world.trees[tree_of(world.bodies[slot])]
+    if !hangs_in(tree, piece.to_u64()) { return }
+    let bounds = tree.bounds[piece.to_u64()]
+    let half = bounds.max.sub(bounds.min).scale(0.5)
+    draw_core(box_core(half, 0.0), Pose { position: middle_of(bounds), ..NO_POSE }, colour, visit)
+}
+
+priv fn draw_contacts(world: World, colour: rubra.core.Colour, visit: Outline -> ()) {
+    let metre = world.sizes.metre
+    world.contacts({ contact =>
+        visit(Outline.Circle { middle: contact.at, radius: SPOT_SIZE * metre, colour })
+        let to = contact.at.add(contact.normal.scale(NORMAL_LENGTH * metre))
+        visit(Outline.Line { from: contact.at, to, colour })
+    })
+}

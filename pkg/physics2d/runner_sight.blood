@@ -1,0 +1,217 @@
+/// What a runner feels around them: what is in their way while everything else moves as well, and how they
+/// get out of what is in them.
+namespace rubra.physics2d
+
+/// Which trees are looked at: fixed and driven things, loose ones, or all.
+priv const FIRM: (u64, u64) = (0, 2)
+priv const LOOSE: (u64, u64) = (2, 3)
+priv const ALL: (u64, u64) = (0, 3)
+
+/// A runner in this step.
+@derive(Copy)
+priv struct Mover {
+    who: rubra.core.Entity
+    slot: u64
+    seconds: f32
+    form: Form
+    /// From their middle to their soles. What turns is followed there.
+    sole: math.Vec2
+    /// How they are turned. Their place is given apart.
+    pose: Pose
+    up: math.Vec2
+    right: math.Vec2
+    /// The least cosine between the way out of the ground and the way up.
+    least: f32
+    /// How close they come to things.
+    close: f32
+    /// How far anything driven comes in this step at most.
+    fastest: f32
+    search: Search
+    /// Whether only what can be stood on counts right now.
+    wants_ground: bool
+}
+
+/// Something in the way, when it is met as a part of the way, and which piece it is.
+@derive(Copy)
+priv struct InWay { hit: Hit, part: f32, piece: u32 }
+
+/// Whether a runner meets a piece at all.
+priv fn is_met(world: World, m: Mover, piece: u32) -> bool {
+    let slot = world.pieces[piece.to_u64()].body.to_u64()
+    let body: view Body = world.bodies[slot]
+    if slot == m.slot || body.is_ghost { return false }
+    can_meet(world.bodies[m.slot], m.who, body, world.owners[slot])
+}
+
+/// How far the point of a body that is at `at` now comes in this step.
+priv fn drift_of(world: World, slot: u64, at: math.Vec2, seconds: f32) -> math.Vec2 {
+    let body: view Body = world.bodies[slot]
+    if body.kind is .Fixed { return math.Vec2.ZERO }
+    let straight = body.velocity.scale(seconds)
+    // Something loose would throw them about when it spins, such as a ball under their feet.
+    if body.spin == 0.0 || body.kind is .Loose { return straight }
+    let arm = at.sub(body.position)
+    let turned = outward(pose_of(math.Vec2.ZERO, body.spin * seconds), arm)
+    straight.add(turned.sub(arm))
+}
+
+/// Where a body will be after this step.
+priv fn pose_ahead(world: World, slot: u64, seconds: f32) -> Pose {
+    let body: view Body = world.bodies[slot]
+    if !(body.kind is .Driven) || !world.moves[slot] { return world.states[slot].pose }
+    pose_of(body.position.add(body.velocity.scale(seconds)), body.angle + body.spin * seconds)
+}
+
+/// The first thing that a runner meets on the way from `from`, which begins after the part `begin` of the
+/// step and takes the part `lasts` of it. All that moves goes on meanwhile.
+///
+/// Each thing is looked at as if it stood still, and the runner had the way that it sees.
+priv fn first_in_way(
+    world: World,
+    m: Mover,
+    from: math.Vec2,
+    way: math.Vec2,
+    begin: f32,
+    lasts: f32,
+    trees: (u64, u64),
+) -> Option<InWay> {
+    let best: Option<InWay> = .None
+    let area = swept(bounds_of(m.form.core, Pose { position: from, ..m.pose }), way, m.fastest + m.close)
+    for tree in trees.0..trees.1 {
+        each_in_bounds(world.trees[tree], area, { piece =>
+            if !is_met(world, m, piece) { return }
+            let slot = world.pieces[piece.to_u64()].body.to_u64()
+            let drift = drift_of(world, slot, from.add(m.sole), m.seconds)
+            let seen = way.sub(drift.scale(lasts))
+            let far = seen.length()
+            if far <= m.close * HARDLY_ANY { return }
+            let pose = Pose { position: from.sub(drift.scale(begin)), ..m.pose }
+            let most = if best is .Some(known) { far * known.part } else { far }
+            let along = seen.scale(1.0 / far)
+            let .Some(hit) = sweep_to(world, piece, m.form, pose, along, most) else { return }
+            let part = std.f32.min(hit.distance / far, 1.0)
+            if best is .Some(known) && !is_met_before(hit, part, known) { return }
+            if m.wants_ground && hit.normal.dot(m.up) < m.least { return }
+            if hit_holds(world, piece, hit, m.search) { best = .Some(InWay { hit, part, piece }) }
+        })
+    }
+    let .Some(found) = best else { return .None }
+    .Some(kept_apart(world, m, from, way, begin, lasts, found))
+}
+
+/// The same, but no closer than half of the distance that is kept from everything. A shape that touches a
+/// row of boxes exactly would run into the side of the next one.
+priv fn kept_apart(
+    world: World,
+    m: Mover,
+    from: math.Vec2,
+    way: math.Vec2,
+    begin: f32,
+    lasts: f32,
+    found: InWay,
+) -> InWay {
+    let slot = world.pieces[found.piece.to_u64()].body.to_u64()
+    let drift = drift_of(world, slot, from.add(m.sole), m.seconds)
+    let seen = way.sub(drift.scale(lasts))
+    let come = from.sub(drift.scale(begin)).add(seen.scale(found.part))
+    let still: view Pose = world.states[slot].pose
+    let pose = Pose { position: come, ..m.pose }
+    let gap = gap_of_forms(piece_core(world, found.piece), still, m.form.core, pose)
+    let missing = m.close / 2.0 - gap.distance
+    let nearer = -seen.dot(found.hit.normal)
+    if missing <= 0.0 || nearer <= 0.0 { return found }
+    InWay { part: std.f32.max(found.part - missing / nearer, 0.0), ..found }
+}
+
+/// A way that is shorter than this part of the distance that is kept from things is none.
+priv const HARDLY_ANY: f32 = 0.01
+
+/// Of two that are met at once the one that came first into the world, so that it is always the same.
+priv fn is_met_before(hit: Hit, part: f32, known: InWay) -> bool {
+    if part != known.part { return part < known.part }
+    if hit.entity.index != known.hit.entity.index { return hit.entity.index < known.hit.entity.index }
+    hit.part < known.hit.part
+}
+
+/// Pushes a runner out of what they would overlap after the part `ahead` of this step, the deepest first, and
+/// a little away from what they only touch. Returns whether they are free then.
+priv fn get_out(world: World, m: Mover, mut at: math.Vec2, trees: (u64, u64), ahead: f32) -> bool {
+    let least = m.close / 4.0
+    let worst: f32 = 0.0
+    for _ in 0..MOST_PUSHES {
+        let (deepest, way) = (least, math.Vec2.ZERO)
+        let pose = Pose { position: at, ..m.pose }
+        let area = swept(bounds_of(m.form.core, pose), math.Vec2.ZERO, m.fastest)
+        for tree in trees.0..trees.1 {
+            each_in_bounds(world.trees[tree], area, { piece =>
+                if is_platform(world, piece) || !is_met(world, m, piece) { return }
+                let one: view Piece = world.pieces[piece.to_u64()]
+                let still = pose_ahead(world, one.body.to_u64(), m.seconds * ahead)
+                let found = touch(one.form, still, m.form, pose, least)
+                if found.count == 0 || nearest_gap(found) >= deepest { return }
+                deepest = nearest_gap(found)
+                way = found.normal
+            })
+        }
+        if way == math.Vec2.ZERO { return true }
+        at = at.add(way.scale(m.close / 2.0 - deepest))
+        worst = deepest
+    }
+    worst >= -m.close
+}
+
+/// What a runner stands on, seen from what was found below them.
+priv fn ground_of(world: World, m: Mover, found: InWay, at: math.Vec2) -> Ground {
+    let slot = world.pieces[found.piece.to_u64()].body.to_u64()
+    let hit = found.hit
+    Ground {
+        entity: hit.entity
+        at: hit.at
+        normal: hit.normal
+        material: hit.material
+        tag: hit.tag
+        part: hit.part
+        velocity: drift_of(world, slot, at.add(m.sole), m.seconds).scale(1.0 / m.seconds)
+        is_loose: world.states[slot].is_loose
+        is_slippery: world.surfaces.of(hit.material).is_slippery
+        is_platform: is_platform(world, found.piece)
+    }
+}
+
+/// A side of a wall leans no more than this, as the sine of the angle: 20 degrees.
+priv const LEANS: f32 = 0.35
+/// A wall is felt from so many times as far away as anything is kept.
+priv const FEELS: f32 = 40.0
+
+/// The wall on one side of a runner, at the end of this step. It has to be there beside their middle, so
+/// that nobody hangs on by their toes.
+priv fn wall_beside(
+    world: World,
+    m: Mover,
+    at: math.Vec2,
+    side: f32,
+    build: Build,
+) -> Option<Wall> {
+    let along = m.right.scale(side)
+    let reach = m.close * FEELS
+    let .Some(found) = first_in_way(world, m, at, along.scale(reach), 1.0, 0.0, FIRM) else { return .None }
+    let hit = found.hit
+    let leans = std.f32.abs(hit.normal.dot(m.up))
+    if leans > LEANS || is_platform(world, found.piece) { return .None }
+    let search = Search { only_fixed: true, ..m.search }
+    // One that leans touches their head or their feet, and is further from their middle.
+    let further = build.height / 2.0 * leans / std.f32.sqrt(1.0 - leans * leans)
+    let far = build.wide / 2.0 + further + 2.0 * reach + m.fastest
+    if world.raycast(at, along, far, search).is_none() { return .None }
+    let slot = world.pieces[found.piece.to_u64()].body.to_u64()
+    .Some(Wall {
+        entity: hit.entity
+        side
+        at: hit.at
+        normal: hit.normal
+        material: hit.material
+        tag: hit.tag
+        velocity: drift_of(world, slot, at.add(m.sole), m.seconds).scale(1.0 / m.seconds)
+        is_slippery: world.surfaces.of(hit.material).is_slippery
+    })
+}

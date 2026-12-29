@@ -29,6 +29,160 @@ pub fn Painter.new() -> Painter fails { Problem }
 
 Something that draws on the CPU.
 
+## Painter.target
+
+```blood
+pub fn Painter.target(
+    mut painter: Painter,
+    wide: u64,
+    high: u64,
+    kind: rubra.draw2d.TargetKind = rubra.draw2d.TargetKind {},
+) -> rubra.draw2d.Target fails { Problem }
+```
+
+Makes a picture of so many dots to draw into. It is empty and seen through at first, and lasts until
+`drop_target`.
+
+## Painter.has_target
+
+```blood
+pub fn Painter.has_target(painter: Painter, target: rubra.draw2d.Target) -> bool
+```
+
+Whether a target is still there.
+
+## Painter.drop_target
+
+```blood
+pub fn Painter.drop_target(mut painter: Painter, target: rubra.draw2d.Target) -> bool
+```
+
+Lets go of a target. A sheet that still shows it cannot be drawn. Returns whether it was there.
+
+## Painter.paint_into
+
+```blood
+pub fn Painter.paint_into(
+    mut painter: Painter,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+) fails { Problem }
+```
+
+Draws a 3D picture into a target, in the place of what was there. Where nothing is it can be seen through
+when `picture.sky` is a plain colour that is not solid, such as `Colour.BLANK`.
+
+## Painter.paint_sheet_into
+
+```blood
+pub fn Painter.paint_sheet_into(
+    mut painter: Painter,
+    target: rubra.draw2d.Target,
+    sheet: rubra.draw2d.Sheet,
+) fails { Problem }
+```
+
+Draws a sheet into a target, in the place of what was there. Where nothing is it can be seen through. The
+sheet may show the target itself, as it was before, to go on with that.
+
+## Painter.paint_both_into
+
+```blood
+pub fn Painter.paint_both_into(
+    mut painter: Painter,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+) fails { Problem }
+```
+
+Draws a 3D picture into a target with a sheet over it, which may have effects.
+
+## Painter.read_target
+
+```blood
+pub fn Painter.read_target(
+    painter: Painter,
+    target: rubra.draw2d.Target,
+) -> rubra.draw.Shot fails { Problem }
+```
+
+What is in a target now, as a picture for a test. Light beyond white becomes white.
+
+## Window.target
+
+```blood
+pub fn Window.target(
+    mut w: Window,
+    wide: u64,
+    high: u64,
+    kind: rubra.draw2d.TargetKind = rubra.draw2d.TargetKind {},
+) -> rubra.draw2d.Target fails { Problem }
+```
+
+Makes a picture to draw into, as a real window does.
+
+## Window.paint_into
+
+```blood
+pub fn Window.paint_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+) fails { Problem }
+```
+
+Draws a 3D picture into a target. It is worked out at once, which takes a while for a large one.
+
+## Window.paint_sheet_into
+
+```blood
+pub fn Window.paint_sheet_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    sheet: rubra.draw2d.Sheet,
+) fails { Problem }
+```
+
+The same with a sheet.
+
+## Window.paint_both_into
+
+```blood
+pub fn Window.paint_both_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+) fails { Problem }
+```
+
+The same with a 3D picture and a sheet over it.
+
+## Window.read_target
+
+```blood
+pub fn Window.read_target(w: Window, target: rubra.draw2d.Target) -> rubra.draw.Shot fails { Problem }
+```
+
+What is in a target now.
+
+## Window.has_target
+
+```blood
+pub fn Window.has_target(w: Window, target: rubra.draw2d.Target) -> bool
+```
+
+Whether a target is still there.
+
+## Window.drop_target
+
+```blood
+pub fn Window.drop_target(mut w: Window, target: rubra.draw2d.Target) -> bool
+```
+
+Lets go of a target. Returns whether it was there.
+
 ## Painter.shoot
 
 ```blood
@@ -47,6 +201,33 @@ let shot = painter.shoot(picture, 128, 128)?
 assert shot.at(64, 64) == rubra.core.Colour.RED
 ```
 
+## Painter.shoot_both
+
+```blood
+pub fn Painter.shoot_both(
+    mut painter: Painter,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot fails { Problem }
+```
+
+Draws a picture with a sheet over it.
+
+## Painter.shoot_sheet
+
+```blood
+pub fn Painter.shoot_sheet(
+    mut painter: Painter,
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot fails { Problem }
+```
+
+Draws a sheet alone, on black, with so many dots.
+
 ## Window
 
 ```blood
@@ -55,6 +236,8 @@ pub struct Window {
     pub input: rubra.input.Input
     /// What is seen. It is empty again in each frame, but for the meshes that it keeps.
     pub picture: rubra.draw.Picture
+    /// What lies flat over that. It is empty again in each frame, and as large as the window.
+    pub sheet: rubra.draw2d.Sheet
     /// What would be heard. It plays into nothing, for as long as each frame takes.
     pub mixer: rubra.audio.Mixer
     /// Seconds since the last frame. As with a real window, none have passed in the first one.

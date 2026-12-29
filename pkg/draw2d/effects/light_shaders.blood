@@ -1,0 +1,140 @@
+/// Passes that change light and colour: glow, bloom, grading and tone.
+namespace rubra.draw2d
+
+priv const SAME: str = """
+fn changed(at: vec2f) -> vec4f { return colour_at(at); }
+"""
+
+/// How much of a colour shines. It is 0 up to where the softness begins, then a parabola, and a straight line
+/// from where that ends.
+priv const SHINING_PART: str = """
+fn shining(light: vec3f) -> vec3f {
+    let from = given.values[0].x;
+    let softness = max(given.values[0].y, 0.0001);
+    let most = max(light.r, max(light.g, light.b));
+    let bend = clamp(most - from + softness, 0.0, 2.0 * softness);
+    let part = max(bend * bend / (4.0 * softness), most - from);
+    return light * (part / max(most, 0.0001));
+}
+"""
+
+/// 32 looks on a spiral around a dot, by the angle that spreads the seeds of a sunflower.
+priv const GLOW: str = """
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    let size = picture_size();
+    var sum = vec3f();
+    var weights = 0.0;
+    for (var i = 0; i < 32; i++) {
+        let far = sqrt((f32(i) + 0.5) / 32.0);
+        let turn = f32(i) * 2.3999632;
+        let weight = exp(-2.0 * far * far);
+        let aside = vec2f(cos(turn), sin(turn)) * (far * given.values[0].w);
+        sum += shining(smooth_at((at + aside) / size).rgb) * weight;
+        weights += weight;
+    }
+    return vec4f(own.rgb + sum / weights * given.values[0].z, own.a);
+}
+"""
+
+/// The filter that Marius Bjørge showed in 2015 ("Bandwidth-efficient rendering"): on the way down each look
+/// lies between four dots, and the middle counts as much as all four corners.
+priv const DOWN: str = """
+fn halved(uv: vec2f) -> vec3f {
+    let aside = given.values[0].z / picture_size();
+    var sum = smooth_at(uv).rgb * 4.0;
+    sum += smooth_at(uv + aside).rgb + smooth_at(uv - aside).rgb;
+    sum += smooth_at(uv + vec2f(aside.x, -aside.y)).rgb + smooth_at(uv + vec2f(-aside.x, aside.y)).rgb;
+    return sum / 8.0;
+}
+"""
+
+priv const SHINING: str = """
+fn changed(at: vec2f) -> vec4f { return vec4f(shining(halved(at / given.size.xy)), 1.0); }
+"""
+
+priv const HALVED: str = """
+fn changed(at: vec2f) -> vec4f { return vec4f(halved(at / given.size.xy), 1.0); }
+"""
+
+/// On the way up eight looks lie around, and those at the corners count twice.
+priv const DOUBLED: str = """
+fn changed(at: vec2f) -> vec4f {
+    let uv = at / given.size.xy;
+    let half = given.values[0].z * 0.5 / picture_size();
+    var sum = smooth_at(uv + vec2f(half.x * 2.0, 0.0)).rgb + smooth_at(uv - vec2f(half.x * 2.0, 0.0)).rgb;
+    sum += smooth_at(uv + vec2f(0.0, half.y * 2.0)).rgb + smooth_at(uv - vec2f(0.0, half.y * 2.0)).rgb;
+    sum += (smooth_at(uv + half).rgb + smooth_at(uv - half).rgb) * 2.0;
+    sum += smooth_at(uv + vec2f(half.x, -half.y)).rgb * 2.0;
+    sum += smooth_at(uv + vec2f(-half.x, half.y)).rgb * 2.0;
+    return vec4f(sum / 12.0, 1.0);
+}
+"""
+
+priv const BLOOMED: str = """
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    let shine = textureSampleLevel(second, smooth_sampler, at / given.size.xy, 0.0).rgb;
+    return vec4f(own.rgb + shine * given.values[0].x, own.a);
+}
+"""
+
+/// Colours are worked out as if they were solid, and made less again afterwards. 0.18 is the light that looks
+/// half as bright as white.
+priv const WHOLE: str = """
+fn whole(own: vec4f) -> vec3f { return max(own.rgb, vec3f()) / max(own.a, 0.0001); }
+
+fn contrasted(light: vec3f, contrast: f32) -> vec3f {
+    if contrast == 1.0 { return light; }
+    return pow(light / 0.18, vec3f(contrast)) * 0.18;
+}
+
+fn saturated(light: vec3f, saturation: f32) -> vec3f {
+    if saturation == 1.0 { return light; }
+    return max(mix(vec3f(brightness(light)), light, saturation), vec3f());
+}
+"""
+
+priv const GRADE: str = """
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    var light = whole(own) * given.values[0].x * given.values[1].rgb;
+    light = saturated(contrasted(light, given.values[0].y), given.values[0].z);
+    // 1 in the corners.
+    let middle = at / given.size.xy * 2.0 - 1.0;
+    let far = dot(middle, middle) * 0.5;
+    return vec4f(light * (1.0 - given.values[0].w * far * far) * own.a, own.a);
+}
+"""
+
+/// AgX is a way to film by Troy Sobotka: colours are first mixed a little into each other, then bent as a
+/// power of two between 12.47393 steps below white and 4.026069 above it, and unmixed. The numbers of both
+/// mixtures and of the curve, a polynomial that fits it, are those that Benjamin Wrensch published in 2023
+/// ("Minimal AgX Implementation"). What comes out is encoded with a power of 2.2, which is taken back at the
+/// end.
+priv const TONE: str = """
+fn agx(light: vec3f) -> vec3f {
+    let mixes = mat3x3f(
+        0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772, 0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+    let unmixes = mat3x3f(
+        1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+    let steps = log2(max(mixes * light, vec3f(0.0000000001)));
+    let x = clamp((steps + 12.47393) / (4.026069 + 12.47393), vec3f(0.0), vec3f(1.0));
+    let x_2 = x * x;
+    let x_4 = x_2 * x_2;
+    let bent = 15.5 * x_4 * x_2 - 40.14 * x_4 * x + 31.96 * x_4 - 6.868 * x_2 * x + 0.4298 * x_2
+        + 0.1191 * x - 0.00232;
+    return pow(clamp(unmixes * bent, vec3f(0.0), vec3f(1.0)), vec3f(2.2));
+}
+
+fn changed(at: vec2f) -> vec4f {
+    let own = colour_at(at);
+    let light = agx(whole(own) * given.values[0].x);
+    let made = saturated(contrasted(light, given.values[0].y), given.values[0].z);
+    return vec4f(min(made, vec3f(1.0)) * own.a, own.a);
+}
+"""

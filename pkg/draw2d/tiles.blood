@@ -1,0 +1,240 @@
+/// Maps made of small pictures that lie side by side: the ground, walls and what stands in front of them.
+namespace rubra.draw2d
+
+/// The number of a tile that is not there.
+priv const NO_TILE: u16 = 65535
+/// Whole numbers are kept within this, so that places far away or without a number stay whole numbers.
+priv const FURTHEST_TILE: f32 = 1.0e9
+
+/// What lies at a place of a map.
+@derive(Copy, Eq)
+pub struct Tile {
+    /// The number of its picture in `TileSet.parts`.
+    pub number: u16
+    /// Quarters of a turn with the clock.
+    pub quarters: u8 = 0
+    /// Whether left and right are swapped, before it is turned. Upside down is this and two quarters.
+    pub is_mirrored: bool = false
+}
+
+/// Nothing.
+pub const Tile.NONE: Tile = Tile { number: NO_TILE }
+
+/// The pictures of tiles, by number.
+pub struct TileSet {
+    pub parts: Parts
+    /// For each number, which of `moving` it is, or `STANDS_STILL`.
+    priv moves: Vec<u64>
+    priv moving: Vec<MovingTile>
+}
+
+/// A tile that shows several pictures in turn.
+priv struct MovingTile { numbers: Vec<u16>, seconds: f32 }
+priv const STANDS_STILL: u64 = std.u64.MAX
+
+/// The pictures that lie in `parts`. Those of `Sheet.keep_parts` never show a seam between two tiles.
+pub fn TileSet.new(move parts: Parts) -> TileSet requires parts.areas.len() < NO_TILE.to_u64() {
+    let count = parts.areas.len()
+    TileSet { parts: move parts, moves: Vec.filled(count, STANDS_STILL), moving: [] }
+}
+
+/// Lets every tile with this number show other ones in turn, each for so many seconds, such as water. All of
+/// them move at the same time.
+pub fn TileSet.animate(
+    mut set: TileSet,
+    number: u16,
+    numbers: [u16],
+    seconds: f32,
+) requires number.to_u64() < set.moves.len() && !numbers.is_empty() && seconds > 0.0 {
+    for one in numbers { assert one.to_u64() < set.moves.len() }
+    set.moves[number.to_u64()] = set.moving.len()
+    set.moving.push(MovingTile { numbers: numbers.to_vec(), seconds })
+}
+
+/// The number of the picture that a tile shows after so many seconds.
+pub fn TileSet.shown(
+    set: TileSet,
+    number: u16,
+    seconds: f32,
+) -> u16 requires number.to_u64() < set.moves.len() {
+    let move_at = set.moves[number.to_u64()]
+    if move_at == STANDS_STILL { return number }
+    let moving: view MovingTile = set.moving[move_at]
+    let count = moving.numbers.len()
+    let turn = std.f64.floor(seconds.to_f64() / moving.seconds.to_f64())
+    if !std.f64.is_finite(turn) { return number }
+    moving.numbers[std.f64.rem_euclid(turn, count.to_f64()).to_u64() % count]
+}
+
+/// A map: tiles in one or more layers, and which places are solid.
+///
+///     let map = rubra.draw2d.TileMap.new(200, 40, math.Vec2.splat(16.0))
+///     map.put(3, 12, rubra.draw2d.Tile { number: 7 })
+///     map.make_solid([7, 8, 9])
+///     // In every frame:
+///     sheet.tiles(map, set)
+pub struct TileMap {
+    /// How many tiles it has along both sides.
+    pub wide: u64
+    pub high: u64
+    /// How large a tile is in the world, in points.
+    pub tile: math.Vec2
+    /// Where its upper left corner lies in the world.
+    pub at: math.Vec2
+    /// Whether everything beyond its edges is solid, so that nobody falls out.
+    pub is_solid_outside: bool
+    priv layers: Vec<Vec<Tile>>
+    priv solid: Vec<bool>
+}
+
+/// An empty map without anything solid. Layer 0 is the one furthest behind.
+pub fn TileMap.new(
+    wide: u64,
+    high: u64,
+    tile: math.Vec2,
+    layers: u64 = 1,
+) -> TileMap requires wide > 0 && high > 0 && layers > 0 && tile.x > 0.0 && tile.y > 0.0 {
+    TileMap {
+        wide
+        high
+        tile
+        at: math.Vec2.ZERO
+        is_solid_outside: false
+        layers: [ Vec.filled(wide * high, Tile.NONE) for _ in 0..layers ]
+        solid: Vec.filled(wide * high, false)
+    }
+}
+
+/// Lays a tile somewhere, or takes it away with `Tile.NONE`. Whether the place is solid stays as it was.
+pub fn TileMap.put(
+    mut map: TileMap,
+    x: u64,
+    y: u64,
+    tile: Tile,
+    layer: u64 = 0,
+) requires x < map.wide && y < map.high && layer < map.layers.len() {
+    map.layers[layer][y * map.wide + x] = tile
+}
+
+/// The tile at a place of the map, which is `Tile.NONE` where there is none and outside.
+pub fn TileMap.tile_at(
+    map: TileMap,
+    x: i64,
+    y: i64,
+    layer: u64 = 0,
+) -> Tile requires layer < map.layers.len() {
+    if !map.has(x, y) { return Tile.NONE }
+    map.layers[layer][y.to_u64() * map.wide + x.to_u64()]
+}
+
+/// Says whether nothing gets through a place, whatever lies there.
+pub fn TileMap.set_solid(
+    mut map: TileMap,
+    x: u64,
+    y: u64,
+    is_solid: bool,
+) requires x < map.wide && y < map.high {
+    map.solid[y * map.wide + x] = is_solid
+}
+
+/// Makes every place solid where a tile with one of these numbers lies.
+pub fn TileMap.make_solid(
+    mut map: TileMap,
+    numbers: [u16],
+    layer: u64 = 0,
+) requires layer < map.layers.len() {
+    for i in 0..map.solid.len() {
+        let number = map.layers[layer][i].number
+        if numbers.any({ one => one == number }) { map.solid[i] = true }
+    }
+}
+
+/// Whether nothing gets through a place.
+pub fn TileMap.is_solid(map: TileMap, x: i64, y: i64) -> bool {
+    if !map.has(x, y) { return map.is_solid_outside }
+    map.solid[y.to_u64() * map.wide + x.to_u64()]
+}
+
+/// Which place of the map lies at a place of the world, as column and row. Outside of the map these are below
+/// 0 or too large.
+pub fn TileMap.place_of(map: TileMap, place: math.Vec2) -> (i64, i64) {
+    (whole((place.x - map.at.x) / map.tile.x), whole((place.y - map.at.y) / map.tile.y))
+}
+
+/// Where a tile lies in the world.
+pub fn TileMap.area_of(map: TileMap, x: i64, y: i64) -> Area {
+    Area.new(edge_of(map.at.x, map.tile.x, x), edge_of(map.at.y, map.tile.y, y), map.tile.x, map.tile.y)
+}
+
+priv fn TileMap.has(map: TileMap, x: i64, y: i64) -> bool {
+    x >= 0 && y >= 0 && x < map.wide.to_i64() && y < map.high.to_i64()
+}
+
+/// The whole number below. What is no number becomes 0.
+priv fn whole(x: f32) -> i64 {
+    if std.f32.is_nan(x) { return 0 }
+    std.f32.floor(std.f32.clamp(x, -FURTHEST_TILE, FURTHEST_TILE)).to_i64()
+}
+
+/// Where a column or row begins. Two tiles that share an edge get the same number for it.
+priv fn edge_of(at: f32, size: f32, number: i64) -> f32 { at + number.to_f32() * size }
+
+/// Draws a layer of a map. Only the tiles that are seen take time, however large the map is. Those that move
+/// go by `Sheet.seconds`.
+pub fn Sheet.tiles(
+    mut sheet: Sheet,
+    map: TileMap,
+    set: TileSet,
+    layer: u64 = 0,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+) requires layer < map.layers.len() {
+    let seen = sheet.seen()
+    if !(seen.wide > 0.0 && seen.high > 0.0) { return }
+    let (left, top) = map.place_of(math.Vec2.new(seen.x, seen.y))
+    let (right, bottom) = map.place_of(math.Vec2.new(seen.x + seen.wide, seen.y + seen.high))
+    let (columns, rows) = (numbers_within(left, right, map.wide), numbers_within(top, bottom, map.high))
+
+    let dots = dots_of(sheet, .Some(set.parts.image))
+    let light = light_of(colour, sheet.mixing)
+    let run = begin_run(sheet, .Some(set.parts.image))
+    for y in rows.0..rows.1 {
+        for x in columns.0..columns.1 {
+            let tile = map.layers[layer][y * map.wide + x]
+            if tile.number == NO_TILE { continue }
+            let part = set.parts.areas[set.shown(tile.number, sheet.seconds).to_u64()]
+            let within = Area.new(part.x / dots.x, part.y / dots.y, part.wide / dots.x, part.high / dots.y)
+            add_tile(mut sheet, map, x.to_i64(), y.to_i64(), tile, within, light)
+        }
+    }
+    end_run(mut sheet, run)
+}
+
+/// The numbers from the first up to but without the second that are seen and are there.
+priv fn numbers_within(from: i64, to: i64, count: u64) -> (u64, u64) {
+    let end = std.num.clamp(to + 1, 0, count.to_i64())
+    (std.num.clamp(from, 0, end).to_u64(), end.to_u64())
+}
+
+priv fn add_tile(
+    mut sheet: Sheet,
+    map: TileMap,
+    x: i64,
+    y: i64,
+    tile: Tile,
+    within: Area,
+    light: math.Vec4,
+) {
+    let (left, right) = (edge_of(map.at.x, map.tile.x, x), edge_of(map.at.x, map.tile.x, x + 1))
+    let (top, bottom) = (edge_of(map.at.y, map.tile.y, y), edge_of(map.at.y, map.tile.y, y + 1))
+    let corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
+    for i in 0..4u64 {
+        // The corner of the picture that lies here: turned back, and then mirrored.
+        let from = (i + 4 - (tile.quarters % 4).to_u64()) % 4
+        let is_right = (from == 1 || from == 2) != tile.is_mirrored
+        let u = if is_right { within.x + within.wide } else { within.x }
+        let v = if from >= 2 { within.y + within.high } else { within.y }
+        let place = sheet.placing.place(math.Vec2.new(corners[i].0, corners[i].1))
+        add_corner(mut sheet, place, math.Vec2.new(u, v), light, PLAIN_CORNER)
+    }
+    close_square(mut sheet)
+}

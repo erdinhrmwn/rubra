@@ -86,12 +86,18 @@ priv fn covered(shape: [f32], numbers: u64, corners: [u64; 3], wide: u64, high: 
 
 priv fn min_of(a: i64, b: i64, c: i64) -> i64 { std.num.min(a, std.num.min(b, c)) }
 
-/// How a triangle is put onto the sheet.
+/// No limit to the left, top, right and bottom.
+priv const EVERYWHERE: [u64; 4] = [0, 0, 18446744073709551615, 18446744073709551615]
+
+/// How a triangle is put onto the paper.
 @derive(Copy)
 priv struct How {
     states: rubra.draw.States
     /// The sky is only drawn where nothing is.
-    is_sky: bool
+    is_sky: bool = false
+    /// How something flat is mixed, and the left, top, right and bottom of what may be drawn on.
+    flat: Option<rubra.draw2d.Mixing> = .None
+    cut: [u64; 4] = EVERYWHERE
 }
 
 /// Four dots side by side, and the samples of each that a triangle covers and nothing hides.
@@ -114,13 +120,14 @@ priv fn is_beside(edge: Edge, x: i64, y: i64) -> bool {
 }
 
 /// Looks which samples of four dots are seen. `x` and `y` are those of the upper left one, and both even.
-priv fn samples_seen(sheet: Sheet, one: Covered, how: How, x: u64, y: u64) -> Four {
+priv fn samples_seen(paper: Paper, one: Covered, how: How, x: u64, y: u64) -> Four {
     let four = Four { samples: [0; 4], depths: [0.0; 16] }
     for dot in 0..4u64 {
         let (dot_x, dot_y) = (x + dot % 2, y + dot / 2)
-        if dot_x >= sheet.wide || dot_y >= sheet.high { continue }
+        if dot_x >= paper.wide || dot_y >= paper.high { continue }
+        if dot_x < how.cut[0] || dot_y < how.cut[1] || dot_x >= how.cut[2] || dot_y >= how.cut[3] { continue }
         let (left, top) = (dot_x.to_i64() * STEPS_OF_DOT, dot_y.to_i64() * STEPS_OF_DOT)
-        let first = (dot_y * sheet.wide + dot_x) * SAMPLES
+        let first = (dot_y * paper.wide + dot_x) * SAMPLES
         for sample in 0..SAMPLES {
             let (at_x, at_y) = (left + SAMPLE_PLACES[sample].0, top + SAMPLE_PLACES[sample].1)
             let is_covered = edge_at(one.edges[0], at_x, at_y) >= 0
@@ -128,7 +135,7 @@ priv fn samples_seen(sheet: Sheet, one: Covered, how: How, x: u64, y: u64) -> Fo
                 && edge_at(one.edges[2], at_x, at_y) >= 0
             if !is_covered { continue }
             let depth = depth_at(one, at_x, at_y)
-            let before = sheet.depths[first + sample]
+            let before = paper.depths[first + sample]
             let is_seen = if how.is_sky { before == 0.0 } else { !how.states.is_hidden || depth > before }
             if !is_seen { continue }
             four.samples[dot] = four.samples[dot] | (1u32 << sample.to_u32())
@@ -141,7 +148,7 @@ priv fn samples_seen(sheet: Sheet, one: Covered, how: How, x: u64, y: u64) -> Fo
 /// Draws three corners of a shape that lies within the picture. `slopes` is room for how each number goes
 /// from corner to corner.
 priv fn draw_triangle(
-    mut sheet: Sheet,
+    mut paper: Paper,
     mut stages: Stages,
     given: rubra.shader.Given,
     shape: [f32],
@@ -150,7 +157,7 @@ priv fn draw_triangle(
     mut slopes: Vec<f32>,
 ) {
     let numbers = NUMBERS_OF_PLACE + stages.links.len()
-    let .Some(one) = covered(shape, numbers, corners, sheet.wide, sheet.high) else { return }
+    let .Some(one) = covered(shape, numbers, corners, paper.wide, paper.high) else { return }
     let side = how.states.side
     if side == .Outside && !one.is_front || side == .Inside && one.is_front { return }
     slopes.clear()
@@ -174,10 +181,10 @@ priv fn draw_triangle(
             let (at_x, at_y) = (x.to_i64() * STEPS_OF_DOT, y.to_i64() * STEPS_OF_DOT)
             let is_missed = one.edges.any({ edge => is_beside(edge, at_x, at_y) })
             if !is_missed {
-                let four = samples_seen(sheet, one, how, x, y)
+                let four = samples_seen(paper, one, how, x, y)
                 let is_seen = four.samples[0] | four.samples[1] | four.samples[2] | four.samples[3] != 0
                 if is_seen {
-                    draw_four(mut sheet, mut stages, given, one, four, how, x, y, slopes)
+                    draw_four(mut paper, mut stages, given, one, four, how, x, y, slopes)
                 }
             }
             x += 2
@@ -186,9 +193,9 @@ priv fn draw_triangle(
     }
 }
 
-/// Lets the shader work out four dots, and puts them onto the sheet.
+/// Lets the shader work out four dots, and puts them onto the paper.
 priv fn draw_four(
-    mut sheet: Sheet,
+    mut paper: Paper,
     mut stages: Stages,
     given: rubra.shader.Given,
     one: Covered,
@@ -228,13 +235,18 @@ priv fn draw_four(
     for i in 0..4 { light[i] = std.simd.f32x4.to_array(stages.dots[0].get(out + i)) }
     for dot in 0..4u64 {
         if !left[dot] { continue }
-        let at = (y + dot / 2) * sheet.wide + x + dot % 2
+        let at = (y + dot / 2) * paper.wide + x + dot % 2
         let colour = [light[0][dot], light[1][dot], light[2][dot], light[3][dot]]
-        put(mut sheet, at, four.samples[dot], colour, how.states.mixing)
+        let mix = if how.flat is .Some(mixing) {
+            flat_mix_of(colour, mixing, paper.form)
+        } else {
+            mix_of(colour, how.states.mixing, paper.form)
+        }
+        put(mut paper, at, four.samples[dot], mix)
         if how.is_sky || !how.states.hides { continue }
         for sample in 0..SAMPLES {
             if four.samples[dot] & (1u32 << sample.to_u32()) == 0 { continue }
-            sheet.depths[at * SAMPLES + sample] = four.depths[dot * SAMPLES + sample]
+            paper.depths[at * SAMPLES + sample] = four.depths[dot * SAMPLES + sample]
         }
     }
 }

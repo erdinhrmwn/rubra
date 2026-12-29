@@ -1,0 +1,233 @@
+/// Rays: what somebody sees, and what a shot hits.
+namespace rubra.physics2d
+
+/// Nothing is this far away.
+pub const FAR: f32 = 1.0e9
+
+/// What a ray hit, or a shape that was moved.
+@derive(Copy)
+pub struct Hit {
+    pub entity: rubra.core.Entity
+    pub distance: f32
+    pub at: math.Vec2
+    /// The way out of the surface there.
+    pub normal: math.Vec2
+    pub material: Material
+    pub layers: u32
+    pub tag: u64
+    /// Which piece of the body it is, from 0: a part of a compound, or a line of a chain.
+    pub part: u32
+    /// Whether it began inside. Then the distance is 0. The normal of a ray looks back then, and that of a
+    /// shape is the way out.
+    pub is_inside: bool
+}
+
+/// The first thing that a ray from `from` in `direction` hits within `far` metres.
+///
+///     let shot = world.raycast(muzzle, forward, 200.0, rubra.physics2d.Search.SHOT)
+pub fn World.raycast(
+    world: World,
+    from: math.Vec2,
+    direction: math.Vec2,
+    far: f32 = FAR,
+    search: Search = Search {},
+) -> Option<Hit> {
+    let .Some(along) = direction.try_normalize() else { return .None }
+    let best: Option<Hit> = .None
+    let left_to_go = far
+    for tree in world.trees {
+        left_to_go = each_on_ray(tree, from, along, left_to_go, { piece, left =>
+            let .Some(hit) = hit_of(world, piece, from, along, left, search) else { return left }
+            // Of two that are as far away the one that came first into the world, so that it is always the
+            // same.
+            if best is .Some(known) && !comes_before(hit, known) { return left }
+            best = .Some(hit)
+            hit.distance
+        })
+    }
+    best
+}
+
+/// Everything that a ray hits, the nearest first, into `hits`, which is emptied before. Each body is in it
+/// once, where the ray hits it first.
+pub fn World.raycast_all(
+    world: World,
+    mut hits: Vec<Hit>,
+    from: math.Vec2,
+    direction: math.Vec2,
+    far: f32 = FAR,
+    search: Search = Search {},
+) {
+    hits.clear()
+    let .Some(along) = direction.try_normalize() else { return }
+    for tree in world.trees {
+        let _ = each_on_ray(tree, from, along, far, { piece, left =>
+            if hit_of(world, piece, from, along, far, search) is .Some(hit) { hits.push(hit) }
+            left
+        })
+    }
+    keep_first_hits(mut hits)
+}
+
+/// Puts hits in order, and keeps only the first one of each body.
+priv fn keep_first_hits(mut hits: Vec<Hit>) {
+    hits.sort_unstable_by { a, b => order_in_hits(a, b) }
+    let count: u64 = 0
+    for i in 0..hits.len() {
+        let hit = hits[i]
+        let is_known = false
+        for k in 0..count {
+            if hits[k].entity == hit.entity { is_known = true }
+        }
+        if is_known { continue }
+        hits[count] = hit
+        count += 1
+    }
+    hits.truncate(count)
+}
+
+priv fn order_in_hits(a: Hit, b: Hit) -> Ordering {
+    if a.distance < b.distance { return Ordering.Less }
+    if a.distance > b.distance { return Ordering.Greater }
+    let by_entity = a.entity.index.cmp(b.entity.index)
+    if by_entity is .Equal { a.part.cmp(b.part) } else { by_entity }
+}
+
+priv fn comes_before(a: Hit, b: Hit) -> bool { order_in_hits(a, b) is .Less }
+
+/// What a search finds out about a piece that was hit.
+priv fn make_hit(
+    world: World,
+    piece: u32,
+    distance: f32,
+    at: math.Vec2,
+    normal: math.Vec2,
+    is_inside: bool,
+) -> Hit {
+    let one: view Piece = world.pieces[piece.to_u64()]
+    let slot = one.body.to_u64()
+    let body: view Body = world.bodies[slot]
+    Hit {
+        entity: world.owners[slot]
+        distance
+        at
+        normal
+        material: one.material
+        layers: body.filter.layers
+        tag: body.tag
+        part: one.number
+        is_inside
+    }
+}
+
+priv fn hit_of(
+    world: World,
+    piece: u32,
+    from: math.Vec2,
+    along: math.Vec2,
+    far: f32,
+    search: Search,
+) -> Option<Hit> {
+    let one: view Piece = world.pieces[piece.to_u64()]
+    let slot = one.body.to_u64()
+    if !is_seen(search, world.owners[slot], world.bodies[slot]) { return .None }
+    let pose: view Pose = world.states[slot].pose
+    let (origin, way) = (inward(pose, from.sub(pose.position)), inward(pose, along))
+    let found = if one.form.line is .Some(line) {
+        ray_to_line(one.form.core, line.has_two_sides, origin, way)
+    } else {
+        ray_to_core(one.form.core, origin, way)
+    }
+    let .Some((distance, normal)) = found else { return .None }
+    if distance > far { return .None }
+    let is_inside = distance <= 0.0 && normal == math.Vec2.ZERO
+    let out = if is_inside { along.neg() } else { outward(pose, normal) }
+    .Some(make_hit(world, piece, distance, from.add(along.scale(distance)), out, is_inside))
+}
+
+/// How far a ray goes until it meets a line, and which way is out there. From behind it goes through a line
+/// with one side.
+priv fn ray_to_line(
+    line: Core,
+    has_two_sides: bool,
+    from: math.Vec2,
+    along: math.Vec2,
+) -> Option<(f32, math.Vec2)> {
+    let front = line.outs[0]
+    let closing = -along.dot(front)
+    if closing < 0.0 && !has_two_sides || closing == 0.0 { return .None }
+    let height = from.sub(line.corners[0]).dot(front)
+    let distance = height / closing
+    // Who begins on it and goes away leaves it behind.
+    if distance < 0.0 { return .None }
+    let at = from.add(along.scale(distance)).sub(line.corners[0])
+    let way = line.corners[1].sub(line.corners[0])
+    let part = at.dot(way)
+    if part < 0.0 || part > way.length_sq() { return .None }
+    .Some((distance, if closing > 0.0 { front } else { front.neg() }))
+}
+
+/// How far a ray goes until it meets a core, and which way is out there. 0 and no way when it begins inside.
+priv fn ray_to_core(core: Core, from: math.Vec2, along: math.Vec2) -> Option<(f32, math.Vec2)> {
+    if core.count == 1 { return ray_to_ball(core.corners[0], core.radius, from, along) }
+    if core.radius <= 0.0 { return ray_to_corners(core, from, along) }
+    if near_of(core, from).distance <= core.radius { return .Some((0.0, math.Vec2.ZERO)) }
+    // Round about it: straight along each side, and a ball at each corner.
+    let best: Option<(f32, math.Vec2)> = .None
+    for i in 0..core.count {
+        let out = core.outs[i].scale(core.radius)
+        let next = core.corners[(i + 1) % core.count]
+        let side = line_core(core.corners[i].add(out), next.add(out), 0.0)
+        best = nearer_of(best, ray_to_line(side, false, from, along))
+        best = nearer_of(best, ray_to_ball(core.corners[i], core.radius, from, along))
+    }
+    best
+}
+
+priv fn nearer_of(a: Option<(f32, math.Vec2)>, b: Option<(f32, math.Vec2)>) -> Option<(f32, math.Vec2)> {
+    let .Some(one) = a else { return b }
+    let .Some(other) = b else { return a }
+    if one.0 <= other.0 { a } else { b }
+}
+
+priv fn ray_to_ball(
+    middle: math.Vec2,
+    radius: f32,
+    from: math.Vec2,
+    along: math.Vec2,
+) -> Option<(f32, math.Vec2)> {
+    let off = from.sub(middle)
+    // Seen from the nearest place on the ray, so that far away balls keep their digits.
+    let nearest = -off.dot(along)
+    let beside = off.add(along.scale(nearest))
+    let inner = radius * radius - beside.length_sq()
+    if inner < 0.0 { return .None }
+    if off.length_sq() <= radius * radius { return .Some((0.0, math.Vec2.ZERO)) }
+    let distance = nearest - std.f32.sqrt(inner)
+    if distance < 0.0 { return .None }
+    .Some((distance, off.add(along.scale(distance)).scale(1.0 / radius)))
+}
+
+/// Goes through all sides, and keeps the part of the ray that is within each of them.
+priv fn ray_to_corners(core: Core, from: math.Vec2, along: math.Vec2) -> Option<(f32, math.Vec2)> {
+    let (enters, leaves) = (std.f32.NEG_INFINITY, std.f32.INFINITY)
+    let out = math.Vec2.ZERO
+    for i in 0..core.count {
+        let height = from.sub(core.corners[i]).dot(core.outs[i])
+        let rising = along.dot(core.outs[i])
+        if rising == 0.0 {
+            if height > 0.0 { return .None }
+            continue
+        }
+        let at = -height / rising
+        if rising > 0.0 {
+            leaves = std.f32.min(leaves, at)
+        } else if at > enters {
+            enters = at
+            out = core.outs[i]
+        }
+    }
+    if enters > leaves || leaves < 0.0 { return .None }
+    if enters <= 0.0 { return .Some((0.0, math.Vec2.ZERO)) }
+    .Some((enters, out))
+}

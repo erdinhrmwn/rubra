@@ -1,0 +1,216 @@
+/// Curves turned into straight lines, as fine as the picture needs them.
+namespace rubra.draw2d
+
+/// A line may be so much of a dot beside its curve, unless a game asks for something else. At a fiftieth no
+/// dot along an edge changes by more than 7 of 255.
+pub const LOOSE: f32 = 0.02
+
+/// Places further out than this are pulled in to here. Between places of that size there is still room for 16
+/// steps in a dot.
+priv const FARTHEST: f32 = 1_000_000.0
+
+/// How often a curve is halved at most, so that no curve becomes more than 4096 lines.
+priv const MOST_HALVES: u32 = 12
+
+/// Places closer together than this part of `loose` are one place.
+priv const SAME_PLACE: f32 = 0.01
+
+/// Outlines that are made of straight lines only.
+pub struct Lines {
+    pub places: Vec<math.Vec2> = []
+    /// For each place whether the path has a step that ends there. The others only follow a curve.
+    pub is_corner: Vec<bool> = []
+    pub outlines: Vec<LineStretch> = []
+    priv curves: Vec<CurvePart> = []
+}
+
+/// The places of one outline: from `from` up to and without `to`.
+@derive(Copy, Eq)
+pub struct LineStretch {
+    pub from: u64
+    pub to: u64
+    /// Whether it goes on from its last place to its first.
+    pub is_closed: bool
+}
+
+@derive(Copy)
+priv struct CurvePart {
+    from: math.Vec2
+    out: math.Vec2
+    back: math.Vec2
+    to: math.Vec2
+    halvings: u32
+}
+
+/// How a path is made into lines: where it goes, how loosely, and how far one line may turn from the next.
+@derive(Copy)
+priv struct Flattening {
+    affine: Affine
+    loose: f32
+    /// The cosine of the largest turn within a curve. At -1 only `loose` counts.
+    turning: f32 = -1.0
+}
+
+/// No lines yet.
+pub fn Lines.new() -> Lines { Lines {} }
+
+/// Forgets all lines, and keeps the memory for the next ones.
+pub fn Lines.clear(mut lines: Lines) {
+    lines.places.clear()
+    lines.is_corner.clear()
+    lines.outlines.clear()
+}
+
+/// Puts the outlines of a path into `lines`, in place of what was there. Nothing is further from its curve
+/// than `loose`, measured after `affine`. Steps with a number that is none are left out, and what lies
+/// further out than a million is pulled in to there.
+pub fn Path.lines_into(path: Path, affine: Affine, loose: f32, mut lines: Lines) {
+    flatten(path, Flattening { affine, loose }, mut lines)
+}
+
+priv fn flatten(path: Path, how: Flattening, mut lines: Lines) {
+    lines.clear()
+    let fine = Flattening { loose: careful(how.loose), ..how }
+    let begun: Option<math.Vec2> = .None
+    let is_open = false
+    for step in path.steps {
+        let .Some(step) = placed_step(step, fine.affine) else { continue }
+        if step is .Move(place) {
+            if is_open { finish(mut lines, false, fine.loose) }
+            is_open = false
+            begun = .Some(place)
+            continue
+        }
+        if step is .Close {
+            if !is_open && begun is .Some(place) { begin(mut lines, place) }
+            if is_open || begun.is_some() { finish(mut lines, true, fine.loose) }
+            is_open = false
+            continue
+        }
+        if !is_open {
+            let place = begun ?? first_place(step)
+            begin(mut lines, place)
+            begun = .Some(place)
+            is_open = true
+        }
+        add_step(mut lines, step, fine)
+    }
+    if is_open { finish(mut lines, false, fine.loose) }
+}
+
+/// A `loose` that can be worked with, whatever a game gives.
+priv fn careful(loose: f32) -> f32 {
+    if !(loose > 0.0) || !std.f32.is_finite(loose) { return LOOSE }
+    loose
+}
+
+/// The step after `affine`, or nothing when one of its numbers is none.
+priv fn placed_step(step: PathStep, affine: Affine) -> Option<PathStep> {
+    match step {
+        .Move(to) => .Some(.Move(sound(affine.place(to))?))
+        .Line(to) => .Some(.Line(sound(affine.place(to))?))
+        .Bend(pull, to) => .Some(.Bend(sound(affine.place(pull))?, sound(affine.place(to))?))
+        .Curve(out, back, to) => .Some(
+            .Curve(sound(affine.place(out))?, sound(affine.place(back))?, sound(affine.place(to))?),
+        )
+        .Close => .Some(.Close)
+    }
+}
+
+priv fn sound(place: math.Vec2) -> Option<math.Vec2> {
+    if !place.is_finite() { return .None }
+    .Some(place.clamp(math.Vec2.splat(-FARTHEST), math.Vec2.splat(FARTHEST)))
+}
+
+priv fn first_place(step: PathStep) -> math.Vec2 {
+    match step {
+        .Move(place) | .Line(place) | .Bend(place, _) | .Curve(place, _, _) => place
+        .Close => math.Vec2.ZERO
+    }
+}
+
+priv fn begin(mut lines: Lines, place: math.Vec2) {
+    let from = lines.places.len()
+    lines.outlines.push(LineStretch { from, to: from, is_closed: false })
+    lines.places.push(place)
+    lines.is_corner.push(true)
+}
+
+priv fn finish(mut lines: Lines, is_closed: bool, loose: f32) {
+    let last = lines.outlines.len() - 1
+    let from = lines.outlines[last].from
+    let to = lines.places.len()
+    // The way back to the beginning has no length when it ends there already.
+    let gap = lines.places[to - 1].distance(lines.places[from])
+    if is_closed && to - from > 1 && gap <= loose * SAME_PLACE {
+        to -= 1
+        lines.places.truncate(to)
+        lines.is_corner.truncate(to)
+    }
+    lines.outlines[last] = LineStretch { from, to, is_closed }
+}
+
+priv fn add_step(mut lines: Lines, step: PathStep, how: Flattening) {
+    let from = lines.places[lines.places.len() - 1]
+    match step {
+        .Line(to) => add_place(mut lines, to, true, how.loose)
+        // The same curve, written with two pulls.
+        .Bend(pull, to) => {
+            let (out, back) = (from.lerp(pull, 2.0 / 3.0), to.lerp(pull, 2.0 / 3.0))
+            add_curve(mut lines, CurvePart { from, out, back, to, halvings: 0 }, how)
+        }
+        .Curve(out, back, to) => add_curve(mut lines, CurvePart { from, out, back, to, halvings: 0 }, how)
+        .Move(_) | .Close => {}
+    }
+}
+
+priv fn add_place(mut lines: Lines, place: math.Vec2, is_corner: bool, loose: f32) {
+    let last = lines.places.len() - 1
+    if lines.places[last].distance(place) <= loose * SAME_PLACE {
+        lines.is_corner[last] = lines.is_corner[last] || is_corner
+        return
+    }
+    lines.places.push(place)
+    lines.is_corner.push(is_corner)
+}
+
+priv fn add_curve(mut lines: Lines, whole: CurvePart, how: Flattening) {
+    lines.curves.clear()
+    lines.curves.push(whole)
+    while lines.curves.try_pop() is .Some(part) {
+        if part.halvings == MOST_HALVES || is_straight(part, how) {
+            add_place(mut lines, part.to, lines.curves.is_empty(), how.loose)
+            continue
+        }
+        let (first, second) = halves(part)
+        lines.curves.push(second)
+        lines.curves.push(first)
+    }
+}
+
+/// Whether the line from its beginning to its end can stand for a curve. How far a curve can be from that
+/// line is a quarter of how far its pulls are from where they would lie on a straight and even way.
+priv fn is_straight(part: CurvePart, how: Flattening) -> bool {
+    let early = part.out.scale(3.0).sub(part.from.scale(2.0)).sub(part.to).abs()
+    let late = part.back.scale(3.0).sub(part.to.scale(2.0)).sub(part.from).abs()
+    let off = early.max(late).length() / 4.0
+    if off > how.loose { return false }
+    if how.turning <= -1.0 || off <= how.loose * SAME_PLACE { return true }
+
+    let leaving = part.out.sub(part.from)
+    if leaving.length() <= how.loose * SAME_PLACE { leaving = part.back.sub(part.from) }
+    let arriving = part.to.sub(part.back)
+    if arriving.length() <= how.loose * SAME_PLACE { arriving = part.to.sub(part.out) }
+    leaving.dot(arriving) >= how.turning * leaving.length() * arriving.length()
+}
+
+priv fn halves(part: CurvePart) -> (CurvePart, CurvePart) {
+    let halvings = part.halvings + 1
+    let out = part.from.lerp(part.out, 0.5)
+    let top = part.out.lerp(part.back, 0.5)
+    let back = part.back.lerp(part.to, 0.5)
+    let (left, right) = (out.lerp(top, 0.5), top.lerp(back, 0.5))
+    let middle = left.lerp(right, 0.5)
+    let first = CurvePart { from: part.from, out, back: left, to: middle, halvings }
+    (first, CurvePart { from: middle, out: right, back, to: part.to, halvings })
+}

@@ -1,0 +1,85 @@
+/// Which contacts are worked on together, four at a time and in which order.
+namespace rubra.physics2d
+
+/// A body can sit in this many batches that still have room. Patches beyond that get a batch of their own.
+priv const MOST_OPEN: u64 = 63
+/// Which of them are for patches of one spot, and which for those of two.
+priv const FOR_ONE: u64 = 0xFFFF_FFFF_0000_0000
+priv const FOR_TWO: u64 = 0x8000_0000_FFFF_FFFF
+
+/// Up to four patches that share no loose body, and which of the open batches this was.
+@derive(Copy)
+priv struct Seats { patches: [u32; 4], count: u64, column: u64 }
+
+/// What is in a batch of its own comes after all others.
+priv const NO_COLUMN: u64 = 64
+
+priv const NO_SEATS: Seats = Seats { patches: [0; 4], count: 0, column: 0 }
+
+/// Decides which patches are worked on together. That only changes when one comes or goes, or somebody
+/// wakes or falls asleep.
+///
+/// Each goes into the first open batch in which neither of its loose bodies sits. A batch that is full is
+/// closed, and another one opens in its place. So patches stay nearly in the order of their links.
+priv fn seat_all(mut world: World) {
+    world.is_seated = true
+    world.seats.clear()
+    world.taken.clear()
+    for _ in 0..world.bodies.len() { world.taken.push(0) }
+    let open: [Seats; 64] = [NO_SEATS; 64]
+    let used: u64 = 0
+    for link in world.links {
+        if link.patch == NONE { continue }
+        let (a, b) = bodies_of(link)
+        let (a_goes, b_goes) = (world.tracks[a].is_loose, world.tracks[b].is_loose)
+        // Two that sleep, or one that sleeps on the ground.
+        if !(a_goes && world.moves[a]) && !(b_goes && world.moves[b]) { continue }
+        let barred = (if a_goes { world.taken[a] } else { 0 }) | (if b_goes { world.taken[b] } else { 0 })
+        // Those of one spot go together, as four of them take half the time.
+        let at = std.u64.trailing_zeros(~barred & (if link.is_one { FOR_ONE } else { FOR_TWO }))
+        if at >= MOST_OPEN {
+            world.seats.push(Seats { patches: [link.patch, 0, 0, 0], count: 1, column: NO_COLUMN })
+            continue
+        }
+        let bit = 1u64 << at
+        if a_goes { world.taken[a] = world.taken[a] | bit }
+        if b_goes { world.taken[b] = world.taken[b] | bit }
+        used = std.num.max(used, at + 1)
+        open[at].patches[open[at].count] = link.patch
+        open[at].count += 1
+        open[at].column = at
+        if open[at].count < 4 { continue }
+        world.seats.push(open[at])
+        for patch in open[at].patches {
+            let done: view Patch = world.patches[patch.to_u64()]
+            world.taken[done.a.to_u64()] = world.taken[done.a.to_u64()] & ~bit
+            world.taken[done.b.to_u64()] = world.taken[done.b.to_u64()] & ~bit
+        }
+        open[at] = NO_SEATS
+    }
+    for at in 0..used {
+        if open[at].count > 0 { world.seats.push(open[at]) }
+    }
+    spread_out(mut world.seats)
+}
+
+/// Within so many batches those of the same column go together. Longer ones bring nothing more, and tear
+/// contacts apart that push on the same bodies.
+priv const SPREAD: u64 = 16
+
+/// Orders batches so that one after the other seldom share a body, as the later one would have to wait until
+/// the first has put back its speeds. Those of one column have most often been filled along a row.
+priv fn spread_out(mut seats: Vec<Seats>) {
+    let begin: u64 = 0
+    while begin < seats.len() {
+        let end = std.num.min(begin + SPREAD, seats.len())
+        for i in begin + 1..end {
+            let k = i
+            while k > begin && seats[k - 1].column > seats[k].column {
+                seats.swap(k - 1, k)
+                k -= 1
+            }
+        }
+        begin = end
+    }
+}

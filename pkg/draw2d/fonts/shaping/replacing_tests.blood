@@ -1,0 +1,237 @@
+/// Rules of fonts that put other letters in the place of letters. The fonts are made here, with letters that
+/// are numbered from 1 on in the order in which they are named, and further ones that no text has.
+namespace rubra.draw2d
+
+/// A font with these letters, six more, and one group of rules that replace letters.
+priv fn replacing(letters: str, script: str, group: str, rules: [MadeRule]) -> Fonts fails { FontRefused } {
+    replacing_by(letters, script, [(group.clone(), [0])], rules)?
+}
+
+priv fn replacing_by(
+    letters: str,
+    script: str,
+    groups: [(str, Vec<i64>)],
+    rules: [MadeRule],
+) -> Fonts fails { FontRefused } {
+    let made = made_with(letters)
+    for _ in 0u64..6 { let _ = make_letter(mut made, 0xE000 + made.shapes.len().to_u32(), 500) }
+    made.tables.push(("GSUB", rules_table(script, groups, rules)))
+    Fonts.of(made_font(made)?)
+}
+
+/// The numbers of the letters that a text becomes, from left to right.
+priv fn becomes(fonts: Fonts, text: str, style: TextStyle = TextStyle {}) -> Vec<u64> {
+    numbers_of(Layout.of(fonts, text, style))
+}
+
+/// A part of a rule that makes one letter of several: each result, and the letters after the first one.
+priv fn joining_part(first: i64, choices: [(i64, Vec<i64>)]) -> Vec<u8> {
+    let made: Vec<Vec<u8>> = []
+    for choice in choices {
+        let bytes = shorts([choice.0, choice.1.len().to_i64() + 1])
+        put_shorts(mut bytes, choice.1)
+        made.push(move bytes)
+    }
+    let set = with_pieces([choices.len().to_i64()], made)
+    laid_out([.N(1), .At(0), .N(1), .At(1)], [letters_listed([first]), set])
+}
+
+/// A part of a rule that puts one letter in the place of each, by two lists.
+priv fn swapping_part(from: [i64], to: [i64]) -> Vec<u8> {
+    let numbers: Vec<Put> = [.N(2), .At(0), .N(to.len().to_i64())]
+    for number in to { numbers.push(.N(number)) }
+    laid_out(numbers, [letters_listed(from)])
+}
+
+test "draw2d.text-layout: f and i become one letter, and f, f and i an even longer one" {
+    // Letters: f 1, i 2, x 3. Results: 4 for f i, 5 for f f i, which stands first as it is longer.
+    let rule = MadeRule { form: 4, parts: [joining_part(1, [(5, [1, 2]), (4, [2])])] }
+    let fonts = replacing("fix", "latn", "liga", [rule])?
+    assert becomes(fonts, "fix") == [4, 3]
+    assert becomes(fonts, "xffi") == [3, 5]
+    assert becomes(fonts, "xf") == [3, 1]
+    // Room between letters would tear them apart again.
+    assert becomes(fonts, "fix", TextStyle { spacing: 1.0 }) == [1, 2, 3]
+    // This sign asks for two letters, and is not seen itself.
+    assert becomes(fonts, "f\u{200C}ix") == [1, 2, 3]
+}
+
+test "draw2d.text-layout: letters that join only by a longer way through the file still join" {
+    let part = joining_part(1, [(4, [2])])
+    let long = shorts([1, 4])
+    put_long(mut long, 8)
+    long.push_bytes(part)
+    let fonts = replacing("fix", "latn", "liga", [MadeRule { form: 7, parts: [long] }])?
+    assert becomes(fonts, "fix") == [4, 3]
+}
+
+test "draw2d.text-layout: a mark between two letters does not keep them from joining" {
+    let made = made_with("fi\u{301}")
+    let _ = make_letter(mut made, 0xE000, 500)
+    let rule = MadeRule { form: 4, signs: PAST_MARKS.to_i64(), parts: [joining_part(1, [(4, [2])])] }
+    made.tables.push(("GSUB", rules_table("latn", [("liga", [0])], [rule])))
+    made.tables.push(("GDEF", marks_table(3, 3, 1, 2)))
+    let fonts = Fonts.of(made_font(made)?)
+    assert becomes(fonts, "f\u{301}i") == [4, 3]
+}
+
+/// Arabic letters by their numbers here: beh 1, alef 2, and a mark 3. Their forms: beh alone 4, last 5, in
+/// the middle 6 and first 7, and alef last 8.
+priv fn arabic_fonts() -> Fonts fails { FontRefused } {
+    replacing_by("با\u{64E}", "arab", [("isol", [0]), ("fina", [1]), ("medi", [2]), ("init", [3])], [
+        MadeRule { form: 1, parts: [swapping_part([1], [4])] },
+        MadeRule { form: 1, parts: [swapping_part([1, 2], [5, 8])] },
+        MadeRule { form: 1, parts: [swapping_part([1], [6])] },
+        MadeRule { form: 1, parts: [swapping_part([1], [7])] },
+    ])?
+}
+
+test "draw2d.text-layout: Arabic letters look different at the start, in the middle and at the end" {
+    let fonts = arabic_fonts()?
+    // Read from the right: first, middle, last.
+    assert becomes(fonts, "ببب") == [5, 6, 7]
+    assert becomes(fonts, "ب") == [4]
+    // Alef joins only the letter before it, so that a new group begins behind it.
+    assert becomes(fonts, "بابب") == [5, 7, 8, 7]
+    // Marks stand in between and change nothing.
+    assert becomes(fonts, "ب\u{64E}ب") == [5, 3, 7]
+    // One sign keeps letters apart, and another one asks for the form as if a letter came.
+    assert becomes(fonts, "ب\u{200C}ب") == [4, 4]
+    assert becomes(fonts, "ب\u{200D}") == [7]
+    // The space comes from the font inside, where it is letter 1.
+    assert becomes(fonts, "ب ب") == [4, 1, 4]
+}
+
+test "draw2d.text-layout: older fonts have a letter for each form, and lam and alef are one" {
+    // Alone, last, first and in the middle, and then lam, alef and both together.
+    let made = made_with("ب\u{FE8F}\u{FE90}\u{FE91}\u{FE92}لا\u{FEFB}\u{FEFC}")
+    let fonts = Fonts.of(made_font(made)?)
+    assert becomes(fonts, "ببب") == [3, 5, 4]
+    assert becomes(fonts, "لا") == [8]
+    assert becomes(fonts, "بلا") == [9, 4]
+}
+
+/// A rule that changes a letter only beside others: what is before it, the letter, what is after it, and
+/// which rule then changes it.
+priv fn beside_part(before: [i64], own: i64, after: [i64], rule: i64) -> Vec<u8> {
+    let numbers: Vec<Put> = [.N(3), .N(before.len().to_i64())]
+    let pieces: Vec<Vec<u8>> = []
+    for number in before {
+        numbers.push(.At(pieces.len()))
+        pieces.push(letters_listed([number]))
+    }
+    numbers.push(.N(1))
+    numbers.push(.At(pieces.len()))
+    pieces.push(letters_listed([own]))
+    numbers.push(.N(after.len().to_i64()))
+    for number in after {
+        numbers.push(.At(pieces.len()))
+        pieces.push(letters_listed([number]))
+    }
+    let calls: [i64; 3] = [1, 0, rule]
+    for number in calls { numbers.push(.N(number)) }
+    laid_out(numbers, pieces)
+}
+
+test "draw2d.text-layout: a letter changes only between the letters that a rule names" {
+    // b between a and c becomes 4. The second rule is not in the group, as only the first one calls it.
+    let rules: [MadeRule; 2] = [
+        MadeRule { form: 6, parts: [beside_part([1], 2, [3], 1)] },
+        MadeRule { form: 1, parts: [swapping_part([2], [4])] },
+    ]
+    let fonts = replacing("abc", "latn", "calt", rules)?
+    assert becomes(fonts, "abc") == [1, 4, 3]
+    assert becomes(fonts, "abb") == [1, 2, 2]
+    assert becomes(fonts, "cbc") == [3, 2, 3]
+    assert becomes(fonts, "bc") == [2, 3]
+}
+
+test "draw2d.text-layout: rules around a letter are found by letters and by classes too" {
+    let swap = MadeRule { form: 1, parts: [swapping_part([1, 2, 3], [4, 5, 6])] }
+    // By letters: a and then b, where the second of them changes.
+    let by_letters = laid_out([.N(1), .At(0), .N(1), .At(1)], [
+        letters_listed([1]),
+        with_pieces([1], [shorts([2, 1, 2, 1, 1])]),
+    ])
+    let first = replacing("abc", "latn", "calt", [MadeRule { form: 5, parts: [by_letters] }, swap.clone()])?
+    assert becomes(first, "abab") == [1, 5, 1, 5] && becomes(first, "acb") == [1, 3, 2]
+
+    // By classes: a letter of class 1 behind one of class 2, and before one of class 1 again.
+    let classes = classes_listed([(1, 2, 1), (3, 3, 2)])
+    let by_classes = laid_out([.N(2), .At(0), .At(1), .At(1), .At(1), .N(2), .N(0), .At(2)], [
+        letters_ranged(1, 2),
+        classes,
+        with_pieces([1], [shorts([1, 2, 1, 1, 1, 1, 0, 1])]),
+    ])
+    let second = replacing("abc", "latn", "calt", [MadeRule { form: 6, parts: [by_classes] }, swap])?
+    assert becomes(second, "caa") == [3, 4, 1] && becomes(second, "cba") == [3, 5, 1]
+    assert becomes(second, "aaa") == [1, 1, 1] && becomes(second, "cac") == [3, 1, 3]
+}
+
+test "draw2d.text-layout: a rule that joins letters within another one leaves the rest in place" {
+    // a b c: first a and b join, and then what is second now, c, changes.
+    let within = laid_out([.N(3), .N(3), .N(2), .At(0), .At(1), .At(2), .N(0), .N(1), .N(1), .N(2)], [
+        letters_listed([1]),
+        letters_listed([2]),
+        letters_listed([3]),
+    ])
+    let fonts = replacing("abc", "latn", "calt", [
+        MadeRule { form: 5, parts: [within] },
+        MadeRule { form: 4, parts: [joining_part(1, [(5, [2])])] },
+        MadeRule { form: 1, parts: [swapping_part([3], [6])] },
+    ])?
+    assert becomes(fonts, "abca") == [5, 6, 1]
+}
+
+test "draw2d.text-layout: one letter becomes several, alone and within another rule" {
+    let split = laid_out([.N(1), .At(0), .N(1), .At(1)], [letters_listed([1]), shorts([3, 2, 4, 5])])
+    let alone = replacing("abc", "latn", "ccmp", [MadeRule { form: 2, parts: [split.clone()] }])?
+    assert becomes(alone, "cac") == [3, 2, 4, 5, 3]
+    // Within a rule for a and c, the letter after the pieces is still found.
+    let within = laid_out([.N(3), .N(2), .N(2), .At(0), .At(1), .N(0), .N(1), .N(3), .N(2)], [
+        letters_listed([1]),
+        letters_listed([3]),
+    ])
+    let nested = replacing("abc", "latn", "calt", [
+        MadeRule { form: 5, parts: [within] },
+        MadeRule { form: 2, parts: [split] },
+        MadeRule { form: 1, parts: [swapping_part([3], [6])] },
+    ])?
+    assert becomes(nested, "acb") == [2, 4, 5, 6, 2]
+}
+
+test "draw2d.text-layout: a rule with a choice takes the first one, and one works from the end" {
+    let choice = laid_out([.N(1), .At(0), .N(1), .At(1)], [letters_listed([1]), shorts([2, 5, 6])])
+    let first = replacing("abc", "latn", "calt", [MadeRule { form: 3, parts: [choice] }])?
+    assert becomes(first, "ab") == [5, 2]
+
+    // a before b becomes b. From the end on, that goes through a whole row.
+    let backwards = laid_out([.N(1), .At(0), .N(0), .N(1), .At(1), .N(1), .N(2)], [
+        letters_listed([1]),
+        letters_listed([2]),
+    ])
+    let second = replacing("abc", "latn", "calt", [MadeRule { form: 8, parts: [backwards] }])?
+    assert becomes(second, "aaab") == [2, 2, 2, 2] && becomes(second, "aaac") == [1, 1, 1, 3]
+}
+
+test "draw2d.text-layout: no letter that a rule begins with is held back, however large the font" {
+    let chance = rubra.core.Random.new(5)
+    let held_back: u64 = 0
+    for _ in 0u64..300 {
+        let first = chance.below(60_000)
+        let last = first + chance.below(if chance.below(2) == 0 { 5 } else { 5_000 })
+        let sieve = LetterSieve {}
+        add_to_sieve(mut sieve, first, last)
+        for number in first..=last { assert may_hold(sieve, number) }
+        if !may_hold(sieve, chance.below(65_536)) { held_back += 1 }
+    }
+    // And it is worth having: about half of the ranges are short, and let hardly any other letter through.
+    assert held_back > 100
+}
+
+test "draw2d.text-layout: rules for another script and for groups nobody asked for stay unused" {
+    let swap = MadeRule { form: 1, parts: [swapping_part([1], [4])] }
+    assert becomes(replacing("abc", "arab", "calt", [swap.clone()])?, "a") == [1]
+    assert becomes(replacing("abc", "latn", "smcp", [swap.clone()])?, "a") == [1]
+    assert becomes(replacing("abc", "DFLT", "calt", [swap])?, "a") == [4]
+}

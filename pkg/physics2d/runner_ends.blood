@@ -1,0 +1,255 @@
+/// How a step of a runner begins and ends: how fast they want to go, and what is left of that.
+namespace rubra.physics2d
+
+/// Works out how far a runner would come in this step with nothing in the way, and how fast they are then.
+priv fn course_of(mut runner: Runner, world: World, m: Mover, at: math.Vec2, gravity: f32) -> Course {
+    if runner.flight is .Some(velocity) {
+        runner.velocity = velocity
+        runner.ride = math.Vec2.ZERO
+        runner.is_jumping = false
+        return Course { at, rate: velocity.scale(m.seconds), before: velocity, velocity, ..STILL }
+    }
+    if runner.ground is .Some(ground) { return course_on(mut runner, world, m, at, ground) }
+
+    let (ride, own) = (runner.ride, runner.velocity)
+    let build = runner.build
+    if !runner.is_held && runner.is_jumping { runner.is_cut = true }
+    let is_hanging = runner.way is .Hanging && runner.wall.is_some()
+    let (sinks, limit) = if is_hanging {
+        (if runner.wall is .Some(wall) { wall.velocity.dot(m.up) } else { 0.0 }, build.wall_speed)
+    } else {
+        (0.0f32, build.fall_speed)
+    }
+    let how = Falling {
+        gravity
+        is_jumping: runner.is_jumping
+        is_cut: runner.is_cut
+        limit
+        brake: build.brake
+    }
+    let rise = rise_after(build, how, own.dot(m.up) - sinks, m.seconds)
+    let aside = pace_in_air(mut runner, world, m, at)
+    let end = m.right.scale(aside.speed).add(m.up.scale(rise.speed + sinks)).add(ride)
+    let way = m.right.scale(aside.way).add(m.up.scale(rise.way + sinks * m.seconds))
+    Course { at, rate: way.add(ride.scale(m.seconds)), before: own.add(ride), velocity: end, ..STILL }
+}
+
+/// The part of the step in which a jump off a wall still leads away is not steered.
+priv fn pace_in_air(mut runner: Runner, world: World, m: Mover, at: math.Vec2) -> Pace {
+    let build = runner.build
+    let from = runner.velocity.dot(m.right)
+    // Nobody brakes on a slope that is too steep to stand on.
+    if runner.way is .Sliding && runner.wish * runner.downhill <= 0.0 {
+        return Pace { way: from * m.seconds, speed: from }
+    }
+    let is_back = runner.wish * runner.last_side > 0.0
+    let still = if is_back { std.f32.max(runner.locked, runner.stunned) } else { runner.stunned }
+    let locked = std.f32.min(still, m.seconds)
+    runner.stunned = std.f32.max(runner.stunned - m.seconds, 0.0)
+    // Whoever turns round does so with all that they have.
+    let turns = runner.wish * from < 0.0
+    let brake = if turns { std.f32.max(build.air_grip, build.air_brake) } else { build.air_brake }
+    let grip = std.f32.min(build.air_grip, strength_ahead(runner, world, m, at))
+    let pace = pace_after(from, runner.wish, grip, brake, m.seconds - locked)
+    Pace { way: pace.way + from * locked, speed: pace.speed }
+}
+
+/// How fast somebody can speed up who has something loose right ahead of them.
+priv fn strength_ahead(runner: Runner, world: World, m: Mover, at: math.Vec2) -> f32 {
+    if runner.wish == 0.0 { return std.f32.INFINITY }
+    let way = m.right.scale(std.f32.copysign(LEANS_AT * m.close, runner.wish))
+    if first_in_way(world, m, at, way, 0.0, 0.0, LOOSE).is_none() { return std.f32.INFINITY }
+    runner.build.strength / runner.build.mass
+}
+
+priv fn course_on(mut runner: Runner, world: World, m: Mover, at: math.Vec2, ground: Ground) -> Course {
+    let build = runner.build
+    let drift = if slot_in(world, ground.entity) is .Some(slot) {
+        drift_of(world, slot, at.add(m.sole), m.seconds)
+    } else {
+        math.Vec2.ZERO
+    }
+    let carried = drift.scale(1.0 / m.seconds)
+    let along = quarter(ground.normal)
+    let slant = along.dot(m.right)
+    let from = runner.velocity.dot(along)
+    if !build.is_even { from *= slant }
+    let holds: f32 = if ground.is_slippery { HOLDS_ON_ICE } else { 1.0 }
+    let grip = std.f32.min(build.grip * holds, strength_ahead(runner, world, m, at))
+    let pace = pace_after(from, runner.wish, grip, build.brake * holds, m.seconds)
+    if ground.is_slippery {
+        // On ice everybody slides down a slope that is not next to level.
+        let pull = -world.gravity.length() * build.weightiness * along.dot(m.up)
+        if from != 0.0 || runner.wish != 0.0 || std.f32.abs(pull) > build.brake * holds {
+            pace.way += pull * m.seconds * m.seconds / 2.0
+            pace.speed += pull * m.seconds
+        }
+    }
+    let ratio = if build.is_even { 1.0f32 } else { 1.0 / slant }
+    let speed = along.scale(pace.speed * ratio)
+    // How much the speed changes on the way is no matter for how it goes along the bends of the ground.
+    let planes = STILL.planes
+    planes[0] = Plane { normal: ground.normal, least: drift.dot(ground.normal) }
+    Course {
+        at
+        rate: along.scale(pace.way * ratio).add(drift)
+        before: along.scale(from * ratio).add(carried)
+        velocity: speed.add(carried)
+        is_running: true
+        stride: pace.way
+        along
+        drift
+        ground: .Some(ground)
+        planes
+        count: 1
+        ..STILL
+    }
+}
+
+/// Remembers what is left of the speed, and what they stand on now.
+priv fn take_over(mut runner: Runner, world: World, m: Mover, c: Course) {
+    let metre = world.sizes.metre
+    runner.is_crushed = c.is_crushed
+    if runner.drop_way > 0.0 {
+        runner.drop_way -= c.before.lerp(c.velocity, 0.5).dot(m.up.neg()) * m.seconds
+        if runner.drop_way <= 0.0 { runner.drops = 0.0 }
+    }
+    runner.downhill = c.slope.dot(m.right)
+    if c.landed is .Some(speed) { come_down(mut runner, speed) }
+    let is_flying = runner.flight.is_some()
+    if !c.is_running {
+        runner.velocity = c.velocity.sub(runner.ride)
+        runner.ground = .None
+        if is_flying { return }
+        runner.way = if c.slope == math.Vec2.ZERO { .Falling } else { .Sliding }
+        if is_wedged(m, c, metre) {
+            runner.since_ground = 0.0
+            runner.jumps_left = runner.build.air_jumps
+        }
+        return
+    }
+    let carried = c.drift.scale(1.0 / m.seconds)
+    runner.ride = carried
+    runner.velocity = c.velocity.sub(carried)
+    runner.ground = c.ground
+    runner.way = .Running
+    runner.since_ground = 0.0
+    runner.jumps_left = runner.build.air_jumps
+    if c.ground is .Some(ground) {
+        runner.ride = ground.velocity
+        // The same speed along what they stand on now.
+        let turned = quarter(ground.normal)
+        let speed = runner.velocity.dot(c.along)
+        let slant = if runner.build.is_even { 1.0f32 } else { c.along.dot(m.right) / turned.dot(m.right) }
+        runner.velocity = turned.scale(speed * slant)
+        return
+    }
+    leave_ground(mut runner, m)
+    runner.way = if c.slope == math.Vec2.ZERO { .Falling } else { .Sliding }
+}
+
+/// Whether somebody is caught between two slopes that are both too steep to stand on. They can jump there.
+priv fn is_wedged(m: Mover, c: Course, metre: f32) -> bool {
+    if c.count < 2 || std.f32.abs(c.velocity.dot(m.up)) > LEAST_PUSH * metre { return false }
+    let (left, right) = (false, false)
+    for i in 0..c.count {
+        let normal = c.planes[i].normal
+        if normal.dot(m.up) <= LEANS { continue }
+        if normal.dot(m.right) > 0.0 { left = true } else { right = true }
+    }
+    left && right
+}
+
+/// Finds out what is beside a runner after the step, and below one who flies.
+priv fn look_about(mut runner: Runner, world: World, m: Mover, c: Course) {
+    if runner.turns_along && runner.wish != 0.0 && runner.locked <= 0.0 {
+        runner.facing = std.f32.copysign(1.0, runner.wish)
+    }
+    remember_loose(mut runner, world, m, c.at)
+    if runner.flight.is_some() {
+        runner.flight = .None
+        land_from_flight(mut runner, world, m, c)
+        runner.way = .Flying
+    }
+    if runner.ground.is_some() {
+        runner.wall = c.ran_against
+        return
+    }
+
+    let first = if runner.wish != 0.0 { std.f32.copysign(1.0, runner.wish) } else { runner.facing }
+    let one = wall_beside(world, m, c.at, first, runner.build)
+    runner.wall = if one.is_some() { one } else { wall_beside(world, m, c.at, -first, runner.build) }
+    let .Some(wall) = runner.wall else { return }
+    if wall.is_slippery || runner.since_jump < TAKES_OFF && runner.locked > 0.0 { return }
+    runner.since_wall = 0.0
+    runner.last_side = wall.side
+    let sinks = runner.velocity().sub(wall.velocity).dot(m.up)
+    let holds = runner.wish * wall.side > 0.0 && std.f32.is_finite(runner.build.wall_speed)
+    if holds && sinks <= 0.0 && runner.way is .Falling {
+        runner.way = .Hanging
+        runner.jumps_left = runner.build.air_jumps
+    }
+}
+
+/// Whoever flies along the ground stands on it all the same.
+priv fn land_from_flight(mut runner: Runner, world: World, m: Mover, c: Course) {
+    if c.velocity.dot(m.up) > LEAST_PUSH * world.sizes.metre { return }
+    let way = m.up.scale(-GROUND_REACH * m.close)
+    let sole = Mover { wants_ground: true, ..m }
+    let .Some(below) = first_in_way(world, sole, c.at, way, 1.0, 0.0, ALL) else { return }
+    let ground = ground_of(world, m, below, c.at)
+    come_down(mut runner, ground.velocity.sub(c.before).dot(ground.normal))
+    runner.ground = .Some(ground)
+    runner.ride = ground.velocity
+    runner.velocity = c.velocity.sub(ground.velocity)
+    runner.since_ground = 0.0
+    runner.jumps_left = runner.build.air_jumps
+}
+
+/// Loose things are met by the world and not here. This is what somebody is right in front of.
+priv fn remember_loose(mut runner: Runner, world: World, m: Mover, at: math.Vec2) {
+    if runner.wish == 0.0 { return }
+    let side = m.right.scale(std.f32.copysign(1.0, runner.wish))
+    let found = first_in_way(world, m, at, side.scale(LEANS_AT * m.close), 1.0, 0.0, LOOSE)
+    let .Some(ahead) = found else { return }
+    let slot = world.pieces[ahead.piece.to_u64()].body.to_u64()
+    let speed = world.bodies[slot].velocity.sub(runner.velocity()).dot(ahead.hit.normal)
+    remember_bump(mut runner, ahead.hit, speed)
+}
+
+/// Puts a bump where nothing of this step is yet. The ones of the last step have a speed below 0.
+priv fn remember_bump(mut runner: Runner, hit: Hit, speed: f32) {
+    let is_new = true
+    for one in runner.bumps {
+        if one is .Some(known) && known.hit.entity == hit.entity && known.hit.normal.dot(hit.normal) > 0.5 {
+            is_new = false
+            if known.speed >= 0.0 { return }
+        }
+    }
+    let bump = Bump { hit, speed: std.f32.max(speed, 0.0), is_new }
+    for i in 0..runner.bumps.len() {
+        let is_taken = if runner.bumps[i] is .Some(known) { known.speed >= 0.0 } else { false }
+        if is_taken { continue }
+        runner.bumps[i] = .Some(bump)
+        return
+    }
+}
+
+/// Whoever stands on something loose weighs on it.
+priv fn weigh_on_ground(runner: Runner, mut world: World) {
+    let .Some(ground) = runner.ground else { return }
+    if !ground.is_loose { return }
+    let _ = world.pull_at(ground.entity, world.gravity.scale(runner.build.mass), ground.at)
+}
+
+/// Where the body begins the step, so that it goes straight to its end without anything in the way.
+///
+/// That is where it is, unless its way has a bend that sticks out. Then it begins right at the bend, or the
+/// world would hold it back there. Whoever was put past an edge is there already.
+priv fn straight_start(world: World, m: Mover, c: Course, at: math.Vec2) -> math.Vec2 {
+    if c.is_put { return c.at }
+    if c.bends == 0 { return at }
+    let way = c.at.sub(at)
+    if way == math.Vec2.ZERO { return at }
+    if first_in_way(world, m, at, way, 0.0, 1.0, FIRM).is_none() { at } else { c.at.sub(c.leg) }
+}

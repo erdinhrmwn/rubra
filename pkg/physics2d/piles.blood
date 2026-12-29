@@ -1,0 +1,142 @@
+/// Lets piles that a level begins with rest from the first step on.
+///
+/// Contacts learn over many steps how hard they have to push. A large pile that is new to the world would
+/// sink into itself meanwhile and spread. So for bodies that come in at rest and lie on something, the weight
+/// of each is handed down from the highest to the lowest, and every contact begins with its part of it.
+namespace rubra.physics2d
+
+/// Less than this part of a push goes up, and it does not carry.
+priv const CARRIES: f32 = 0.5
+
+/// A body that lies on another one.
+@derive(Copy)
+priv struct Rest {
+    upper: u32
+    patch: u32
+    lower: u32
+}
+
+/// What a body carries with its own weight: how much per small step, and where that is, as the sum of each
+/// part times how far it is to the side.
+@derive(Copy)
+priv struct Carried { push: f32, moment: f32 }
+
+priv fn hold_up_piles(mut world: World, h: f32) {
+    if world.arrived.is_empty() { return }
+    let arrived = std.mem.take(mut world.arrived)
+    arrived.sort_unstable()
+    arrived.dedup()
+    arrived.retain({ slot => lies_still(world, slot.to_u64()) })
+    let pull = world.gravity.length()
+    if pull > 0.0 && !arrived.is_empty() { hand_down(mut world, arrived, world.gravity.scale(1.0 / pull), h) }
+    // The list itself is used again.
+    arrived.clear()
+    world.arrived = move arrived
+}
+
+priv fn lies_still(world: World, slot: u64) -> bool {
+    let body: view Body = world.bodies[slot]
+    world.states[slot].is_loose && body.velocity == math.Vec2.ZERO && body.spin == 0.0
+        && body.weightiness > 0.0
+}
+
+priv fn hand_down(mut world: World, arrived: Vec<u32>, down: math.Vec2, h: f32) {
+    let is_new: Vec<bool> = Vec.filled(world.bodies.len(), false)
+    for slot in arrived { is_new[slot.to_u64()] = true }
+    let rests = rests_of(world, is_new, down)
+    let from: Vec<Carried> = Vec.filled(world.bodies.len(), Carried { push: 0.0, moment: 0.0 })
+    let order = arrived.clone()
+    order.sort_by { a, b =>
+        let (one, other) = (world.states[a.to_u64()].middle, world.states[b.to_u64()].middle)
+        let lower = other.sub(one).dot(down)
+        if lower > 0.0 { Ordering.Less } else if lower < 0.0 { Ordering.Greater } else { a.cmp(b) }
+    }
+    for slot in order {
+        let at = slot.to_u64()
+        let body: view Body = world.bodies[at]
+        let own = body.mass * body.weightiness * world.gravity.length() * h
+        let first = first_rest(rests, slot)
+        let load = Carried { push: from[at].push + own, moment: from[at].moment }
+        spread_load(mut world, mut from, rests, first, load, down)
+    }
+}
+
+/// Who lies on whom, in the order of those above.
+priv fn rests_of(world: World, is_new: Vec<bool>, down: math.Vec2) -> Vec<Rest> {
+    let rests: Vec<Rest> = []
+    for link in world.links {
+        if link.patch == NONE { continue }
+        let patch: view Patch = world.patches[link.patch.to_u64()]
+        let away = lane(patch.places_and_gaps, 2)
+        if away > world.sizes.met { continue }
+        let falls = normal_of(patch).dot(down)
+        if std.f32.abs(falls) < CARRIES { continue }
+        let (upper, lower) = if falls < 0.0 { (patch.b, patch.a) } else { (patch.a, patch.b) }
+        if is_new[upper.to_u64()] { rests.push(Rest { upper, patch: link.patch, lower }) }
+    }
+    rests.sort_by { a, b => a.upper.cmp(b.upper) }
+    rests
+}
+
+priv fn first_rest(rests: Vec<Rest>, upper: u32) -> u64 {
+    let (low, high): (u64, u64) = (0, rests.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if rests[middle].upper < upper { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Gives each spot that a body lies on its part of what the body carries. Of all ways to do that which keep
+/// it from tipping it is the most even one.
+priv fn spread_load(
+    mut world: World,
+    mut from: Vec<Carried>,
+    rests: Vec<Rest>,
+    first: u64,
+    load: Carried,
+    down: math.Vec2,
+) {
+    if first == rests.len() { return }
+    let upper = rests[first].upper
+    let aside = quarter(down)
+    let (count, sum, squares) = (0.0f32, 0.0f32, 0.0f32)
+    let last = first
+    while last < rests.len() && rests[last].upper == upper {
+        let patch: view Patch = world.patches[rests[last].patch.to_u64()]
+        for k in 0..patch.count.to_u64() {
+            let x = spot_from(world, patch, upper, k).dot(aside)
+            count += 1.0
+            sum += x
+            squares += x * x
+        }
+        last += 1
+    }
+    let middle = sum / count
+    let wide = squares - sum * middle
+    let tilt = if wide > 0.0 { (load.moment - load.push * middle) / wide } else { 0.0 }
+    for i in first..last {
+        let rest = rests[i]
+        let at = rest.patch.to_u64()
+        let up = std.f32.abs(normal_of(world.patches[at]).dot(down))
+        let pushes: [f32; 2] = [0.0; 2]
+        for k in 0..world.patches[at].count.to_u64() {
+            let x = spot_from(world, world.patches[at], upper, k).dot(aside)
+            let push = std.f32.max(load.push / count + tilt * (x - middle), 0.0)
+            pushes[k] = push / up
+            let below = spot_from(world, world.patches[at], rest.lower, k).dot(aside)
+            from[rest.lower.to_u64()].push += push
+            from[rest.lower.to_u64()].moment += push * below
+        }
+        let there = world.patches[at].pushes_and_there
+        world.patches[at].pushes_and_there = numbers(pushes[0], pushes[1], lane(there, 2), lane(there, 3))
+        world.patches[at].usual = (pushes[0] + pushes[1]) / world.patches[at].count.to_f32()
+    }
+}
+
+/// Where a spot is as seen from the middle of one of the two bodies.
+priv fn spot_from(world: World, patch: Patch, slot: u32, i: u64) -> math.Vec2 {
+    let from_a = spot_from_a(patch, i)
+    if patch.a == slot { return from_a }
+    from_a.add(world.states[patch.a.to_u64()].middle.sub(world.states[patch.b.to_u64()].middle))
+}

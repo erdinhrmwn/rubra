@@ -1,0 +1,150 @@
+/// What is worked out on the way from a text to its layout, paragraph by paragraph.
+namespace rubra.draw2d
+
+/// A letter that has its shape and width, and does not know its line yet. All is in points.
+@derive(Copy)
+priv struct FlowLetter {
+    font: u64
+    number: u64
+    /// The letter of the text that it stands for, or the first one of several.
+    start: u64
+    /// Where the next letter of the text begins that is not in this one. Only known within a line.
+    past: u64 = 0
+    wide: f32
+    x: f32
+    y: f32
+    level: u8
+    is_mark: bool
+    /// Its shape depends on the letter before it.
+    is_tied: bool
+}
+
+/// Kept from text to text, so that the next one asks for no memory.
+priv struct TextWork {
+    /// The letters of the text, and at which byte each begins. After the last one stands the end.
+    codes: Vec<u32> = []
+    starts: Vec<u64> = []
+    /// For each letter of the paragraph the font and the script it is in.
+    fonts: Vec<u64> = []
+    scripts: Vec<u64> = []
+    turning: TurnedLetter = TurnedLetter {}
+    run: ShapeRun = ShapeRun {}
+    /// The letters of the whole paragraph, and those of the line that is made.
+    flow: Vec<FlowLetter> = []
+    line: Vec<FlowLetter> = []
+    /// How wide each letter of the paragraph is. Those that went into another one have 0.
+    widths: Vec<f32> = []
+    /// From left to right, which letters of the line stand there.
+    order: Vec<u64> = []
+}
+
+/// A part of the text, and where the paragraph begins and ends that it is in.
+@derive(Copy)
+priv struct TextParagraph { from: u64, past: u64, level: u8 }
+
+/// Takes a text apart into letters.
+priv fn read_text(mut work: TextWork, text: str) {
+    work.codes.clear()
+    work.starts.clear()
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        let code: u32 = next.c
+        work.codes.push(code)
+        work.starts.push(at)
+        at += next.len
+    }
+    work.starts.push(text.len())
+}
+
+/// Finds out for each letter of a paragraph in which font and script it is.
+priv fn choose_fonts(mut work: TextWork, fonts: Fonts, from: u64, past: u64) {
+    work.fonts.clear()
+    work.scripts.clear()
+    let font = main_font(fonts)
+    let i = from
+    while i < past {
+        let end = i + 1
+        while end < past && !begins_letter(work.codes, end) { end += 1 }
+        let code = work.codes[i]
+        // A space goes with the word before it, and so does what nobody sees.
+        let is_known_space = is_text_space(code) && holds_letter(fonts.all[font], code)
+        if !is_known_space && veil_of(code) == .Nothing {
+            font = font_for(fonts, work.codes.view_of()[i..end])
+        }
+        for _ in i..end { work.fonts.push(font) }
+        i = end
+    }
+
+    // Signs that all scripts use go with the letters before them, and at the start with those after them.
+    let script: u64 = 0
+    for k in from..past {
+        let own = script_of(work.codes[k])
+        if own != 0 && script == 0 {
+            for j in 0..work.scripts.len() { work.scripts[j] = own }
+        }
+        if own != 0 { script = own }
+        work.scripts.push(script)
+    }
+}
+
+/// Shapes the letters `from` to `past` as if nothing stood around them, and adds them to a list.
+priv fn shape_part(
+    mut work: TextWork,
+    fonts: Fonts,
+    style: TextStyle,
+    paragraph: TextParagraph,
+    from: u64,
+    past: u64,
+    mut out: Vec<FlowLetter>,
+) {
+    let i = from
+    while i < past {
+        let k = i - paragraph.from
+        let end = i + 1
+        while end < past && goes_on(work, paragraph.from, i, end) { end += 1 }
+        let level = work.turning.levels[k]
+        let script = work.scripts[k]
+        let number = work.fonts[k]
+        let font = fonts.all[number]
+        shape_run(font, mut work.run, work.codes, i, end, script, level % 2 == 1, style.spacing == 0.0)
+        let scale = style.size / font.per_em
+        let spacing = if joins_letters(script) { 0.0 } else { style.spacing }
+        for letter in work.run.letters {
+            if letter.veil != .Nothing { continue }
+            let is_mark = letter.kind == .Mark
+            out.push(FlowLetter {
+                font: number
+                number: letter.number
+                start: letter.start
+                wide: letter.wide.to_f32() * scale + (if is_mark { 0.0 } else { spacing })
+                x: letter.x.to_f32() * scale
+                y: 0.0 - letter.y.to_f32() * scale
+                level
+                is_mark
+                is_tied: letter.is_tied
+            })
+        }
+        i = end
+    }
+}
+
+/// Whether two letters of the paragraph that begins at `from` are shaped together.
+priv fn goes_on(work: TextWork, from: u64, one: u64, other: u64) -> bool {
+    // A tab stands alone, as its width depends on where it is.
+    if work.codes[one] == '\t' || work.codes[other] == '\t' { return false }
+
+    let a = one - from
+    let b = other - from
+    let is_same = work.fonts[a] == work.fonts[b] && work.scripts[a] == work.scripts[b]
+    is_same && work.turning.levels[a] == work.turning.levels[b]
+}
+
+/// Spaces, which hang over the end of a line, and grow when lines stand along both sides.
+priv fn is_text_space(code: u32) -> bool {
+    match code {
+        ' ' | '\t' | 0x1680 | 0x205F | 0x3000 => true
+        x if x >= 0x2000 && x <= 0x200A => x != 0x2007
+        _ => false
+    }
+}

@@ -59,6 +59,31 @@ pub fn Card.paint(
 Draws a picture, in the place of what was there. It does not wait until the card is done with it, but for
 the picture before the last one.
 
+## Card.paint_both
+
+```blood
+pub fn Card.paint_both(
+    mut card: Card,
+    mut canvas: Canvas,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+) needs { Metal } fails { Problem }
+```
+
+Draws a picture with a sheet over it, such as the score.
+
+## Card.paint_sheet
+
+```blood
+pub fn Card.paint_sheet(
+    mut card: Card,
+    mut canvas: Canvas,
+    sheet: rubra.draw2d.Sheet,
+) needs { Metal } fails { Problem }
+```
+
+Draws a sheet alone, on black.
+
 ## Card.finish
 
 ```blood
@@ -95,6 +120,34 @@ pub fn Card.shoot(
 ```
 
 Draws a single picture without a window, and waits until it is there.
+
+## Card.shoot_both
+
+```blood
+pub fn Card.shoot_both(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot needs { Metal } fails { Problem }
+```
+
+Draws a single picture with a sheet over it, and waits until it is there.
+
+## Card.shoot_sheet
+
+```blood
+pub fn Card.shoot_sheet(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot needs { Metal } fails { Problem }
+```
+
+Draws a sheet alone on black, with so many dots, and waits until it is there. `Sheet.sharpness` says how
+many dots a point has.
 
 ## Card
 
@@ -154,14 +207,15 @@ pub fn Card.show(
     mut card: Card,
     mut screen: Screen,
     picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
     wide: u64,
     high: u64,
 ) -> bool needs { Metal } fails { Problem }
 ```
 
-Draws a picture with so many dots, and puts it on the screen as soon as that is ready for it. So the game
-goes on as fast as the screen shows pictures. Returns whether there was a screen to draw on: there is none
-while the window cannot be seen.
+Draws a picture with a sheet over it, with so many dots, and puts it on the screen as soon as that is
+ready for it. So the game goes on as fast as the screen shows pictures. Returns whether there was a screen
+to draw on: there is none while the window cannot be seen.
 
 ## Screen.close
 
@@ -170,3 +224,89 @@ pub fn Screen.close(move screen: Screen) needs { Metal }
 ```
 
 Lets go of a screen.
+
+## Card.target
+
+```blood
+pub fn Card.target(
+    mut card: Card,
+    wide: u64,
+    high: u64,
+    kind: rubra.draw2d.TargetKind = rubra.draw2d.TargetKind {},
+) -> rubra.draw2d.Target needs { Metal } fails { Problem }
+```
+
+Makes a picture of so many dots to draw into. It is empty and seen through at first, and lasts until
+`drop_target`.
+
+```blood
+let map = card.target(200, 200)?
+card.paint_into(map, seen_from_above)?
+let on_sheet = sheet.keep_target(map)
+```
+
+## Card.has_target
+
+```blood
+pub fn Card.has_target(card: Card, target: rubra.draw2d.Target) -> bool
+```
+
+Whether a target is still there.
+
+## Card.drop_target
+
+```blood
+pub fn Card.drop_target(mut card: Card, target: rubra.draw2d.Target) -> bool needs { Metal }
+```
+
+Lets go of a target. A sheet that still shows it cannot be drawn. Returns whether it was there.
+
+## Card.paint_into
+
+```blood
+pub fn Card.paint_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+) needs { Metal } fails { Problem }
+```
+
+Draws a 3D picture into a target, in the place of what was there. Where nothing is it can be seen through
+when `picture.sky` is a plain colour that is not solid, such as `Colour.BLANK`.
+
+## Card.paint_sheet_into
+
+```blood
+pub fn Card.paint_sheet_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    sheet: rubra.draw2d.Sheet,
+) needs { Metal } fails { Problem }
+```
+
+Draws a sheet into a target, in the place of what was there. Where nothing is it can be seen through. The
+sheet may show the target itself, as it was before, to go on with that.
+
+## Card.paint_both_into
+
+```blood
+pub fn Card.paint_both_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+) needs { Metal } fails { Problem }
+```
+
+Draws a 3D picture into a target with a sheet over it, which may have effects.
+
+## Card.read_target
+
+```blood
+pub fn Card.read_target(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+) -> rubra.draw.Shot needs { Metal } fails { Problem }
+```
+
+What is in a target now, as a picture for a file or a test. Light beyond white becomes white.

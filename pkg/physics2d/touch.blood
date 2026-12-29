@@ -1,0 +1,291 @@
+/// Where two shapes touch: which way they push each other apart, and at one or two points.
+namespace rubra.physics2d
+
+/// Which of two sides carries the other is only decided anew when the difference is larger than this part of
+/// how thick both are. Otherwise it would change all the time for two boxes that lie flat on each other.
+priv const NEARLY: f32 = 0.0005
+/// Ways out that differ by less than this angle are the same.
+priv const SAME_WAY: f32 = 0.001
+/// Two that only overlap by less than this part of how thick both are go past each other. Things that slide
+/// over a floor are always a little in it, and would run into the side of the next box or line of the floor.
+priv const SLIM: f32 = 0.002
+priv const OTHER_WAY: f32 = 0.7
+/// Names corners of the second shape. Those of the first are named by their number alone.
+priv const OF_SECOND: u32 = 8
+
+/// A point where two shapes touch, half way between their surfaces. `gap` is how far these are apart there,
+/// below 0 when they overlap. `feature` names the corner that it comes from.
+@derive(Copy)
+priv struct Spot { at: math.Vec2, gap: f32, feature: u32 }
+
+priv const NO_SPOT: Spot = Spot { at: math.Vec2 { x: 0.0, y: 0.0 }, gap: 0.0, feature: 0 }
+
+/// How two shapes touch. `normal` points from the first to the second. Of two spots the first is always the
+/// one on the right hand of the normal.
+@derive(Copy)
+priv struct Touch {
+    normal: math.Vec2
+    spots: [Spot; 2]
+    count: u64
+    /// Without spots: how far they are from each other at least.
+    apart: f32
+    /// Without spots: whether they are near, but go past each other the way that they lie now. Then `apart`
+    /// says how near, and the normal in which direction.
+    is_beside: bool
+    /// Below 0 when a line was touched from behind, and 0 when that is not settled.
+    side: f32
+}
+
+priv fn no_touch(apart: f32) -> Touch {
+    Touch { normal: math.Vec2.X, spots: [NO_SPOT; 2], count: 0, apart, is_beside: false, side: 1.0 }
+}
+
+priv fn beside(normal: math.Vec2, apart: f32) -> Touch {
+    let made = no_touch(apart)
+    made.normal = normal
+    made.is_beside = true
+    made
+}
+
+priv fn one_spot(normal: math.Vec2, at: math.Vec2, gap: f32, feature: u32) -> Touch {
+    let made = no_touch(gap)
+    made.normal = normal
+    made.spots[0] = Spot { at, gap, feature }
+    made.count = 1
+    made
+}
+
+/// The same seen from the other shape.
+priv fn flipped(touch: Touch) -> Touch {
+    let other = touch
+    other.normal = touch.normal.neg()
+    for i in 0..touch.count {
+        // What was on the left hand is on the right one now, and has to come first.
+        let spot = touch.spots[touch.count - 1 - i]
+        other.spots[i] = Spot { feature: spot.feature ^ OF_SECOND, ..spot }
+    }
+    other
+}
+
+/// The place of a core that is nearest to a point, and the way from there to the point. Below 0 is inside.
+@derive(Copy)
+priv struct Near { on: math.Vec2, out: math.Vec2, distance: f32 }
+
+priv fn near_corner(corner: math.Vec2, p: math.Vec2, otherwise: math.Vec2) -> Near {
+    let off = p.sub(corner)
+    let distance = off.length()
+    Near { on: corner, out: if distance > HARDLY { off.scale(1.0 / distance) } else { otherwise }, distance }
+}
+
+/// The nearest place on a core, without what is round about it.
+///
+/// The side that a point is furthest out of has the nearest place on it, or at one of its ends.
+priv fn near_of(core: Core, p: math.Vec2) -> Near {
+    if core.count == 1 { return near_corner(core.corners[0], p, math.Vec2.X) }
+    let side: u64 = 0
+    let most = std.f32.NEG_INFINITY
+    for i in 0..core.count {
+        let height = core.outs[i].dot(p.sub(core.corners[i]))
+        if height <= most { continue }
+        most = height
+        side = i
+    }
+    let out = core.outs[side]
+    if most > 0.0 || core.count == 2 {
+        let (from, to) = (core.corners[side], core.corners[(side + 1) % core.count])
+        let along = to.sub(from)
+        let part = p.sub(from).dot(along)
+        if part < 0.0 { return near_corner(from, p, out) }
+        if part > along.length_sq() { return near_corner(to, p, out) }
+    }
+    Near { on: p.sub(out.scale(most)), out, distance: most }
+}
+
+/// The two nearest places of two cores that do not overlap.
+priv fn closest(a: Core, b: Core) -> (math.Vec2, math.Vec2, f32) {
+    let best = (a.corners[0], b.corners[0], std.f32.INFINITY)
+    for i in 0..b.count {
+        let near = near_of(a, b.corners[i])
+        if near.distance < best.2 { best = (near.on, b.corners[i], near.distance) }
+    }
+    for i in 0..a.count {
+        let near = near_of(b, a.corners[i])
+        if near.distance < best.2 { best = (a.corners[i], near.on, near.distance) }
+    }
+    best
+}
+
+/// The side of `a` that `b` is furthest out of, how far, and which corner of `b` is nearest to it.
+@derive(Copy)
+priv struct Side { side: u64, apart: f32, corner: u64 }
+
+priv fn best_side(a: Core, b: Core) -> Side {
+    let best = Side { side: 0, apart: std.f32.NEG_INFINITY, corner: 0 }
+    for i in 0..a.count {
+        let side = lowest_over(a, i, b)
+        if side.apart > best.apart { best = side }
+    }
+    best
+}
+
+priv fn lowest_over(a: Core, side: u64, b: Core) -> Side {
+    let out = a.outs[side]
+    let from = a.corners[side]
+    let (least, corner) = (std.f32.INFINITY, 0u64)
+    for k in 0..b.count {
+        let height = out.dot(b.corners[k].sub(from))
+        if height >= least { continue }
+        least = height
+        corner = k
+    }
+    Side { side, apart: least, corner }
+}
+
+/// Where two cores touch that are seen from the same place, or will when they come closer by `reach`.
+priv fn touch_cores(a: Core, b: Core, reach: f32) -> Touch {
+    if a.count == 1 { return flipped(touch_round(b, a.corners[0], a.radius, reach)) }
+    if b.count == 1 { return touch_round(a, b.corners[0], b.radius, reach) }
+    touch_sides(a, b, reach)
+}
+
+/// Anything with a ball.
+priv fn touch_round(a: Core, middle: math.Vec2, radius: f32, reach: f32) -> Touch {
+    let near = near_of(a, middle)
+    let gap = near.distance - a.radius - radius
+    if gap > reach { return no_touch(gap) }
+    let at = near.on.add(near.out.scale(a.radius + gap / 2.0))
+    one_spot(near.out, at, gap, OF_SECOND)
+}
+
+/// Two that both have sides.
+priv fn touch_sides(a: Core, b: Core, reach: f32) -> Touch {
+    let (one, other) = (best_side(a, b), best_side(b, a))
+    let round = a.radius + b.radius
+    let apart = std.f32.max(one.apart, other.apart)
+    if apart - round > reach { return no_touch(apart - round) }
+
+    // Two lines one behind the other are not kept apart by any side.
+    let may_be_apart = apart > HARDLY || a.count == 2 && b.count == 2 && apart > -HARDLY
+    let is_second = other.apart > one.apart + NEARLY * (a.least + b.least)
+    let (carries, lies, side) = if is_second { (b, a, other) } else { (a, b, one) }
+    let slim = SLIM * (a.least + b.least)
+    if round == 0.0 && common_part(carries, side, lies) < slim {
+        let past = side_past(a, b, carries.outs[side.side], slim)
+        if past.is_there {
+            let (under, over) = if past.is_second { (b, a) } else { (a, b) }
+            // Corner to corner, with next to nothing over either side, they neither lie on each other nor
+            // stop each other.
+            if apart > 0.0 || common_part(under, past.side, over) < slim {
+                let out = carries.outs[side.side]
+                return beside(if is_second { out.neg() } else { out }, std.f32.max(apart, 0.0))
+            }
+            let found = clip(under, past.side, over, reach)
+            return if past.is_second { flipped(found) } else { found }
+        }
+    }
+    if may_be_apart && !is_over(carries, side, lies) {
+        let (on_a, on_b, distance) = closest(a, b)
+        let way = on_b.sub(on_a).normalize_or_zero()
+        let out = if is_second { carries.outs[side.side].neg() } else { carries.outs[side.side] }
+        if distance > HARDLY && way.dot(out) < 1.0 - SAME_WAY {
+            let gap = distance - round
+            if gap > reach { return no_touch(gap) }
+            return one_spot(way, on_a.add(way.scale(a.radius + gap / 2.0)), gap, 0)
+        }
+    }
+    let found = clip(carries, side, lies, reach)
+    if found.count == 0 { found = lowest_alone(carries, side, lies, reach) }
+    if is_second { flipped(found) } else { found }
+}
+
+/// How long the part of a side is that has something of the other over it.
+priv fn common_part(a: Core, side: Side, b: Core) -> f32 {
+    let from = a.corners[side.side]
+    let along = quarter(a.outs[side.side])
+    let (low, high) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    for i in 0..b.count {
+        let x = b.corners[i].sub(from).dot(along)
+        low = std.f32.min(low, x)
+        high = std.f32.max(high, x)
+    }
+    let long = a.corners[(side.side + 1) % a.count].sub(from).dot(along)
+    std.f32.min(high, long) - std.f32.max(low, 0.0)
+}
+
+/// A side along which two go past each other.
+@derive(Copy)
+priv struct Past { is_there: bool, is_second: bool, side: Side }
+
+/// Looks for a side that goes another way than `out`, and that the other shape neither is in nor away from by
+/// more than `slim`.
+priv fn side_past(a: Core, b: Core, out: math.Vec2, slim: f32) -> Past {
+    let best = Past { is_there: false, is_second: false, side: Side { side: 0, apart: -slim, corner: 0 } }
+    for (one, other, is_second) in [(a, b, false), (b, a, true)] {
+        for i in 0..one.count {
+            // Those within 45 degrees of it are no other way.
+            if std.f32.abs(one.outs[i].dot(out)) > OTHER_WAY { continue }
+            let side = lowest_over(one, i, other)
+            if side.apart > best.side.apart { best = Past { is_there: true, is_second, side } }
+        }
+    }
+    if best.side.apart >= slim { best.is_there = false }
+    best
+}
+
+/// Whether the corner that is nearest to a side lies over it, and not beyond one of its ends.
+priv fn is_over(a: Core, side: Side, b: Core) -> bool {
+    let (from, to) = (a.corners[side.side], a.corners[(side.side + 1) % a.count])
+    let along = to.sub(from)
+    let part = b.corners[side.corner].sub(from).dot(along)
+    part >= 0.0 && part <= along.length_sq()
+}
+
+/// The part of `b` that lies over a side of `a`, as one or two spots.
+priv fn clip(a: Core, side: Side, b: Core, reach: f32) -> Touch {
+    let out = a.outs[side.side]
+    let from = a.corners[side.side]
+    let next = (side.side + 1) % a.count
+    let along = quarter(out)
+    let long = a.corners[next].sub(from).dot(along)
+
+    // The side of the other that looks this way the most. It goes the other way round, so its second corner
+    // comes first.
+    let facing: u64 = 0
+    for k in 1..b.count {
+        if b.outs[k].dot(out) < b.outs[facing].dot(out) { facing = k }
+    }
+    let (first, last) = ((facing + 1) % b.count, facing)
+    let (p, q) = (b.corners[first].sub(from), b.corners[last].sub(from))
+    let (x0, x1) = (p.dot(along), q.dot(along))
+    let (low, high) = (std.f32.max(x0, 0.0), std.f32.min(x1, long))
+    if low > high { return no_touch(0.0) }
+
+    let (h0, h1) = (p.dot(out), q.dot(out))
+    let steep = if x1 > x0 { (h1 - h0) / (x1 - x0) } else { 0.0 }
+    let low_feature = if x0 >= 0.0 { first.to_u32() | OF_SECOND } else { side.side.to_u32() }
+    let high_feature = if x1 <= long { last.to_u32() | OF_SECOND } else { next.to_u32() }
+    let made = no_touch(std.f32.INFINITY)
+    made.normal = out
+    // Where the side ends is on the right hand of its way out.
+    for (x, height, feature) in [
+        (high, h1 + steep * (high - x1), high_feature)
+        (low, h0 + steep * (low - x0), low_feature)
+    ] {
+        let gap = height - a.radius - b.radius
+        made.apart = std.f32.min(made.apart, gap)
+        if gap > reach || made.count == 1 && high - low <= HARDLY { continue }
+        let at = from.add(along.scale(x)).add(out.scale(a.radius + gap / 2.0))
+        made.spots[made.count] = Spot { at, gap, feature }
+        made.count += 1
+    }
+    made
+}
+
+/// The corner that is deepest in a side, where nothing else of the other lies over that side.
+priv fn lowest_alone(a: Core, side: Side, b: Core, reach: f32) -> Touch {
+    let gap = side.apart - a.radius - b.radius
+    if gap > reach { return no_touch(gap) }
+    let out = a.outs[side.side]
+    let at = b.corners[side.corner].sub(out.scale(b.radius + gap / 2.0))
+    one_spot(out, at, gap, side.corner.to_u32() | OF_SECOND)
+}

@@ -1,0 +1,85 @@
+/// Kerning of fonts from before `GPOS`: the table `kern`, which Microsoft and Apple begin in two ways.
+namespace rubra.draw2d
+
+/// The most parts of the table that are used. Fonts have one or two.
+priv const MOST_KERN_PARTS: u64 = 16
+/// Signs of a part: that it is for lines to the side, or for something that this package does not do.
+priv const MICROSOFT_FLAT: u64 = 1
+priv const MICROSOFT_OTHER: u64 = 2 | 4
+priv const APPLE_OTHER: u64 = 0x8000 | 0x4000 | 0x2000
+
+/// Moves the letters of a run closer together, or further apart, by all parts of the table.
+priv fn kern_run(font: Font, mut run: ShapeRun) {
+    let table = table_of(font, font.tables.kern)
+    if table.len() < 8 { return }
+
+    let is_apple = short_at(table, 0) == 1
+    let count = if is_apple { long_at(table, 4) } else { short_at(table, 2) }
+    let head: u64 = if is_apple { 8 } else { 6 }
+    let at: u64 = if is_apple { 8 } else { 4 }
+    for _ in 0..std.num.min(count, MOST_KERN_PARTS) {
+        let signs = short_at(table, at + 4)
+        let is_used = if is_apple {
+            signs & APPLE_OTHER == 0
+        } else {
+            signs & MICROSOFT_FLAT != 0 && signs & MICROSOFT_OTHER == 0
+        }
+        let form = if is_apple { signs & 0xFF } else { signs >> 8 }
+        if is_used { kern_by(font, rest_from(table, at), head, form, mut run) }
+        let length = if is_apple { long_at(table, at) } else { short_at(table, at + 2) }
+        if length == 0 { return }
+        at += length
+    }
+}
+
+/// Moves all letters by one part of the table.
+priv fn kern_by(font: Font, part: [u8], head: u64, form: u64, mut run: ShapeRun) {
+    if form != 0 && form != 2 { return }
+
+    run.signs = PAST_MARKS
+    let i: u64 = 0
+    while i < run.letters.len() {
+        let next = if is_passed(font, run, i) { NO_LETTER } else { next_letter(font, mut run, i) }
+        if next == NO_LETTER {
+            i += 1
+            continue
+        }
+        // The table is about what stands left and right, and not about what is read first.
+        let left = if run.is_leftward { next } else { i }
+        let right = if run.is_leftward { i } else { next }
+        let (a, b) = (run.letters[left].number, run.letters[right].number)
+        let away = if form == 0 { kern_of_pair(part, head, a, b) } else { kern_of_classes(part, head, a, b) }
+        run.letters[left].wide += away
+        i = next
+    }
+}
+
+/// Form 0: a list of pairs, sorted by both letters.
+priv fn kern_of_pair(part: [u8], head: u64, left: u64, right: u64) -> i64 {
+    let wanted = left << 16 | right
+    let low: u64 = 0
+    let high = short_at(part, head)
+    while low < high {
+        let middle = (low + high) / 2
+        let entry = head + 8 + middle * 6
+        let found = long_at(part, entry)
+        if found == wanted { return signed_short_at(part, entry + 4) }
+        if found < wanted { low = middle + 1 } else { high = middle }
+    }
+    0
+}
+
+/// Form 2: a square of numbers, with a class for each side.
+priv fn kern_of_classes(part: [u8], head: u64, left: u64, right: u64) -> i64 {
+    let row = kern_class(part, short_at(part, head + 2), left)
+    let column = kern_class(part, short_at(part, head + 4), right)
+    let square = short_at(part, head + 6)
+    if row < square { return 0 }
+    signed_short_at(part, row + column)
+}
+
+priv fn kern_class(part: [u8], list: u64, number: u64) -> u64 {
+    let first = short_at(part, list)
+    if number < first || number - first >= short_at(part, list + 2) { return 0 }
+    short_at(part, list + 4 + (number - first) * 2)
+}

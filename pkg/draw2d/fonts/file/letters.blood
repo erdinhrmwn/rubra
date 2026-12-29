@@ -1,0 +1,182 @@
+/// Which letter of a font stands for which letter of Unicode: the table `cmap`.
+namespace rubra.draw2d
+
+/// How the numbers of letters are listed.
+@derive(Copy, Eq)
+priv enum MapForm {
+    Nothing
+    /// Format 0: one byte for each of 256 letters.
+    Bytes
+    /// Format 4: ranges among the first 65,536 letters.
+    Segments
+    /// Formats 6 and 10: one row of numbers.
+    Row
+    LongRow
+    /// Format 12: ranges among all letters.
+    Groups
+    /// Format 13: ranges in which all letters look the same.
+    Same
+}
+
+/// Which list of a font is used, out of the several that it may have.
+@derive(Copy)
+priv struct LetterMap {
+    form: MapForm = .Nothing
+    /// Where the list lies in the table `cmap`, up to the end of that.
+    start: u64 = 0
+    /// Fonts of signs have their letters in a place of their own.
+    is_symbol: bool = false
+    /// The letters are numbered as they were on the first Macintosh.
+    is_mac: bool = false
+}
+
+/// Fonts of signs begin here, in the part of Unicode that is for private use.
+priv const SYMBOLS: u32 = 0xF000
+
+/// Picks the best list of a font: all of Unicode, its first part, signs, and then the old Macintosh one.
+priv fn read_letter_map(bytes: [u8]) -> LetterMap fails { FontRefused } {
+    let count = short_at(bytes, 2)
+    let best = LetterMap {}
+    let best_worth: u64 = 0
+    for i in 0..count {
+        let entry = rest_from(bytes, 4 + i * 8)
+        let system = short_at(entry, 0)
+        let kind = short_at(entry, 2)
+        let start = long_at(entry, 4)
+        let worth = worth_of(system, kind)
+        let form = form_at(rest_from(bytes, start))
+        if worth <= best_worth || form == .Nothing { continue }
+
+        best_worth = worth
+        best = LetterMap { form, start, is_symbol: system == 3 && kind == 0, is_mac: system == 1 }
+    }
+    if best_worth == 0 { fail .Unknown("the font has no list of its letters that can be read") }
+    best
+}
+
+/// How good a list is by what it says it is for. 0 stands for one that is of no use.
+priv fn worth_of(system: u64, kind: u64) -> u64 {
+    match system {
+        3 => match kind { 10 => 6, 1 => 4, 0 => 2, _ => 0 }
+        0 => match kind { 4 | 6 => 5, 0 | 1 | 2 | 3 => 3, _ => 0 }
+        1 => if kind == 0 { 1 } else { 0 }
+        _ => 0
+    }
+}
+
+priv fn form_at(list: [u8]) -> MapForm {
+    if list.len() < 6 { return .Nothing }
+    match short_at(list, 0) {
+        0 => .Bytes
+        4 => .Segments
+        6 => .Row
+        10 => .LongRow
+        12 => .Groups
+        13 => .Same
+        _ => .Nothing
+    }
+}
+
+/// The number of a letter in the font, or 0 when the font lacks it.
+priv fn look_up(map: LetterMap, bytes: [u8], code: u32) -> u64 {
+    let list = rest_from(bytes, map.start)
+    if map.is_mac {
+        let old = mac_number(code)
+        return if old == 0 { 0 } else { number_in(map.form, list, old) }
+    }
+
+    let number = number_in(map.form, list, code.to_u64())
+    if number == 0 && map.is_symbol && code < 256 {
+        return number_in(map.form, list, (SYMBOLS + code).to_u64())
+    }
+    number
+}
+
+priv fn number_in(form: MapForm, list: [u8], code: u64) -> u64 {
+    match form {
+        .Nothing => 0
+        .Bytes => if code < 256 { octet_at(list, 6 + code) } else { 0 }
+        .Segments => number_in_segments(list, code)
+        .Row => {
+            let first = short_at(list, 6)
+            let is_there = code >= first && code - first < short_at(list, 8)
+            if is_there { short_at(list, 10 + (code - first) * 2) } else { 0 }
+        }
+        .LongRow => {
+            let first = long_at(list, 12)
+            let is_there = code >= first && code - first < long_at(list, 16)
+            if is_there { short_at(list, 20 + (code - first) * 2) } else { 0 }
+        }
+        .Groups => number_in_groups(list, code, false)
+        .Same => number_in_groups(list, code, true)
+    }
+}
+
+/// Format 4: four lists, one after the other, of where ranges end, begin, how far their numbers are moved,
+/// and where they have numbers of their own.
+priv fn number_in_segments(list: [u8], code: u64) -> u64 {
+    if code > 0xFFFF { return 0 }
+
+    let count = short_at(list, 6) / 2
+    let low: u64 = 0
+    let high = count
+    while low < high {
+        let middle = (low + high) / 2
+        if short_at(list, 14 + middle * 2) < code { low = middle + 1 } else { high = middle }
+    }
+    if low == count { return 0 }
+
+    let starts = 16 + count * 2
+    let start = short_at(list, starts + low * 2)
+    if code < start { return 0 }
+
+    let moved = short_at(list, starts + (count + low) * 2)
+    let place = starts + (count * 2 + low) * 2
+    let own = short_at(list, place)
+    if own == 0 { return code + moved & 0xFFFF }
+
+    let number = short_at(list, place + own + (code - start) * 2)
+    if number == 0 { 0 } else { number + moved & 0xFFFF }
+}
+
+/// Format 12: for each range the first letter, the last one, and the number of the first.
+priv fn number_in_groups(list: [u8], code: u64, are_same: bool) -> u64 {
+    let low: u64 = 0
+    let high = std.num.min(long_at(list, 12), list.len() / 12)
+    while low < high {
+        let middle = (low + high) / 2
+        let group = rest_from(list, 16 + middle * 12)
+        let first = long_at(group, 0)
+        if code < first {
+            high = middle
+        } else if code > long_at(group, 4) {
+            low = middle + 1
+        } else {
+            let number = long_at(group, 8)
+            return if are_same { number } else { number + code - first }
+        }
+    }
+    0
+}
+
+/// The number that a letter had on the first Macintosh, or 0.
+priv fn mac_number(code: u32) -> u64 {
+    if code < 128 { return code.to_u64() }
+    for i in 0..MAC_LETTERS.len() {
+        if MAC_LETTERS[i] == code { return 128 + i }
+    }
+    0
+}
+
+/// The letters 128 to 255 of the first Macintosh, by their numbers in Unicode.
+priv const MAC_LETTERS: [u32; 128] = [
+    0xC4, 0xC5, 0xC7, 0xC9, 0xD1, 0xD6, 0xDC, 0xE1, 0xE0, 0xE2, 0xE4, 0xE3, 0xE5, 0xE7, 0xE9, 0xE8, 0xEA,
+    0xEB, 0xED, 0xEC, 0xEE, 0xEF, 0xF1, 0xF3, 0xF2, 0xF4, 0xF6, 0xF5, 0xFA, 0xF9, 0xFB, 0xFC, 0x2020, 0xB0,
+    0xA2, 0xA3, 0xA7, 0x2022, 0xB6, 0xDF, 0xAE, 0xA9, 0x2122, 0xB4, 0xA8, 0x2260, 0xC6, 0xD8, 0x221E, 0xB1,
+    0x2264, 0x2265, 0xA5, 0xB5, 0x2202, 0x2211, 0x220F, 0x3C0, 0x222B, 0xAA, 0xBA, 0x3A9, 0xE6, 0xF8, 0xBF,
+    0xA1, 0xAC, 0x221A, 0x192, 0x2248, 0x2206, 0xAB, 0xBB, 0x2026, 0xA0, 0xC0, 0xC3, 0xD5, 0x152, 0x153,
+    0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0xF7, 0x25CA, 0xFF, 0x178, 0x2044, 0x20AC, 0x2039,
+    0x203A, 0xFB01, 0xFB02, 0x2021, 0xB7, 0x201A, 0x201E, 0x2030, 0xC2, 0xCA, 0xC1, 0xCB, 0xC8, 0xCD, 0xCE,
+    0xCF, 0xCC, 0xD3, 0xD4, 0xF8FF, 0xD2, 0xDA, 0xDB, 0xD9, 0x131, 0x2C6, 0x2DC, 0xAF, 0x2D8, 0x2D9, 0x2DA,
+    0xB8, 0x2DD, 0x2DB, 0x2C7,
+]

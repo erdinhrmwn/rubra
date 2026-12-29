@@ -1,0 +1,294 @@
+/// Effects that change light, colours and places, beside their formulas, on the card and on the CPU.
+namespace rubra.metal
+
+/// Fills a sheet with an amount of light that may go beyond white. It is right to a step of 255 at the least.
+priv fn fill_with(mut sheet: rubra.draw2d.Sheet, light: math.Vec3) {
+    sheet.fill(rubra.core.Colour.BLACK)
+    sheet.mixing = .Added
+    let left = light
+    while left.x > 0.0 || left.y > 0.0 || left.z > 0.0 {
+        sheet.fill(rubra.core.Colour.from_light(left.extend(1.0)))
+        left = left.sub(math.Vec3.ONE).max(math.Vec3.ZERO)
+    }
+    sheet.mixing = .Over
+}
+
+/// The amount of light that `fill_with` really makes.
+priv fn filled_light(light: math.Vec3) -> math.Vec3 {
+    let whole = light.floor()
+    let part = rubra.core.Colour.from_light(light.sub(whole).extend(1.0)).to_light().truncate()
+    whole.add(part)
+}
+
+priv fn is_light(got: rubra.core.Colour, wanted: math.Vec3, by: f32 = 0.012) -> bool {
+    let light = got.to_light().truncate()
+    let off = light.sub(wanted.min(math.Vec3.ONE)).abs()
+    off.x <= by && off.y <= by && off.z <= by
+}
+
+test "draw2d.effects: a game that chooses none pays nothing, and its picture is the same to the last bit" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let (bare, chosen) = (bars(120.0), rubra.draw2d.Sheet.new(120.0, 75.0))
+        chosen.effect(.Nothing)
+        draw_bars(mut chosen)
+        assert chosen.needs() == bare.needs() && chosen.kept_orders().len() == bare.kept_orders().len()
+        let picture = street()
+        let one = two.card.shoot_both(picture, bare, 120, 75)?
+        assert one.sum() == two.card.shoot_both(picture, chosen, 120, 75)?.sum()
+        assert two.painter.shoot_both(picture, bare, 120, 75)?.sum()
+            == two.painter.shoot_both(picture, chosen, 120, 75)?.sum()
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: only what is brighter than asked for shines, by as much as it is" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let light = math.Vec3.new(0.5, 0.25, 0.1)
+        let glow = rubra.draw2d.Glow { from: 0.2, softness: 0.0, strength: 0.6 }
+        let bloom = rubra.draw2d.Bloom { from: 0.2, softness: 0.0, strength: 0.6, steps: 4 }
+        for effect in [rubra.draw2d.Effect.Glow(glow), .Bloom(bloom)] {
+            let sheet = rubra.draw2d.Sheet.new(64.0, 64.0)
+            fill_with(mut sheet, light)
+            sheet.effect(effect)
+            // Its brightest part is 0.3 above that, so 0.3 of 0.5 of the colour shines.
+            let wanted = filled_light(light).scale(1.0 + 0.6 * 0.3 / 0.5)
+            for shot in shots_of(mut two, sheet, 64, 64)? { assert is_light(shot.at(32, 32), wanted) }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: glow and bloom spread light around and make none" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        // Nothing but light beyond white shines, which only floats can tell from white.
+        let glow = rubra.draw2d.Glow { from: 1.0, softness: 0.0, strength: 0.05, radius: 10.0 }
+        let bloom = rubra.draw2d.Bloom { from: 1.0, softness: 0.0, strength: 0.05, steps: 4 }
+        for (effect, reach) in [(rubra.draw2d.Effect.Glow(glow), 12.0f32), (.Bloom(bloom), 60.0)] {
+            for layers in [1u64, 5] {
+                let sheet = rubra.draw2d.Sheet.new(128.0, 128.0)
+                sheet.mixing = .Added
+                for _ in 0..layers { sheet.area(area(56.0, 56.0, 16.0, 16.0), rubra.core.Colour.WHITE) }
+                sheet.effect(effect)
+                let shines = 0.05 * 256.0 * (layers.to_f32() - 1.0)
+                for shot in shots_of(mut two, sheet, 128, 128)? {
+                    let around: f32 = 0.0
+                    for i in 0..128 * 128u64 {
+                        let (x, y) = (i % 128, i / 128)
+                        if x >= 56 && x < 72 && y >= 56 && y < 72 { continue }
+                        around += light_at(shot, x, y)
+                        let away = at(x.to_f32() - 63.5, y.to_f32() - 63.5).length()
+                        assert away < reach + 12.0 || shot.at(x, y).r < 3
+                    }
+                    // Some of it stays before the square itself, where white hides it.
+                    if layers == 1 {
+                        assert around == 0.0
+                        continue
+                    }
+                    assert around > 0.3 * shines && around < shines
+                    assert light_at(shot, 64, 53) > light_at(shot, 64, 48)
+                }
+            }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: an old television has dark lines and a bulging glass" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let flat = rubra.draw2d.Television { lines: 0.6, line_high: 4.0, bulge: 0.0, darkness: 0.0 }
+        let round = rubra.draw2d.Television { lines: 0.0, bulge: 0.2, darkness: 1.0 }
+        let sheet = rubra.draw2d.Sheet.new(40.0, 40.0)
+        sheet.fill(rubra.core.Colour.WHITE)
+        sheet.effect(.Television(flat))
+        for shot in shots_of(mut two, sheet, 40, 40)? {
+            for y in 0..40u64 {
+                let wave = std.f32.cos(y.to_f32() * 2.0 * std.f32.PI / 4.0)
+                assert is_close(light_at(shot, 20, y), 1.0 - 0.6 * (0.5 + 0.5 * wave))
+            }
+        }
+        sheet.clear()
+        sheet.fill(rubra.core.Colour.WHITE)
+        sheet.effect(.Television(round))
+        for shot in shots_of(mut two, sheet, 40, 40)? {
+            // Beyond the glass is nothing, and the middle keeps all of its light.
+            assert shot.at(0, 0) == rubra.core.Colour.BLACK && light_at(shot, 20, 20) > 0.98
+            let u = 30.5f32 / 40.0 * 2.0 - 1.0
+            let v = 20.5f32 / 40.0 * 2.0 - 1.0
+            let (x, y) = ((u + u * v * v * 0.2) * 0.5 + 0.5, (v + v * u * u * 0.2) * 0.5 + 0.5)
+            let corners = std.f32.pow(16.0 * x * y * (1.0 - x) * (1.0 - y), 0.25)
+            assert is_close(light_at(shot, 30, 20), corners)
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: red and blue move apart towards the corners, or to one side everywhere" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let white = rubra.core.Colour.WHITE
+        for aside in [math.Vec2.ZERO, at(3.0, 0.0)] {
+            let sheet = rubra.draw2d.Sheet.new(100.0, 100.0)
+            sheet.area(area(90.0, 0.0, 2.0, 100.0), white)
+            sheet.area(area(49.0, 0.0, 2.0, 100.0), white)
+            sheet.effect(.Fringes(rubra.draw2d.Fringes { far: 7.0711, aside }))
+            // 7.07 dots in a corner are 5 to the right and 5 down. At 90 of 100 that is 4 to the side.
+            for shot in shots_of(mut two, sheet, 100, 100)? {
+                let (red, blue) = (light_middle(shot, 60, 100, 0), light_middle(shot, 60, 100, 2))
+                let far = 5.0 * (91.0 / 50.0 - 1.0)
+                // Whoever looks further out finds the line earlier, by a little less than there.
+                assert is_close(red, 91.0 - (far + aside.x) / 1.1, 0.35)
+                assert is_close(blue, 91.0 + (far + aside.x) / 0.9, 0.35)
+                assert is_close(light_middle(shot, 60, 100, 1), 91.0, 0.05)
+                if aside.x == 0.0 { assert is_close(light_middle(shot, 40, 60, 0), 50.0, 0.05) }
+            }
+        }
+        two.card.close()
+    }
+}
+
+/// Where the light of one part of the colour lies on average, in the middle row between two columns.
+priv fn light_middle(shot: rubra.draw.Shot, from: u64, to: u64, part: u64) -> f32 {
+    let (sum, moment) = (0.0f32, 0.0f32)
+    for x in from..to {
+        let light = shot.at(x, shot.high / 2).to_light()
+        let one = match part {
+            0 => light.x
+            1 => light.y
+            _ => light.z
+        }
+        sum += one
+        moment += one * (x.to_f32() + 0.5)
+    }
+    moment / sum
+}
+
+test "draw2d.effects: grading brightens, tints, and takes light from the corners, by its formula" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let light = math.Vec3.new(0.4, 0.2, 0.1)
+        let tint = rubra.core.Colour.new(255, 200, 150)
+        let grade = rubra.draw2d.Grade { exposure: 1.4, contrast: 1.3, saturation: 0.6, vignette: 0.5, tint }
+        let sheet = rubra.draw2d.Sheet.new(40.0, 40.0)
+        fill_with(mut sheet, light)
+        sheet.effect(.Grade(grade))
+        let lit = filled_light(light).scale(1.4).mul(tint.to_light().truncate())
+        let bent = math.Vec3.new(bend(lit.x, 1.3), bend(lit.y, 1.3), bend(lit.z, 1.3))
+        let grey = bent.dot(math.Vec3.new(0.2126, 0.7152, 0.0722))
+        let wanted = math.Vec3.splat(grey).lerp(bent, 0.6)
+        for shot in shots_of(mut two, sheet, 40, 40)? {
+            assert is_light(shot.at(20, 20), wanted)
+            let far = 19.5f32 * 19.5 / 400.0
+            assert is_light(shot.at(0, 0), wanted.scale(1.0 - 0.5 * far * far))
+        }
+        two.card.close()
+    }
+}
+
+priv fn bend(light: f32, contrast: f32) -> f32 { std.f32.pow(light / 0.18, contrast) * 0.18 }
+
+test "draw2d.effects: ripples move everything by a wave that goes on with the time" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let (black, white) = (rubra.core.Colour.BLACK, rubra.core.Colour.WHITE)
+        for seconds in [0.0f32, 0.4] {
+            let sheet = rubra.draw2d.Sheet.new(100.0, 60.0)
+            sheet.seconds = seconds
+            sheet.area_of_colours(area(0.0, 0.0, 100.0, 60.0), [black, white, white, black])
+            sheet.effect(.Ripples(rubra.draw2d.Ripples { strength: 5.0, wide: 40.0, speed: 0.5 }))
+            for shot in shots_of(mut two, sheet, 100, 60)? {
+                for y in [5u64, 17, 33, 52] {
+                    let turns = (y.to_f32() + 0.5) / 40.0 + 0.5 * seconds
+                    let from = 50.5 + 5.0 * std.f32.sin(2.0 * std.f32.PI * turns)
+                    assert is_close(light_at(shot, 50, y), (from + 1.0) / 102.0, 0.012)
+                }
+            }
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: lines are drawn where light and dark meet, over the picture or on paper" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let red = rubra.core.Colour.new(255, 0, 0)
+        for has_paper in [false, true] {
+            let sheet = rubra.draw2d.Sheet.new(40.0, 40.0)
+            // A step from 0 to 0.25, which the eye sees as 0.5.
+            fill_with(mut sheet, math.Vec3.splat(0.25))
+            sheet.area(area(0.0, 0.0, 20.0, 40.0), rubra.core.Colour.BLACK)
+            let paper: Option<rubra.core.Colour> = .None
+            if has_paper { paper = .Some(rubra.core.Colour.WHITE) }
+            sheet.effect(.Edges(rubra.draw2d.Edges { strength: 0.8, colour: red, paper }))
+            let dark = math.Vec3.splat(if has_paper { 1.0 } else { 0.0 })
+            for shot in shots_of(mut two, sheet, 40, 40)? {
+                let light = filled_light(math.Vec3.splat(0.25)).x
+                let part = 0.8 * std.f32.sqrt(light)
+                let wanted = dark.lerp(math.Vec3.new(1.0, 0.0, 0.0), part)
+                assert is_light(shot.at(19, 20), wanted) && is_light(shot.at(10, 20), dark)
+                assert is_light(shot.at(30, 20), if has_paper { dark } else { math.Vec3.splat(light) })
+            }
+        }
+        two.card.close()
+    }
+}
+
+/// The curve of AgX for something grey, whose mixtures leave it as it is but for the last digits.
+priv fn agx_of_grey(light: f32) -> f32 {
+    let x = std.f32.clamp((std.f32.log2(light) + 12.47393) / 16.5, 0.0, 1.0)
+    let sum: f32 = 0.0
+    // By Horner's rule, from the highest power down.
+    for number in [15.5f32, -40.14, 31.96, -6.868, 0.4298, 0.1191, -0.00232] { sum = sum * x + number }
+    std.f32.pow(std.f32.clamp(sum, 0.0, 1.0), 2.2)
+}
+
+test "draw2d.effects: tone brings light beyond white back without cutting it off" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let before = [0.0f32, 0.0]
+        for light in [0.05f32, 0.18, 0.7, 1.5, 4.0, 9.0] {
+            let sheet = rubra.draw2d.Sheet.new(8.0, 8.0)
+            fill_with(mut sheet, math.Vec3.splat(light))
+            sheet.effect(.Tone(rubra.draw2d.Tone {}))
+            let shots = shots_of(mut two, sheet, 8, 8)?
+            for i in 0..2u64 {
+                let got = light_at(shots[i], 4, 4)
+                assert is_close(got, agx_of_grey(filled_light(math.Vec3.splat(light)).x))
+                // What was brighter still is, also far beyond white.
+                assert got > before[i] && got < 1.0
+                before[i] = got
+            }
+        }
+        // Something very bright turns pale, and does not stay a pure colour.
+        let sheet = rubra.draw2d.Sheet.new(8.0, 8.0)
+        fill_with(mut sheet, math.Vec3.new(8.0, 0.0, 0.0))
+        sheet.effect(.Tone(rubra.draw2d.Tone {}))
+        for shot in shots_of(mut two, sheet, 8, 8)? {
+            assert shot.at(4, 4).g > 60 && shot.at(4, 4).r > shot.at(4, 4).g
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.effects: tone keeps to its settings for how bright, how hard and how strong colours are" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let light = math.Vec3.splat(0.5)
+        let sheet = rubra.draw2d.Sheet.new(8.0, 8.0)
+        fill_with(mut sheet, light)
+        sheet.effect(.Tone(rubra.draw2d.Tone { exposure: 0.5, contrast: 1.4 }))
+        let wanted = bend(agx_of_grey(filled_light(light).x * 0.5), 1.4)
+        for shot in shots_of(mut two, sheet, 8, 8)? { assert is_close(light_at(shot, 4, 4), wanted) }
+        sheet.clear()
+        sheet.fill(rubra.core.Colour.RED)
+        sheet.effect(.Tone(rubra.draw2d.Tone { saturation: 0.0 }))
+        for shot in shots_of(mut two, sheet, 8, 8)? {
+            let got = shot.at(4, 4)
+            assert got.r == got.g && got.g == got.b && got.r > 20
+        }
+        two.card.close()
+    }
+}

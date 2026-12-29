@@ -1,0 +1,310 @@
+/// The outlines of TrueType: the tables `glyf` and `loca`.
+namespace rubra.draw2d
+
+/// A point of an outline, in the units of the font with y up. Points that the line does not go through pull
+/// it towards them.
+@derive(Copy)
+priv struct FontPoint { x: f32, y: f32, is_on: bool, is_last: bool }
+
+/// What is gathered of one letter.
+priv struct LetterPoints { all: Vec<FontPoint> = [], parts_left: u64 = MOST_PARTS }
+
+/// How a part is turned and moved within its letter.
+@derive(Copy)
+priv struct PartPlace {
+    xx: f32 = 1.0
+    xy: f32 = 0.0
+    yx: f32 = 0.0
+    yy: f32 = 1.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+priv const LETTER_HEAD: u64 = 10
+
+/// Signs that stand beside each point.
+priv const ON_LINE: u64 = 1
+priv const SHORT_X: u64 = 2
+priv const SHORT_Y: u64 = 4
+priv const REPEATS: u64 = 8
+priv const SAME_X: u64 = 16
+priv const SAME_Y: u64 = 32
+
+/// Signs that stand beside each part.
+priv const WIDE_NUMBERS: u64 = 1
+priv const ARE_DISTANCES: u64 = 2
+priv const HAS_SCALE: u64 = 8
+priv const HAS_MORE: u64 = 32
+priv const HAS_TWO_SCALES: u64 = 64
+priv const HAS_TURN: u64 = 128
+priv const MOVES_SCALED: u64 = 2048
+
+/// The bytes of one letter, which are none for a space.
+priv fn truetype_bytes(font: Font, number: u64) -> [u8] from { font } fails { FontRefused } {
+    let places = table_of(font, font.tables.loca)
+    let glyf = table_of(font, font.tables.glyf)
+    let is_long = font.has_long_places
+    let from = if is_long { long_at(places, number * 4) } else { short_at(places, number * 2) * 2 }
+    let next = number + 1
+    let past = if is_long { long_at(places, next * 4) } else { short_at(places, next * 2) * 2 }
+    if past < from { fail .Damaged("letter $number ends before it begins") }
+    look_for_piece(glyf, from, past - from, "letter $number")?
+    glyf[from..past]
+}
+
+/// The outline of a letter, in parts of the em with y down.
+priv fn truetype_outline(font: Font, number: u64) -> Path fails { FontRefused } {
+    let points = LetterPoints {}
+    gather_points(font, number, PartPlace {}, 0, mut points)?
+    let bytes = truetype_bytes(font, number)?
+    // The table of widths says where the leftmost point is to stand, which is where it stands already in
+    // all but a few old fonts.
+    let moved = if bytes.is_empty() { 0i64 } else { left_side_of(font, number) - signed_short_at(bytes, 2) }
+    path_of_points(points.all, moved.to_f32(), 1.0 / font.per_em)
+}
+
+/// Adds the points of a letter, or of all letters that it is put together from.
+priv fn gather_points(
+    font: Font,
+    number: u64,
+    place: PartPlace,
+    depth: u64,
+    mut points: LetterPoints,
+) fails { FontRefused } {
+    if number >= font.count { fail .Damaged("a letter is made from letter $number, which is not there") }
+    if depth > DEEPEST_PART { fail .TooLarge("letter $number is made from parts of parts without an end") }
+
+    let bytes = truetype_bytes(font, number)?
+    if bytes.is_empty() { return }
+    if bytes.len() < LETTER_HEAD { fail .Damaged("letter $number is cut off") }
+
+    let outlines = signed_short_at(bytes, 0)
+    if outlines >= 0 { return add_points(bytes, outlines.to_u64(), place, number, mut points)? }
+    gather_parts(font, bytes, place, depth, mut points)?
+}
+
+/// A letter that is made of others, such as é.
+priv fn gather_parts(
+    font: Font,
+    bytes: [u8],
+    place: PartPlace,
+    depth: u64,
+    mut points: LetterPoints,
+) fails { FontRefused } {
+    let at = LETTER_HEAD
+    let first = points.all.len()
+    loop {
+        if points.parts_left == 0 { fail .TooLarge("a letter is made of more than $MOST_PARTS parts") }
+        points.parts_left -= 1
+
+        let signs = short_at(piece_of(bytes, at, 4, "a part of a letter")?, 0)
+        let number = short_at(bytes, at + 2)
+        at += 4
+        let one = 0i64
+        let two = 0i64
+        if signs & WIDE_NUMBERS != 0 {
+            one = signed_short_at(bytes, at)
+            two = signed_short_at(bytes, at + 2)
+            at += 4
+        } else {
+            one = octet_at(bytes, at).to_i8().to_i64()
+            two = octet_at(bytes, at + 1).to_i8().to_i64()
+            at += 2
+        }
+        let own = part_scale(bytes, signs, mut at)
+        if signs & ARE_DISTANCES != 0 {
+            own.x = one.to_f32()
+            own.y = two.to_f32()
+            if signs & MOVES_SCALED != 0 {
+                own.x *= scale_length(own.xx, own.xy)
+                own.y *= scale_length(own.yx, own.yy)
+            }
+        }
+        let start = points.all.len()
+        gather_points(font, number, own.within(place), depth + 1, mut points)?
+        if signs & ARE_DISTANCES == 0 {
+            // The part is moved so that one of its points lies on one that is there already.
+            let mask: i64 = if signs & WIDE_NUMBERS != 0 { 0xFFFF } else { 0xFF }
+            meet_points(mut points, first + (one & mask).to_u64(), start + (two & mask).to_u64(), start)?
+        }
+        if signs & HAS_MORE == 0 { return }
+    }
+}
+
+priv fn scale_length(x: f32, y: f32) -> f32 { (x * x + y * y).sqrt() }
+
+/// How large a part is drawn, and how it is turned.
+priv fn part_scale(bytes: [u8], signs: u64, mut at: u64) -> PartPlace {
+    let place = PartPlace {}
+    if signs & HAS_SCALE != 0 {
+        place.xx = part_number(bytes, at)
+        place.yy = place.xx
+        at += 2
+    } else if signs & HAS_TWO_SCALES != 0 {
+        place.xx = part_number(bytes, at)
+        place.yy = part_number(bytes, at + 2)
+        at += 4
+    } else if signs & HAS_TURN != 0 {
+        place.xx = part_number(bytes, at)
+        place.xy = part_number(bytes, at + 2)
+        place.yx = part_number(bytes, at + 4)
+        place.yy = part_number(bytes, at + 6)
+        at += 8
+    }
+    place
+}
+
+/// A number from -2 to 2 in 2 bytes.
+priv fn part_number(bytes: [u8], at: u64) -> f32 { signed_short_at(bytes, at).to_f32() / 16_384.0 }
+
+/// The place of a part of a part.
+priv fn PartPlace.within(part: PartPlace, whole: PartPlace) -> PartPlace {
+    let moved = whole.apply(part.x, part.y)
+    PartPlace {
+        xx: whole.xx * part.xx + whole.yx * part.xy
+        xy: whole.xy * part.xx + whole.yy * part.xy
+        yx: whole.xx * part.yx + whole.yx * part.yy
+        yy: whole.xy * part.yx + whole.yy * part.yy
+        x: moved.x
+        y: moved.y
+    }
+}
+
+priv fn PartPlace.apply(place: PartPlace, x: f32, y: f32) -> math.Vec2 {
+    math.Vec2.new(place.xx * x + place.yx * y + place.x, place.xy * x + place.yy * y + place.y)
+}
+
+/// Moves all points from `start` on so that point `moving` comes to lie on point `resting`.
+priv fn meet_points(mut points: LetterPoints, resting: u64, moving: u64, start: u64) fails { FontRefused } {
+    if resting >= start || moving >= points.all.len() {
+        fail .Damaged("a part of a letter is held at a point that is not there")
+    }
+    let x = points.all[resting].x - points.all[moving].x
+    let y = points.all[resting].y - points.all[moving].y
+    for i in start..points.all.len() {
+        points.all[i].x += x
+        points.all[i].y += y
+    }
+}
+
+/// Adds the points of a letter that is drawn by itself. First come where its outlines end, then what kind
+/// each point is, and then how far each lies from the one before it.
+priv fn add_points(
+    bytes: [u8],
+    outlines: u64,
+    place: PartPlace,
+    number: u64,
+    mut points: LetterPoints,
+) fails { FontRefused } {
+    if outlines == 0 { return }
+
+    let what = "letter $number"
+    let ends = piece_of(bytes, LETTER_HEAD, outlines * 2 + 2, what)?
+    let count = short_at(ends, outlines * 2 - 2) + 1
+    enough_room(points.all.len() + count)?
+
+    let first = points.all.len()
+    let kinds: Vec<u8> = []
+    let at = LETTER_HEAD + outlines * 2 + 2 + short_at(ends, outlines * 2)
+    while kinds.len() < count {
+        let kind = octet_at(piece_of(bytes, at, 1, what)?, 0)
+        at += 1
+        let times: u64 = 1
+        if kind & REPEATS != 0 {
+            times += octet_at(bytes, at)
+            at += 1
+        }
+        for _ in 0..std.num.min(times, count - kinds.len()) { kinds.push(kind.to_u8()) }
+    }
+
+    let xs = at
+    let wide: u64 = 0
+    for kind in kinds { wide += bytes_of_step(kind.to_u64(), SHORT_X, SAME_X) }
+    let ys = xs + wide
+    let x: i64 = 0
+    let y: i64 = 0
+    for kind in kinds {
+        x += step_at(bytes, mut xs, kind.to_u64(), SHORT_X, SAME_X)
+        y += step_at(bytes, mut ys, kind.to_u64(), SHORT_Y, SAME_Y)
+        let moved = place.apply(x.to_f32(), y.to_f32())
+        let is_on = kind.to_u64() & ON_LINE != 0
+        points.all.push(FontPoint { x: moved.x, y: moved.y, is_on, is_last: false })
+    }
+    if ys > bytes.len() { fail .Damaged("$what is cut off within its points") }
+
+    let past: u64 = 0
+    for i in 0..outlines {
+        let end = short_at(ends, i * 2)
+        if end < past || end >= count { fail .Damaged("the outlines of $what lie within each other") }
+        points.all[first + end].is_last = true
+        past = end + 1
+    }
+}
+
+priv fn bytes_of_step(kind: u64, is_short: u64, is_same: u64) -> u64 {
+    if kind & is_short != 0 { 1 } else if kind & is_same != 0 { 0 } else { 2 }
+}
+
+/// How far a point lies from the one before it, in one direction.
+priv fn step_at(bytes: [u8], mut at: u64, kind: u64, is_short: u64, is_same: u64) -> i64 {
+    let from = at
+    at += bytes_of_step(kind, is_short, is_same)
+    if kind & is_short != 0 {
+        let step = octet_at(bytes, from).to_i64()
+        return if kind & is_same != 0 { step } else { 0 - step }
+    }
+    if kind & is_same != 0 { 0 } else { signed_short_at(bytes, from) }
+}
+
+/// Draws along the points. Between two that both pull there is one on the line, halfway.
+priv fn path_of_points(points: Vec<FontPoint>, moved: f32, scale: f32) -> Path {
+    let path = Path.new()
+    let from: u64 = 0
+    for i in 0..points.len() {
+        if !points[i].is_last { continue }
+        add_letter_outline(mut path, points.view_of()[from..i + 1], moved, scale)
+        from = i + 1
+    }
+    path
+}
+
+priv fn add_letter_outline(mut path: Path, points: [FontPoint], moved: f32, scale: f32) {
+    // A single point is no outline. Fonts use it to hold parts at.
+    if points.len() < 2 { return }
+
+    let count = points.len()
+    let first: u64 = 0
+    while first < count && !points[first].is_on { first += 1 }
+    // Without any point on the line it begins halfway between the last point and the first.
+    let is_loose = first == count
+    if is_loose { first = 0 }
+    let start = if is_loose {
+        point_place(points[count - 1], moved, scale).add(point_place(points[0], moved, scale)).scale(0.5)
+    } else {
+        point_place(points[first], moved, scale)
+    }
+    path.move_to(start)
+
+    let pull: Option<math.Vec2> = .None
+    let steps = if is_loose { count } else { count - 1 }
+    for k in 0..steps {
+        let point = points[(first + k + (if is_loose { 0u64 } else { 1 })) % count]
+        let now = point_place(point, moved, scale)
+        if pull is .Some(before) {
+            let end = if point.is_on { now } else { before.add(now).scale(0.5) }
+            path.bend_to(before, end)
+            pull = if point.is_on { .None } else { .Some(now) }
+        } else if point.is_on {
+            path.line_to(now)
+        } else {
+            pull = .Some(now)
+        }
+    }
+    if pull is .Some(before) { path.bend_to(before, start) }
+    path.close()
+}
+
+/// The place of a point in parts of the em, with y down.
+priv fn point_place(point: FontPoint, moved: f32, scale: f32) -> math.Vec2 {
+    math.Vec2.new((point.x + moved) * scale, 0.0 - point.y * scale)
+}

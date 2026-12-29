@@ -1,0 +1,213 @@
+/// The font inside: whether all its letters are there, look right and can be told apart.
+namespace rubra.draw2d
+
+/// How often the outline goes round a place, which tells whether it is filled there.
+priv fn windings(path: Path, place: math.Vec2) -> i64 {
+    let count: i64 = 0
+    let now = math.Vec2.ZERO
+    let start = math.Vec2.ZERO
+    for step in path.steps {
+        let from = now
+        match step {
+            .Move(to) => {
+                count += turns_past(now, start, place)
+                now = to
+                start = to
+            }
+            .Line(to) => {
+                count += turns_past(from, to, place)
+                now = to
+            }
+            .Close => {
+                count += turns_past(from, start, place)
+                now = start
+            }
+            .Bend(_, to) => now = to
+            .Curve(out, back, to) => {
+                for i in 1u64..=PIECES_OF_CURVE {
+                    let next = on_bend(from, out, back, to, i.to_f32() / PIECES_OF_CURVE.to_f32())
+                    count += turns_past(now, next, place)
+                    now = next
+                }
+            }
+        }
+    }
+    count
+}
+
+priv const PIECES_OF_CURVE: u64 = 12
+
+/// Whether a line crosses the ray that goes right from a place, and in which direction.
+priv fn turns_past(from: math.Vec2, to: math.Vec2, place: math.Vec2) -> i64 {
+    if (from.y <= place.y) == (to.y <= place.y) { return 0 }
+
+    let x = from.x + (place.y - from.y) / (to.y - from.y) * (to.x - from.x)
+    if x <= place.x { return 0 }
+    if to.y > from.y { 1 } else { -1 }
+}
+
+priv fn on_bend(a: math.Vec2, b: math.Vec2, c: math.Vec2, d: math.Vec2, t: f32) -> math.Vec2 {
+    let ab = a.lerp(b, t)
+    let bc = b.lerp(c, t)
+    let cd = c.lerp(d, t)
+    ab.lerp(bc, t).lerp(bc.lerp(cd, t), t)
+}
+
+/// A letter as dots: how much of each is covered, in a size of `high` dots to the em.
+priv fn dots_for(font: Font, code: u32, high: u64) -> Vec<f32> {
+    let path = font.outline(font.number_of(code))
+    let size = high.to_f32()
+    let dots: Vec<f32> = []
+    for row in 0..high + high / 4 {
+        for column in 0..high {
+            let covered: f32 = 0.0
+            for k in 0u64..9 {
+                let x = column.to_f32() + ((k % 3).to_f32() + 0.5) / 3.0
+                let y = row.to_f32() + ((k / 3).to_f32() + 0.5) / 3.0 - size
+                if windings(path, font_vec(x / size, y / size)) != 0 { covered += 1.0 / 9.0 }
+            }
+            dots.push(covered)
+        }
+    }
+    dots
+}
+
+test "draw2d.fonts: the font inside has all letters that it promises, and each has its own look" {
+    let font = Font.plain()
+    let letters: Vec<u32> = []
+    for code in 0x21u32..0x7F { letters.push(code) }
+    for code in 0xA1u32..0x100 { letters.push(code) }
+    letters.append_copy([
+        0x2018, 0x2019, 0x201C, 0x201D, 0x2013, 0x2014, 0x2026, 0x2022, 0x20AC,
+        0x2190, 0x2191, 0x2192, 0x2193, 0x2713, 0x2717, 0x142, 0x159, 0x15F,
+    ])
+    let numbers = Set.new<u64>()
+    for code in letters {
+        let number = font.number_of(code)
+        assert number != 0
+        // The soft hyphen, Đ and others share their shape with a letter, but not their number.
+        assert numbers.insert(number)
+        let path = font.outline(number)
+        assert !path.steps.is_empty() && font.width_of(number) > 0.1
+        for place in places_of(path, 1_000.0) {
+            assert place.0 >= -120 && place.0 <= (font.width_of(number) * 1_000.0).to_i64() + 120
+            assert place.1 >= -250 && place.1 <= 990
+        }
+    }
+    assert font.outline(font.number_of(' ')).steps.is_empty() && font.width_of(font.number_of(' ')) > 0.2
+    assert font.number_of(0x4E00) == 0 && !font.outline(0).steps.is_empty()
+}
+
+test "draw2d.fonts: I, l and 1 and also O and 0 can be told apart at 14 points" {
+    let font = Font.plain()
+    let pairs: [(u32, u32); 4] = [('I', 'l'), ('l', '1'), ('I', '1'), ('O', '0')]
+    for pair in pairs {
+        let (a, b) = (dots_for(font, pair.0, 14), dots_for(font, pair.1, 14))
+        let differs: f32 = 0.0
+        for i in 0..a.len() { differs += (a[i] - b[i]).abs() }
+        // Three whole dots, which is a line that anybody sees.
+        assert differs > 3.0
+    }
+}
+
+test "draw2d.fonts: all digits are equally wide, so that a number that counts does not shake" {
+    for thickness in [PLAIN_THICKNESS, BOLD_THICKNESS] {
+        let font = Font.plain(thickness)
+        let wide = font.width_of(font.number_of('0'))
+        for code in 0x30u32..0x3A { assert font.width_of(font.number_of(code)) == wide }
+    }
+    assert Font.plain().cut == "Regular" && Font.plain(BOLD_THICKNESS).cut == "Bold"
+}
+
+test "draw2d.fonts: A and V stand closer than A and H, also with marks on them" {
+    let fonts = Fonts.new()
+    assert stands(fonts, "AV")[1] < stands(fonts, "AH")[1] - 5.0
+    assert stands(fonts, "\u{C4}V")[1] < stands(fonts, "\u{C4}H")[1] - 5.0
+    assert stands(fonts, "To")[1] < stands(fonts, "Th")[1] - 5.0
+}
+
+/// How far a place is from a stroke that goes through these places.
+priv fn distance_from(line: [math.Vec2], place: math.Vec2) -> f32 {
+    let nearest = std.f32.INFINITY
+    for i in 1..line.len() {
+        let along = line[i].sub(line[i - 1])
+        let part = place.sub(line[i - 1]).dot(along) / along.length_sq().max(0.000_001)
+        let on_line = line[i - 1].add(along.scale(part.max(0.0).min(1.0)))
+        nearest = nearest.min(on_line.distance(place))
+    }
+    nearest
+}
+
+test "draw2d.sharp-text: a stroke covers just what is nearer to its line than half its thickness" {
+    let pen = PenLines { half: 40.0 }
+    // A sharp corner, a curve, a corner that turns back, and a turns_past.
+    let line: Vec<math.Vec2> = [font_vec(0.0, 0.0), font_vec(300.0, 0.0), font_vec(60.0, 200.0)]
+    pen_line(mut pen, line[0], line[1])
+    pen_line(mut pen, line[1], line[2])
+    let (a, b, c) = (font_vec(-140.0, 360.0), font_vec(200.0, 560.0), font_vec(240.0, 200.0))
+    pen_curve(mut pen, line[2], a, b, c)
+    let before = line[2]
+    for i in 1u64..=60 { line.push(on_bend(before, a, b, c, i.to_f32() / 60.0)) }
+    pen_line(mut pen, c, font_vec(240.0, -100.0))
+    line.push(font_vec(240.0, -100.0))
+    pen_end(mut pen, false)
+
+    let ring = PenLines { half: 40.0 }
+    pen_ring(mut ring, font_vec(0.0, 0.0), font_vec(300.0, 400.0))
+    let chance = rubra.core.Random.new(7)
+    let (looked, inside) = (0u64, 0u64)
+    for _ in 0u64..4_000 {
+        let place = font_vec(chance.between(-200.0, 400.0), chance.between(-200.0, 600.0))
+        let away = distance_from(line, place)
+        // Right at the edge both answers are good. In a tight curve the outline is off by a 32nd of the
+        // thickness, which in the largest letters of a screen is less than half a dot.
+        if (away - 40.0).abs() < 2.5 { continue }
+        looked += 1
+        if away < 40.0 { inside += 1 }
+        assert (windings(pen.path, place) != 0) == (away < 40.0)
+    }
+    assert looked > 3_500 && inside > 500
+    // A ring is empty in its middle and filled along its line.
+    assert windings(ring.path, font_vec(150.0, 200.0)) == 0 && windings(ring.path, font_vec(0.0, 200.0)) != 0
+    assert windings(ring.path, font_vec(-30.0, 200.0)) != 0 && windings(ring.path, font_vec(50.0, 200.0)) == 0
+}
+
+test "draw2d.sharp-text: strokes stay filled at every corner, also with pieces shorter than they are thick" {
+    let chance = rubra.core.Random.new(8)
+    for _ in 0u64..60 {
+        let line: Vec<math.Vec2> = [font_vec(0.0, 0.0)]
+        for i in 0u64..5 {
+            let reach = if i % 2 == 0 { 200.0f32 } else { 20.0 }
+            let along = font_vec(chance.between(0.0 - reach, reach), chance.between(0.0 - reach, reach))
+            line.push(line[i].add(along))
+        }
+        let pen = PenLines { half: 40.0 }
+        for i in 1..line.len() { pen_line(mut pen, line[i - 1], line[i]) }
+        pen_end(mut pen, false)
+        for _ in 0u64..300 {
+            let place = font_vec(chance.between(-300.0, 300.0), chance.between(-300.0, 300.0))
+            let away = distance_from(line, place)
+            if (away - 40.0).abs() < 0.5 { continue }
+            assert (windings(pen.path, place) != 0) == (away < 40.0)
+        }
+    }
+}
+
+test "draw2d.sharp-text: a bold letter covers more and is no taller" {
+    let (plain, bold) = (Font.plain(), Font.plain(BOLD_THICKNESS))
+    let letters: [u32; 5] = ['H', 'o', 'g', '8', 'd']
+    for code in letters {
+        let (thin, thin_top) = ink_of(plain, code)
+        let (thick, thick_top) = ink_of(bold, code)
+        assert thick > thin * 1.3 && (thin_top - thick_top).abs() <= 2
+    }
+}
+
+/// How many dots a letter covers in a size of 40, and how high it reaches.
+priv fn ink_of(font: Font, code: u32) -> (f32, i64) {
+    let covered: f32 = 0.0
+    for dot in dots_for(font, code, 40) { covered += dot }
+    let top: i64 = 0
+    for place in places_of(font.outline(font.number_of(code)), 1_000.0) { top = std.num.max(top, place.1) }
+    (covered, top)
+}

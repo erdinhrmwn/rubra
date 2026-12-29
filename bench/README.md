@@ -12,8 +12,9 @@ rubra bench
 `physics`, `rays`, `entities`, `sound`, `pictures` or `models` for one part.
 Let nothing else run beside it.
 
-`rubra measure` does what is too long for a test, and takes about two minutes. It compares where each box ends up with the steadiest rival, looks how far large stacks went aside
-after a minute, and plays four hours of a small game: figures, a lift, water, stairs, and crates that come and go. It fails when a box is more than 5 cm higher
+`rubra measure` does what is too long for a test, and takes about five minutes. It compares where each box ends up with the steadiest rival, looks how far large stacks went aside
+after a minute, and plays four hours of a small game: figures, a lift, water, stairs, and crates that come and go. Five more
+games begin in another way each, as a single one may just be lucky. It fails when a box is more than 5 cm higher
 or lower than in the rival, when one went aside more than 1 cm further than the furthest there or more than 5 cm in a minute, when somebody falls out of the world, or when the memory still
 grows in the second half. How far apart a box is in both is shown and does not count, as a stack may lean either way.
 
@@ -78,6 +79,39 @@ What Bevy does with them is what its guides show, with what its source says is l
 
 What differs and stays so: roughness has 8 bits in those pictures and 32 in the stiff parts, and the balls of Bevy's stiff parts have their poles in front and behind, while those of the
 figure's mesh are above and below, as in Rubra. Neither is seen but in single dots at edges.
+
+**Flat physics** is of the scenes in `flat_scenes.blood`, which were written before `rubra.physics2d` was measured: pyramids of 210 and 5,050 boxes, a wall of 900, towers of 20 and 40, 2,000 boxes, balls,
+capsules and hexagons that fall into a pit, and a net of 900 balls on 1,740 hinges. The rival is Rapier's own 2D version, built and used as its 3D one. All get the same masses, friction, gravity and
+steps of a sixtieth of a second, on one thread and with nothing asleep. Balls that are joined still meet each other in both, as that is how the rival comes. The rows of a pyramid and of the wall begin
+half a centimetre apart, and what comes down by closing these gaps does not count as falling.
+
+| Scene | Rubra | Rapier 0.36.1, in 2D | Delta |
+|---|---:|---:|---:|
+| Pyramid of 210 boxes | 0.029 | 0.044 | +51% |
+| Pyramid of 5,050 boxes | 0.966 | 1.260, falls | +31% |
+| Wall of 900 boxes | 0.071 | 0.131 | +84% |
+| Tower of 20 boxes | 0.002 | 0.003 | +108% |
+| Tower of 40 boxes | 0.003 | 0.005, falls | +77% |
+| 2,000 boxes, balls, capsules and hexagons in a pit | 0.505 | 0.492 | -3% |
+| Net of 900 balls on 1,740 hinges | 0.102 | 0.129 | +26% |
+| A ray at the things in the pit, in nanoseconds | 228 | 310 | +36% |
+
+Milliseconds for a step, each the middle of three runs on 30 December 2026 on a MacBook with an M5. In the pit it is a draw. All 20,000 rays hit the same in both, and are as long together.
+
+**Flat pictures** are of the scene in `flat.blood`, which was written before Rubra had letters: 20,000 sprites that go around and turn, each with a colour of its own and one of 16 frames of one sheet, and
+200 texts whose numbers change in each frame, in 2560 by 1440 dots. Both engines read the same scene, the same picture and the same font, which is the one that comes with Bevy. Bevy has an
+entity for each sprite and each text, as in its own tests of many sprites and many texts, and is measured on one thread and on all, with 4 samples for each dot as in Rubra and with one.
+
+| Engine | ms for a frame |
+|---|---:|
+| Rubra, on one thread | 1.83 |
+| Bevy 0.20.1 at its fastest: without smooth edges, on all threads | 1.96 (+7%) |
+| Bevy 0.20.1 with smooth edges as in Rubra, on all threads | 3.30 (+80%) |
+| Bevy 0.20.1 without smooth edges, on one thread | 3.38 (+85%) |
+| Bevy 0.20.1 with smooth edges, on one thread | 3.93 (+115%) |
+
+Each is the middle of three runs on 30 December 2026 on a MacBook with an M5. Without smooth edges Bevy does less work, and with it is close to a draw. Rubra draws the sprites from smaller sizes of their picture as well, which
+Bevy does not.
 
 **Models** are measured in Rubra alone, in `models.blood` and `walkers.blood`: standing a figure, making a mesh simpler, unpacking pictures, and people who walk about. No rival here does the
 same work by itself. The numbers are on the pages of [`rubra.model`](../pkg/model/README.md) and [`rubra.character`](../pkg/character/README.md).

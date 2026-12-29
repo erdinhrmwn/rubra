@@ -1,0 +1,238 @@
+/// Fonts with PostScript outlines, whose letters are small programs.
+namespace rubra.draw2d
+
+/// Numbers and signs of a letter.
+@derive(Copy)
+priv enum Said { Number(i64), Sign(u8), Wide(u8) }
+
+/// Writes a letter as a program: numbers from -107 to 107 in one byte, and others in three.
+priv fn program(all: [Said]) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for said in all {
+        match said {
+            .Number(n) => {
+                if n >= -107 && n <= 107 {
+                    bytes.push((n + 139).to_u8())
+                } else {
+                    bytes.push(28)
+                    put_short(mut bytes, n)
+                }
+            }
+            .Sign(sign) => bytes.push(sign)
+            .Wide(sign) => {
+                bytes.push(12)
+                bytes.push(sign)
+            }
+        }
+    }
+    bytes
+}
+
+/// A list of pieces as PostScript fonts write it.
+priv fn listed_pieces(pieces: [Vec<u8>]) -> Vec<u8> {
+    let bytes = shorts([pieces.len().to_i64()])
+    if pieces.is_empty() { return bytes }
+
+    bytes.push(2)
+    let at: i64 = 1
+    put_short(mut bytes, at)
+    for piece in pieces {
+        at += piece.len().to_i64()
+        put_short(mut bytes, at)
+    }
+    for piece in pieces { bytes.push_bytes(piece) }
+    bytes
+}
+
+/// A fact about a font: a number in 5 bytes, so that its length is known before the number is.
+priv fn fact(number: u64, sign: u8, is_wide: bool = false) -> Vec<u8> {
+    let bytes: Vec<u8> = [29]
+    put_long(mut bytes, number.to_i64())
+    if is_wide { bytes.push(12) }
+    bytes.push(sign)
+    bytes
+}
+
+priv fn joined_bytes(all: [Vec<u8>]) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for piece in all { bytes.push_bytes(piece) }
+    bytes
+}
+
+/// The table `CFF ` with these letters and shared routines. With `in_groups` it has two groups of letters
+/// with a routine of their own each, and the letters from 2 on are in the second.
+priv fn postscript_table(
+    letters: [Vec<u8>],
+    shared: [Vec<u8>],
+    own: [Vec<u8>],
+    in_groups: bool = false,
+) -> Vec<u8> {
+    let names = listed_pieces([[84]])
+    let words = listed_pieces([])
+    let routines = listed_pieces(shared)
+    let list = listed_pieces(letters)
+    // The settings name their routines by how far those lie behind their own start: right after them.
+    let settings = fact(6, 19)
+    let private: Vec<Vec<u8>> = []
+    for routine in own {
+        let bytes = settings.clone()
+        bytes.push_bytes(listed_pieces([routine.clone()]))
+        private.push(move bytes)
+    }
+
+    let top_size: u64 = if in_groups { 18 + 3 } else { 6 + 11 }
+    let start = 4 + names.len() + 2 + 1 + 4 + top_size + words.len() + routines.len()
+    let settings_at = start + list.len()
+    let top: Vec<u8> = fact(start, 17)
+    let tail: Vec<u8> = []
+    if in_groups {
+        let groups_at = settings_at + private[0].len() + private[1].len()
+        let groups: Vec<Vec<u8>> = []
+        let at = settings_at
+        for one in private {
+            groups.push(private_fact(settings.len(), at))
+            at += one.len()
+        }
+        let groups_list = listed_pieces(groups)
+        top.push_bytes(fact(groups_at, 36, true))
+        top.push_bytes(fact(groups_at + groups_list.len(), 37, true))
+        top.push(139)
+        // Form 3: letters 0 and 1 are in group 0, and those from 2 on in group 1.
+        tail.push_bytes(groups_list)
+        tail.push_bytes([3, 0, 2, 0, 0, 0, 0, 2, 1, 0, 9])
+    } else {
+        top.push_bytes(private_fact(settings.len(), settings_at))
+    }
+    let settings_of_all = joined_bytes(private)
+    joined_bytes([[1, 0, 4, 2], names, listed_pieces([top]), words, routines, list, settings_of_all, tail])
+}
+
+/// How long the settings of a group are, and where they lie.
+priv fn private_fact(length: u64, start: u64) -> Vec<u8> {
+    let bytes = fact(length, 0)
+    bytes.truncate(5)
+    bytes.push_bytes(fact(start, 18))
+    bytes
+}
+
+/// A font with these letters, for a, b, c and so on.
+priv fn postscript_font(move cff: Vec<u8>, count: u64) -> Font fails { FontRefused } {
+    let made = made_with("abcdefgh"[0..count - 1])
+    made.tables.push(("CFF ", cff))
+    made_font(made)?
+}
+
+/// One letter that is drawn by a program, in units with y up.
+priv fn drawn_by(all: [Said]) -> Vec<(i64, i64)> fails { FontRefused } {
+    let font = postscript_font(postscript_table([[14], program(all)], [], [[11]]), 2)?
+    places_of(font.read_outline(1)?, 1_000.0)
+}
+
+test "draw2d.sharp-text: letters of PostScript fonts draw lines in every way that they can be written" {
+    // A width stands in front of the first place, and has to be left out.
+    let slanted = drawn_by([
+        .Number(33), .Number(10), .Number(20), .Sign(21),
+        .Number(5), .Number(6), .Sign(5), .Sign(14),
+    ])?
+    assert slanted == [(10, 20), (15, 26)]
+    let flat_first = drawn_by([
+        .Number(10), .Sign(22),
+        .Number(5), .Number(6), .Number(7), .Sign(6), .Sign(14),
+    ])?
+    assert flat_first == [(10, 0), (15, 0), (15, 6), (22, 6)]
+    let up_first = drawn_by([.Number(10), .Sign(4), .Number(5), .Number(6), .Sign(7), .Sign(14)])?
+    assert up_first == [(0, 10), (0, 15), (6, 15)]
+    let far = drawn_by([.Number(-900), .Sign(22), .Number(1), .Number(700), .Sign(5), .Sign(14)])?
+    assert far == [(-900, 0), (-899, 700)]
+}
+
+/// A letter that begins at 0, 0 and then does one thing with the numbers 1, 2, 3 and so on.
+priv fn drawn_once(count: i64, sign: Said) -> Vec<(i64, i64)> fails { FontRefused } {
+    let all: Vec<Said> = [.Number(0), .Sign(22)]
+    for i in 1..=count { all.push(.Number(i)) }
+    all.push(sign)
+    all.push(.Sign(14))
+    let places = drawn_by(all)?
+    places[1..].to_vec()
+}
+
+test "draw2d.sharp-text: letters of PostScript fonts draw curves in every way that they can be written" {
+    assert drawn_once(6, .Sign(8))? == [(1, 2), (4, 6), (9, 12)]
+    // Curves and then a line, and a line and then a curve.
+    assert drawn_once(8, .Sign(24))? == [(1, 2), (4, 6), (9, 12), (16, 20)]
+    assert drawn_once(8, .Sign(25))? == [(1, 2), (4, 6), (9, 12), (16, 20)]
+    // Up and down, and to the sides, each with one number more for a start askew.
+    assert drawn_once(4, .Sign(26))? == [(0, 1), (2, 4), (2, 8)]
+    assert drawn_once(5, .Sign(26))? == [(1, 2), (4, 6), (4, 11)]
+    assert drawn_once(4, .Sign(27))? == [(1, 0), (3, 3), (7, 3)]
+    assert drawn_once(5, .Sign(27))? == [(2, 1), (5, 5), (10, 5)]
+    // Upright and flat in turn, with a last one that ends askew.
+    assert drawn_once(4, .Sign(30))? == [(0, 1), (2, 4), (6, 4)]
+    assert drawn_once(5, .Sign(31))? == [(1, 0), (3, 3), (8, 7)]
+    assert drawn_once(8, .Sign(31))? == [(1, 0), (3, 3), (3, 7), (3, 12), (9, 19), (17, 19)]
+}
+
+test "draw2d.sharp-text: the four short ways to write two flat curves come out right" {
+    assert drawn_once(7, .Wide(34))? == [(1, 0), (3, 3), (7, 3), (12, 3), (18, 0), (25, 0)]
+    assert drawn_once(13, .Wide(35))?[5] == (36, 42)
+    assert drawn_once(9, .Wide(36))?[5] == (31, 0)
+    // The last number goes along the longer side, and the other side comes back to where it began.
+    assert drawn_once(11, .Wide(37))?[5] == (0, 41)
+}
+
+test "draw2d.sharp-text: signs for hinting are counted and left out" {
+    // Nine upright edges are named, so that the signs that choose among them take two bytes.
+    let all: Vec<Said> = []
+    for _ in 0u64..18 { all.push(.Number(1)) }
+    all.push(.Sign(18))
+    all.push(.Sign(19))
+    all.push(.Sign(21))
+    all.push(.Sign(21))
+    let rest: [Said; 7] = [.Number(3), .Number(4), .Sign(21), .Number(5), .Number(6), .Sign(5), .Sign(14)]
+    for said in rest { all.push(said) }
+    assert drawn_by(all)? == [(3, 4), (8, 10)]
+}
+
+test "draw2d.fonts: letters call routines that they share, and those of their own group" {
+    let start = program([.Number(7), .Sign(22), .Sign(11)])
+    let line = program([.Number(5), .Number(6), .Sign(5), .Sign(11)])
+    let up = program([.Number(9), .Sign(7), .Sign(11)])
+    // Routines are counted from -107 on.
+    let letter = program([.Number(-107), .Sign(29), .Number(-107), .Sign(10), .Sign(14)])
+    let cff = postscript_table([[14], letter.clone(), letter], [start], [line, up], true)
+    let font = postscript_font(move cff, 3)?
+    assert places_of(font.outline(1), 1_000.0) == [(7, 0), (12, 6)]
+    assert places_of(font.outline(2), 1_000.0) == [(7, 0), (7, 9)]
+}
+
+test "draw2d.fonts: programs of letters that never end are stopped" {
+    // A routine that calls itself, and then one that is called for ever by its neighbours.
+    let circle = program([.Number(-107), .Sign(10), .Sign(11)])
+    let letter = program([.Number(-107), .Sign(10), .Sign(14)])
+    let font = postscript_font(postscript_table([[14], letter], [], [circle]), 2)?
+    assert (try font.read_outline(1)) is .Err(.Damaged(_))
+
+    let many: Vec<Vec<u8>> = [[11]]
+    for depth in 1i64..9 {
+        let all: Vec<Said> = []
+        for _ in 0u64..40 {
+            all.push(.Number(depth - 108))
+            all.push(.Sign(29))
+        }
+        all.push(.Sign(11))
+        many.push(program(all))
+    }
+    let bomb = program([.Number(-99), .Sign(29), .Sign(14)])
+    let second = postscript_font(postscript_table([[14], bomb], many, [[11]]), 2)?
+    assert (try second.read_outline(1)) is .Err(.TooLarge(_))
+}
+
+test "draw2d.fonts: a PostScript font of another kind is refused with a reason" {
+    let made = made_with("a")
+    made.tables.push(("CFF2", [2, 0, 5]))
+    assert (try made_font(made)) is .Err(.Unknown(why)) && why.contains("CFF2")
+    made.tables = [("CFF ", [2, 0, 4, 2])]
+    assert (try made_font(made)) is .Err(.Unknown(_))
+    made.tables = [("glyf", [])]
+    assert (try made_font(made)) is .Err(.Unknown(why)) && why.contains("no outlines")
+}

@@ -1,0 +1,202 @@
+/// What an effect does one after the other, with the numbers for its shaders.
+namespace rubra.draw2d
+
+/// A bloom is halved at most so often.
+pub const MOST_HALVINGS: u64 = 8
+
+/// Which shader a pass needs. `pass_shader` has its text.
+@derive(Copy, Eq, Hash)
+pub enum PassKind {
+    /// The picture as it is.
+    Same
+    Glow
+    /// What shines, at half the size, then smaller again and again, and larger again.
+    Shining
+    Halved
+    Doubled
+    Bloomed
+    Television
+    Fringes
+    Grade
+    Ripples
+    Edges
+    Tone
+    Blur
+    /// How much light reaches a place, at half the size, and the picture with that.
+    Openness
+    Corners
+    Mist
+    Sharpen
+    Reflections
+    Smooth
+}
+
+/// One pass of an effect: it looks into a picture and makes another one of it.
+@derive(Copy)
+pub struct Pass {
+    pub kind: PassKind
+    /// The picture that it looks into: 0 is the one that the effect began with, and 1 to `MOST_HALVINGS` are
+    /// smaller ones, each half as large as the one before.
+    pub reads: u64
+    /// The one that it makes. 0 is what the effect gives in the end.
+    pub writes: u64
+    /// Whether it adds to what is in that already.
+    pub adds: bool
+    /// Whether it also looks into picture 1.
+    pub has_second: bool
+    pub values: [f32; 16]
+}
+
+/// Whether the shader asks how far away something is.
+pub fn PassKind.needs_depth(kind: PassKind) -> bool {
+    match kind {
+        .Blur | .Openness | .Corners | .Mist | .Reflections => true
+        _ => false
+    }
+}
+
+/// How large the picture with this number is, for one that has so many dots.
+pub fn size_of_halving(wide: u64, high: u64, number: u64) -> (u64, u64) {
+    (std.num.max(wide >> number, 1), std.num.max(high >> number, 1))
+}
+
+/// How many passes an effect has, for a picture that has `sharpness` dots for each point.
+pub fn Effect.pass_count(effect: Effect, sharpness: f32) -> u64 {
+    match effect {
+        // Halved so often, then doubled back up to the first of them, and then added to the picture.
+        .Bloom(bloom) => 2 * steps_of(bloom, sharpness)
+        .Corners(_) => 2
+        _ => 1
+    }
+}
+
+/// A display that is twice as sharp needs one more step to reach as far.
+priv fn steps_of(bloom: Bloom, sharpness: f32) -> u64 {
+    let more = std.f32.round(std.f32.log2(std.f32.max(sharpness, 1.0))).to_u64()
+    std.num.clamp(bloom.steps + more, 1, MOST_HALVINGS)
+}
+
+/// One of these passes.
+pub fn Effect.pass(effect: Effect, i: u64, sharpness: f32) -> Pass {
+    match effect {
+        .Nothing => pass_of(.Same, [])
+        .Glow(e) => pass_of(.Glow, [e.from, e.softness, e.strength, e.radius * sharpness])
+        .Bloom(e) => pass_of_bloom(e, i, sharpness)
+        .Television(e) => {
+            pass_of(.Television, [e.lines, std.f32.max(e.line_high * sharpness, 1.0), e.bulge, e.darkness])
+        }
+        .Fringes(e) => {
+            pass_of(.Fringes, [e.far * sharpness, 0.0, e.aside.x * sharpness, e.aside.y * sharpness])
+        }
+        .Grade(e) => {
+            let tint = e.tint.to_light()
+            pass_of(.Grade, [e.exposure, e.contrast, e.saturation, e.vignette, tint.x, tint.y, tint.z])
+        }
+        .Ripples(e) => {
+            let turns = 2.0 * std.f32.PI
+            let wide = std.f32.max(e.wide * sharpness, 1.0)
+            pass_of(.Ripples, [e.strength * sharpness, turns / wide, turns * e.speed])
+        }
+        .Edges(e) => {
+            let (ink, paper) = (e.colour.to_light(), (e.paper ?? rubra.core.Colour.BLACK).to_light())
+            let has_paper: f32 = if e.paper.is_some() { 1.0 } else { 0.0 }
+            let numbers = [
+                e.strength, ink.w, 0.0, 0.0, ink.x, ink.y, ink.z, 0.0, paper.x, paper.y, paper.z, has_paper
+            ]
+            pass_of(.Edges, numbers)
+        }
+        .Tone(e) => pass_of(.Tone, [e.exposure, e.contrast, e.saturation])
+        .Blur(e) => {
+            let (sine, cosine) = std.f32.sin_cos(e.turn)
+            let has_focus: f32 = if e.focus.is_some() { 1.0 } else { 0.0 }
+            let soft = std.f32.max(e.soft, 0.0001)
+            let numbers = [
+                e.middle, e.half, soft, e.most * sharpness
+                -sine, cosine, 0.0, 0.0
+                has_focus, e.focus ?? 0.0, std.f32.max(e.focus_range, 0.0001)
+            ]
+            pass_of(.Blur, numbers)
+        }
+        .Corners(e) => {
+            let kind: PassKind = if i == 0 { .Openness } else { .Corners }
+            let numbers = [e.radius, e.strength, e.least, 0.0, e.contact, e.contact_long, e.contact_thick]
+            let pass = pass_of(kind, numbers)
+            if i == 0 { Pass { writes: 1, ..pass } } else { Pass { has_second: true, ..pass } }
+        }
+        .Mist(e) => {
+            let colour = e.colour.to_light()
+            let numbers = [
+                e.thick, e.begins, e.most, e.on_sky
+                colour.x, colour.y, colour.z, 0.0
+                e.rays, e.closeness
+            ]
+            pass_of(.Mist, numbers)
+        }
+        .Sharpen(e) => pass_of(.Sharpen, [std.f32.clamp(e.strength, 0.0, 1.0)])
+        .Reflections(e) => {
+            let numbers = [e.strength, e.reach, e.thick, e.straight_on, e.only_ground, e.fades]
+            pass_of(.Reflections, numbers)
+        }
+        .Smooth(e) => pass_of(.Smooth, [e.threshold, e.least, e.softness])
+    }
+}
+
+priv fn pass_of(kind: PassKind, numbers: [f32]) -> Pass {
+    let values = [0.0f32; 16]
+    for i in 0..numbers.len() { values[i] = numbers[i] }
+    Pass { kind, reads: 0, writes: 0, adds: false, has_second: false, values }
+}
+
+/// Down to the smallest picture, back up to picture 1 with all others added, and then over the picture.
+priv fn pass_of_bloom(bloom: Bloom, i: u64, sharpness: f32) -> Pass {
+    let steps = steps_of(bloom, sharpness)
+    let apart = [bloom.from, bloom.softness, bloom.spread]
+    if i == 0 { return Pass { writes: 1, ..pass_of(.Shining, apart) } }
+    if i < steps { return Pass { reads: i, writes: i + 1, ..pass_of(.Halved, apart) } }
+    if i < 2 * steps - 1 {
+        let from = 2 * steps - i
+        return Pass { reads: from, writes: from - 1, adds: true, ..pass_of(.Doubled, apart) }
+    }
+    // Every step added one more picture of all that shines.
+    let strength = bloom.strength / steps.to_f32()
+    Pass { has_second: true, ..pass_of(.Bloomed, [strength]) }
+}
+
+/// All numbers for the shader of a pass, in the order of `Given` there. `wide` and `high` are the size of the
+/// whole picture.
+pub fn Pass.numbers(
+    pass: Pass,
+    sheet: Sheet,
+    below: Below,
+    cut: Option<Area>,
+    wide: u64,
+    high: u64,
+) -> [f32; 40] {
+    let (made_wide, made_high) = size_of_halving(wide, high, pass.writes)
+    let numbers = [0.0f32; 40]
+    let at: u64 = 0
+    // Only what comes out in the end can be cut.
+    let part = if pass.writes == 0 { cut ?? NOT_CUT } else { NOT_CUT }
+    let groups = [
+        [made_wide.to_f32(), made_high.to_f32(), sheet.sharpness, sheet.seconds]
+        [part.x, part.y, part.x + part.wide, part.y + part.high]
+        below.lens
+        below.to_sun
+        below.sunlight
+        below.up
+    ]
+    for group in groups {
+        for number in group {
+            numbers[at] = number
+            at += 1
+        }
+    }
+    for number in pass.values {
+        numbers[at] = number
+        at += 1
+    }
+    numbers
+}
+
+/// Further than any picture reaches.
+priv const NOT_CUT: Area = Area { x: 0.0, y: 0.0, wide: 65536.0, high: 65536.0 }

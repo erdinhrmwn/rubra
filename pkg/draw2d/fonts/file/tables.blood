@@ -1,0 +1,137 @@
+/// The outside of a font file: which tables it has, and where, for single fonts and for collections.
+namespace rubra.draw2d
+
+/// Where a table lies in `Font.bytes`. One that the font lacks has a length of 0.
+@derive(Copy)
+priv struct FontTable { start: u64 = 0, length: u64 = 0 }
+
+/// The tables that are kept of a font file.
+priv struct FontTables {
+    head: FontTable = FontTable {}
+    maxp: FontTable = FontTable {}
+    hhea: FontTable = FontTable {}
+    hmtx: FontTable = FontTable {}
+    cmap: FontTable = FontTable {}
+    loca: FontTable = FontTable {}
+    glyf: FontTable = FontTable {}
+    cff: FontTable = FontTable {}
+    os2: FontTable = FontTable {}
+    names: FontTable = FontTable {}
+    kern: FontTable = FontTable {}
+    gdef: FontTable = FontTable {}
+    gsub: FontTable = FontTable {}
+    gpos: FontTable = FontTable {}
+}
+
+/// Four letters, as files name their parts.
+priv const FONT_COLLECTION: u64 = 0x74746366
+priv const TRUETYPE_FILE: u64 = 0x00010000
+priv const OLD_TRUETYPE_FILE: u64 = 0x74727565
+priv const OPENTYPE_FILE: u64 = 0x4F54544F
+priv const WOFF_FILE: u64 = 0x774F4646
+priv const WOFF_2_FILE: u64 = 0x774F4632
+
+/// The head of a collection before its list, the head of a font before its tables, and one entry of those.
+priv const FONT_COLLECTION_HEAD: u64 = 12
+priv const FONT_HEAD: u64 = 12
+priv const TABLE_ENTRY: u64 = 16
+
+/// How many fonts a file holds: 1, or more for a collection, whose name often ends in `.ttc`. A game goes
+/// through them with `Font.read(bytes, number)` to find the one it wants by its name.
+pub fn Font.count(bytes: [u8]) -> u64 {
+    if long_at(bytes, 0) != FONT_COLLECTION { return 1 }
+
+    let room = std.num.max(bytes.len(), FONT_COLLECTION_HEAD) - FONT_COLLECTION_HEAD
+    std.num.min(long_at(bytes, 8), room / 4)
+}
+
+/// Where in the file the wanted font begins.
+priv fn start_of_font(bytes: [u8], number: u64) -> u64 fails { FontRefused } {
+    let kind = long_at(bytes, 0)
+    if kind == FONT_COLLECTION {
+        let count = long_at(bytes, 8)
+        if count > MOST_FONTS_IN_FILE {
+            fail .TooLarge("the file says that it holds $count fonts, and $MOST_FONTS_IN_FILE is the most")
+        }
+        if number >= count { fail .Damaged("font $number is asked for, and the file holds $count") }
+        return long_at(piece_of(bytes, FONT_COLLECTION_HEAD + number * 4, 4, "the list of fonts")?, 0)
+    }
+    if number > 0 { fail .Damaged("font $number is asked for, and the file holds only one") }
+    0
+}
+
+/// Finds the tables of one font, and copies them to `kept`, so that the rest of the file can go.
+priv fn read_tables(
+    bytes: [u8],
+    number: u64,
+    mut kept: Vec<u8>,
+) -> FontTables fails { FontRefused } {
+    let head = piece_of(bytes, start_of_font(bytes, number)?, FONT_HEAD, "the head of the font")?
+    match long_at(head, 0) {
+        TRUETYPE_FILE | OLD_TRUETYPE_FILE | OPENTYPE_FILE => ()
+        WOFF_FILE | WOFF_2_FILE => {
+            fail .Unknown("this is a WOFF file for web pages; take the .ttf or .otf of the font")
+        }
+        _ => fail .Damaged("this is no TrueType or OpenType font")
+    }
+
+    let count = short_at(head, 4)
+    let list = start_of_font(bytes, number)? + FONT_HEAD
+    let entries = piece_of(bytes, list, count * TABLE_ENTRY, "the list of tables")?
+    let tables = FontTables {}
+    for i in 0..count {
+        let entry = entries[i * TABLE_ENTRY..]
+        let name = tag_name(long_at(entry, 0))
+        if name == "CFF2" {
+            fail .Unknown("the font has PostScript outlines of kind 2 (CFF2), and only kind 1 can be read")
+        }
+        if !is_kept(name) { continue }
+
+        let table = piece_of(bytes, long_at(entry, 8), long_at(entry, 12), "the table $name")?
+        if table.len() > MOST_FONT_BYTES - kept.len() {
+            fail .TooLarge("the tables of the font have more than $MOST_FONT_BYTES bytes")
+        }
+        set_table(mut tables, name, FontTable { start: kept.len(), length: table.len() })
+        kept.push_bytes(table)
+    }
+    tables
+}
+
+/// The four letters of a name, with a full stop for what is no letter.
+priv fn tag_name(tag: u64) -> str {
+    let name = ""
+    for i in 0u64..4 {
+        let letter = tag >> (24 - i * 8) & 0xFF
+        let is_plain = letter >= ' ' && letter <= '~'
+        std.text.push_char(mut name, if is_plain { std.text.Char(letter.to_u32()) } else { '.' })
+    }
+    name
+}
+
+priv fn is_kept(name: str) -> bool {
+    match name {
+        "head" | "maxp" | "hhea" | "hmtx" | "cmap" | "loca" | "glyf" | "CFF " => true
+        "OS/2" | "name" | "kern" | "GDEF" | "GSUB" | "GPOS" => true
+        _ => false
+    }
+}
+
+priv fn set_table(mut tables: FontTables, name: str, table: FontTable) {
+    match name {
+        "head" => tables.head = table
+        "maxp" => tables.maxp = table
+        "hhea" => tables.hhea = table
+        "hmtx" => tables.hmtx = table
+        "cmap" => tables.cmap = table
+        "loca" => tables.loca = table
+        "glyf" => tables.glyf = table
+        "CFF " => tables.cff = table
+        "OS/2" => tables.os2 = table
+        "name" => tables.names = table
+        "kern" => tables.kern = table
+        "GDEF" => tables.gdef = table
+        "GSUB" => tables.gsub = table
+        "GPOS" => tables.gpos = table
+        _ => ()
+    }
+}

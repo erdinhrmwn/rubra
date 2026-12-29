@@ -1,0 +1,266 @@
+/// Turns a run of a text into letters of a font, with their widths and places.
+namespace rubra.draw2d
+
+/// Marks on one letter beyond this many stay in the order in which they were written.
+priv const MOST_MARKS: u64 = 32
+
+/// Shapes the letters `from` to `past` of a text, all of which are in one font, script and direction.
+/// `for_beauty` says whether f and i may become one letter.
+priv fn shape_run(
+    font: Font,
+    mut run: ShapeRun,
+    codes: [u32],
+    from: u64,
+    past: u64,
+    script: u64,
+    is_leftward: bool,
+    for_beauty: bool,
+) {
+    run.letters.clear()
+    run.script = script
+    run.is_leftward = is_leftward
+    run.last_group = 0
+    run.looks_left = LOOKS + (past - from) * LOOKS_FOR_EACH
+    for i in from..past { add_letter(font, mut run, codes[i], i) }
+    put_marks_in_order(font, mut run)
+
+    let one_way = if is_leftward { ONLY_LEFTWARD } else { ONLY_RIGHTWARD }
+    let wants = one_way | (if for_beauty { FOR_BEAUTY } else { 0 })
+    replace_letters(font, mut run, wants)
+    for i in 0..run.letters.len() { run.letters[i].wide = units_of(font, run.letters[i].number) }
+    place_letters(font, mut run, wants)
+    settle_places(mut run)
+}
+
+/// Adds a letter of the text. One that the font lacks is taken apart, if it is a letter with a mark.
+priv fn add_letter(font: Font, mut run: ShapeRun, code: u32, start: u64) {
+    if code == THAI_AM || code == LAO_AM { return add_thai_am(font, mut run, code, start) }
+
+    let wanted = code
+    if run.is_leftward {
+        let other = mirrored(code)
+        if other != code && number_in_font(font, other) != 0 { wanted = other }
+    }
+    let number = number_or_likeness(font, wanted)
+    if number == 0 {
+        if without_mark(wanted) is .Some((letter, mark)) {
+            if number_in_font(font, mark) != 0 && holds_letter(font, letter) {
+                add_letter(font, mut run, letter, start)
+                add_letter(font, mut run, mark, start)
+                return
+            }
+        }
+    }
+    let veil = veil_of(code)
+    let guess: LetterKind = if is_mark(code) && veil == .Nothing { .Mark } else { .Base }
+    let kind = kind_in_font(font, number, guess)
+    // Some fonts that came with Windows say that " is a mark, which would leave it without a width.
+    if kind == .Mark && code < FIRST_MARK_CODE { kind = .Base }
+    run.letters.push(Shaped { number, code: wanted, start, veil, kind })
+}
+
+/// The vowels am of Thai and Lao. They are written as one, but a part of them is a ring above the letter
+/// before, below the sign for its tone.
+priv const THAI_AM: u32 = 0xE33
+priv const LAO_AM: u32 = 0xEB3
+/// How far the ring stands from the vowel in the list of letters.
+priv const RING_FROM_AM: u32 = 0xE4D - 0xE33
+
+priv fn add_thai_am(font: Font, mut run: ShapeRun, code: u32, start: u64) {
+    let k = run.letters.len()
+    add_letter(font, mut run, code + RING_FROM_AM, start)
+    let first = start
+    while k > 0 && is_above_thai(run.letters[k - 1].code) {
+        first = run.letters[k - 1].start
+        run.letters.swap(k, k - 1)
+        k -= 1
+    }
+    for i in k..run.letters.len() { run.letters[i].start = first }
+    add_letter(font, mut run, code - 1, start)
+}
+
+/// Signs that stand above a letter of Thai or Lao.
+priv fn is_above_thai(code: u32) -> bool {
+    let thai = if code >= 0xE80 { code - 0x80 } else { code }
+    thai == 0xE31 || thai >= 0xE34 && thai <= 0xE37 || thai >= 0xE47 && thai <= 0xE4E
+}
+
+/// Whether the font can show a letter, as it is or from its parts.
+priv fn holds_letter(font: Font, code: u32) -> bool {
+    if number_or_likeness(font, code) != 0 { return true }
+    let .Some((letter, mark)) = without_mark(code) else { return false }
+    number_in_font(font, mark) != 0 && holds_letter(font, letter)
+}
+
+/// The number of a letter, or of one that looks the same where the font lacks it: spaces and hyphens that
+/// only differ in where lines may end.
+priv fn number_or_likeness(font: Font, code: u32) -> u64 {
+    let number = number_in_font(font, code)
+    if number != 0 { return number }
+    match code {
+        0xA0 | 0x202F | 0x9 => number_in_font(font, ' ')
+        0x2011 => {
+            let hyphen = number_in_font(font, 0x2010)
+            if hyphen != 0 { hyphen } else { number_in_font(font, '-') }
+        }
+        0x2010 => number_in_font(font, '-')
+        x if x >= 0x2000 && x <= 0x200A => number_in_font(font, ' ')
+        _ => 0
+    }
+}
+
+/// Puts the marks on each letter in the order that fonts expect, and makes one letter of a letter and its
+/// mark where the font has it.
+priv fn put_marks_in_order(font: Font, mut run: ShapeRun) {
+    let has_changed = false
+    let i: u64 = 0
+    while i < run.letters.len() {
+        let past = i + 1
+        while past < run.letters.len() && is_mark(run.letters[past].code) { past += 1 }
+        let joins_korean = past < run.letters.len() && past == i + 1
+            && korean_syllable(run.letters[i].code, run.letters[past].code) is .Some(_)
+        if joins_korean { past += 1 }
+        if joins_korean && past < run.letters.len() && run.letters[past].code >= 0x11A8
+            && run.letters[past].code < 0x11C3 { past += 1 }
+        if past > i + 1 {
+            if past - i <= MOST_MARKS { sort_marks(mut run, i + 1, past) }
+            has_changed = unite_marks(font, mut run, i, past) || has_changed
+        }
+        i = past
+    }
+    if has_changed { drop_gone(mut run) }
+}
+
+/// Sorts marks by where they sit, and leaves those of one seat in their order. They are few.
+priv fn sort_marks(mut run: ShapeRun, from: u64, past: u64) {
+    let has_moved = false
+    for i in from + 1..past {
+        let letter = run.letters[i]
+        let seat = seat_in_order(letter.code)
+        if seat == 0 { continue }
+        let k = i
+        while k > from && seat_in_order(run.letters[k - 1].code) > seat {
+            run.letters[k] = run.letters[k - 1]
+            k -= 1
+        }
+        run.letters[k] = letter
+        has_moved = has_moved || k != i
+    }
+    if !has_moved { return }
+
+    // They can no longer be told apart by their places in the text.
+    let first = run.letters[from].start
+    for i in from..past { first = std.num.min(first, run.letters[i].start) }
+    for i in from..past { run.letters[i].start = first }
+}
+
+/// The seat of a mark, with those of Hebrew and Arabic in the order in which their fonts want them. The
+/// order of Unicode is one that no such font works with: it has the sign that doubles a letter last.
+priv fn seat_in_order(code: u32) -> u32 {
+    let seat = seat_of(code)
+    if seat < 10 || seat > 35 { return seat }
+    SEATS_IN_ORDER[(seat - 10).to_u64()]
+}
+
+/// What the seats 10 to 35 of Unicode count as here.
+priv const SEATS_IN_ORDER: [u32; 26] = [
+    22, 15, 16, 17, 23, 18, 19, 20, 21, 14, 24, 12, 25, 13, 10, 11, 26, 28, 29, 30, 31, 32, 33, 27, 34, 35,
+]
+
+/// Makes one letter of the letter at `i` and marks that follow it. Gives whether any was taken in.
+priv fn unite_marks(font: Font, mut run: ShapeRun, i: u64, past: u64) -> bool {
+    let has_changed = false
+    let last_seat: u32 = 0
+    for k in i + 1..past {
+        let seat = seat_in_order(run.letters[k].code)
+        // A mark that is still there and sits in the same place stands in between.
+        if last_seat != 0 && last_seat >= seat { continue }
+        let whole = with_mark(run.letters[i].code, run.letters[k].code)
+        let number = if whole is .Some(code) { number_in_font(font, code) } else { 0 }
+        if number == 0 {
+            last_seat = std.num.max(seat, 1)
+            continue
+        }
+        run.letters[i].code = whole ?? 0
+        run.letters[i].number = number
+        run.letters[i].kind = kind_in_font(font, number, .Base)
+        run.letters[k].is_gone = true
+        has_changed = true
+    }
+    has_changed
+}
+
+/// Uses all rules of the font that replace letters.
+priv fn replace_letters(font: Font, mut run: ShapeRun, wants: u32) {
+    let range = font.plans.replacing[run.script]
+    if joins_letters(run.script) {
+        choose_forms(mut run)
+        if range.from == range.past { return use_old_forms(font, mut run) }
+    }
+    run.is_placing = false
+    for i in range.from..range.past {
+        use_rule(font, table_of(font, font.tables.gsub), mut run, font.plans.uses[i], wants)
+    }
+}
+
+/// Uses all rules of the font that move letters.
+priv fn place_letters(font: Font, mut run: ShapeRun, wants: u32) {
+    let range = font.plans.placing[run.script]
+    run.is_placing = true
+    for i in range.from..range.past {
+        use_rule(font, table_of(font, font.tables.gpos), mut run, font.plans.uses[i], wants)
+    }
+    let script = 1u64 << run.script
+    if font.plans.kerns & script == 0 { kern_run(font, mut run) }
+    if font.thickness > 0.0 { kern_plain(mut run) }
+    let has_places = font.plans.places_marks & script != 0
+    for i in 0..run.letters.len() {
+        if run.letters[i].kind == .Mark {
+            if !has_places && run.letters[i].hold == .Nothing { center_mark(mut run, i) }
+            run.letters[i].wide = 0
+        }
+        if run.letters[i].veil != .Nothing {
+            run.letters[i].wide = 0
+            run.letters[i].x = 0
+        }
+    }
+}
+
+/// Puts a mark over the middle of the letter before it, in fonts that do not say where it goes. Marks
+/// without a width are drawn that way already.
+priv fn center_mark(mut run: ShapeRun, i: u64) {
+    let wide = run.letters[i].wide
+    let k = i
+    while k > 0 && run.letters[k - 1].kind == .Mark { k -= 1 }
+    if wide == 0 || k == 0 { return }
+
+    let away = (run.letters[k - 1].wide + wide) / 2
+    run.letters[i].x -= if run.is_leftward { wide - away } else { away }
+}
+
+/// Works out where letters stand that hang on others, by where those stand.
+priv fn settle_places(mut run: ShapeRun) {
+    for i in 0..run.letters.len() { settle_letter(mut run, i, 0) }
+}
+
+/// How many letters can hang on each other in a row.
+priv const LONGEST_CHAIN: u64 = 64
+
+priv fn settle_letter(mut run: ShapeRun, i: u64, depth: u64) {
+    let away = run.letters[i].holder
+    if away == 0 { return }
+
+    run.letters[i].holder = 0
+    let k = (i.to_i64() + away).to_u64()
+    if k >= run.letters.len() { return }
+    if depth < LONGEST_CHAIN { settle_letter(mut run, k, depth + 1) }
+    run.letters[i].y += run.letters[k].y
+    if run.letters[i].hold != .Mark || k > i { return }
+
+    run.letters[i].x += run.letters[k].x
+    if run.is_leftward {
+        for j in k + 1..=i { run.letters[i].x += run.letters[j].wide }
+    } else {
+        for j in k..i { run.letters[i].x -= run.letters[j].wide }
+    }
+}

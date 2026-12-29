@@ -1,0 +1,174 @@
+/// What a world works out about a body and keeps for the next step, and how it finds that out when the body
+/// is new or was changed.
+namespace rubra.physics2d
+
+/// What the world keeps about a body beside what the game sees.
+@derive(Copy)
+priv struct State {
+    is_there: bool
+    is_loose: bool
+    sleeps: bool
+    is_poked: bool
+    /// Its first piece, or `NONE`.
+    first: u32
+    pose: Pose
+    /// The point around which it turns, in the world and as the body sees it.
+    middle: math.Vec2
+    middle_inside: math.Vec2
+    /// One over the mass and the inertia, or 0 for what nothing can move.
+    inv_mass: f32
+    inv_inertia: f32
+    /// How far its furthest point is from the middle, and the largest ball around that which is within it.
+    reach: f32
+    inner: f32
+    /// How far from its middle turning moves anything. For a ball that is nowhere.
+    swing: f32
+    /// Whether one of its contacts is not used to its load yet.
+    is_settling: bool
+    /// Seconds in which it has hardly moved, and where it was when they began.
+    still: f32
+    still_from: math.Vec2
+    /// Seconds in which no platform holds it.
+    falls: f32
+    /// How far it may still go before one of its pieces leaves its rectangle in the tree.
+    room: f32
+    /// How far it may come before its contacts are looked at closely again, and where it was when they were.
+    drift: f32
+    mark: math.Vec2
+    mark_angle: f32
+}
+
+/// What is asked about a body for everything that is near it. It lies apart, as that is often.
+@derive(Copy)
+priv struct Trail {
+    /// No point of the body has come further than this since it was put in, and all the way that turning
+    /// alone has brought its furthest point, whichever way round.
+    way: f64
+    turned: f64
+    /// How far any point of it may come in the step that is made right now, and how far of that by turning
+    /// and falling.
+    ahead: f32
+    turning_ahead: f32
+    /// How often it has come so far that its contacts had to be looked at closely again.
+    epoch: u32
+    is_loose: bool
+    /// Whether no platform holds it now.
+    falls: bool
+}
+
+priv const NO_TRAIL: Trail = Trail {
+    way: 0.0
+    turned: 0.0
+    ahead: 0.0
+    turning_ahead: 0.0
+    epoch: 0
+    is_loose: false
+    falls: false
+}
+
+priv const NO_STATE: State = State {
+    is_there: false
+    is_loose: false
+    sleeps: false
+    is_poked: false
+    first: NONE
+    pose: NO_POSE
+    middle: math.Vec2 { x: 0.0, y: 0.0 }
+    middle_inside: math.Vec2 { x: 0.0, y: 0.0 }
+    inv_mass: 0.0
+    inv_inertia: 0.0
+    reach: 0.0
+    inner: 0.0
+    swing: 0.0
+    is_settling: false
+    still: 0.0
+    still_from: math.Vec2 { x: 0.0, y: 0.0 }
+    falls: 0.0
+    room: -1.0
+    drift: 0.0
+    mark: math.Vec2 { x: 0.0, y: 0.0 }
+    mark_angle: 0.0
+}
+
+/// Works out where everything of a body is from its place and its angle.
+priv fn put_in_place(mut world: World, slot: u64) {
+    let pose = pose_of(world.bodies[slot].position, world.bodies[slot].angle)
+    world.states[slot].pose = pose
+    world.states[slot].middle = placed(pose, world.states[slot].middle_inside)
+    world.stands[slot] = stand_of(world.states[slot], world.bodies[slot].locks)
+}
+
+/// Works out everything that follows from a body that is new, or became something else.
+priv fn settle_in(mut world: World, slot: u64) {
+    take_pieces(mut world, slot)
+    make_pieces(mut world, slot)
+    let body: view Body = world.bodies[slot]
+    let middle_inside = if body.kind is .Loose { body.shape.middle() } else { math.Vec2.ZERO }
+    let (reach, swing) = reach_and_swing(body.shape, middle_inside)
+    // Nobody is linked to it yet, so its way begins anew, whatever became of who had the slot before.
+    world.tracks[slot] = Trail { epoch: world.tracks[slot].epoch.wrapping_add(1), ..NO_TRAIL }
+    world.states[slot] = State {
+        is_there: true
+        first: world.states[slot].first
+        middle_inside
+        reach
+        inner: inner_of(body.shape, middle_inside)
+        swing
+        drift: most_drift_of(body.shape, world.sizes.drift)
+        ..NO_STATE
+    }
+    world.motions[slot] = AT_REST
+    weigh_in(mut world, slot)
+    put_in_place(mut world, slot)
+    world.states[slot].still_from = world.states[slot].middle
+    if world.bodies[slot].is_finite() { make_room(mut world, slot, 0.0) }
+}
+
+/// The radius of the largest ball around a point that is within one of the pieces of a shape.
+priv fn inner_of(shape: Shape, middle: math.Vec2) -> f32 {
+    let most: f32 = 0.0
+    each_form(shape, { form =>
+        most = std.f32.max(most, form.core.radius - near_of(form.core, middle).distance)
+    })
+    most
+}
+
+/// How far a body of that shape may come before its contacts are looked at closely again. That is less for
+/// what is small, as it is sooner somewhere else on what it touches.
+priv fn most_drift_of(shape: Shape, most: f32) -> f32 {
+    let drift = most
+    each_form(shape, { form =>
+        if form.core.least > 0.0 { drift = std.f32.min(drift, form.core.least * DRIFT_PART) }
+    })
+    drift
+}
+
+/// How far the furthest point of a shape is from a point in it, and how far of what turning around that
+/// moves.
+priv fn reach_and_swing(shape: Shape, middle: math.Vec2) -> (f32, f32) {
+    let (reach, swing): (f32, f32) = (0.0, 0.0)
+    each_form(shape, { form =>
+        let own = reach_from(form.core, middle)
+        reach = std.f32.max(reach, own)
+        if !is_ball_around(form.core, middle) { swing = std.f32.max(swing, own) }
+    })
+    (reach, swing)
+}
+
+/// Works out how easily a body moves, and wakes it.
+priv fn weigh_in(mut world: World, slot: u64) {
+    let body: view Body = world.bodies[slot]
+    let is_loose = body.kind is .Loose
+    let (mass, inertia) = (body.mass, body.inertia)
+    if is_loose != world.states[slot].is_loose { world.is_web_old = true }
+    world.states[slot].is_loose = is_loose
+    world.tracks[slot].is_loose = is_loose
+    world.states[slot].inv_mass = if is_loose { 1.0 / mass } else { 0.0 }
+    world.states[slot].inv_inertia = if is_loose && inertia > 0.0 { 1.0 / inertia } else { 0.0 }
+    world.stands[slot] = stand_of(world.states[slot], world.bodies[slot].locks)
+    wake(mut world, slot)
+}
+
+priv fn is_on_its_way(body: Body) -> bool {
+    body.kind is .Driven && (body.velocity != math.Vec2.ZERO || body.spin != 0.0)
+}

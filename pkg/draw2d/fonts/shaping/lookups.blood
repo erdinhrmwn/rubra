@@ -1,0 +1,98 @@
+/// Goes through the rules of a font. A rule has several parts, of which the first one that fits is used.
+namespace rubra.draw2d
+
+/// How deep rules can call others.
+priv const DEEPEST_RULE: u64 = 8
+/// Signs of a rule, its form, and where its parts are listed.
+priv const EXTENDED_REPLACING: u64 = 7
+priv const EXTENDED_PLACING: u64 = 9
+priv const REPLACES_ONE_WITH_MANY: u64 = 2
+priv const REPLACES_BACKWARDS: u64 = 8
+
+/// Where the rule with this number lies in its table, or 0.
+priv fn rule_at(table: [u8], number: u64) -> u64 {
+    let list = spot_in(table, 0, 8)
+    if list == 0 || number >= short_at(table, list) { return 0 }
+    spot_in(table, list, list + 2 + number * 2)
+}
+
+/// One part of a rule: its form, and where it lies. Large fonts name it by a longer way.
+@derive(Copy)
+priv struct RulePart { form: u64, at: u64 }
+
+priv fn part_of_rule(table: [u8], rule: u64, number: u64, is_placing: bool) -> RulePart {
+    let form = short_at(table, rule)
+    let at = spot_in(table, rule, rule + 6 + number * 2)
+    let extended = if is_placing { EXTENDED_PLACING } else { EXTENDED_REPLACING }
+    if at == 0 || form != extended { return RulePart { form, at } }
+    RulePart { form: short_at(table, at + 2), at: at + long_at(table, at + 4) }
+}
+
+/// Makes a rule the one at work.
+priv fn begin_rule(mut run: ShapeRun, table: [u8], rule: u64) {
+    run.signs = short_at(table, rule + 2)
+    run.mark_set = short_at(table, rule + 6 + short_at(table, rule + 4) * 2)
+}
+
+/// Uses one rule on all letters of a run that ask for it.
+priv fn use_rule(font: Font, table: [u8], mut run: ShapeRun, use: RuleUse, wants: u32) {
+    let rule = rule_at(table, use.rule)
+    if rule == 0 { return }
+
+    begin_rule(mut run, table, rule)
+    run.looks_past_joiners = !use.minds_joiners
+    let form = part_of_rule(table, rule, 0, run.is_placing).form
+    if !run.is_placing && form == REPLACES_ONE_WITH_MANY {
+        return split_all(font, table, mut run, rule, use, wants)
+    }
+    if !run.is_placing && form == REPLACES_BACKWARDS {
+        let i = run.letters.len()
+        while i > 0 {
+            i -= 1
+            if asks_for(font, run, i, use, wants) { let _ = use_rule_at(font, table, mut run, rule, i, 0) }
+        }
+        return
+    }
+
+    let i: u64 = 0
+    while i < run.letters.len() {
+        let next = i + 1
+        if asks_for(font, run, i, use, wants) {
+            if use_rule_at(font, table, mut run, rule, i, 0) is .Some(past) { next = std.num.max(past, next) }
+        }
+        i = next
+    }
+    if !run.is_placing { drop_gone(mut run) }
+}
+
+/// Whether a rule is for the letter at `i` at all.
+priv fn asks_for(font: Font, run: ShapeRun, i: u64, use: RuleUse, wants: u32) -> bool {
+    let letter = run.letters[i]
+    if (letter.wants | wants) & use.wants == 0 || !may_hold(use.sieve, letter.number) { return false }
+    !is_passed(font, run, i)
+}
+
+/// Uses a rule on the letter at `i`. Gives where the next letter is that the rule has not seen, or nothing
+/// when the rule does not fit here.
+priv fn use_rule_at(
+    font: Font,
+    table: [u8],
+    mut run: ShapeRun,
+    rule: u64,
+    i: u64,
+    depth: u64,
+) -> Option<u64> {
+    for number in 0..short_at(table, rule + 4) {
+        if !may_look(mut run) { return .None }
+        let part = part_of_rule(table, rule, number, run.is_placing)
+        if part.at == 0 { continue }
+
+        let done = if run.is_placing {
+            place_by(font, table, mut run, part, i, depth)
+        } else {
+            replace_by(font, table, mut run, part, i, depth)
+        }
+        if done is .Some(past) { return .Some(past) }
+    }
+    .None
+}

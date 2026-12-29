@@ -1,0 +1,146 @@
+/// Pictures made of a rule: checks, colours that run into each other, and noise.
+namespace rubra.draw2d
+
+/// Which kind of noise.
+@derive(Copy, Eq)
+pub enum Pattern {
+    /// Soft hills and valleys on a grid, such as clouds.
+    Perlin
+    /// The same without a grid that the eye finds.
+    Simplex
+    /// Cells around points that lie anywhere, dark at each point and light where two cells meet. For stones,
+    /// scales and water.
+    Cells
+}
+
+/// What noise is like.
+@derive(Copy)
+pub struct NoiseKind {
+    pub pattern: Pattern = .Perlin
+    /// Dots from one hill to about the next.
+    pub size: f32 = 32.0
+    /// How often half as much of it is added at half the size. More of them give finer details.
+    pub layers: u32 = 4
+    /// Another number gives another picture, and the same one the same picture again.
+    pub seed: u32 = 1
+    /// Where in the endless noise the upper left corner lies, in dots. Pictures whose places lie side by side
+    /// fit together.
+    pub at: math.Vec2 = math.Vec2.ZERO
+    /// The colour of the lowest and of the highest places. What is between them is mixed number by number,
+    /// so that the picture can be read as heights.
+    pub low: rubra.core.Colour = rubra.core.Colour.BLACK
+    pub high: rubra.core.Colour = rubra.core.Colour.WHITE
+}
+
+/// How much of a layer of noise is left in the next one, which is twice as fine.
+priv const LEFT_IN_NEXT: f32 = 0.5
+priv const MOST_LAYERS: u32 = 16
+
+/// Squares of two colours in turn, `size` dots along each side.
+pub fn Dots.checks(
+    wide: u64,
+    high: u64,
+    first: rubra.core.Colour,
+    second: rubra.core.Colour,
+    size: u64 = 8,
+) -> Dots requires is_fine_size(wide, high) && size > 0 {
+    made_of(wide, high) { x, y => if (x / size + y / size) % 2 == 0 { first } else { second } }
+}
+
+/// A colour that runs evenly in light into another one along `way`, such as `math.Vec2.Y` for down. The first
+/// and the last dots along that way have just these colours.
+pub fn Dots.run(
+    wide: u64,
+    high: u64,
+    from: rubra.core.Colour,
+    to: rubra.core.Colour,
+    way: math.Vec2 = math.Vec2.Y,
+) -> Dots requires is_fine_size(wide, high) {
+    let along = way.try_normalize() ?? math.Vec2.Y
+    let (last_x, last_y) = ((wide - 1).to_f32() * along.x, (high - 1).to_f32() * along.y)
+    let least = std.f32.min(last_x, 0.0) + std.f32.min(last_y, 0.0)
+    let long = std.f32.abs(last_x) + std.f32.abs(last_y)
+    let (first, last) = (less_by_solid(from.to_light()), less_by_solid(to.to_light()))
+    made_of(wide, high) { x, y =>
+        let far = x.to_f32() * along.x + y.to_f32() * along.y - least
+        from_less(first.lerp(last, if long > 0.0 { far / long } else { 0.0 }))
+    }
+}
+
+/// A colour that runs evenly in light into another one from the middle to a circle that touches the nearer
+/// edges, and stays from there on. Up to `begins_at`, a part of the way from 0 to 1, it stays the first one.
+///
+///     // Soft and round, such as smoke.
+///     let white = rubra.core.Colour.WHITE
+///     let puff = rubra.draw2d.Dots.run_from_middle(64, 64, white, rubra.core.Colour.BLANK)
+pub fn Dots.run_from_middle(
+    wide: u64,
+    high: u64,
+    inside: rubra.core.Colour,
+    outside: rubra.core.Colour,
+    begins_at: f32 = 0.0,
+) -> Dots requires is_fine_size(wide, high) && begins_at >= 0.0 && begins_at < 1.0 {
+    let middle = math.Vec2.new(wide.to_f32() / 2.0, high.to_f32() / 2.0)
+    let radius = std.f32.min(middle.x, middle.y)
+    let (first, last) = (less_by_solid(inside.to_light()), less_by_solid(outside.to_light()))
+    made_of(wide, high) { x, y =>
+        let far = math.Vec2.new(x.to_f32() + 0.5, y.to_f32() + 0.5).distance(middle) / radius
+        from_less(first.lerp(last, std.f32.clamp((far - begins_at) / (1.0 - begins_at), 0.0, 1.0)))
+    }
+}
+
+/// Clouds, hills or cells that look like chance, and are the same again for the same seed.
+pub fn Dots.noise(
+    wide: u64,
+    high: u64,
+    kind: NoiseKind = NoiseKind {},
+) -> Dots requires is_fine_size(wide, high) && kind.size > 0.0 && kind.layers > 0
+    && kind.layers <= MOST_LAYERS {
+    made_of(wide, high) { x, y =>
+        let place = math.Vec2.new(x.to_f32(), y.to_f32()).add(kind.at).scale(1.0 / kind.size)
+        between_colours(kind.low, kind.high, noise_at(kind, place))
+    }
+}
+
+/// How high the noise is at a place, from 0 to 1.
+priv fn noise_at(kind: NoiseKind, place: math.Vec2) -> f32 {
+    let (sum, whole, much, fine) = (0.0f32, 0.0f32, 1.0f32, 1.0f32)
+    for i in 0..kind.layers {
+        // Each layer has a seed of its own, or all of them would meet in the same corners of the grid.
+        let source = noise.Noise { seed: kind.seed.wrapping_add(i) }
+        let (x, y) = (place.x * fine, place.y * fine)
+        let height = match kind.pattern {
+            .Perlin => 0.5 + 0.5 * source.perlin2(x, y).value
+            .Simplex => 0.5 + 0.5 * source.simplex2(x, y).value
+            .Cells => source.worley2(x, y).f1.value
+        }
+        sum += height * much
+        whole += much
+        much *= LEFT_IN_NEXT
+        fine *= 2.0
+    }
+    std.f32.clamp(sum / whole, 0.0, 1.0)
+}
+
+priv fn between_colours(low: rubra.core.Colour, high: rubra.core.Colour, part: f32) -> rubra.core.Colour {
+    rubra.core.Colour.new(
+        between_bytes(low.r, high.r, part),
+        between_bytes(low.g, high.g, part),
+        between_bytes(low.b, high.b, part),
+        between_bytes(low.a, high.a, part),
+    )
+}
+
+/// `part` lies between 0 and 1.
+priv fn between_bytes(low: u8, high: u8, part: f32) -> u8 {
+    (std.f32.lerp(low.to_f32(), high.to_f32(), part) + 0.5).to_u8()
+}
+
+/// Asks for the colour of each dot.
+priv fn made_of(wide: u64, high: u64, colour_at: (u64, u64) -> rubra.core.Colour) -> Dots {
+    let bytes: Vec<u8> = Vec.with_capacity(wide * high * BYTES_OF_DOT)
+    for y in 0..high {
+        for x in 0..wide { push_dot(mut bytes, colour_at(x, y)) }
+    }
+    Dots { wide, high, bytes: move bytes }
+}

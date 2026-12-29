@@ -1,0 +1,267 @@
+/// Shaders of the game's own for whatever lies on a sheet.
+namespace rubra.draw2d
+
+/// Where a shader of the game expects `Sheet.values`.
+pub const VALUES_AT: u64 = 2
+/// Where it expects `More.numbers_for_shader`.
+pub const ORDER_AT: u64 = 3
+/// Where it expects `Sheet.kept_numbers`.
+pub const NUMBERS_AT: u64 = 4
+/// The way to look into the picture behind.
+pub const BEHIND_SAMPLER_AT: u64 = 7
+/// The picture behind.
+pub const BEHIND_AT: u64 = 18
+/// How far away everything in the 3D picture below is.
+pub const DEPTH_BELOW_AT: u64 = 19
+/// How much of each dot the mask of an order lets through.
+pub const MASK_AT: u64 = 20
+/// How far away everything in the thing's own picture is.
+pub const DEPTH_IN_PICTURE_AT: u64 = 21
+/// `values` in the shader of a game has so many numbers.
+pub const NUMBERS_OF_VALUES: u64 = 16
+/// So many things that look at the picture behind are compared with each other, whether they overlap.
+priv const MOST_COMPARED: u64 = 64
+/// Two tiles side by side overlap by the soft edges of both, which are a dot each. That does not count.
+priv const EDGES_BESIDE: f32 = 2.0 * ROOM_FOR_EDGE + 0.1
+
+/// A shader of the game's own, which was given to a sheet with `keep_shader`.
+@derive(Copy, Eq, Hash)
+pub struct ShaderId { index: u32 }
+
+/// A shader of the game's own, as text that is put into the one of Rubra.
+pub struct KeptShader {
+    pub source: str
+    /// Whether it looks at the picture behind, and at the depth of the 3D picture below.
+    pub looks_behind: bool
+    pub needs_depth: bool
+    /// Two with the same number are the same.
+    pub mark: u64
+}
+
+priv const OWN_NUMBERS: str = """
+    // What `Sheet.numbers` was for this thing.
+    @location(5) numbers: vec4f,
+"""
+
+/// What the shader of a game can use besides `Seen`.
+priv const FOR_PIECE: str = """
+struct Order {
+    // The lenses of the 3D picture below and of the thing's own picture: the closest and the furthest that is
+    // seen, which is 0 for a lens with perspective. The last number leads from a corner to its numbers.
+    below: vec4f,
+    inside: vec4f,
+}
+
+@group(0) @binding(2) var<uniform> values: array<vec4f, 4>;
+@group(0) @binding(3) var<uniform> order: Order;
+@group(0) @binding(4) var<storage, read> numbers_of_corners: array<vec4f>;
+@group(0) @binding(7) var behind_sampler: sampler;
+@group(0) @binding(18) var behind_image: texture_2d<f32>;
+@group(0) @binding(19) var depth_image: texture_depth_2d;
+@group(0) @binding(21) var picture_depth_image: texture_depth_2d;
+
+fn seconds() -> f32 { return globals.seconds; }
+
+// Where on the sheet a dot is, in points from the upper left.
+fn place_of(seen: Seen) -> vec2f { return seen.dot.xy / globals.sharpness; }
+
+// The thing's own picture, whose light is made less by how solid it is, and how many dots it has.
+fn picture_at(uv: vec2f) -> vec4f { return textureSample(image, image_sampler, uv); }
+fn size_of_picture() -> vec2f { return vec2f(textureDimensions(image)); }
+
+// What was there before this thing: right behind a dot, and at any place in dots from the upper left.
+fn behind(seen: Seen) -> vec4f { return textureLoad(behind_image, vec2i(seen.dot.xy), 0); }
+fn behind_at(dot: vec2f) -> vec4f {
+    let uv = dot / vec2f(textureDimensions(behind_image));
+    return textureSampleLevel(behind_image, behind_sampler, uv, 0.0);
+}
+
+fn in_metres(z: f32, lens: vec4f) -> f32 {
+    if lens.y > 0.0 { return lens.x + (1.0 - z) * (lens.y - lens.x); }
+    // Where nothing is, it is endlessly far away.
+    return lens.x / max(z, 0.0000001);
+}
+
+// How many metres from the eye the 3D picture below is, at a place in dots.
+fn depth_below(dot: vec2f) -> f32 {
+    let last = vec2i(textureDimensions(depth_image)) - 1;
+    return in_metres(textureLoad(depth_image, clamp(vec2i(dot), vec2i(0), last), 0), order.below);
+}
+
+// The same within the thing's own picture, when that is a target which has depth.
+fn depth_in_picture(uv: vec2f) -> f32 {
+    let size = vec2i(textureDimensions(picture_depth_image));
+    let dot = clamp(vec2i(uv * vec2f(size)), vec2i(0), size - 1);
+    return in_metres(textureLoad(picture_depth_image, dot, 0), order.inside);
+}
+"""
+
+priv const MASK: str = """
+@group(0) @binding(20) var mask_image: texture_2d<f32>;
+
+fn shown_at(seen: Seen) -> f32 { return textureLoad(mask_image, vec2i(seen.dot.xy), 0).r; }
+"""
+
+/// The two functions that a card calls.
+priv fn stages(has_piece: bool, is_masked: bool, is_shape: bool) -> str {
+    let numbers = if has_piece {
+        "seen.numbers = numbers_of_corners[u32(i32(i) + i32(order.inside.w))];"
+    } else {
+        ""
+    }
+    let colour = if has_piece { "painted(seen, colour_of(seen))" } else { "colour_of(seen)" }
+    let shown = if is_masked { " * shown_at(seen)" } else { "" }
+    // A mask only knows how much of a dot is there.
+    let out = if is_shape { "vec4f(made.a, 0.0, 0.0, made.a)" } else { "made" }
+    """
+@vertex
+fn see(@builtin(vertex_index) i: u32) -> Seen {
+    var seen = corner_seen(i);
+    $numbers
+    return seen;
+}
+
+@fragment
+fn paint(seen: Seen) -> @location(0) vec4f {
+    let made = $colour * cover_of(seen)$shown;
+    return $out;
+}
+"""
+}
+
+/// Keeps a shader in WGSL for things on this sheet. It has one function, which changes the colour of a dot
+/// before its soft edges are put on:
+///
+///     fn painted(seen: Seen, own: vec4f) -> vec4f { .. }
+///
+/// `own` is the colour that would be painted: light from 0 to 1, made less by how solid it is, which is the
+/// fourth number. What the function gives is the same. `seen.uv` is the place in the picture of the thing,
+/// from 0 to 1, `seen.dot.xy` the place on the screen in dots, `seen.in_box` the place in a box from its
+/// middle in points, and `seen.half` half the size of that. `place_of(seen)` is the place on the sheet in
+/// points.
+///
+/// `values` has four times four numbers of the game, `seen.numbers` four for each thing, and `seconds()` is
+/// the time. `picture_at(uv)` and `size_of_picture()` look into the thing's own picture. `behind(seen)` and
+/// `behind_at(dot)` are what was there before this thing was drawn. `depth_below(dot)` is how many metres
+/// from the eye the 3D picture below is, and `depth_in_picture(uv)` the same in a target with depth. A
+/// mistake is told with its line in `source`.
+pub fn Sheet.keep_shader(mut sheet: Sheet, source: str) -> ShaderId fails { rubra.shader.Mistake } {
+    let whole = sheet_shader(source)
+    let before = lines_in(whole[0..whole.find(source) ?? 0])
+    if !source.contains("fn painted(") {
+        fail rubra.shader.Mistake { line: 1, why: "a shader for a sheet has a function `painted`" }
+    }
+    let checked = try rubra.shader.read(whole)
+    if checked is .Err(wrong) {
+        // What comes after the text of the game only calls `painted`, so that is where the mistake is.
+        let line = std.num.clamp(wrong.line, before + 1, before + lines_in(source) + 1) - before
+        fail rubra.shader.Mistake { line, why: wrong.why.clone() }
+    }
+    let mark = std.hash.xxh64(std.bytes.of_str(source), 0)
+    for i in 0..sheet.workings.shaders.len() {
+        if sheet.workings.shaders[i].mark == mark { return ShaderId { index: i.to_u32() } }
+    }
+    sheet.workings.shaders.push(KeptShader {
+        source: source.clone()
+        looks_behind: source.contains("behind(") || source.contains("behind_at(")
+        needs_depth: source.contains("depth_below(")
+        mark
+    })
+    ShaderId { index: (sheet.workings.shaders.len() - 1).to_u32() }
+}
+
+priv fn lines_in(text: str) -> u64 {
+    let count: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { count += 1 }
+    }
+    count
+}
+
+/// All shaders of the game, for the package that draws.
+pub fn Sheet.kept_shaders(sheet: Sheet) -> [KeptShader] from { sheet } { sheet.workings.shaders.view_of() }
+
+/// Values for shaders, `NUMBERS_OF_VALUES` for each time that they changed, for the package that draws.
+pub fn Sheet.kept_values(sheet: Sheet) -> [f32] from { sheet } { sheet.workings.values.view_of() }
+
+/// Four numbers for each corner that a shader of the game paints, for the package that draws.
+pub fn Sheet.kept_numbers(sheet: Sheet) -> [f32] from { sheet } { sheet.workings.numbers.view_of() }
+
+/// The numbers of `Order` in the shader of a game. `below` and `inside` are the lenses of the 3D picture
+/// below and of the target that the thing shows, as `Below.lens` has them.
+pub fn More.numbers_for_shader(more: More, below: [f32; 4], inside: [f32; 4]) -> [f32; 8] {
+    [below[2], below[3], 0.0, 0.0, inside[2], inside[3], 0.0, more.to_numbers.to_f32()]
+}
+
+/// Says which shader paints the corners that were pushed since the last order, and with what.
+priv fn tell_shader(mut sheet: Sheet, id: ShaderId, mut more: More) requires (
+    id.index.to_u64() < sheet.workings.shaders.len()
+) {
+    let first = sheet.workings.corners_told
+    let count = sheet.corners.len() - first
+    more.shader = .Some(id.index.to_u64())
+    more.values = sheet.tell_values()
+    more.to_numbers = (sheet.workings.numbers.len() / 4).to_i64() - first.to_i64()
+    let own = [sheet.numbers.x, sheet.numbers.y, sheet.numbers.z, sheet.numbers.w]
+    for _ in 0..count {
+        for number in own { sheet.workings.numbers.push(number) }
+    }
+    if sheet.workings.shaders[id.index.to_u64()].needs_depth { sheet.workings.needs.depth = true }
+    // Behind the shape of a mask is nothing.
+    let looks = sheet.workings.shaders[id.index.to_u64()].looks_behind && more.shape.is_none()
+    if looks { more.look = sheet.look_behind(first, count) }
+}
+
+/// Where the values of now are in the list of all. They are only written when they changed.
+priv fn Sheet.tell_values(mut sheet: Sheet) -> u64 {
+    let now = [0.0f32; 16]
+    for i in 0..4 {
+        let four = [sheet.values[i].x, sheet.values[i].y, sheet.values[i].z, sheet.values[i].w]
+        for k in 0..4 { now[i * 4 + k] = four[k] }
+    }
+    let long = sheet.workings.values.len()
+    if long >= NUMBERS_OF_VALUES {
+        let is_same = true
+        for i in 0..NUMBERS_OF_VALUES {
+            let last = sheet.workings.values[long - NUMBERS_OF_VALUES + i]
+            is_same = is_same && last.to_bits() == now[i].to_bits()
+        }
+        if is_same { return long - NUMBERS_OF_VALUES }
+    }
+    for number in now { sheet.workings.values.push(number) }
+    long
+}
+
+/// The number of the look at the picture behind that something gets. Things in a row share one while they do
+/// not overlap, as each look costs the card a pause.
+priv fn Sheet.look_behind(mut sheet: Sheet, first: u64, count: u64) -> u32 {
+    let own = sheet.box_around(first, count)
+    let shared = sheet.workings.looked.len()
+    let is_new = shared == 0 || shared >= MOST_COMPARED
+        || sheet.workings.looked.any({ other => overlap(own, other, EDGES_BESIDE / sheet.sharpness) })
+    if is_new {
+        sheet.workings.looked.clear()
+        sheet.workings.needs.looks += 1
+    }
+    sheet.workings.looked.push(own)
+    sheet.workings.needs.looks
+}
+
+/// The left, top, right and bottom of some corners.
+priv fn Sheet.box_around(sheet: Sheet, first: u64, count: u64) -> [f32; 4] {
+    let box = [FAR_AWAY, FAR_AWAY, -FAR_AWAY, -FAR_AWAY]
+    for i in first..first + count {
+        let place = std.simd.f32x4.to_array(sheet.corners[i].place_and_uv)
+        let (x, y) = (place[0], place[1])
+        box = [
+            std.f32.min(box[0], x), std.f32.min(box[1], y)
+            std.f32.max(box[2], x), std.f32.max(box[3], y)
+        ]
+    }
+    box
+}
+
+/// Whether two boxes share more than an edge that is `edge` wide.
+priv fn overlap(a: [f32; 4], b: [f32; 4], edge: f32) -> bool {
+    a[0] + edge < b[2] && b[0] + edge < a[2] && a[1] + edge < b[3] && b[1] + edge < a[3]
+}

@@ -1,0 +1,170 @@
+namespace rubra.physics2d
+
+/// Something fixed that nobody runs into, to hang things on.
+priv fn nail(mut s: Scene, at: math.Vec2) -> rubra.core.Entity {
+    let filter = Filter { layers: 0, meets: 0 }
+    put_in(mut s, Body { filter, ..Body.fixed(.Ball(0.05), at) })
+}
+
+priv fn join(mut s: Scene, joint: Joint) -> rubra.core.Entity {
+    let e = s.all.spawn()
+    assert s.world.join(e, joint)
+    e
+}
+
+priv fn load_on(s: Scene, joint: rubra.core.Entity) -> Load { s.world.load(joint) ?? NO_LOAD }
+
+/// How far the two places of any joint are at most from where they should be to each other.
+priv fn widest_gap(world: World) -> f32 {
+    let widest: f32 = 0.0
+    world.each_joint({ _, joint =>
+        let .Some(one) = world.body(joint.one) else { return }
+        let .Some(other) = world.body(joint.other) else { return }
+        let from = one.to_world(joint.on_one ?? math.Vec2.ZERO)
+        let to = other.to_world(joint.on_other ?? math.Vec2.ZERO)
+        let wanted = if joint.kind is .Rod { joint.long ?? 0.0 } else { 0.0 }
+        widest = std.f32.max(widest, abs(from.distance(to) - wanted))
+    })
+    widest
+}
+
+/// A ball on a hinge at the origin, `long` metres away from it and `angle` off from hanging straight down.
+priv fn pendulum(long: f32, angle: f32, spin: f32) -> (Scene, rubra.core.Entity) {
+    let s = empty_scene()
+    s.world.may_sleep = false
+    let pin = nail(mut s, math.Vec2.ZERO)
+    let at = outward(pose_of(math.Vec2.ZERO, angle), vec(0.0, long))
+    let ball = Body { velocity: quarter(at).scale(spin), spin, ..Body.loose(.Ball(0.1), at, 1000.0) }
+    let bob = put_in(mut s, ball)
+    let _ = join(mut s, Joint.hinge(pin, bob, math.Vec2.ZERO))
+    (move s, bob)
+}
+
+/// How long it takes from the one time that something passes `middle` upwards to the next, over `steps`.
+priv fn time_of_swing(values: Vec<f32>, middle: f32) -> f32 {
+    let (first, last, count): (f32, f32, f32) = (0.0, 0.0, -1.0)
+    for i in 1..values.len() {
+        if values[i - 1] >= middle || values[i] < middle { continue }
+        let part = (middle - values[i - 1]) / (values[i] - values[i - 1])
+        last = i.to_f32() - 1.0 + part
+        if count < 0.0 { first = last }
+        count += 1.0
+    }
+    (last - first) * STEP / count
+}
+
+test "physics2d.joints: a pendulum swings in the time of its formula" {
+    for long in [0.5f32, 2.0] {
+        let (s, bob) = pendulum(long, 0.05, 0.0)
+        let ways: Vec<f32> = []
+        for _ in 0..3600 {
+            play(mut s, 1)
+            ways.push(place(s, bob).x)
+        }
+        // A ball is a little slower than a point, as it turns along.
+        let wanted = 2.0 * std.f32.PI * std.f32.sqrt((long * long + 0.005) / (long * EARTH))
+        assert abs(time_of_swing(ways, 0.0) / wanted - 1.0) < 0.003
+        // After a minute it still swings nearly as far.
+        let most: f32 = 0.0
+        for way in ways[3000..] { most = std.f32.max(most, abs(way)) }
+        assert most > long * 0.05 * 0.97 && most < long * 0.05 * 1.01
+    }
+}
+
+test "physics2d.joints: what whirls around a hinge stays on its circle and gets no faster" {
+    for spin in [0.5f32, 2.0, 10.0] {
+        let (s, bob) = pendulum(2.0, 0.0, spin)
+        s.world.gravity = math.Vec2.ZERO
+        for _ in 0..3600 {
+            play(mut s, 1)
+            assert abs(place(s, bob).length() - 2.0) < 0.01
+        }
+        let now = speed(s, bob).length() / 2.0
+        assert now < spin * 1.001 && now > spin * 0.8
+    }
+}
+
+test "physics2d.joints: a spring swings as often as it is told, around where its weight pulls it" {
+    for hertz in [0.5f32, 1.0, 3.0] {
+        let s = empty_scene()
+        s.world.may_sleep = false
+        let pin = nail(mut s, math.Vec2.ZERO)
+        let crate = put_in(mut s, Body.loose(.Box(vec(0.5, 0.5)), vec(0.0, 3.0), 10.0))
+        let spring = Joint.spring(pin, math.Vec2.ZERO, crate, vec(0.0, 3.0), hertz, 0.0)
+        let e = join(mut s, spring)
+        let ways: Vec<f32> = []
+        let (low, high): (f32, f32) = (99.0, 0.0)
+        for _ in 0..1200 {
+            play(mut s, 1)
+            let y = place(s, crate).y
+            ways.push(y)
+            low = std.f32.min(low, y)
+            high = std.f32.max(high, y)
+        }
+        let omega = 2.0 * std.f32.PI * hertz
+        let sag = EARTH / (omega * omega)
+        let middle = (low + high) / 2.0
+        assert abs(time_of_swing(ways, middle) * hertz - 1.0) < 0.01
+        assert abs(middle - 3.0 - sag) < 0.02 * sag
+        // Without damping it comes all the way back up.
+        assert abs((high - low) / 2.0 - sag) < 0.03 * sag
+        // With it, it comes to rest there and carries exactly the crate.
+        assert s.world.edit_joint(e, { mut j => j.damping = 1.0 })
+        play(mut s, 900)
+        assert abs(place(s, crate).y - 3.0 - sag) < 0.01 * sag
+        assert abs(load_on(s, e).force.y + 10.0 * EARTH) < 0.1
+    }
+}
+
+test "physics2d.joints: a chain of 30 carries a hundred times the weight of a link and does not stretch" {
+    let s = empty_scene()
+    s.world.may_sleep = false
+    let form = Shape.Capsule { half: 0.1, radius: 0.03 }
+    let link_mass = form.area() * 1000.0
+    let last = nail(mut s, math.Vec2.ZERO)
+    // It begins level, and swings down.
+    for i in 0..30 {
+        let left = i.to_f32() * 0.2
+        let body = Body { angle: std.f32.PI / 2.0, ..Body.loose(form.clone(), vec(left + 0.1, 0.0), 1000.0) }
+        let e = put_in(mut s, body)
+        let _ = join(mut s, Joint.hinge(last, e, vec(left, 0.0)))
+        last = e
+    }
+    let heavy = Body.loose(.Ball(0.3), vec(6.35, 0.0), 1.0).with_mass(link_mass * 100.0)
+    let weight = put_in(mut s, heavy)
+    let end = join(mut s, Joint.hinge(last, weight, vec(6.0, 0.0)))
+    let (widest, furthest): (f32, f32) = (0.0, 0.0)
+    for _ in 0..1800 {
+        play(mut s, 1)
+        widest = std.f32.max(widest, widest_gap(s.world))
+        furthest = std.f32.max(furthest, place(s, weight).length())
+    }
+    // Less than half a percent, also in the jerk when all of it is stretched out.
+    assert widest < 0.01 && furthest < 6.35 * 1.005
+    // Hanging still it holds the weight, and the top one all links as well.
+    for e in s.world.owners.clone() { let _ = s.world.edit(e, { mut b => b.drag = 5.0 }) }
+    play(mut s, 3000)
+    let pulled = load_on(s, end).force.length() / (link_mass * EARTH)
+    assert abs(pulled - 100.0) < 0.5
+    assert abs(place(s, weight).y - 6.35) < 0.001
+}
+
+test "physics2d.joints: a motor that is told the same again in every step does not lose its hold" {
+    let ends: Vec<math.Vec2> = []
+    for tells in [false, true] {
+        let s = empty_scene()
+        s.world.may_sleep = false
+        let post = put_in(mut s, Body.fixed(.Box(vec(0.1, 0.1)), math.Vec2.ZERO))
+        let arm = put_in(mut s, Body.loose(.Box(vec(2.0, 0.1)), vec(2.0, 0.0), 500.0))
+        let pin = s.all.spawn()
+        let loose = Joint.hinge(post, arm, math.Vec2.ZERO)
+        let hinge = Joint { motor_strength: 9000.0, motor_speed: 0.0, ..loose }
+        assert s.world.join(pin, hinge)
+        for _ in 0..120 {
+            if tells { assert s.world.edit_joint(pin, { mut j => j.motor_speed = 0.0 }) }
+            play(mut s, 1)
+        }
+        ends.push(place(s, arm))
+    }
+    assert ends[0] == ends[1] && abs(ends[0].y) < 0.01
+}

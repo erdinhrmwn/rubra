@@ -1,0 +1,341 @@
+/// All bodies of a game. The same bodies and the same steps always end up in the same places.
+namespace rubra.physics2d
+
+priv const EARTH: f32 = 9.81
+priv const NONE: u32 = 0xFFFF_FFFF
+
+/// All bodies, and how they move.
+pub struct World {
+    /// Metres per second, each second. `y` grows down, so things fall towards it. May be changed at any time.
+    pub gravity: math.Vec2
+    /// The materials of this world.
+    pub surfaces: Surfaces
+    /// Whether what has come to rest is left alone, which saves most of the work. Turn it off where slow
+    /// things should drift on for ever.
+    pub may_sleep: bool
+    /// For how long it has to lie still before that.
+    pub seconds_to_sleep: f32
+    /// Slower than this, two bodies only touch and do not hit each other. See `hits`.
+    pub hit_speed: f32
+    /// Smaller steps in each step. More of them make stacks and joints stiffer, and take longer.
+    pub small_steps: u64
+    /// How stiff contacts are, as how often they would swing in a second, and how strongly that is damped.
+    /// With this much damping they creep back and never swing. Softer ones give way more under a load, and
+    /// stiffer ones than usual need more small steps to be steady.
+    pub contact_hertz: f32
+    pub contact_damping: f32
+    /// Contacts are found so far ahead, before two touch. Further takes longer, and nearer lets slow things
+    /// sink in for a moment. What is fast is looked for further ahead by itself.
+    pub look_ahead: f32
+    /// Who began to touch whom in the last step, who no longer does, and who was hit hard. Read them after
+    /// each step and not once a frame, as a frame may have several steps or none.
+    pub began: Vec<Meeting>
+    pub ended: Vec<Meeting>
+    pub hits: Vec<Meeting>
+    /// Who came into an area in the last step, and who left one. What flew right through is among both.
+    pub entered: Vec<Visit>
+    pub left: Vec<Visit>
+    /// Who was taken out before the last step, as its place or its speed was no number any more. One such
+    /// body would soon spoil all others.
+    pub lost: Vec<rubra.core.Entity>
+    /// Joints that had to hold too much in the last step, and are gone.
+    pub broken: Vec<Break>
+
+    priv sizes: Sizes
+    // Bodies by slot. Slots never change, and the first belongs to nobody: it fills the empty places of a
+    // batch.
+    priv bodies: Vec<Body>
+    priv owners: Vec<rubra.core.Entity>
+    priv states: Vec<State>
+    priv tracks: Vec<Trail>
+    priv stands: Vec<Stand>
+    /// Whether it moves by itself: loose and awake, or driven and on its way.
+    priv moves: Vec<bool>
+    priv motions: Vec<Motion>
+    priv bases: Vec<Base>
+    priv free: Vec<u32>
+    /// By the index of an entity.
+    priv slot_of: Vec<u32>
+    /// Slots of all that moves, in order.
+    priv moving: Vec<u32>
+
+    /// What all bodies are made of. Those of one body follow each other through `next`.
+    priv pieces: Vec<Piece>
+    priv free_pieces: Vec<u32>
+    /// Rectangles of what is fixed, of what is driven, and of what is loose.
+    priv trees: [BoundsTree; 3]
+    /// Pieces whose rectangles in a tree have changed, so that they may be near somebody else.
+    priv changed: Vec<u32>
+    priv is_changed: Vec<bool>
+    priv links: Vec<Link>
+    /// Who was found to be near, and who of them was not before.
+    priv found: Vec<u64>
+    priv fresh: Vec<u64>
+    /// What touches. The first is nobody's and has no spots.
+    priv patches: Vec<Patch>
+    priv free_patches: Vec<u32>
+    /// Who has to wake up as somebody ran into them.
+    priv poked: Vec<u32>
+
+    priv seats: Vec<Seats>
+    priv is_seated: bool
+    priv taken: Vec<u64>
+    priv batches: Vec<Batch>
+    /// Those in which a gap is still open.
+    priv open_batches: Vec<u32>
+    priv group: Vec<u32>
+    priv marks: Vec<bool>
+    /// Who is in which area, in order.
+    priv visits: Vec<Visit>
+    priv visits_before: Vec<Visit>
+    priv flights: Vec<Visit>
+    priv trips: Vec<Trip>
+    /// Joints, where the one of each entity is, and which pairs of bodies go through each other for one.
+    /// Whether that list has to be made anew.
+    priv bonds: Vec<Bond>
+    priv free_bonds: Vec<u32>
+    priv bond_at: Vec<u32>
+    priv apart: Vec<u64>
+    priv is_apart_old: bool
+    /// Joints that are solved at once, how they have to do with each other, and where to find for each two
+    /// ties of one of them the tie between those. Whether that has to be found out anew.
+    priv knots: Vec<Knot>
+    priv ties: Vec<Tie>
+    priv crossings: Vec<u32>
+    priv is_web_old: bool
+    /// Hinges of nets, in batches.
+    priv hinges: Vec<Hinges>
+    /// What the joints are in the step that is made right now.
+    priv holds: Vec<Hold>
+    priv pulls: Vec<Pull>
+    /// Loose bodies that came in since the last step.
+    priv arrived: Vec<u32>
+    /// The gravity of the last step. When it changes, everything has to wake up.
+    priv felt: math.Vec2
+    priv steps: u64
+    /// Pieces that began to touch and that parted since the last step, and what became of their bodies.
+    priv joined: Vec<Event>
+    priv parted: Vec<Event>
+    priv pairs: Vec<Pair>
+}
+
+/// A world without bodies, where things fall as on Earth. `metre` is how many units a metre has. For a game
+/// that counts in dots it is about half as many as a figure is high, and then all lengths and speeds are in
+/// dots.
+pub fn World.new(metre: f32 = 1.0) -> World requires metre > 0.0 {
+    let down = math.Vec2.new(0.0, EARTH * metre)
+    let world = World {
+        gravity: down
+        surfaces: Surfaces.new()
+        may_sleep: true
+        seconds_to_sleep: USUAL_SECONDS_TO_SLEEP
+        hit_speed: USUAL_HIT_SPEED * metre
+        small_steps: USUAL_SMALL_STEPS
+        contact_hertz: CONTACT_HERTZ
+        contact_damping: CONTACT_DAMPING
+        look_ahead: LOOK_AHEAD * metre
+        began: []
+        ended: []
+        hits: []
+        entered: []
+        left: []
+        lost: []
+        broken: []
+        sizes: sizes_of(metre)
+        bodies: []
+        owners: []
+        states: []
+        tracks: []
+        stands: []
+        moves: []
+        motions: []
+        bases: []
+        free: []
+        slot_of: []
+        moving: []
+        pieces: []
+        free_pieces: []
+        trees: [empty_tree(), empty_tree(), empty_tree()]
+        changed: []
+        is_changed: []
+        links: []
+        found: []
+        fresh: []
+        patches: [NO_PATCH]
+        free_patches: []
+        poked: []
+        seats: []
+        is_seated: false
+        taken: []
+        batches: []
+        open_batches: []
+        group: []
+        marks: []
+        visits: []
+        visits_before: []
+        flights: []
+        trips: []
+        bonds: []
+        free_bonds: []
+        bond_at: []
+        apart: []
+        is_apart_old: false
+        knots: []
+        ties: []
+        crossings: []
+        is_web_old: false
+        hinges: []
+        holds: []
+        pulls: []
+        arrived: []
+        felt: down
+        steps: 0
+        joined: []
+        parted: []
+        pairs: []
+    }
+    let _ = new_slot(mut world, NOBODY, Body.fixed(.Ball(1.0), math.Vec2.ZERO))
+    world
+}
+
+priv const NOBODY: rubra.core.Entity = rubra.core.Entity { index: NONE, generation: NONE }
+
+/// How many units a metre has.
+pub fn World.metre(world: World) -> f32 { world.sizes.metre }
+
+/// How many bodies there are.
+pub fn World.len(world: World) -> u64 { world.bodies.len() - world.free.len() - 1 }
+
+/// Whether `entity` has a body.
+pub fn World.has(world: World, entity: rubra.core.Entity) -> bool { slot_in(world, entity).is_some() }
+
+/// The body of `entity`, to read.
+pub fn World.body(world: World, entity: rubra.core.Entity) -> Option<view Body> {
+    let .Some(slot) = slot_in(world, entity) else { return .None }
+    world.bodies.get_view(slot)
+}
+
+/// Shows all bodies.
+pub fn World.each(world: World, visit: (rubra.core.Entity, Body) -> ()) {
+    for slot in 1..world.bodies.len() {
+        if world.states[slot].is_there { visit(world.owners[slot], world.bodies[slot]) }
+    }
+}
+
+/// Gives `entity` a body, in place of the one that it had.
+pub fn World.add(mut world: World, entity: rubra.core.Entity, body: Body) {
+    assert is_complete(body)
+    let _ = world.remove(entity)
+    let slot = new_slot(mut world, entity, body)
+    let at = entity.index.to_u64()
+    while world.slot_of.len() <= at { world.slot_of.push(NONE) }
+    world.slot_of[at] = slot.to_u32()
+    settle_in(mut world, slot)
+    if world.states[slot].is_loose { world.arrived.push(slot.to_u32()) }
+}
+
+/// Takes the body of `entity` out, and wakes whatever leaned on it. Returns whether there was one.
+pub fn World.remove(mut world: World, entity: rubra.core.Entity) -> bool {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    wake_neighbours(mut world, slot)
+    drop_links(mut world, slot)
+    drop_trip(mut world, slot)
+    take_bonds_of(mut world, slot)
+    take_pieces(mut world, slot)
+    world.pulls.retain({ pull => pull.slot != slot.to_u32() })
+    world.arrived.retain({ new => new != slot.to_u32() })
+    world.slot_of[entity.index.to_u64()] = NONE
+    world.states[slot] = NO_STATE
+    world.tracks[slot] = Trail { epoch: world.tracks[slot].epoch, ..NO_TRAIL }
+    world.moves[slot] = false
+    world.motions[slot] = AT_REST
+    world.stands[slot] = NO_STAND
+    world.bodies[slot] = Body.fixed(.Ball(1.0), math.Vec2.ZERO)
+    world.free.push(slot.to_u32())
+    true
+}
+
+/// Takes all bodies out.
+pub fn World.clear(mut world: World) {
+    for slot in 1..world.bodies.len() {
+        if world.states[slot].is_there { let _ = world.remove(world.owners[slot]) }
+    }
+}
+
+/// What tells whether a body is still the same thing after it was changed. Its shape is compared with the
+/// pieces that were made of it.
+@derive(Copy, Eq)
+priv struct Known { kind: Kind, filter: Filter, is_ghost: bool, is_area: bool }
+
+priv fn known_of(body: Body) -> Known {
+    Known { kind: body.kind, filter: body.filter, is_ghost: body.is_ghost, is_area: body.is_area }
+}
+
+/// Changes the body of `entity`, such as its speed or its place, and wakes it and what leans on it. Returns
+/// whether there is one.
+///
+///     world.edit(ball, { mut b => b.velocity.y = -5.0 })
+pub fn World.edit(mut world: World, entity: rubra.core.Entity, change: (mut Body) -> ()) -> bool {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    let known = known_of(world.bodies[slot])
+    let (position, angle) = (world.bodies[slot].position, world.bodies[slot].angle)
+    let (friction, bounce) = (world.bodies[slot].friction, world.bodies[slot].bounce)
+    let material = world.bodies[slot].material
+    change(mut world.bodies[slot])
+    let now: view Body = world.bodies[slot]
+    assert is_complete(now)
+    let is_same_look = now.friction == friction && now.bounce == bounce && now.material == material
+    let is_same_place = now.position == position && now.angle == angle
+    if known != known_of(now) || !is_made_of_same(world, slot) {
+        wake_neighbours(mut world, slot)
+        drop_links(mut world, slot)
+        settle_in(mut world, slot)
+        return true
+    }
+    weigh_in(mut world, slot)
+    if !is_same_look { change_surface(mut world, slot) }
+    if is_same_place { return true }
+
+    wake_neighbours(mut world, slot)
+    let before = world.states[slot].middle
+    put_in_place(mut world, slot)
+    let turned = std.f32.abs(wrapped(world.bodies[slot].angle - angle)) * world.states[slot].swing
+    world.tracks[slot].turned += turned.to_f64()
+    world.tracks[slot].way += (turned + world.states[slot].middle.distance(before)).to_f64()
+    look_again(mut world, slot)
+    if world.bodies[slot].is_finite() { make_room(mut world, slot, 0.0) }
+    true
+}
+
+/// Lets what a body touches already feel that it holds or bounces in another way now.
+priv fn change_surface(mut world: World, slot: u64) {
+    let at = world.states[slot].first
+    let shape = std.mem.replace(mut world.bodies[slot].shape, .Ball(1.0))
+    each_form(shape, { form =>
+        let piece = at.to_u64()
+        let (number, next) = (world.pieces[piece].number, world.pieces[piece].next)
+        world.pieces[piece] = Piece { next, ..piece_of(world, slot, form, number) }
+        at = next
+    })
+    world.bodies[slot].shape = move shape
+    for i in 1..world.patches.len() {
+        let patch: view Patch = world.patches[i]
+        if patch.a.to_u64() != slot && patch.b.to_u64() != slot { continue }
+        let (friction, bounce) = surface_between(world, patch.piece_a, patch.piece_b)
+        world.patches[i].friction = friction
+        world.patches[i].bounce = bounce
+    }
+}
+
+/// How well two pieces hold each other, and how much they bounce.
+priv fn surface_between(world: World, a: u32, b: u32) -> (f32, f32) {
+    let (one, other): (view Piece, view Piece) = (world.pieces[a.to_u64()], world.pieces[b.to_u64()])
+    (std.f32.sqrt(one.friction * other.friction), std.f32.max(one.bounce, other.bounce))
+}
+
+priv fn slot_in(world: World, entity: rubra.core.Entity) -> Option<u64> {
+    let at = entity.index.to_u64()
+    if at >= world.slot_of.len() || world.slot_of[at] == NONE { return .None }
+    let slot = world.slot_of[at].to_u64()
+    if world.owners[slot] == entity { .Some(slot) } else { .None }
+}

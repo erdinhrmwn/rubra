@@ -1,0 +1,182 @@
+/// Solid things: what they are, how heavy they are, and how they move.
+namespace rubra.physics2d
+
+/// Whether something can be pushed.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// It stays where it is, such as the ground.
+    Fixed
+    /// It goes its way with the speed that the game gives it, whatever is in that way, and takes along what
+    /// lies on it. Such as a lift.
+    Driven
+    /// It falls, and can be pushed.
+    Loose
+}
+
+/// Directions in which a body cannot be moved, and whether it cannot be turned.
+@derive(Copy, Eq)
+pub struct Locks {
+    pub x: bool = false
+    pub y: bool = false
+    pub turn: bool = false
+}
+
+/// It never falls over, whatever pushes it. For figures that walk.
+pub const Locks.UPRIGHT: Locks = Locks { turn: true }
+
+/// A solid thing. Make one with `fixed`, `driven`, `loose` or `area`, and change what should be different:
+///
+///     Body { bounce: 0.6, ..rubra.physics2d.Body.loose(.Ball(0.5), math.Vec2.NEG_Y, 300.0) }
+pub struct Body {
+    pub kind: Kind
+    pub shape: Shape
+    pub position: math.Vec2
+    /// From `x` towards `y`. After a step it is from -π to π.
+    pub angle: f32 = 0.0
+    /// Metres per second, of the point around which it turns. See `Body.middle`.
+    pub velocity: math.Vec2 = math.Vec2.ZERO
+    /// Radians per second.
+    pub spin: f32 = 0.0
+    /// Kilograms. Only what is loose has a mass that counts.
+    pub mass: f32 = 0.0
+    /// How hard it is to turn. `Shape.inertia` works it out.
+    pub inertia: f32 = 0.0
+    pub friction: f32 = 0.5
+    /// How much of its speed it keeps when it bounces, from 0 to 1.
+    pub bounce: f32 = 0.0
+    /// What it is made of, for whoever asks. `made_of` sets the friction and the bounce that go with it.
+    pub material: Material = Material.PLAIN
+    pub filter: Filter = Filter.WORLD
+    pub locks: Locks = Locks {}
+    /// How much of its speed it loses in a second, as from the air. With 1 about two thirds.
+    pub drag: f32 = 0.0
+    /// The same for its spin.
+    pub spin_drag: f32 = 0.0
+    /// How strongly gravity pulls it: 0 for what floats, and less than 0 for what rises.
+    pub weightiness: f32 = 1.0
+    /// Whether everything goes right through it, such as a coin to pick up.
+    pub is_ghost: bool = false
+    /// Whether the world tells who is inside. See `World.entered`.
+    pub is_area: bool = false
+    /// Whether it may be left alone when it has come to rest, together with all that it touches.
+    pub may_sleep: bool = true
+    /// Whatever the game wants to find again when it meets this body.
+    pub tag: u64 = 0
+}
+
+/// Something that nothing can push, such as the ground.
+pub fn Body.fixed(move shape: Shape, position: math.Vec2) -> Body {
+    Body { kind: .Fixed, shape: move shape, position }
+}
+
+/// Something that goes its way with `velocity`, such as a lift. See also `World.send`.
+pub fn Body.driven(
+    move shape: Shape,
+    position: math.Vec2,
+    velocity: math.Vec2 = math.Vec2.ZERO,
+) -> Body {
+    Body { kind: .Driven, shape: move shape, position, velocity }
+}
+
+/// Something that falls and can be pushed. `density` is in kilograms per square metre: 1,000 is water that is
+/// a metre deep.
+pub fn Body.loose(
+    move shape: Shape,
+    position: math.Vec2,
+    density: f32,
+) -> Body requires density > 0.0 {
+    assert shape.is_solid()
+    let mass = shape.area() * density
+    Body.with_mass(Body { kind: .Loose, shape: move shape, position }, mass)
+}
+
+/// Ground made of lines. See `Chain`.
+///
+///     let hills = rubra.physics2d.Body.ground(.open([left, top, right].to_vec()))
+pub fn Body.ground(move chain: Chain, position: math.Vec2 = math.Vec2.ZERO) -> Body {
+    assert chain.is_sound()
+    Body.fixed(.Chain(move chain), position)
+}
+
+/// A floor to jump up through and stand on, with half of its size along each side. `World.drop` lets somebody
+/// down.
+pub fn Body.platform(half: math.Vec2, position: math.Vec2) -> Body {
+    Body { filter: Filter.PLATFORM, ..Body.fixed(.Box(half), position) }
+}
+
+/// A place that everything goes through, and that notices who does. It tells about what is loose or driven,
+/// on layers that it meets.
+pub fn Body.area(move shape: Shape, position: math.Vec2) -> Body {
+    Body { filter: Filter.AREA, is_ghost: true, is_area: true, ..Body.fixed(move shape, position) }
+}
+
+/// Water to swim in, which is an area as well.
+pub fn Body.water(move shape: Shape, position: math.Vec2) -> Body {
+    Body { filter: Filter.WATER, material: Material.WATER, ..Body.area(move shape, position) }
+}
+
+/// The same body with another mass, spread as evenly as before.
+pub fn Body.with_mass(move body: Body, mass: f32) -> Body requires mass > 0.0 {
+    let inertia = body.shape.inertia(mass)
+    Body { mass, inertia, ..body }
+}
+
+/// The same body made of something else: it slides, bounces and weighs like that.
+pub fn Body.made_of(move body: Body, surfaces: Surfaces, material: Material) -> Body {
+    let surface = surfaces.of(material)
+    let is_loose = body.kind is .Loose
+    let mass = if is_loose { body.shape.area() * surface.density } else { 0.0 }
+    let same = Body { material, friction: surface.friction, bounce: surface.bounce, ..body }
+    if is_loose { Body.with_mass(move same, mass) } else { same }
+}
+
+/// The point in the world around which it turns. What is loose turns around the middle of its mass, and all
+/// else around its place.
+pub fn Body.middle(body: Body) -> math.Vec2 {
+    if body.kind is .Loose { body.to_world(body.shape.middle()) } else { body.position }
+}
+
+/// How fast a point of the body moves that is at `at` in the world.
+pub fn Body.velocity_at(body: Body, at: math.Vec2) -> math.Vec2 {
+    body.velocity.add(quarter(at.sub(body.middle())).scale(body.spin))
+}
+
+/// The place in the world of a point as the body sees it.
+pub fn Body.to_world(body: Body, point: math.Vec2) -> math.Vec2 {
+    placed(pose_of(body.position, body.angle), point)
+}
+
+/// The place in the world as the body sees it.
+pub fn Body.to_body(body: Body, at: math.Vec2) -> math.Vec2 {
+    inward(pose_of(body.position, body.angle), at.sub(body.position))
+}
+
+/// The rectangle around it.
+pub fn Body.bounds(body: Body) -> rubra.core.Rect { body.shape.bounds(body.position, body.angle) }
+
+/// Whether all about it are numbers that something can be worked out with.
+pub fn Body.is_finite(body: Body) -> bool {
+    let (place, speed) = (body.position, body.velocity)
+    is_calm(place.x) && is_calm(place.y) && is_calm(body.angle) && is_calm(speed.x) && is_calm(speed.y)
+        && is_calm(body.spin)
+}
+
+/// Farther or faster than this and nothing can be worked out any more, as squares of it get too large.
+priv const MOST: f32 = 1.0e9
+
+priv fn is_calm(x: f32) -> bool { std.f32.abs(x) < MOST }
+
+/// Whether two bodies touch each other at all.
+priv fn can_meet(a: Body, a_who: rubra.core.Entity, b: Body, b_who: rubra.core.Entity) -> bool {
+    if !a.filter.meets_with(b.filter) { return false }
+    a.filter.ignores != .Some(b_who) && b.filter.ignores != .Some(a_who)
+}
+
+/// Whether a body has all that it needs to be put in.
+priv fn is_complete(body: Body) -> bool {
+    let is_loose = body.kind is .Loose
+    let is_heavy = !is_loose || body.mass > 0.0 && body.inertia >= 0.0 && body.shape.is_solid()
+    let is_simple = nesting(body.shape) < MOST_NESTED
+    is_simple && is_heavy && (is_loose || is_shape(body.shape)) && body.friction >= 0.0 && body.bounce >= 0.0
+        && body.drag >= 0.0 && body.spin_drag >= 0.0
+}

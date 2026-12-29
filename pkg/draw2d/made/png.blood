@@ -1,0 +1,107 @@
+/// PNG files that are packed as tightly or as quickly as a program wants.
+namespace rubra.draw2d
+
+/// How a row of a PNG file is written: as it is, or as what is different from dots that are known already.
+@derive(Copy, Eq, Show)
+pub enum PngFilter {
+    Plain
+    /// From the dot to the left.
+    Left
+    /// From the dot above.
+    Above
+    /// From the middle of both.
+    Between
+    /// From the one of the dots to the left, above, and between them that seems nearest, after Paeth.
+    Nearest
+}
+
+/// All of them. For each row the one is taken that leaves the smallest numbers.
+pub const ALL_PNG_FILTERS: [PngFilter; 5] = [.Plain, .Left, .Above, .Between, .Nearest]
+
+/// How tightly `Dots.to_png` packs.
+priv const HARDEST_PACKING: u8 = 9
+priv const PNG_BEGINS: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+/// Eight bits for each part, with red, green, blue and how solid it is, and nothing special.
+priv const PNG_DOTS: [u8; 5] = [8, 6, 0, 0, 0]
+
+/// The picture as a PNG file that is packed in another way than `to_png` does: `level` from 0, which packs
+/// nothing, to 9, which takes longest, and with these filters.
+///
+///     let quick = shot.to_png_with(1, [.Above])
+pub fn Dots.to_png_with(
+    dots: Dots,
+    level: u8,
+    filters: [PngFilter] = ALL_PNG_FILTERS,
+) -> Vec<u8> requires level <= HARDEST_PACKING && !filters.is_empty() {
+    let row = dots.wide * BYTES_OF_DOT
+    let (rows, best, one): (Vec<u8>, Vec<u8>, Vec<u8>) = ([], [], [])
+    for y in 0..dots.high {
+        let least = std.u64.MAX
+        for filter in filters {
+            one.clear()
+            let sum = write_png_row(mut one, dots.bytes, y, row, filter)
+            if sum >= least { continue }
+            least = sum
+            std.mem.swap(mut best, mut one)
+        }
+        rows.append_copy(best)
+    }
+
+    let file: Vec<u8> = PNG_BEGINS.to_vec()
+    let head: Vec<u8> = []
+    head.push_u32_be(dots.wide.to_u32())
+    head.push_u32_be(dots.high.to_u32())
+    for part in PNG_DOTS { head.push(part) }
+    push_png_part(mut file, "IHDR", head)
+    push_png_part(mut file, "IDAT", std.compress.deflate.deflate_zlib_level(rows, level))
+    push_png_part(mut file, "IEND", [])
+    file
+}
+
+/// Writes a row with the number of its filter before it, and gives how large its numbers are in all. Small
+/// numbers, also those just below 0, are packed best.
+priv fn write_png_row(mut to: Vec<u8>, bytes: Vec<u8>, y: u64, row: u64, filter: PngFilter) -> u64 {
+    let number: u8 = match filter {
+        .Plain => 0
+        .Left => 1
+        .Above => 2
+        .Between => 3
+        .Nearest => 4
+    }
+    to.push(number)
+    let sum: u64 = 0
+    for x in 0..row {
+        let at = y * row + x
+        let left = if x >= BYTES_OF_DOT { bytes[at - BYTES_OF_DOT].to_i32() } else { 0 }
+        let above = if y > 0 { bytes[at - row].to_i32() } else { 0 }
+        let corner = if x >= BYTES_OF_DOT && y > 0 { bytes[at - row - BYTES_OF_DOT].to_i32() } else { 0 }
+        let guess = match filter {
+            .Plain => 0
+            .Left => left
+            .Above => above
+            .Between => (left + above) / 2
+            .Nearest => nearest_dot(left, above, corner)
+        }
+        let less = ((bytes[at].to_i32() - guess + 256) % 256).to_u8()
+        to.push(less)
+        sum += if less < 128 { less.to_u64() } else { 256 - less.to_u64() }
+    }
+    sum
+}
+
+priv fn nearest_dot(left: i32, above: i32, corner: i32) -> i32 {
+    let guess = left + above - corner
+    let (to_left, to_above, to_corner) = ((guess - left).abs(), (guess - above).abs(), (guess - corner).abs())
+    if to_left <= to_above && to_left <= to_corner { return left }
+    if to_above <= to_corner { above } else { corner }
+}
+
+/// A part of the file: how long it is, its name, its bytes, and a sum over both.
+priv fn push_png_part(mut file: Vec<u8>, name: str, bytes: [u8]) {
+    file.push_u32_be(bytes.len().to_u32())
+    let begin = file.len()
+    file.push_str(name)
+    file.push_bytes(bytes)
+    let sum = std.hash.crc32(file.view_of()[begin..])
+    file.push_u32_be(sum)
+}

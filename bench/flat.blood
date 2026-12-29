@@ -1,0 +1,206 @@
+/// A flat picture to measure with: many sprites that go around and turn, and labels whose numbers change in
+/// each frame. It was written before Rubra had any letters.
+namespace bench
+
+priv const SPRITES: u64 = 20_000
+priv const LABELS: u64 = 200
+/// The sheet of sprites has so many frames along each side, with so many dots.
+priv const SPRITE_FRAMES: u64 = 4
+priv const DOTS_OF_FRAME: u64 = 64
+priv const FLAT_FILE: str = "dist/flat.txt"
+priv const SPRITES_FILE: str = "dist/flat-sprites.png"
+/// The font that comes with Bevy. Its program writes it here, so that both use the same one.
+priv const FONT_FILE: str = "dist/flat-font.ttf"
+
+/// One that goes around `middle` and turns, with 4 numbers from 0 to 255 for its colour.
+priv struct Sprite {
+    middle: math.Vec2
+    radius: f32
+    phase: f32
+    /// Radians in a second, on its way and around itself.
+    pace: f32
+    spin: f32
+    size: f32
+    frame: u64
+    colour: [u8; 4]
+}
+
+/// A text whose upper left corner is at `at`, and the number that it begins with.
+priv struct Label { at: math.Vec2, size: f32, number: u64 }
+
+priv struct Flat { sprites: Vec<Sprite>, labels: Vec<Label> }
+
+priv fn flat_scene() -> Flat {
+    let chance = Chance { state: 11 }
+    let (wide, high) = (DOTS_WIDE.to_f32(), DOTS_HIGH.to_f32())
+    let sprites: Vec<Sprite> = []
+    for i in 0..SPRITES {
+        let middle = math.Vec2.new(some_between(mut chance, 0.0, wide), some_between(mut chance, 0.0, high))
+        sprites.push(Sprite {
+            middle
+            radius: some_between(mut chance, 10.0, 70.0)
+            phase: some_between(mut chance, 0.0, 6.28)
+            pace: some_between(mut chance, -2.0, 2.0)
+            spin: some_between(mut chance, -3.0, 3.0)
+            size: some_between(mut chance, 16.0, 48.0)
+            frame: i % (SPRITE_FRAMES * SPRITE_FRAMES)
+            colour: [bright_part(mut chance), bright_part(mut chance), bright_part(mut chance), 255]
+        })
+    }
+    let labels: Vec<Label> = []
+    for i in 0..LABELS {
+        let at = math.Vec2.new(40.0 + (i % 5).to_f32() * 500.0, 20.0 + (i / 5).to_f32() * 35.0)
+        labels.push(Label { at, size: 16.0 + (i % 5).to_f32() * 4.0, number: i * 1000 })
+    }
+    Flat { sprites, labels }
+}
+
+/// A bright part of a colour.
+priv fn bright_part(mut chance: Chance) -> u8 { some_between(mut chance, 128.0, 255.0).to_u8() }
+
+/// Where the middle of a sprite is, and how far it is turned.
+priv fn sprite_at(sprite: Sprite, seconds: f32) -> (math.Vec2, f32) {
+    let (sine, cosine) = std.f32.sin_cos(sprite.phase + sprite.pace * seconds)
+    (sprite.middle.add(math.Vec2.new(cosine, sine).scale(sprite.radius)), sprite.spin * seconds)
+}
+
+/// The dots of all frames: discs with a hole or a notch, each with another number of teeth, whose edges are
+/// soft.
+priv fn sprite_dots() -> Vec<u8> {
+    let side = SPRITE_FRAMES * DOTS_OF_FRAME
+    let dots: Vec<u8> = []
+    for y in 0..side {
+        for x in 0..side {
+            let frame = y / DOTS_OF_FRAME * SPRITE_FRAMES + x / DOTS_OF_FRAME
+            let half = DOTS_OF_FRAME.to_f32() / 2.0
+            let right = (x % DOTS_OF_FRAME).to_f32() + 0.5 - half
+            let down = (y % DOTS_OF_FRAME).to_f32() + 0.5 - half
+            let away = std.f32.sqrt(right * right + down * down)
+            let teeth = (frame + 3).to_f32()
+            let edge = 26.0 + 4.0 * std.f32.sin(std.f32.atan2(down, right) * teeth)
+            let solid = std.f32.clamp(edge - away + 0.5, 0.0, 1.0) * std.f32.clamp(away - 7.5, 0.0, 1.0)
+            let light = (255.0 - away * 4.0).to_u8()
+            for part in [light, light, light, (solid * 255.0).to_u8()] { dots.push(part) }
+        }
+    }
+    dots
+}
+
+/// The scene for a rival: a line for each thing, with the numbers in the order of the fields.
+priv fn text_of_flat(flat: Flat) -> str {
+    let lines: Vec<str> = ["size $DOTS_WIDE $DOTS_HIGH", "sheet $SPRITE_FRAMES $DOTS_OF_FRAME"]
+    for s in flat.sprites {
+        let (r, g, b, a) = (s.colour[0], s.colour[1], s.colour[2], s.colour[3])
+        let moves = "${s.radius} ${s.phase} ${s.pace} ${s.spin} ${s.size} ${s.frame}"
+        lines.push("sprite ${s.middle.x} ${s.middle.y} $moves $r $g $b $a")
+    }
+    for l in flat.labels { lines.push("label ${l.at.x} ${l.at.y} ${l.size} ${l.number}") }
+    std.text.join(lines, "\n")
+}
+
+/// How the rival can draw it: a name, how many threads, and samples for each dot.
+priv const WAYS_TO_DRAW_FLAT: [(str, str, str); 4] = [
+    ("as it comes, on one thread", "one", "4")
+    ("the same, on all threads", "all", "4")
+    ("without smooth edges, on one thread", "one", "1")
+    ("the same, on all threads", "all", "1")
+]
+
+priv fn compare_flat() needs { std.sys.Host, rubra.metal.Metal } {
+    let flat = flat_scene()
+    let side = SPRITE_FRAMES * DOTS_OF_FRAME
+    let png = rubra.draw.Shot { wide: side, high: side, dots: sprite_dots() }.to_png() catch {
+        wrong => return std.sys.Stdio.eprintln("no picture of the sprites: ${wrong.why}")
+    }
+    std.sys.Fs.write(SPRITES_FILE, png) catch {
+        why => return std.sys.Stdio.eprintln("cannot write $SPRITES_FILE: $why")
+    }
+    if !has_written(FLAT_FILE, text_of_flat(flat)) { return }
+
+    // The rival first, as it writes its font for Rubra.
+    let rival = bevy_flat()
+    let rows: Vec<str> = []
+    for (name, threads, samples) in WAYS_TO_DRAW_FLAT {
+        let words: Vec<str> = [rival.program.clone(), FLAT_FILE, SPRITES_FILE]
+        words.push("$WARM_FRAMES")
+        words.push("$FRAMES")
+        words.push("dist/flat-bevy-$samples.png")
+        words.push(threads.clone())
+        words.push(samples.clone())
+        let took: Option<f64> = .None
+        if said_by(words) is .Some(text) { took = number(text.trim()) }
+        let ms = if took is .Some(n) { fixed(n, 2) } else { "not built" }
+        rows.push("| ${rival.name}, $name | $ms |")
+    }
+
+    say("\n## Flat pictures\n")
+    say("Milliseconds for a frame with $SPRITES sprites and $LABELS texts that change.\n")
+    say("| Engine | ms |\n|---|---:|")
+    say("| Rubra | ${shown_time(try draw_flat_in_rubra(flat))} |")
+    for row in rows { say(row) }
+    say("\nHow it looks: bench/dist/flat-rubra.png and bench/dist/flat-bevy-4.png")
+}
+
+priv fn draw_flat_in_rubra(
+    flat: Flat,
+) -> f64 needs { std.sys.Fs, std.sys.Clock, rubra.metal.Metal } fails { rubra.metal.Problem } {
+    let sheet = rubra.draw2d.Sheet.new(DOTS_WIDE.to_f32(), DOTS_HIGH.to_f32())
+    let side = SPRITE_FRAMES * DOTS_OF_FRAME
+    let sprites = sheet.keep_dots(sprite_dots(), side, side)
+    let bytes = std.sys.Fs.read(FONT_FILE) catch {
+        why => fail rubra.metal.Problem { why: "cannot read $FONT_FILE, which Bevy's program writes: $why" }
+    }
+    let font = rubra.draw2d.Font.read(bytes) catch {
+        why => fail rubra.metal.Problem { why: "cannot use $FONT_FILE: ${why.why()}" }
+    }
+    let fonts = sheet.keep_fonts(rubra.draw2d.Fonts.of(move font))
+    let card = rubra.metal.open()?
+    let canvas = card.canvas(DOTS_WIDE, DOTS_HIGH)?
+    let began: u64 = 0
+    for frame in 0..WARM_FRAMES + FRAMES {
+        if frame == WARM_FRAMES {
+            card.finish(canvas)?
+            began = std.sys.Clock.now()
+        }
+        fill_sheet(mut sheet, flat, sprites, fonts, frame + 1)
+        card.paint_sheet(mut canvas, sheet)?
+    }
+    card.finish(canvas)?
+    let took = (std.sys.Clock.now() - began).to_f64() / 1.0e6 / FRAMES.to_f64()
+    let shot = card.read(canvas)?
+    canvas.close()
+    card.close()
+    let png = shot.to_png() catch { wrong => fail rubra.metal.Problem { why: wrong.why.clone() } }
+    std.sys.Fs.write("dist/flat-rubra.png", png) catch {
+        why => fail rubra.metal.Problem { why: "cannot write the picture: $why" }
+    }
+    took
+}
+
+priv fn fill_sheet(
+    mut sheet: rubra.draw2d.Sheet,
+    flat: Flat,
+    sprites: rubra.draw2d.ImageId,
+    fonts: rubra.draw2d.FontsId,
+    frame: u64,
+) {
+    sheet.clear()
+    sheet.fill(rubra.core.Colour.SLATE)
+    let seconds = frame.to_f32() / 60.0
+    let dots = DOTS_OF_FRAME.to_f32()
+    for sprite in flat.sprites {
+        let (at, angle) = sprite_at(sprite, seconds)
+        sheet.placing = rubra.draw2d.Affine.turned(angle).then(rubra.draw2d.Affine.moved(at))
+        let (column, row) = (sprite.frame % SPRITE_FRAMES, sprite.frame / SPRITE_FRAMES)
+        let part = rubra.draw2d.Area.new(column.to_f32() * dots, row.to_f32() * dots, dots, dots)
+        let half = sprite.size / 2.0
+        let c = sprite.colour
+        let colour = rubra.core.Colour.new(c[0], c[1], c[2], c[3])
+        let area = rubra.draw2d.Area.new(-half, -half, sprite.size, sprite.size)
+        sheet.picture(sprites, area, colour, .Some(part))
+    }
+    sheet.placing = rubra.draw2d.Affine.SAME
+    for label in flat.labels {
+        sheet.text("Score ${label.number + frame}", label.at, label.size, rubra.core.Colour.WHITE, fonts)
+    }
+}

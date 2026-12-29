@@ -1,0 +1,187 @@
+/// Damaging good fonts at random, with the same damage in every run.
+namespace rubra.draw2d
+
+/// How many broken fonts have to do no harm, as `better.files` in PARITY.md says.
+priv const BROKEN_FONTS: u64 = 10_000
+
+/// A font that has a bit of everything: joined letters, forms, kerning, marks, chains and names.
+priv fn font_of_everything() -> MadeFont {
+    let made = made_with("abfiبا\u{301}\u{64E}")
+    for _ in 0u64..4 { let _ = make_letter(mut made, 0xE000 + made.shapes.len().to_u32(), 500) }
+    let words = WIDE_NUMBERS.to_i64() + ARE_DISTANCES.to_i64()
+    made.shapes[2] = letter_of_parts([
+        [words + HAS_MORE.to_i64(), 1, 0, 0],
+        [words + HAS_SCALE.to_i64(), 3, 30, 250, 0x2000],
+    ])
+    made.tables.push(("name", names_table([(1, "Test"), (2, "Regular")])))
+    made.tables.push(("GDEF", marks_table(7, 8, 1, 6)))
+    made.tables.push(("kern", old_kerning(false)))
+    let split = laid_out([.N(1), .At(0), .N(1), .At(1)], [letters_listed([1]), shorts([2, 2, 9])])
+    made.tables.push(("GSUB", rules_table("DFLT", [
+        ("liga", [0]),
+        ("calt", [2]),
+        ("ccmp", [3]),
+        ("init", [1]),
+    ], [
+        MadeRule { form: 4, parts: [joining_part(3, [(9, [4])])] },
+        MadeRule { form: 1, parts: [swapping_part([2, 5], [10, 11])] },
+        MadeRule { form: 6, parts: [beside_part([1], 2, [3], 1)] },
+        MadeRule { form: 2, parts: [split] },
+    ])))
+    let marks = marks_held([(100, 600), (100, 600)])
+    let bases = laid_out([.N(2), .At(0), .At(1)], [shorts([1, 250, 650]), shorts([1, 300, 700])])
+    let on_base = laid_out([.N(1), .At(0), .At(1), .N(1), .At(2), .At(3)], [
+        letters_ranged(7, 8), letters_ranged(1, 2), marks, bases,
+    ])
+    let chain = laid_out([.N(1), .At(0), .N(1), .At(1), .At(2)], [
+        letters_listed([1]), shorts([1, 50, 0]), shorts([1, 450, 100]),
+    ])
+    made.tables.push(("GPOS", rules_table("DFLT", [("kern", [0]), ("mark", [1]), ("curs", [2])], [
+        MadeRule { form: 2, parts: [listed_pairs()] },
+        MadeRule { form: 4, parts: [on_base] },
+        MadeRule { form: 3, parts: [chain] },
+    ])))
+    made
+}
+
+/// A font with PostScript outlines, two groups of letters and routines.
+priv fn postscript_of_everything() -> MadeFont {
+    let start = program([.Number(7), .Sign(22), .Sign(11)])
+    let line = program([.Number(5), .Number(6), .Sign(5), .Sign(11)])
+    let up = program([.Number(9), .Sign(7), .Sign(11)])
+    let letter = program([.Number(-107), .Sign(29), .Number(-107), .Sign(10), .Sign(14)])
+    let curve = program([
+        .Number(0), .Sign(22), .Number(1), .Number(2), .Number(300), .Number(4), .Number(5), .Number(6),
+        .Sign(8), .Number(1), .Number(2), .Number(3), .Number(4), .Sign(30), .Sign(14),
+    ])
+    let made = made_with("ab")
+    made.tables.push(("CFF ", postscript_table([[14], letter, curve], [start], [line, up], true)))
+    made
+}
+
+/// Damages up to four places. Whole numbers of 2 bytes and single bits are both hit often.
+priv fn damage(bytes: [u8], mut chance: rubra.core.Random) -> Vec<u8> {
+    let broken = bytes.to_vec()
+    for _ in 0..=chance.below(4) {
+        if broken.is_empty() { return broken }
+        let at = chance.below(broken.len())
+        match chance.below(8) {
+            0 | 1 => broken[at] ^= 1u8 << chance.below(8).to_u8()
+            2 => broken[at] = 255
+            3 => broken[at] = 0
+            4 => broken[at] = chance.below(256).to_u8()
+            5 => broken.truncate(at)
+            6 => for i in at..std.num.min(at + 2, broken.len()) { broken[i] = 255 }
+            _ => {
+                let from = chance.below(broken.len())
+                let count = std.num.min(8, broken.len() - std.num.max(at, from))
+                for i in 0..count { broken[at + i] = broken[from + i] }
+            }
+        }
+    }
+    broken
+}
+
+/// Uses everything that a font has, as a game would. Gives how many of its letters can be drawn.
+priv fn use_font(move font: Font, mut layout: Layout) -> u64 {
+    let drawn: u64 = 0
+    for number in 0..std.num.min(font.letters(), 16) {
+        let outline = try font.read_outline(number)
+        if outline is .Ok(_) { drawn += 1 }
+        if outline is .Err(why) { assert !why.why().is_empty() }
+    }
+    let fonts = Fonts.of(move font)
+    layout.set(fonts, "abfi fa\u{301}b\u{301} aaab", TextStyle { widest: .Some(60.0) })
+    layout.set(fonts, "بابا\u{64E} با", TextStyle { widest: .Some(40.0), align: .Both })
+    let _ = layout.byte_at(math.Vec2.new(20.0, 10.0))
+    let _ = layout.cursor(4)
+    drawn
+}
+
+/// Reads `count` damaged copies of a font. Only tables are damaged, one or two of them, as a file whose list
+/// of tables is broken is turned down before anything else is looked at.
+priv fn read_broken(made: MadeFont, count: u64, seed: u64) -> (u64, u64) {
+    let chance = rubra.core.Random.new(seed)
+    let layout = Layout.new()
+    let tables = made_tables(made)
+    let (whole, refused) = (0u64, 0u64)
+    for _ in 0..count {
+        let broken = tables.clone()
+        for _ in 0..=chance.below(2) {
+            let which = chance.below(broken.len())
+            broken[which].1 = damage(broken[which].1, mut chance)
+        }
+        match (try Font.read(font_file(broken))) {
+            .Ok(font) => {
+                let _ = use_font(font.clone(), mut layout)
+                whole += 1
+            }
+            .Err(why) => {
+                assert !why.why().is_empty()
+                refused += 1
+            }
+        }
+    }
+    (whole, refused)
+}
+
+test "better.files: thousands of broken fonts do no harm" {
+    let (whole, refused) = read_broken(font_of_everything(), BROKEN_FONTS / 2, 11)
+    // Damage to one rule or one letter leaves a font that works, and damage to its head does not.
+    assert whole > BROKEN_FONTS / 5 && refused > BROKEN_FONTS / 50
+    let (more, turned_down) = read_broken(postscript_of_everything(), BROKEN_FONTS / 2, 12)
+    assert more > BROKEN_FONTS / 5 && turned_down > BROKEN_FONTS / 50
+}
+
+test "better.files: a font that is cut off anywhere is refused with a reason" {
+    let good = made_file(font_of_everything())
+    assert (try Font.read(good)).is_ok()
+    for length in 0..good.len() {
+        assert (try Font.read(good[0..length])) is .Err(why) && !why.why().is_empty()
+    }
+    // Each byte of the list of tables in turn. Some of them, such as the checksums, are not looked at.
+    let refused: u64 = 0
+    for at in 0..12 + 16 * short_at(good, 4) {
+        let broken = good.clone()
+        broken[at] ^= 0x90
+        match (try Font.read(broken)) {
+            .Ok(font) => { let _ = use_font(font.clone(), mut Layout.new()) }
+            .Err(_) => refused += 1
+        }
+    }
+    assert refused > 50
+    assert (try Font.read([])) is .Err(_)
+    assert (try Font.read(b"wOF2 and so on, for the web")) is .Err(.Unknown(_))
+}
+
+test "better.files: a small font cannot ask for much memory or for ever" {
+    // A table named again and again, each time as long as the file.
+    let file = made_file(made_with("a"))
+    let long: Vec<u8> = Vec.filled(4_000_000, 0)
+    let bytes = shorts([1, 0, 60, 0, 0, 0])
+    for _ in 0u64..60 {
+        bytes.push_bytes("glyf")
+        for number in [0i64, 972, 4_000_000] { put_long(mut bytes, number) }
+    }
+    bytes.push_bytes(long)
+    assert file.len() < 2_000 && (try Font.read(bytes)) is .Err(.TooLarge(_))
+
+    // Rules that call each other: each of 8 calls itself 60 times.
+    let calls: Vec<Put> = [.N(3), .N(1), .N(60), .At(0)]
+    for _ in 0u64..60 {
+        calls.push(.N(0))
+        calls.push(.N(0))
+    }
+    let circle = MadeRule { form: 5, parts: [laid_out(calls, [letters_listed([1])])] }
+    let fonts = replacing("a", "latn", "calt", [circle])?
+    assert becomes(fonts, "aaaaaaaa") == [1, 1, 1, 1, 1, 1, 1, 1]
+    // Letters that become many, which become many again.
+    let numbers: Vec<i64> = [60]
+    for _ in 0u64..60 { numbers.push(1) }
+    let split = laid_out([.N(1), .At(0), .N(1), .At(1)], [letters_listed([1]), shorts(numbers)])
+    let rule = MadeRule { form: 2, parts: [split] }
+    let many = replacing_by("a", "latn", [("ccmp", [0, 1, 2, 3, 4, 5])], [
+        rule.clone(), rule.clone(), rule.clone(), rule.clone(), rule.clone(), rule,
+    ])?
+    assert Layout.of(many, "a").letters.len() <= LOOKS + LOOKS_FOR_EACH
+}

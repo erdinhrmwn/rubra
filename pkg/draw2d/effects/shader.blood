@@ -1,0 +1,167 @@
+/// The shader of each pass: what they have in common, and which piece belongs to which.
+namespace rubra.draw2d
+
+/// Where the shader of a pass expects `Pass.numbers`.
+pub const PASS_AT: u64 = 0
+/// The way to look between dots.
+pub const PASS_SAMPLER_AT: u64 = 1
+/// The picture that it looks into.
+pub const PASS_IMAGE_AT: u64 = 16
+/// Picture 1, for passes that have a second one.
+pub const SECOND_IMAGE_AT: u64 = 17
+/// How far away everything in the 3D picture below is.
+pub const PASS_DEPTH_AT: u64 = 18
+
+priv const COMMON: str = """
+struct Given {
+    // How large the picture is that is made, how many dots a point has, and the seconds since the beginning.
+    size: vec4f,
+    // The dots that change: from the left and top up to the right and bottom.
+    cut: vec4f,
+    // See `Below`.
+    lens: vec4f,
+    to_sun: vec4f,
+    sunlight: vec4f,
+    up: vec4f,
+    values: array<vec4f, 4>,
+}
+
+@group(0) @binding(0) var<uniform> given: Given;
+@group(0) @binding(1) var smooth_sampler: sampler;
+@group(0) @binding(16) var picture: texture_2d<f32>;
+@group(0) @binding(17) var second: texture_2d<f32>;
+@group(0) @binding(18) var depths: texture_depth_2d;
+
+fn picture_size() -> vec2f { return vec2f(textureDimensions(picture)); }
+
+// One dot, or the closest one beside the picture.
+fn colour_at(dot: vec2f) -> vec4f {
+    let last = vec2i(textureDimensions(picture)) - 1;
+    return textureLoad(picture, clamp(vec2i(floor(dot)), vec2i(0), last), 0);
+}
+
+// Any place, from 0 to 1.
+fn smooth_at(uv: vec2f) -> vec4f { return textureSampleLevel(picture, smooth_sampler, uv, 0.0); }
+
+fn brightness(light: vec3f) -> f32 { return dot(light, vec3f(0.2126, 0.7152, 0.0722)); }
+"""
+
+/// For passes that ask how far away something is. Places are told as the eye sees them: to the right, up, and
+/// away from it, in metres.
+priv const DEPTHS: str = """
+// 0 where nothing is.
+fn raw_depth(uv: vec2f) -> f32 {
+    let size = vec2i(textureDimensions(depths));
+    return textureLoad(depths, clamp(vec2i(floor(uv * vec2f(size))), vec2i(0), size - 1), 0);
+}
+
+fn depth_at(uv: vec2f) -> f32 { return in_metres(raw_depth(uv)); }
+
+fn in_metres(z: f32) -> f32 {
+    if given.lens.w > 0.0 { return given.lens.z + (1.0 - z) * (given.lens.w - given.lens.z); }
+    return given.lens.z / max(z, 0.0000001);
+}
+
+// How far to the side something is for each metre away. Without perspective that does not grow.
+fn widening(depth: f32) -> f32 { return select(depth, 1.0, given.lens.w > 0.0); }
+
+fn place_at(uv: vec2f, depth: f32) -> vec3f {
+    let aside = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) * given.lens.xy * widening(depth);
+    return vec3f(aside, depth);
+}
+
+fn uv_of(place: vec3f) -> vec2f {
+    let aside = place.xy / (given.lens.xy * widening(place.z));
+    return vec2f(aside.x * 0.5 + 0.5, 0.5 - aside.y * 0.5);
+}
+
+// How far a place is behind what is seen there. Between four dots of one surface the depth goes evenly, or
+// everything on level ground would be behind that. At an edge only the closest dot counts.
+fn behind_by(place: vec3f) -> f32 {
+    let uv = uv_of(place);
+    let size = vec2f(textureDimensions(depths));
+    let at = uv * size - 0.5;
+    let first = (floor(at) + 0.5) / size;
+    let part = fract(at);
+    let dot = 1.0 / size;
+    let a = raw_depth(first);
+    let b = raw_depth(first + vec2f(dot.x, 0.0));
+    let c = raw_depth(first + vec2f(0.0, dot.y));
+    let d = raw_depth(first + dot);
+    let closest = max(max(a, b), max(c, d));
+    let between = mix(mix(a, b, part.x), mix(c, d, part.x), part.y);
+    // The next dot on level ground differs by more, the further away and the lower the eye.
+    let is_even = closest - min(min(a, b), min(c, d)) < closest * 0.1;
+    return place.z - in_metres(select(raw_depth(uv), between, is_even));
+}
+
+// The way that a surface faces, from the closer neighbour on each side, so that edges stay edges.
+fn normal_at(uv: vec2f, place: vec3f) -> vec3f {
+    let dot = 1.0 / vec2f(textureDimensions(depths));
+    let left = place - seen_place(uv - vec2f(dot.x, 0.0));
+    let right = seen_place(uv + vec2f(dot.x, 0.0)) - place;
+    let above = seen_place(uv - vec2f(0.0, dot.y)) - place;
+    let below = place - seen_place(uv + vec2f(0.0, dot.y));
+    // Beside the picture is no neighbour.
+    let is_left = uv.x > dot.x && (abs(left.z) < abs(right.z) || uv.x > 1.0 - dot.x);
+    let is_below = uv.y < 1.0 - dot.y && (abs(below.z) < abs(above.z) || uv.y < dot.y);
+    let across = select(right, left, is_left);
+    let upwards = select(above, below, is_below);
+    return normalize(cross(upwards, across));
+}
+
+// The place of what is seen there. A depth belongs to the middle of its dot, or level ground would get steps.
+fn seen_place(uv: vec2f) -> vec3f {
+    let middle = middle_of(uv);
+    return place_at(middle, depth_at(middle));
+}
+
+fn middle_of(uv: vec2f) -> vec2f {
+    let size = vec2f(textureDimensions(depths));
+    return (clamp(floor(uv * size), vec2f(0.0), size - 1.0) + 0.5) / size;
+}
+"""
+
+priv const COVER: str = """
+// One triangle over the whole picture.
+@vertex
+fn cover(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let across = f32((i << 1u) & 2u) * 2.0 - 1.0;
+    let up = f32(i & 2u) * 2.0 - 1.0;
+    return vec4f(across, up, 0.0, 1.0);
+}
+
+@fragment
+fn change(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let dot = at.xy;
+    if any(dot < given.cut.xy) || any(dot > given.cut.zw) { return colour_at(dot); }
+    return changed(dot);
+}
+"""
+
+/// The shader of a pass, with the functions `cover` for corners and `change` for dots.
+pub fn pass_shader(kind: PassKind) -> str {
+    let depths = if kind.needs_depth() { DEPTHS } else { "" }
+    let piece = match kind {
+        .Same => SAME
+        .Glow => "$SHINING_PART$GLOW"
+        .Shining => "$SHINING_PART$DOWN$SHINING"
+        .Halved => "$DOWN$HALVED"
+        .Doubled => DOUBLED
+        .Bloomed => BLOOMED
+        .Television => TELEVISION
+        .Fringes => FRINGES
+        .Grade => "$WHOLE$GRADE"
+        .Ripples => RIPPLES
+        .Edges => EDGES
+        .Tone => "$WHOLE$TONE"
+        .Blur => BLUR
+        .Openness => OPENNESS
+        .Corners => CORNERS
+        .Mist => MIST
+        .Sharpen => SHARPEN
+        .Reflections => REFLECTIONS
+        .Smooth => SMOOTH
+    }
+    "$COMMON$depths$piece$COVER"
+}

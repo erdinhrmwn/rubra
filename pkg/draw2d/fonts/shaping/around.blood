@@ -1,0 +1,272 @@
+/// Rules that look at what is around a letter, and then call other rules. Both tables have them, in the
+/// same three forms.
+namespace rubra.draw2d
+
+/// The most letters that one rule can ask for.
+priv const MOST_IN_RULE: u64 = 64
+
+/// How a rule names the letters that it asks for.
+@derive(Copy)
+priv enum RuleNaming {
+    Numbers
+    /// By classes, from the list of classes at this place.
+    Classes(u64)
+    /// By lists of letters, whose places are counted from here.
+    Lists(u64)
+}
+
+/// Where the parts of a rule lie: what has to stand before, the letters themselves, what has to come after,
+/// and which rules to call then.
+priv struct AroundRule {
+    before: u64 = 0
+    before_count: u64 = 0
+    within: u64
+    /// Letters of the rule without the first one, which was looked at already.
+    within_count: u64
+    after: u64 = 0
+    after_count: u64 = 0
+    calls: u64
+    calls_count: u64
+    before_naming: RuleNaming
+    naming: RuleNaming
+    after_naming: RuleNaming
+}
+
+priv fn wanted_in(table: [u8], naming: RuleNaming, at: u64) -> WantedLetter {
+    match naming {
+        .Numbers => .Number(short_at(table, at))
+        .Classes(list) => .Class { list, class: short_at(table, at) }
+        .Lists(base) => .Listed(spot_in(table, base, at))
+    }
+}
+
+/// Follows `count` letters from `from` on, or back from it. Gives where the last one is, and `NO_LETTER` when
+/// one is missing, and also how many were found.
+priv fn look_around(
+    font: Font,
+    table: [u8],
+    mut run: ShapeRun,
+    from: u64,
+    is_back: bool,
+    naming: RuleNaming,
+    at: u64,
+    count: u64,
+) -> (u64, u64) {
+    let place = from
+    for k in 0..count {
+        place = step_to(font, table, mut run, place, is_back, wanted_in(table, naming, at + k * 2), true)
+        if place == NO_LETTER { return (NO_LETTER, k) }
+    }
+    (place, count)
+}
+
+/// Uses a rule that looks around, on the letter at `i`.
+priv fn follow_step(
+    font: Font,
+    table: [u8],
+    mut run: ShapeRun,
+    at: u64,
+    i: u64,
+    depth: u64,
+    is_chained: bool,
+) -> Option<u64> {
+    if depth >= DEEPEST_RULE { return .None }
+    let form = short_at(table, at)
+    if form == 3 { return follow_lists(font, table, mut run, at, i, depth, is_chained) }
+    if form != 1 && form != 2 { return .None }
+
+    let number = run.letters[i].number
+    let place = listed_at(table, spot_in(table, at, at + 2), number)
+    if place == NO_LETTER { return .None }
+
+    let names: [RuleNaming; 3] = [.Numbers; 3]
+    let sets = at + 4
+    let choice = place
+    if form == 2 {
+        let own = spot_in(table, at, at + (if is_chained { 6u64 } else { 4 }))
+        names = [.Classes(spot_in(table, at, at + 4)), .Classes(own), .Classes(spot_in(table, at, at + 8))]
+        sets = at + (if is_chained { 10u64 } else { 6 })
+        choice = class_in(table, own, number)
+    }
+    if choice >= short_at(table, sets) { return .None }
+
+    let set = spot_in(table, at, sets + 2 + choice * 2)
+    if set == 0 { return .None }
+    for k in 0..short_at(table, set) {
+        let rule = spot_in(table, set, set + 2 + k * 2)
+        if rule == 0 || !may_look(mut run) { continue }
+        let found = if is_chained {
+            chained_rule(table, rule, names)
+        } else {
+            plain_rule(table, rule, names[1])
+        }
+        if try_rule(font, table, mut run, found, i, depth) is .Some(past) { return .Some(past) }
+    }
+    .None
+}
+
+/// A rule that says only which letters it wants.
+priv fn plain_rule(table: [u8], rule: u64, naming: RuleNaming) -> AroundRule {
+    let count = std.num.max(short_at(table, rule), 1) - 1
+    AroundRule {
+        within: rule + 4
+        within_count: count
+        calls: rule + 4 + count * 2
+        calls_count: short_at(table, rule + 2)
+        before_naming: naming
+        naming
+        after_naming: naming
+    }
+}
+
+/// A rule that says also what stands before and after those.
+priv fn chained_rule(table: [u8], rule: u64, names: [RuleNaming; 3]) -> AroundRule {
+    let before_count = short_at(table, rule)
+    let within = rule + 4 + before_count * 2
+    let within_count = std.num.max(short_at(table, within - 2), 1) - 1
+    let after = within + within_count * 2 + 2
+    let after_count = short_at(table, after - 2)
+    let calls = after + after_count * 2 + 2
+    AroundRule {
+        before: rule + 2
+        before_count
+        within
+        within_count
+        after
+        after_count
+        calls
+        calls_count: short_at(table, calls - 2)
+        before_naming: names[0]
+        naming: names[1]
+        after_naming: names[2]
+    }
+}
+
+/// The third form has one rule only, which names each letter by a list.
+priv fn follow_lists(
+    font: Font,
+    table: [u8],
+    mut run: ShapeRun,
+    at: u64,
+    i: u64,
+    depth: u64,
+    is_chained: bool,
+) -> Option<u64> {
+    let rule = if is_chained {
+        chained_rule(table, at + 2, [.Lists(at); 3])
+    } else {
+        let count = short_at(table, at + 2)
+        AroundRule {
+            within: at + 8
+            within_count: std.num.max(count, 1) - 1
+            calls: at + 6 + count * 2
+            calls_count: short_at(table, at + 4)
+            before_naming: .Lists(at)
+            naming: .Lists(at)
+            after_naming: .Lists(at)
+        }
+    }
+    // Here the list of the first letter stands among the others, so that all else lies 2 bytes further.
+    let first = rule.within
+    if is_chained {
+        rule.within += 2
+        let count = short_at(table, first - 2)
+        if count == 0 { return .None }
+        rule.after += 2
+        rule.after_count = short_at(table, rule.after - 2)
+        rule.calls = rule.after + rule.after_count * 2 + 2
+        rule.calls_count = short_at(table, rule.calls - 2)
+    } else {
+        first = at + 6
+    }
+    if listed_at(table, spot_in(table, at, first), run.letters[i].number) == NO_LETTER { return .None }
+    try_rule(font, table, mut run, rule, i, depth)
+}
+
+/// Looks whether all letters of a rule are there, and calls the rules that it names.
+priv fn try_rule(
+    font: Font,
+    table: [u8],
+    mut run: ShapeRun,
+    rule: AroundRule,
+    i: u64,
+    depth: u64,
+) -> Option<u64> {
+    if rule.within_count >= MOST_IN_RULE { return .None }
+
+    let places: [u64; 64] = [0; 64]
+    places[0] = i
+    for k in 0..rule.within_count {
+        let wanted = wanted_in(table, rule.naming, rule.within + k * 2)
+        let next = step_to(font, table, mut run, places[k], false, wanted, false)
+        if next == NO_LETTER { return .None }
+        places[k + 1] = next
+    }
+    let last = places[rule.within_count]
+    let before = rule.before_count
+    let after = rule.after_count
+    let (first, _) = look_around(font, table, mut run, i, true, rule.before_naming, rule.before, before)
+    if first == NO_LETTER { return .None }
+    let (end, _) = look_around(font, table, mut run, last, false, rule.after_naming, rule.after, after)
+    if end == NO_LETTER { return .None }
+
+    tie_letters(mut run, first, end)
+    .Some(call_rules(font, table, mut run, rule, mut places, depth))
+}
+
+/// Calls the rules that belong to letters of a rule. They can make the letters more or fewer. Gives where
+/// the first letter after them is.
+priv fn call_rules(
+    font: Font,
+    table: [u8],
+    mut run: ShapeRun,
+    rule: AroundRule,
+    mut places: [u64; 64],
+    depth: u64,
+) -> u64 {
+    let count = rule.within_count + 1
+    let past = places[count - 1] + 1
+    let signs = run.signs
+    let mark_set = run.mark_set
+    for k in 0..rule.calls_count {
+        let which = short_at(table, rule.calls + k * 4)
+        let called = rule_at(table, short_at(table, rule.calls + k * 4 + 2))
+        if which >= count || called == 0 || !may_look(mut run) { continue }
+        if run.letters[places[which]].is_gone { continue }
+
+        let length = run.letters.len()
+        begin_rule(mut run, table, called)
+        let done = use_rule_at(font, table, mut run, called, places[which], depth + 1)
+        run.signs = signs
+        run.mark_set = mark_set
+        if done is .None { continue }
+
+        let more = run.letters.len() - length
+        past += more
+        count = follow_change(run, mut places, count, which, more)
+        if count == 0 { break }
+    }
+    past
+}
+
+/// Puts the list of places right after a rule has made `more` letters behind `which`, or has taken some out.
+/// Gives how many places there are now.
+priv fn follow_change(run: ShapeRun, mut places: [u64; 64], count: u64, which: u64, more: u64) -> u64 {
+    if more > 0 {
+        let k = std.num.min(count + more, MOST_IN_RULE)
+        let kept = k
+        while k > which + 1 {
+            k -= 1
+            places[k] = if k > which + more { places[k - more] + more } else { places[which] + k - which }
+        }
+        return kept
+    }
+
+    let kept: u64 = 0
+    for k in 0..count {
+        if run.letters[places[k]].is_gone { continue }
+        places[kept] = places[k]
+        kept += 1
+    }
+    kept
+}

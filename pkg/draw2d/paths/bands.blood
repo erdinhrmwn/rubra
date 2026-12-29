@@ -1,0 +1,333 @@
+/// Soft edges as long bands beside lines that only pass through a part of the picture.
+///
+/// The cover of a dot depends only on how far its middle is from a line, as long as no corner and no crossing
+/// is near. Across the line it falls straight for the most part, with a short curve at both ends. Four knees,
+/// two on each side, follow that to 4 of 100 at worst. The bands of several lines may overlap, as on a thin
+/// line: the square is cut along all knees of all lines, and the cover at each corner is the sum of what the
+/// lines give.
+namespace rubra.draw2d
+
+/// With more lines than this, or with more chains of them, a square is cut into four instead.
+priv const MOST_LINES: u64 = 12
+priv const MOST_CHAINS: u64 = 4
+
+/// The cosines of how far one line may turn from the next, and of how far all of them may turn from the
+/// first. That is 11 and 20 degrees. The cover beside such a bend is off by no more than 3 of 100.
+priv const SMALL_TURN: f64 = 0.98
+priv const WHOLE_TURN: f64 = 0.94
+
+/// Where the knees are, as a part of how far the curve at the end goes, and what is covered at the outer one.
+/// Tried out for the smallest difference on average over all directions, which is 1 of 100 at 45 degrees.
+priv const INNER_KNEE: f64 = 0.35
+priv const OUTER_KNEE: f64 = 0.85
+priv const KNEE_COVER: f64 = 0.17
+
+/// Closer than this to a cut a corner counts as lying on it. Graphics cards round to steps of this size.
+priv const ON_CUT: f64 = 1.0 / 256.0
+
+/// Lines that go on from one another through the square. Beside them the cover goes from one side to the
+/// other.
+@derive(Copy)
+priv struct Chain {
+    /// Which of the lines in the room they are.
+    from: u64
+    to: u64
+    /// 1 when the side above 0 is inside and the other is not, -1 for the opposite, and 0 when both are the
+    /// same.
+    gain: f64
+    inner: f64
+    outer: f64
+    knee_cover: f64
+}
+
+priv struct BandRoom {
+    /// Numbers of edges, chain after chain.
+    lines: Vec<u64> = []
+    chains: Vec<Chain> = []
+    cuts: CutRoom = CutRoom {}
+}
+
+/// Fills a square with bands if lines only pass through it, or says that it cannot.
+priv fn lay_bands(
+    mut room: PathRoom,
+    square: Square,
+    group: LineStretch,
+    turns: i32,
+    how: Filling,
+    mut pieces: Pieces,
+) -> bool {
+    if group.to - group.from > MOST_LINES { return false }
+    if !find_chains(mut room, group) { return false }
+
+    let around = Square { x: square.x - NEAR, y: square.y - NEAR, size: square.size + 2.0 * NEAR }
+    for chain in room.band.chains {
+        if !is_smooth(room, chain, around) { return false }
+    }
+    if do_cross(room, around) { return false }
+
+    let base = find_sides(mut room, square, around, turns, how.rule)
+    cut_square(mut room, square)
+    lay_cuts(mut room, base, how.dots, mut pieces)
+    true
+}
+
+/// Sorts the edges of a group into chains. It fails when there are too many, or when one has no beginning,
+/// which means that a whole outline lies in the square.
+priv fn find_chains(mut room: PathRoom, group: LineStretch) -> bool {
+    room.band.lines.clear()
+    room.band.chains.clear()
+    for i in group.from..group.to {
+        let at = room.groups[i]
+        if has_edge(room, group, room.edges[at].before) { continue }
+        if room.band.chains.len() == MOST_CHAINS { return false }
+
+        let from = room.band.lines.len()
+        while has_edge(room, group, at) {
+            room.band.lines.push(at)
+            at = room.edges[at].after
+        }
+        let to = room.band.lines.len()
+        room.band.chains.push(Chain { from, to, gain: 0.0, inner: 0.0, outer: 0.0, knee_cover: 0.0 })
+    }
+    room.band.lines.len() == group.to - group.from
+}
+
+priv fn has_edge(room: PathRoom, group: LineStretch, edge: u64) -> bool {
+    for i in group.from..group.to {
+        if room.groups[i] == edge { return true }
+    }
+    false
+}
+
+/// Line number `i` of the chains.
+priv fn band_line(room: PathRoom, i: u64) -> Edge { room.edges[room.band.lines[i]] }
+
+/// Whether a chain goes all the way through the square, and bends so little that each place belongs to the
+/// line nearest to it.
+priv fn is_smooth(room: PathRoom, chain: Chain, around: Square) -> bool {
+    let (first, last) = (band_line(room, chain.from), band_line(room, chain.to - 1))
+    // An end right on the border can be there without the line that goes on from it.
+    let border = Square { x: around.x - ON_CUT, y: around.y - ON_CUT, size: around.size + 2.0 * ON_CUT }
+    if is_within(border, first.ax, first.ay) || is_within(border, last.bx, last.by) { return false }
+
+    for i in chain.from + 1..chain.to {
+        let (before, here) = (band_line(room, i - 1), band_line(room, i))
+        if likeness(before, here) < SMALL_TURN || likeness(first, here) < WHOLE_TURN { return false }
+        if i + 1 < chain.to && do_bends_meet(before, here, band_line(room, i + 1), around) { return false }
+    }
+    true
+}
+
+/// The cosine of the angle between two lines.
+priv fn likeness(a: Edge, b: Edge) -> f64 { a.along_x * b.along_x + a.along_y * b.along_y }
+
+/// How far past the bend between two lines a place is, along both of them.
+priv fn past_bend(before: Edge, after: Edge, x: f64, y: f64) -> f64 {
+    let (along_x, along_y) = (before.along_x + after.along_x, before.along_y + after.along_y)
+    // Both have a length of 1 and point nearly the same way, so half of the sum has a length of about 1.
+    ((x - after.ax) * along_x + (y - after.ay) * along_y) / 2.0
+}
+
+/// Whether the cuts at both ends of the line `here` meet within the square.
+priv fn do_bends_meet(before: Edge, here: Edge, after: Edge, around: Square) -> bool {
+    // On the first cut, at the end of a walk `far` across `before` and `here`, the second cut is reached.
+    let (way_x, way_y) = (-(before.along_y + here.along_y) / 2.0, (before.along_x + here.along_x) / 2.0)
+    let start = past_bend(here, after, here.ax, here.ay)
+    let change = past_bend(here, after, here.ax + way_x, here.ay + way_y) - start
+    if std.f64.abs(change) * 1_000_000_000.0 < std.f64.abs(start) { return false }
+
+    let far = -start / change
+    is_within(around, here.ax + way_x * far, here.ay + way_y * far)
+}
+
+priv fn is_within(square: Square, x: f64, y: f64) -> bool {
+    x >= square.x && y >= square.y && x <= square.x + square.size && y <= square.y + square.size
+}
+
+/// Whether lines of two different chains cross in the square.
+priv fn do_cross(room: PathRoom, around: Square) -> bool {
+    for i in 0..room.band.chains.len() {
+        let chain = room.band.chains[i]
+        for one in chain.from..chain.to {
+            for other in chain.to..room.band.lines.len() {
+                if do_lines_cross(band_line(room, one), band_line(room, other), around) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn do_lines_cross(a: Edge, b: Edge, around: Square) -> bool {
+    let (from, to) = (side_of(b, a.ax, a.ay), side_of(b, a.bx, a.by))
+    let (start, end) = (side_of(a, b.ax, b.ay), side_of(a, b.bx, b.by))
+    if (from > 0.0 && to > 0.0) || (from < 0.0 && to < 0.0) { return false }
+    if (start > 0.0 && end > 0.0) || (start < 0.0 && end < 0.0) { return false }
+    // Two that lie on each other stay side by side.
+    if from == to { return false }
+
+    let part = from / (from - to)
+    is_within(around, a.ax + (a.bx - a.ax) * part, a.ay + (a.by - a.ay) * part)
+}
+
+/// How far a place is from a chain, and on which side.
+priv fn far_from(room: PathRoom, chain: Chain, x: f64, y: f64) -> f64 {
+    let line = band_line(room, chain.from)
+    for i in chain.from + 1..chain.to {
+        let next = band_line(room, i)
+        if past_bend(line, next, x, y) <= 0.0 { break }
+        line = next
+    }
+    side_of(line, x, y)
+}
+
+/// Finds out for each chain which side of it is inside. It gives the cover where all sides are below 0.
+priv fn find_sides(mut room: PathRoom, square: Square, around: Square, turns: i32, rule: Inside) -> f64 {
+    let (x, y) = (square.x + ODD_X, square.y + ODD_Y)
+    let base = if is_inside(rule, turns) { 1.0 } else { 0.0 }
+    for i in 0..room.band.chains.len() {
+        let chain = room.band.chains[i]
+        let (on_x, on_y) = place_on_line(band_line(room, chain.from), around)
+        // How often the path goes around the place right beside the chain where its side is below 0.
+        let below = turns
+        for j in 0..room.band.chains.len() {
+            let other = room.band.chains[j]
+            if far_from(room, other, x, y) > 0.0 { below -= 1 }
+            if j != i && is_above(room, i, j, far_from(room, other, on_x, on_y)) { below += 1 }
+        }
+        chain.gain = 0.0
+        if is_inside(rule, below + 1) { chain.gain += 1.0 }
+        if is_inside(rule, below) { chain.gain -= 1.0 }
+        if far_from(room, chain, x, y) > 0.0 { base -= chain.gain }
+        room.band.chains[i] = with_knees(room, chain)
+    }
+    base
+}
+
+/// Whether a place on chain `i` is above 0 on chain `j`, from which it is `far` away. When the two lie on
+/// each other, the one that comes first counts as the one further up or left, seen across the first chain.
+priv fn is_above(room: PathRoom, i: u64, j: u64, far: f64) -> bool {
+    if std.f64.abs(far) > SAME_ORDER { return far > 0.0 }
+
+    let first = band_line(room, room.band.chains[0].from)
+    let is_along = likeness(first, band_line(room, room.band.chains[j].from)) > 0.0
+    (j < i) == is_along
+}
+
+/// The middle of what a line has in a square.
+priv fn place_on_line(line: Edge, square: Square) -> (f64, f64) {
+    let (way_x, way_y) = (line.bx - line.ax, line.by - line.ay)
+    let (from, to) = (0.0f64, 1.0f64)
+    for side in 0..2 {
+        let (way, start) = if side == 0 { (way_x, square.x - line.ax) } else { (way_y, square.y - line.ay) }
+        if way == 0.0 { continue }
+
+        let (one, two) = (start / way, (start + square.size) / way)
+        from = std.f64.max(from, std.f64.min(one, two))
+        to = std.f64.min(to, std.f64.max(one, two))
+    }
+    let part = (from + to) / 2.0
+    (line.ax + way_x * part, line.ay + way_y * part)
+}
+
+/// Works out where the knees are. A dot is a square, so that depends on where the line points.
+priv fn with_knees(room: PathRoom, chain: Chain) -> Chain {
+    let (first, last) = (band_line(room, chain.from), band_line(room, chain.to - 1))
+    let (x, y) = (std.f64.abs(first.along_x + last.along_x), std.f64.abs(first.along_y + last.along_y))
+    let length = std.f64.hypot(x, y)
+    let (large, small) = (std.f64.max(x, y) / length, std.f64.min(x, y) / length)
+    let straight = (large - small) / 2.0
+    Chain {
+        inner: straight + small * INNER_KNEE
+        outer: straight + small * OUTER_KNEE
+        knee_cover: KNEE_COVER * small / large
+        ..chain
+    }
+}
+
+/// Cuts the square along the bends and the knees of all chains that have an inside and an outside.
+priv fn cut_square(mut room: PathRoom, square: Square) {
+    begin_cuts(mut room.band.cuts, square)
+    for chain in room.band.chains {
+        if chain.gain == 0.0 { continue }
+        for i in chain.from + 1..chain.to {
+            let (before, after) = (band_line(room, i - 1), band_line(room, i))
+            for corner in 0..room.band.cuts.corners.len() {
+                let place = room.band.cuts.corners[corner]
+                room.band.cuts.corners[corner].far[0] = past_bend(before, after, place.x, place.y)
+            }
+            cut_all(mut room.band.cuts, 0, 0.0)
+        }
+    }
+    for i in 0..room.band.chains.len() {
+        for corner in 0..room.band.cuts.corners.len() {
+            let place = room.band.cuts.corners[corner]
+            room.band.cuts.corners[corner].far[i] = far_from(room, room.band.chains[i], place.x, place.y)
+        }
+    }
+    for i in 0..room.band.chains.len() {
+        let chain = room.band.chains[i]
+        if chain.gain == 0.0 { continue }
+        cut_all(mut room.band.cuts, i, -chain.outer)
+        cut_all(mut room.band.cuts, i, chain.outer)
+        // A level or upright line has only two knees.
+        if chain.outer - chain.inner < ON_CUT { continue }
+        cut_all(mut room.band.cuts, i, -chain.inner)
+        cut_all(mut room.band.cuts, i, chain.inner)
+    }
+}
+
+/// How much a chain covers so far from it: 0 to 1 from the side below 0 to the other.
+priv fn cover_beside(chain: Chain, far: f64) -> f64 {
+    let away = std.f64.abs(far)
+    let least = 0.0f64
+    if away < chain.inner {
+        least = 0.5 - (0.5 - chain.knee_cover) * away / chain.inner
+    } else if away < chain.outer {
+        least = chain.knee_cover * (chain.outer - away) / (chain.outer - chain.inner)
+    }
+    if far > 0.0 { 1.0 - least } else { least }
+}
+
+/// Makes triangles from what the cuts have left.
+priv fn lay_cuts(mut room: PathRoom, base: f64, dots: f32, mut pieces: Pieces) {
+    room.sweep.covers.clear()
+    room.corners.clear()
+    for corner in room.band.cuts.corners {
+        let cover = base
+        for i in 0..room.band.chains.len() {
+            let chain = room.band.chains[i]
+            if chain.gain != 0.0 { cover += chain.gain * cover_beside(chain, corner.far[i]) }
+        }
+        room.sweep.covers.push(rounded(cover))
+        room.corners.push(NO_CORNER)
+    }
+    let from: u64 = 0
+    for piece in 0..room.band.cuts.ends.len() {
+        let to = room.band.cuts.ends[piece]
+        if is_seen_piece(room, from, to) { lay_piece(mut room, from, to, dots, mut pieces) }
+        from = to
+    }
+}
+
+/// Whether anything of a piece is covered.
+priv fn is_seen_piece(room: PathRoom, from: u64, to: u64) -> bool {
+    for i in from..to {
+        if room.sweep.covers[room.band.cuts.rims[i]] > 0.0 { return true }
+    }
+    false
+}
+
+priv fn lay_piece(mut room: PathRoom, from: u64, to: u64, dots: f32, mut pieces: Pieces) {
+    for i in from..to {
+        let at = room.band.cuts.rims[i]
+        if room.corners[at] != NO_CORNER { continue }
+
+        let place = room.band.cuts.corners[at]
+        room.corners[at] = add_piece_corner(mut pieces, place.x, place.y, room.sweep.covers[at], dots)
+    }
+    let first = room.corners[room.band.cuts.rims[from]]
+    for i in from + 2..to {
+        let before = room.corners[room.band.cuts.rims[i - 1]]
+        add_triangle(mut pieces, first, before, room.corners[room.band.cuts.rims[i]])
+    }
+}

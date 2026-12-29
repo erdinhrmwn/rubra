@@ -1,0 +1,158 @@
+/// Arcs of circles and ellipses, and smooth curves through places, as steps of a path.
+namespace rubra.draw2d
+
+/// Each curve covers at most this much of a circle. It is then off by 4 millionths of the radius.
+priv const MOST_ARC: f32 = std.f32.PI / 4.0
+
+/// An arc which starts at the size of a full turn is a full turn. No arc is longer.
+priv const FULL: f32 = std.f32.TAU
+
+/// Which way an arc takes from one place to another. A long one goes at least half around its ellipse.
+@derive(Copy, Eq)
+pub enum Around {
+    ShortWithClock
+    ShortAgainstClock
+    LongWithClock
+    LongAgainstClock
+}
+
+/// Goes along an ellipse with this middle, and with radii along its own x and y. It begins at the angle
+/// `from` and goes on by `by`, with the clock when that is above 0. The ellipse as a whole is turned by
+/// `turn`. When an outline has been begun, a straight line leads to the beginning of the arc.
+pub fn Path.arc(
+    mut path: Path,
+    middle: math.Vec2,
+    radii: math.Vec2,
+    from: f32,
+    by: f32,
+    turn: f32 = 0.0,
+) {
+    let round = Affine.resized(radii).then(Affine.turned(turn)).then(Affine.moved(middle))
+    let whole = std.f32.max(-FULL, std.f32.min(by, FULL))
+    let start = round.place(on_circle(from))
+    if path.is_open() { path.line_to(start) } else { path.move_to(start) }
+    if !std.f32.is_finite(from) { return }
+
+    add_arc(mut path, round, from, whole)
+}
+
+/// Goes from where it is to `place` along an ellipse of this size, which is turned by `turn`. There are up to
+/// four such ways, and `around` says which. An ellipse that is too small to reach `place` is made as large as
+/// it needs to be. This is the arc of SVG.
+pub fn Path.arc_to(
+    mut path: Path,
+    radii: math.Vec2,
+    turn: f32,
+    around: Around,
+    place: math.Vec2,
+) {
+    let from = path.end() ?? place
+    if !path.is_open() { path.move_to(from) }
+    let round = Affine.resized(radii.abs()).then(Affine.turned(turn))
+    let back = round.back()
+    // Without a size there is no arc, only a line.
+    let .Some(back) = back else { return path.line_to(place) }
+
+    // Where the ellipse is a circle with a radius of 1, only the way between the two places counts.
+    let way = back.way(place.sub(from))
+    let half = way.length() / 2.0
+    if half == 0.0 || !std.f32.is_finite(half) { return path.line_to(place) }
+
+    let larger = std.f32.max(half, 1.0)
+    let round = Affine.resized(math.Vec2.splat(larger)).then(round)
+    let along = way.scale(1.0 / (2.0 * half))
+    let near = half / larger
+    let far = std.f32.sqrt(std.f32.max(1.0 - near * near, 0.0))
+    let is_clockwise = around is .ShortWithClock | .LongWithClock
+    let side = if around is .ShortWithClock | .LongAgainstClock { far } else { -far }
+    // From the middle of the circle to where the arc begins and ends.
+    let across = math.Vec2.new(along.y, -along.x).scale(side)
+    let begins = across.sub(along.scale(near))
+    let ends = across.add(along.scale(near))
+    let middle = from.sub(round.way(begins))
+
+    let angle = std.f32.atan2(begins.y, begins.x)
+    let by = std.f32.rem_euclid(std.f32.atan2(ends.y, ends.x) - angle, FULL)
+    if !is_clockwise { by -= FULL }
+    add_arc(mut path, round.then(Affine.moved(middle)), angle, by)
+}
+
+/// A smooth curve that goes through all of these places, one after the other. It goes on from where the path
+/// is when an outline has been begun. A closed one comes back to its first place as smoothly.
+pub fn Path.smooth(mut path: Path, places: [math.Vec2], is_closed: bool = false) {
+    if places.len() == 0 { return }
+
+    if path.is_open() { path.line_to(places[0]) } else { path.move_to(places[0]) }
+    let count = places.len()
+    let curves = if is_closed { count } else { count - 1 }
+    for i in 0..curves {
+        let (from, to) = (places[i], places[(i + 1) % count])
+        let before = places[neighbour(i, count, false, is_closed)]
+        let after = places[neighbour((i + 1) % count, count, true, is_closed)]
+        // This way it is the same curve as `rubra.core.Spline`.
+        path.curve_to(
+            from.add(to.sub(before).scale(1.0 / 6.0)),
+            to.sub(after.sub(from).scale(1.0 / 6.0)),
+            to,
+        )
+    }
+    if is_closed { path.close() }
+}
+
+/// Where the path is, or nothing before its first step.
+pub fn Path.end(path: Path) -> Option<math.Vec2> {
+    let i = path.steps.len()
+    let is_back = false
+    while i > 0 {
+        i -= 1
+        match path.steps[i] {
+            .Move(to) => { return .Some(to) }
+            .Close => { is_back = true }
+            .Line(to) | .Bend(_, to) | .Curve(_, _, to) => {
+                if !is_back { return .Some(to) }
+            }
+        }
+    }
+    .None
+}
+
+/// Whether an outline has been begun and not closed, so that a line would go on from it.
+pub fn Path.is_open(path: Path) -> bool {
+    if path.steps.is_empty() { return false }
+    match path.steps[path.steps.len() - 1] {
+        .Close => false
+        _ => true
+    }
+}
+
+priv fn neighbour(i: u64, count: u64, is_next: bool, is_closed: bool) -> u64 {
+    if is_next {
+        if i + 1 < count { return i + 1 }
+        return if is_closed { 0 } else { i }
+    }
+    if i > 0 { return i - 1 }
+    if is_closed { count - 1 } else { i }
+}
+
+priv fn on_circle(angle: f32) -> math.Vec2 {
+    let (sine, cosine) = std.f32.sin_cos(angle)
+    math.Vec2.new(cosine, sine)
+}
+
+/// Adds the curves for an arc of the circle with a radius of 1, seen through `round`.
+priv fn add_arc(mut path: Path, round: Affine, from: f32, by: f32) {
+    let count = std.f32.ceil(std.f32.abs(by) / MOST_ARC - 0.001).to_u64()
+    if count == 0 { return }
+
+    let step = by / count.to_f32()
+    // How far the pulls lie out along the edge for a curve that keeps to the circle.
+    let pull = 4.0 / 3.0 * std.f32.tan(step / 4.0)
+    let here = on_circle(from)
+    for i in 1..=count {
+        let next = on_circle(from + step * i.to_f32())
+        let out = here.add(math.Vec2.new(-here.y, here.x).scale(pull))
+        let back = next.sub(math.Vec2.new(-next.y, next.x).scale(pull))
+        path.curve_to(round.place(out), round.place(back), round.place(next))
+        here = next
+    }
+}

@@ -1,0 +1,84 @@
+/// Works out effects over the whole picture, dot by dot.
+namespace rubra.headless
+
+/// Draws all effects before a stretch. They begin with the picture that is kept at `BEHIND_KEPT_AT`, and what
+/// they make takes its place.
+priv fn draw_effects(
+    mut painter: Painter,
+    sheet: rubra.draw2d.Sheet,
+    stretch: rubra.draw2d.Stretch,
+    below: rubra.draw2d.Below,
+    depth_at: u64,
+) fails { Problem } {
+    let (wide, high) = (painter.paper.wide, painter.paper.high)
+    let edge = rubra.shader.Sampler { right: .Edge, below: .Edge }
+    painter.given.samplers[rubra.draw2d.PASS_SAMPLER_AT] = edge
+    painter.given.image_at[rubra.draw2d.PASS_DEPTH_AT] = depth_at
+    for number in stretch.effects.0..stretch.effects.1 {
+        let kept: view rubra.draw2d.KeptEffect = sheet.kept_effects()[number]
+        for i in 0..kept.effect.pass_count(sheet.sharpness) {
+            let pass = kept.effect.pass(i, sheet.sharpness)
+            painter.given.give(rubra.draw2d.PASS_AT, pass.numbers(sheet, below, kept.cut, wide, high))
+            painter.given.image_at[rubra.draw2d.PASS_IMAGE_AT] = place_of_picture(pass.reads)
+            let second = if pass.has_second { place_of_picture(1) } else { BLANK_AT }
+            painter.given.image_at[rubra.draw2d.SECOND_IMAGE_AT] = second
+            let (made_wide, made_high) = rubra.draw2d.size_of_halving(wide, high, pass.writes)
+            let lights = lights_of_pass(mut painter, pass.kind, made_wide, made_high)?
+            let place = place_of_picture(pass.writes)
+            if pass.adds {
+                let before: view Vec<f32> = painter.given.images[place].lights
+                for k in 0..lights.len() { lights[k] = (lights[k] + before[k]).to_f16().to_f32() }
+            }
+            let image = rubra.shader.Image.with_light(move lights, made_wide, made_high)
+            painter.given.images[place] = move image
+        }
+    }
+}
+
+/// Where the pictures of a pass are kept: 0 is the whole one, and others are smaller.
+priv fn place_of_picture(number: u64) -> u64 {
+    if number == 0 { BEHIND_KEPT_AT } else { HALVINGS_AT + number - 1 }
+}
+
+/// Lets the shader of a pass work out every dot, four at a time.
+priv fn lights_of_pass(
+    mut painter: Painter,
+    kind: rubra.draw2d.PassKind,
+    wide: u64,
+    high: u64,
+) -> Vec<f32> fails { Problem } {
+    let at = change_for(mut painter, kind)?
+    painter.changes[at].begin(painter.given)
+    let place = place_of(painter.changes[at].takes, .Position) ?? 0
+    let out = painter.changes[at].gives[0].first
+    let lights: Vec<f32> = Vec.filled(wide * high * PARTS_OF_LIGHT, 0.0)
+    for row in 0..(high + 1) / 2 {
+        for column in 0..(wide + 1) / 2 {
+            let (left, top) = ((column * 2).to_f32() + 0.5, (row * 2).to_f32() + 0.5)
+            let across = std.simd.f32x4.from_array([left, left + 1.0, left, left + 1.0])
+            let down = std.simd.f32x4.from_array([top, top, top + 1.0, top + 1.0])
+            painter.changes[at].put(place, across)
+            painter.changes[at].put(place + 1, down)
+            let _ = painter.changes[at].run(painter.given, std.simd.boolx4.splat(true))
+            for part in 0..PARTS_OF_LIGHT {
+                let four = std.simd.f32x4.to_array(painter.changes[at].get(out + part))
+                for dot in 0..4u64 {
+                    let (x, y) = (column * 2 + dot % 2, row * 2 + dot / 2)
+                    if x >= wide || y >= high { continue }
+                    lights[(y * wide + x) * PARTS_OF_LIGHT + part] = four[dot].to_f16().to_f32()
+                }
+            }
+        }
+    }
+    lights
+}
+
+/// The place of the shader for a pass, which is made when it is first needed.
+priv fn change_for(mut painter: Painter, kind: rubra.draw2d.PassKind) -> u64 fails { Problem } {
+    if painter.known_changes.lookup(kind) is .Some(known) { return known }
+    let shader = rubra.shader.read(rubra.draw2d.pass_shader(kind)) catch { wrong => fail said(wrong) }
+    let program = shader.to_program("change") catch { wrong => fail said(wrong) }
+    painter.changes.push(move program)
+    painter.known_changes.insert(kind, painter.changes.len() - 1)
+    painter.changes.len() - 1
+}

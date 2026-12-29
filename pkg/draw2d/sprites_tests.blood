@@ -1,0 +1,263 @@
+/// Movements that show the right picture at the right time and tell each event once.
+namespace rubra.draw2d
+
+/// Six pictures of 10 by 20 dots in a row.
+priv fn six_pictures(mut sheet: Sheet) -> Sprites {
+    let image = Dots.new(60, 20, rubra.core.Colour.RED).keep(mut sheet)
+    Sprites.new(Parts { image, areas: grid(60, 20, 10, 20) })
+}
+
+/// The pictures that are shown after each tenth of a second, in the middle of them.
+priv fn pictures_shown(sprites: Sprites, mut player: Player, count: u64) -> Vec<u64> {
+    let all: Vec<u64> = []
+    player.advance(sprites, 0.05)
+    for _ in 0..count {
+        all.push(player.frame(sprites))
+        player.advance(sprites, 0.1)
+    }
+    all
+}
+
+test "draw2d.sprites: a sheet is cut into equal areas, with room at the edge and between them" {
+    let areas = grid(70, 47, 16, 16, 2, 3)
+    assert areas.len() == 6 && areas[0] == Area.new(2.0, 2.0, 16.0, 16.0)
+    assert areas[2] == Area.new(40.0, 2.0, 16.0, 16.0) && areas[5] == Area.new(40.0, 21.0, 16.0, 16.0)
+    assert grid(15, 64, 16, 16).is_empty() && grid(48, 32, 16, 16).len() == 6
+}
+
+test "draw2d.sprites: once, again and to and fro, forwards and backwards" {
+    let sheet = Sheet.new()
+    let sprites = six_pictures(mut sheet)
+    let once = sprites.add(Movement.new("fall", 2, 3, .Once))
+    let again = sprites.add(Movement.new("run", 0, 3))
+    let to_and_fro = sprites.add(Movement.new("breathe", 1, 4, .ToAndFro))
+    let forwards: [(u64, [u64; 9]); 3] = [
+        (once, [2, 3, 4, 4, 4, 4, 4, 4, 4])
+        (again, [0, 1, 2, 0, 1, 2, 0, 1, 2])
+        (to_and_fro, [1, 2, 3, 4, 3, 2, 1, 2, 3])
+    ]
+    for (movement, expected) in forwards {
+        let player = Player.new()
+        player.play(sprites, movement)
+        let shown = pictures_shown(sprites, mut player, 9)
+        for i in 0..9u64 { assert shown[i] == expected[i] }
+        assert player.is_over() == (movement == once)
+    }
+    let backwards: [(u64, [u64; 9]); 3] = [
+        (once, [4, 3, 2, 2, 2, 2, 2, 2, 2])
+        (again, [2, 1, 0, 2, 1, 0, 2, 1, 0])
+        (to_and_fro, [2, 3, 4, 3, 2, 1, 2, 3, 4])
+    ]
+    for (movement, expected) in backwards {
+        let player = Player.new(-1.0)
+        player.play(sprites, movement)
+        let shown = pictures_shown(sprites, mut player, 9)
+        for i in 0..9u64 { assert shown[i] == expected[i] }
+    }
+    assert std.f32.abs(sprites.seconds_of(to_and_fro) - 0.6) < 0.0001
+    assert sprites.find("breathe") == .Some(to_and_fro) && sprites.find("fly").is_none()
+}
+
+test "draw2d.sprites: each picture has its own time, and any speed goes through it" {
+    let sheet = Sheet.new()
+    let sprites = six_pictures(mut sheet)
+    sprites.frames[1].seconds = 0.4
+    let movement = Movement.new("hit", 0, 3)
+    movement.shown[2].seconds = .Some(0.25)
+    let hit = sprites.add(move movement)
+    // The pictures begin after 0, 0.1 and 0.5 seconds, and all of it after 0.75.
+    for speed in [0.25f32, 1.0, 3.0] {
+        for (seconds, frame) in [(0.09f32, 0u64), (0.11, 1), (0.49, 1), (0.51, 2), (0.74, 2), (0.76, 0)] {
+            let player = Player.new(speed)
+            player.play(sprites, hit)
+            player.advance(sprites, seconds / speed)
+            assert player.frame(sprites) == frame
+            assert std.f32.abs(player.seconds(sprites) - std.f32.rem_euclid(seconds, 0.75)) < 0.0001
+        }
+    }
+    let player = Player.new()
+    player.play(sprites, hit)
+    player.advance(sprites, 0.2)
+    player.is_paused = true
+    player.advance(sprites, 5.0)
+    assert std.f32.abs(player.seconds(sprites) - 0.2) < 0.0001
+    // Playing what plays already changes nothing, unless it is to begin anew.
+    player.is_paused = false
+    player.play(sprites, hit)
+    assert player.frame(sprites) == 1
+    player.play(sprites, hit, true)
+    assert player.frame(sprites) == 0 && player.seconds(sprites) == 0.0
+}
+
+/// All events within so many seconds, told in steps that chance makes as long as `longest` at most.
+priv fn events_told(sprites: Sprites, movement: u64, seconds: f32, longest: f32, speed: f32) -> Vec<u64> {
+    let all: Vec<u64> = []
+    let chance = rubra.core.Random.new(3)
+    let player = Player.new(speed)
+    player.play(sprites, movement)
+    let left = seconds
+    while left > 0.0 {
+        let step = std.f32.min(chance.between(0.0, longest), left)
+        player.advance_telling(sprites, step) { event => all.push(event) }
+        left -= step
+    }
+    all
+}
+
+test "draw2d.sprites: every event is told once and in order, however long a frame of the game takes" {
+    let sheet = Sheet.new()
+    let sprites = six_pictures(mut sheet)
+    for (goes, speed, round) in [
+        (Goes.Again, 1.0f32, [0u64, 1, 2, 3])
+        (Goes.Again, -1.0, [3, 2, 1, 0])
+        (Goes.ToAndFro, 1.0, [0, 1, 2, 1])
+    ] {
+        let movement = Movement.new("walk", 0, if goes == .Again { 4 } else { 3 }, goes)
+        for i in 0..movement.shown.len() { movement.shown[i].event = .Some(i) }
+        let walk = sprites.add(move movement)
+        for longest in [0.02f32, 0.15, 1.7] {
+            // 100 pictures and a half.
+            let told = events_told(sprites, walk, 10.05, longest, speed)
+            assert told.len() == 101
+            for i in 0..told.len() { assert told[i] == round[i % 4] }
+        }
+    }
+    let fall = Movement.new("fall", 0, 3, .Once)
+    fall.shown[2].event = .Some(7)
+    let number = sprites.add(move fall)
+    let told = events_told(sprites, number, 9.0, 0.5, 1.0)
+    assert told.len() == 1 && told[0] == 7
+}
+
+test "draw2d.sprites: rules lead from movement to movement by calls and by their ends" {
+    let sheet = Sheet.new()
+    let sprites = six_pictures(mut sheet)
+    let stand = sprites.add(Movement.new("stand", 0, 1))
+    let jump = sprites.add(Movement.new("jump", 1, 2, .Once))
+    let land = sprites.add(Movement.new("land", 3, 1, .Once))
+    let (hop, kneel) = (1u64, 2u64)
+    let rules: Vec<Rule> = [
+        Rule { to: jump, when: .Called(hop) }
+        Rule { from: .Some(jump), to: land, when: .Over }
+        Rule { from: .Some(land), to: stand, when: .Over }
+        Rule { from: .Some(stand), to: land, when: .Called(kneel) }
+    ]
+    // Jumping takes 0.2 seconds and landing 0.1, at any frame rate.
+    for step in [0.01f32, 0.04, 0.25, 0.35] {
+        let player = Player.new()
+        assert !player.call(sprites, rules, 9) && player.playing() == stand
+        assert player.call(sprites, rules, hop) && player.playing() == jump
+        // Who jumps already does not begin again, and cannot kneel.
+        assert !player.call(sprites, rules, hop) && !player.call(sprites, rules, kneel)
+        let gone: f32 = 0.0
+        while gone < 0.349 {
+            player.advance_by_rules(sprites, rules, step) { _ => {} }
+            gone += step
+            let expected = if gone < 0.199 { jump } else if gone < 0.299 { land } else { stand }
+            if std.f32.abs(gone - 0.2) > 0.001 && std.f32.abs(gone - 0.3) > 0.001 {
+                assert player.playing() == expected
+            }
+        }
+    }
+}
+
+test "draw2d.sprites: a rule may go on where the old movement was" {
+    let sheet = Sheet.new()
+    let sprites = six_pictures(mut sheet)
+    let (walk, carry) = (sprites.add(Movement.new("walk", 0, 3)), sprites.add(Movement.new("carry", 3, 3)))
+    for goes_on in [true, false] {
+        let rules: Vec<Rule> = [Rule { from: .Some(walk), to: carry, when: .Called(1), goes_on }]
+        let player = Player.new()
+        player.advance(sprites, 0.15)
+        let _ = player.call(sprites, rules, 1)
+        assert player.frame(sprites) == (if goes_on { 4 } else { 3 })
+        assert std.f32.abs(player.seconds(sprites) - (if goes_on { 0.15 } else { 0.0 })) < 0.0001
+    }
+}
+
+/// Where the four corners of the last box lie on the sheet without its soft edge, which is a dot wide.
+priv fn last_box(sheet: Sheet) -> [math.Vec2; 4] {
+    let corners = corner_numbers(sheet)
+    let first = corners.len() - 4 * NUMBERS_OF_CORNER
+    let places = [math.Vec2.ZERO; 4]
+    for i in 0..4u64 {
+        let corner = first + i * NUMBERS_OF_CORNER
+        places[i] = at(corners[corner], corners[corner + 1])
+    }
+    places
+}
+
+test "draw2d.sprites: a figure stands on its point, also when it is turned, mirrored and larger" {
+    let sheet = Sheet.new()
+    let sprites = six_pictures(mut sheet)
+    let plain = sprites.add(Movement.new("plain", 0, 1))
+    let mirrored = Movement.new("mirrored", 0, 1)
+    mirrored.is_mirrored = true
+    let other = sprites.add(move mirrored)
+    sprites.frames[0].stands = at(2.0, 20.0)
+    let player = Player.new()
+    // The upper left corner of the picture, a dot of soft edge further out.
+    sheet.sprite(sprites, player, at(100.0, 50.0))
+    assert last_box(sheet)[0].distance(at(97.0, 29.0)) < 0.001
+    sheet.sprite(sprites, player, at(100.0, 50.0), Stance { size: at(3.0, 2.0) })
+    assert last_box(sheet)[0].distance(at(93.0, 9.0)) < 0.001
+    sheet.sprite(sprites, player, at(100.0, 50.0), Stance { is_mirrored: true })
+    assert last_box(sheet)[0].distance(at(103.0, 29.0)) < 0.001
+    sheet.sprite(sprites, player, at(100.0, 50.0), Stance { is_upside_down: true })
+    assert last_box(sheet)[0].distance(at(97.0, 71.0)) < 0.001
+    // A quarter with the clock: what was above is now to the right.
+    sheet.sprite(sprites, player, at(100.0, 50.0), Stance { turn: std.f32.HALF_PI })
+    assert last_box(sheet)[0].distance(at(121.0, 47.0)) < 0.001
+    // A movement that is mirrored already is seen the right way around by mirroring it.
+    player.play(sprites, other)
+    sheet.sprite(sprites, player, at(100.0, 50.0), Stance { is_mirrored: true })
+    assert last_box(sheet)[0].distance(at(97.0, 29.0)) < 0.001 && plain != other
+}
+
+@budget(max_heap_allocs: 0)
+priv fn act(mut sheet: Sheet, sprites: Sprites, rules: [Rule], mut players: Vec<Player>) {
+    sheet.clear()
+    for i in 0..players.len() {
+        players[i].advance_by_rules(sprites, rules, 0.016) { _ => {} }
+        sheet.sprite(sprites, players[i], at(i.to_f32(), 20.0), Stance { turn: 0.1 })
+    }
+}
+
+test "draw2d.sprites: a thousand figures move and are drawn at once without asking for memory" {
+    let sheet = Sheet.new()
+    let sprites = six_pictures(mut sheet)
+    let _ = sprites.add(Movement.new("walk", 0, 6))
+    let rules: Vec<Rule> = [Rule { to: 0, when: .Over }]
+    let players: Vec<Player> = Vec.filled(1000, Player.new())
+    for player in players { sheet.sprite(sprites, player, math.Vec2.ZERO) }
+    for _ in 0..30 { act(mut sheet, sprites, rules, mut players) }
+    assert sheet.kept_orders().len() == 1 && sheet.kept_orders()[0].count == 6000
+}
+
+test "draw2d.sprites: parts keep their numbers and dots, and their edges go on around them" {
+    let dots = many_colours(40, 30)
+    let areas: Vec<Area> = [
+        Area.new(0.0, 0.0, 16.0, 16.0)
+        Area.new(20.0, 5.0, 7.0, 25.0)
+        Area.new(39.0, 0.0, 1.0, 1.0)
+    ]
+    let sheet = Sheet.new()
+    let parts = sheet.keep_parts(dots, areas)
+    let kept: view KeptImage = sheet.kept_images()[parts.image.number()]
+    assert parts.areas.len() == 3
+    let least = LEAST_ROOM_AROUND.to_i64()
+    for i in 0..3u64 {
+        let (from, to) = (areas[i], parts.areas[i])
+        assert to.wide == from.wide && to.high == from.high
+        for y in -least..from.high.to_i64() + least {
+            for x in -least..from.wide.to_i64() + least {
+                let inner_x = std.num.clamp(x, 0, from.wide.to_i64() - 1) + from.x.to_i64()
+                let inner_y = std.num.clamp(y, 0, from.high.to_i64() - 1) + from.y.to_i64()
+                let there = ((to.y.to_i64() + y) * kept.wide.to_i64() + to.x.to_i64() + x).to_u64()
+                // How solid it is stays as it was in the kept picture.
+                assert kept.dots[there * 4 + 3] == dots.at(inner_x.to_u64(), inner_y.to_u64()).a
+                assert kept.dots[there * 4 + 1] <= dots.at(inner_x.to_u64(), inner_y.to_u64()).g
+            }
+        }
+    }
+}

@@ -1,0 +1,126 @@
+/// Areas, which let everything through and notice who comes and goes.
+namespace rubra.physics2d
+
+/// How far to go on along a way between two looks at least, in metres. An area and what flies through it are
+/// each a millimetre thick or more, so nothing is jumped over.
+priv const SHORTEST_LOOK: f32 = 0.002
+
+/// Somebody in an area.
+@derive(Copy, Eq, Hash, Show)
+pub struct Visit { pub area: rubra.core.Entity, pub guest: rubra.core.Entity }
+
+/// Shows everyone who is in this area after the last step.
+pub fn World.inside(world: World, area: rubra.core.Entity, visit: rubra.core.Entity -> ()) {
+    for v in world.visits {
+        // Who was taken out since is not there any more.
+        if v.area == area && world.has(v.guest) { visit(v.guest) }
+    }
+}
+
+priv fn order_of_visits(a: Visit, b: Visit) -> Ordering {
+    let first = number_of(a.area).cmp(number_of(b.area))
+    if first is .Equal { number_of(a.guest).cmp(number_of(b.guest)) } else { first }
+}
+
+/// Finds out who is in which area after a step, and who came and left during it.
+priv fn notice_visits(mut world: World) {
+    world.entered.clear()
+    world.left.clear()
+    std.mem.swap(mut world.visits, mut world.visits_before)
+    world.visits.clear()
+    world.flights.clear()
+    for i in 0..world.links.len() {
+        if world.links[i].is_visit { notice(mut world, i) }
+    }
+    if world.visits.is_empty() && world.visits_before.is_empty() && world.flights.is_empty() { return }
+
+    // A guest of several pieces is there once.
+    world.visits.sort_unstable_by { a, b => order_of_visits(a, b) }
+    world.visits.dedup()
+    compare_visits(mut world)
+    world.flights.sort_unstable_by { a, b => order_of_visits(a, b) }
+    world.flights.dedup()
+    for flight in world.flights {
+        if is_among(world.visits, flight) || is_among(world.visits_before, flight) { continue }
+        world.entered.push(flight)
+        world.left.push(flight)
+    }
+}
+
+/// Goes through both lists side by side, as both are in order.
+priv fn compare_visits(mut world: World) {
+    let (i, k): (u64, u64) = (0, 0)
+    while i < world.visits.len() || k < world.visits_before.len() {
+        let order = if i == world.visits.len() {
+            Ordering.Greater
+        } else if k == world.visits_before.len() {
+            Ordering.Less
+        } else {
+            order_of_visits(world.visits[i], world.visits_before[k])
+        }
+        if order is .Less { world.entered.push(world.visits[i]) }
+        if order is .Greater { world.left.push(world.visits_before[k]) }
+        if !(order is .Greater) { i += 1 }
+        if !(order is .Less) { k += 1 }
+    }
+}
+
+priv fn is_among(visits: Vec<Visit>, wanted: Visit) -> bool {
+    let (low, high): (u64, u64) = (0, visits.len())
+    while low < high {
+        let middle = (low + high) / 2
+        match order_of_visits(visits[middle], wanted) {
+            .Less => low = middle + 1
+            .Greater => high = middle
+            .Equal => return true
+        }
+    }
+    false
+}
+
+/// Looks at a piece of a guest and a piece of an area.
+priv fn notice(mut world: World, at: u64) {
+    let link = world.links[at]
+    let (a, b) = bodies_of(link)
+    let is_first = world.bodies[a].is_area
+    let visit = if is_first {
+        Visit { area: world.owners[a], guest: world.owners[b] }
+    } else {
+        Visit { area: world.owners[b], guest: world.owners[a] }
+    }
+    let was_inside = link.is_inside
+    // While both rest nothing about it changes.
+    if link.is_stale || world.moves[a] || world.moves[b] {
+        let one: view Form = world.pieces[link.a.to_u64()].form
+        let two: view Form = world.pieces[link.b.to_u64()].form
+        let now = touch(one, world.states[a].pose, two, world.states[b].pose, 0.0).count > 0
+        world.links[at].is_stale = false
+        world.links[at].is_inside = now
+        if !now && !was_inside && flew_through(world, link, a, b) { world.flights.push(visit) }
+    }
+    if world.links[at].is_inside { world.visits.push(visit) }
+}
+
+/// Whether two that are apart after a step were not on the way.
+priv fn flew_through(world: World, link: Link, a: u64, b: u64) -> bool {
+    let (gone, come) = (world.motions[a].moved, world.motions[b].moved)
+    let way = math.Vec2 { x: lane(come, 0) - lane(gone, 0), y: lane(come, 1) - lane(gone, 1) }
+    let long = way.length()
+    let shortest = SHORTEST_LOOK * world.sizes.metre
+    if long < shortest { return false }
+    let along = way.scale(1.0 / long)
+    let one: view Form = world.pieces[link.a.to_u64()].form
+    let two: view Form = world.pieces[link.b.to_u64()].form
+    // As seen from the first, which is taken to stay where it is now.
+    let end = world.states[b].pose
+    let begin = end.position.sub(way)
+    let done: f32 = 0.0
+    while done < long {
+        let pose = Pose { position: begin.add(along.scale(done)), ..end }
+        let found = touch(one, world.states[a].pose, two, pose, 0.0)
+        if found.count > 0 { return true }
+        // Nothing can be met before that far.
+        done += std.f32.max(found.apart, shortest)
+    }
+    false
+}

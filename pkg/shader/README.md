@@ -74,11 +74,3 @@ numbers below 16, and textures below 32. So far it writes for Metal alone. The o
 ## What it needs
 
 No other package of Rubra. Of Blood's own packages: `shader`, which splits the text into words.
-
-## What is missing
-
-Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of its stage.
-
-| Stage | |
-|---:|---|
-| 4 | `draw2d.shaders` |

@@ -1,0 +1,232 @@
+/// Moving along the solid tiles of a map, and meeting them.
+namespace rubra.draw2d
+
+/// The part of a place by which something may lie within a wall without touching it, which is four steps of
+/// rounding. What stands on the ground lies that much within it now and then, and would be caught at each
+/// seam.
+priv const ROUNDED_BY: f32 = 0.000_000_5
+/// A way is walked in pieces of at most a tile, but in no more pieces than this. Longer pieces do not go
+/// through walls either, but around corners a little less exactly.
+priv const MOST_PIECES_OF_WAY: f32 = 256.0
+
+/// Where something came to, and on which of its sides it met a wall on the way.
+@derive(Copy)
+pub struct Slid {
+    pub area: Area
+    pub is_left: bool = false
+    pub is_right: bool = false
+    /// It hit its head.
+    pub is_above: bool = false
+    /// It stands on the ground.
+    pub is_below: bool = false
+}
+
+/// Moves an upright rectangle by `way`, and lets it slide along solid tiles. It never goes through one,
+/// however fast it is, and is not caught where two tiles meet. What lies within a wall at the beginning may
+/// get out of it.
+///
+///     let slid = map.slide(hero, speed.scale(clock.seconds))
+///     hero = slid.area
+///     if slid.is_below { speed.y = 0.0 }
+pub fn TileMap.slide(
+    map: TileMap,
+    area: Area,
+    way: math.Vec2,
+) -> Slid requires area.wide > 0.0 && area.high > 0.0 {
+    let slid = Slid { area }
+    if !way.is_finite() { return slid }
+    let tiles = std.f32.max(std.f32.abs(way.x) / map.tile.x, std.f32.abs(way.y) / map.tile.y)
+    let pieces = std.f32.clamp(std.f32.ceil(tiles), 1.0, MOST_PIECES_OF_WAY)
+    let piece = way.scale(1.0 / pieces)
+    for _ in 0..pieces.to_u64() {
+        slide_across(map, mut slid, piece.x)
+        slide_down(map, mut slid, piece.y)
+    }
+    slid
+}
+
+priv fn slide_across(map: TileMap, mut slid: Slid, by: f32) {
+    if by == 0.0 { return }
+    let area = slid.area
+    let rows = numbers_covered(area.y, area.high, map.at.y, map.tile.y, map.high)
+    let front = if by > 0.0 { area.x + area.wide } else { area.x }
+    let met = wall_ahead(front, by, map.at.x, map.tile.x, map.wide) { column =>
+        is_any_solid(map, column, rows, true)
+    }
+    let .Some(wall) = met else {
+        slid.area.x += by
+        return
+    }
+    if by > 0.0 {
+        slid.is_right = true
+        slid.area.x = wall - area.wide
+    } else {
+        slid.is_left = true
+        slid.area.x = wall
+    }
+}
+
+priv fn slide_down(map: TileMap, mut slid: Slid, by: f32) {
+    if by == 0.0 { return }
+    let area = slid.area
+    let columns = numbers_covered(area.x, area.wide, map.at.x, map.tile.x, map.wide)
+    let front = if by > 0.0 { area.y + area.high } else { area.y }
+    let met = wall_ahead(front, by, map.at.y, map.tile.y, map.high) { row =>
+        is_any_solid(map, row, columns, false)
+    }
+    let .Some(wall) = met else {
+        slid.area.y += by
+        return
+    }
+    if by > 0.0 {
+        slid.is_below = true
+        slid.area.y = wall - area.high
+    } else {
+        slid.is_above = true
+        slid.area.y = wall
+    }
+}
+
+/// The first and the last column or row that something covers, with one more on each side of the map.
+priv fn numbers_covered(begin: f32, size: f32, at: f32, tile: f32, count: u64) -> (i64, i64) {
+    // Something very thin still covers the place where it is.
+    let within = std.f32.min(rounding_at(begin, size + tile), size / 4.0)
+    let first = whole((begin + within - at) / tile)
+    let last = whole((begin + size - within - at) / tile)
+    (std.num.max(first, -1), std.num.min(last, count.to_i64()))
+}
+
+/// By how much two numbers may differ that would be the same without rounding.
+priv fn rounding_at(place: f32, size: f32) -> f32 { (std.f32.abs(place) + size) * ROUNDED_BY }
+
+/// Whether one place of a column, or of a row, is solid.
+priv fn is_any_solid(map: TileMap, number: i64, others: (i64, i64), is_column: bool) -> bool {
+    for other in others.0..others.1 + 1 {
+        let is_solid = if is_column { map.is_solid(number, other) } else { map.is_solid(other, number) }
+        if is_solid { return true }
+    }
+    false
+}
+
+/// Where the front of something that goes by `by` meets the first column or row that is solid.
+priv fn wall_ahead(
+    front: f32,
+    by: f32,
+    at: f32,
+    tile: f32,
+    count: u64,
+    is_solid: i64 -> bool,
+) -> Option<f32> {
+    let within = rounding_at(front, tile)
+    if by > 0.0 {
+        // Those that begin ahead of it, up to the one just outside of the map.
+        let first = std.num.max(-whole(-(front - within - at) / tile), 0)
+        let last = std.num.min(whole((front + by - at) / tile), count.to_i64())
+        for number in first..last + 1 {
+            let edge = edge_of(at, tile, number)
+            if edge >= front + by { break }
+            if is_solid(number) { return .Some(edge) }
+        }
+        return .None
+    }
+    let number = std.num.min(whole((front + within - at) / tile) - 1, count.to_i64() - 1)
+    let last = std.num.max(whole((front + by - at) / tile), -1)
+    while number >= last {
+        let edge = edge_of(at, tile, number + 1)
+        if edge <= front + by { break }
+        if is_solid(number) { return .Some(edge) }
+        number -= 1
+    }
+    .None
+}
+
+/// What of the map is in the way from one place to another, for particles and for shots. What begins within
+/// a wall is let out of it.
+///
+///     sparks.step_against(clock.seconds) { from, to => map.between(from, to) }
+pub fn TileMap.between(map: TileMap, from: math.Vec2, to: math.Vec2) -> Option<Obstacle> {
+    let way = to.sub(from)
+    if !from.is_finite() || !way.is_finite() || way == math.Vec2.ZERO { return .None }
+    let across = Walk.new(from.x, to.x, map.at.x, map.tile.x, map.wide)
+    let down = Walk.new(from.y, to.y, map.at.y, map.tile.y, map.high)
+    let was_solid = map.is_solid(across.number, down.number)
+    while !across.is_there() || !down.is_there() {
+        let is_across = across.next < down.next
+        // Once it has left the map and goes on away from it, nothing new comes.
+        if across.is_past() || down.is_past() { return .None }
+        let part = if is_across { across.go_on() } else { down.go_on() }
+        if !(part <= 1.0) { return .None }
+        let is_solid = map.is_solid(across.number, down.number)
+        if is_solid && !was_solid {
+            let place = from.lerp(to, part)
+            if is_across {
+                return .Some(Obstacle {
+                    place: math.Vec2.new(across.edge_behind(), place.y)
+                    normal: math.Vec2.new(-across.step.to_f32(), 0.0)
+                })
+            }
+            return .Some(Obstacle {
+                place: math.Vec2.new(place.x, down.edge_behind())
+                normal: math.Vec2.new(0.0, -down.step.to_f32())
+            })
+        }
+        was_solid = is_solid
+    }
+    .None
+}
+
+/// A way through the columns of a map, or through its rows.
+@derive(Copy)
+priv struct Walk {
+    from: f32
+    way: f32
+    at: f32
+    tile: f32
+    count: i64
+    /// The one where it is, the last one that it comes to, and which one follows.
+    number: i64
+    last: i64
+    step: i64
+    /// The part of the way that is gone when the next one begins.
+    next: f32
+}
+
+priv fn Walk.new(from: f32, to: f32, at: f32, tile: f32, count: u64) -> Walk {
+    let way = to - from
+    let number = whole((from - at) / tile)
+    // What touches a wall begins in front of it and not within it.
+    let within = rounding_at(from, tile)
+    if way > 0.0 && from - edge_of(at, tile, number) <= within { number -= 1 }
+    if way < 0.0 && edge_of(at, tile, number + 1) - from <= within { number += 1 }
+    let step: i64 = if way < 0.0 { -1 } else { 1 }
+    let last = if way == 0.0 { number } else { whole((to - at) / tile) }
+    let walk = Walk { from, way, at, tile, count: count.to_i64(), number, last, step, next: 0.0 }
+    walk.next = walk.part_until()
+    walk
+}
+
+priv fn Walk.is_there(walk: Walk) -> bool { walk.number == walk.last }
+
+priv fn Walk.is_past(walk: Walk) -> bool {
+    walk.way < 0.0 && walk.number < 0 || walk.way > 0.0 && walk.number >= walk.count
+}
+
+/// Goes on to the next column or row, and says after which part of the way that was.
+priv fn Walk.go_on(mut walk: Walk) -> f32 {
+    let part = walk.next
+    walk.number += walk.step
+    walk.next = walk.part_until()
+    part
+}
+
+/// The part of the way after which the next column or row begins.
+priv fn Walk.part_until(walk: Walk) -> f32 {
+    if walk.way == 0.0 { return std.f32.INFINITY }
+    let edge = edge_of(walk.at, walk.tile, if walk.way > 0.0 { walk.number + 1 } else { walk.number })
+    std.f32.max((edge - walk.from) / walk.way, 0.0)
+}
+
+/// The side through which it came into this column or row.
+priv fn Walk.edge_behind(walk: Walk) -> f32 {
+    edge_of(walk.at, walk.tile, if walk.way > 0.0 { walk.number } else { walk.number + 1 })
+}

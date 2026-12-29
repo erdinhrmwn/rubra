@@ -1,0 +1,115 @@
+/// Going along a path: how long it is, and the place and the direction after some of it.
+namespace rubra.draw2d
+
+/// The cosine of how far two curves may turn from each other where they meet and still count as one.
+priv const SMOOTH_TURN: f32 = 0.94
+
+/// A path that is measured, for whatever goes along it: a train, an enemy, letters on an arc. Asking it for a
+/// place needs no memory.
+pub struct Way {
+    priv places: Vec<math.Vec2>
+    /// How far it is to each place from the beginning.
+    priv so_far: Vec<f32>
+    /// Where the path points at each place, halfway between the lines on both sides.
+    priv directions: Vec<math.Vec2>
+    /// Whether it turns all at once there, and not along a curve.
+    priv is_sharp: Vec<bool>
+}
+
+/// A place on a path.
+@derive(Copy, Eq)
+pub struct OnWay {
+    pub place: math.Vec2
+    /// Where the path goes on to, with a length of 1.
+    pub direction: math.Vec2
+}
+
+/// Measures a path. Its curves become lines that are nowhere further off than `loose`. When a path has
+/// several outlines, the way jumps from the end of each to the beginning of the next.
+pub fn Way.along(path: Path, loose: f32 = LOOSE) -> Way {
+    let flat = Lines.new()
+    path.lines_into(Affine.SAME, loose, mut flat)
+    let way = Way { places: [], so_far: [], directions: [], is_sharp: [] }
+    let length: f32 = 0.0
+    for stretch in flat.outlines {
+        // The way back to the beginning is a line like any other here, so a closed outline gets its first
+        // place once more at its end.
+        let count = stretch.to - stretch.from + if stretch.is_closed { 1 } else { 0 }
+        for i in 0..count {
+            let place = flat.places[place_in(stretch, i)]
+            if i > 0 { length += place.distance(way.places[way.places.len() - 1]) }
+            let turn = turn_at(flat, stretch, i, count)
+            way.places.push(place)
+            way.so_far.push(length)
+            way.directions.push(turn.before.add(turn.after).normalize_or_zero())
+            way.is_sharp.push(turn.is_sharp)
+        }
+    }
+    way
+}
+
+/// How long the whole path is.
+pub fn Way.length(way: Way) -> f32 {
+    if way.so_far.is_empty() { return 0.0 }
+    way.so_far[way.so_far.len() - 1]
+}
+
+/// The place and the direction after going so far. Before the beginning it is the beginning, and after the
+/// end the end. There is none on a path without lines.
+pub fn Way.at(way: Way, far: f32) -> Option<OnWay> {
+    let count = way.so_far.len()
+    if count < 2 || std.f32.is_nan(far) { return .None }
+
+    // The last line that begins no later than `far`.
+    let (low, high) = (0u64, count - 2)
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if way.so_far[middle] <= far { low = middle } else { high = middle - 1 }
+    }
+    // One place can stand for a whole outline, which has no direction.
+    while low > 0 && way.so_far[low + 1] <= way.so_far[low] { low -= 1 }
+    while low + 2 < count && way.so_far[low + 1] <= way.so_far[low] { low += 1 }
+
+    let (from, to) = (way.places[low], way.places[low + 1])
+    let length = way.so_far[low + 1] - way.so_far[low]
+    if length <= 0.0 { return .None }
+
+    let part = std.f32.clamp((far - way.so_far[low]) / length, 0.0, 1.0)
+    let straight = to.sub(from).scale(1.0 / length)
+    // Within a curve it turns evenly, and not only where two lines meet.
+    let early = if way.is_sharp[low] { straight } else { way.directions[low] }
+    let late = if way.is_sharp[low + 1] { straight } else { way.directions[low + 1] }
+    let direction = early.lerp(late, part).try_normalize() ?? straight
+    .Some(OnWay { place: from.lerp(to, part), direction })
+}
+
+@derive(Copy)
+priv struct TurnAt {
+    before: math.Vec2 = math.Vec2.ZERO
+    after: math.Vec2 = math.Vec2.ZERO
+    is_sharp: bool = true
+}
+
+/// The place with this number in an outline. After the last one comes the first again.
+priv fn place_in(stretch: LineStretch, i: u64) -> u64 { stretch.from + i % (stretch.to - stretch.from) }
+
+/// How the path turns at a place of an outline. Two curves can meet there without a corner that can be seen.
+priv fn turn_at(flat: Lines, stretch: LineStretch, i: u64, count: u64) -> TurnAt {
+    let is_round = stretch.is_closed && count > 2
+    let has_before = i > 0 || is_round
+    let has_after = i + 1 < count || is_round
+    let here = place_in(stretch, i)
+    let before = if i > 0 { i - 1 } else if count > 1 { count - 2 } else { 0 }
+    let turn = TurnAt {}
+    if has_before {
+        turn.before = flat.places[here].sub(flat.places[place_in(stretch, before)]).normalize_or_zero()
+    }
+    if has_after {
+        turn.after = flat.places[place_in(stretch, i + 1)].sub(flat.places[here]).normalize_or_zero()
+    }
+    if !flat.is_corner[here] { return TurnAt { is_sharp: false, ..turn } }
+    if !has_before || !has_after { return turn }
+
+    let is_in_curves = !flat.is_corner[place_in(stretch, before)] && !flat.is_corner[place_in(stretch, i + 1)]
+    TurnAt { is_sharp: !is_in_curves || turn.before.dot(turn.after) < SMOOTH_TURN, ..turn }
+}

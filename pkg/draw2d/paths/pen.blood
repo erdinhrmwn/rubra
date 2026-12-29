@@ -1,0 +1,253 @@
+/// Drawing along a path with a pen: lines of any width, with ends, corners and dashes.
+///
+/// What a pen leaves is an outline itself, which is filled like any other. Every bit of it goes around in the
+/// same direction, so a line that crosses itself is filled once and gets no darker there.
+namespace rubra.draw2d
+
+/// How a line begins and ends, and each dash of it.
+@derive(Copy, Eq)
+pub enum LineEnds {
+    /// Right where the path ends.
+    Flat
+    /// With half of a circle around where the path ends.
+    Round
+    /// Half of the width further.
+    Square
+}
+
+/// What a line looks like where it turns at once.
+@derive(Copy, Eq)
+pub enum LineCorners {
+    /// Its sides go on until they meet.
+    Pointed
+    /// Along a circle.
+    Round
+    /// Straight from one side to the other.
+    Cut
+}
+
+/// What a path is drawn with.
+pub struct Pen {
+    /// In points. Lines thinner than a dot get lighter.
+    pub wide: f32 = 1.0
+    pub ends: LineEnds = .Flat
+    pub corners: LineCorners = .Pointed
+    /// A corner whose point would be more than so many times as long as the line is wide gets cut.
+    pub point_limit: f32 = 4.0
+    /// How long the dashes and the gaps are by turns, beginning with a dash. A dash of 0 with round ends is a
+    /// dot. Without any, and with a number that makes no sense, the line is whole.
+    pub dashes: Vec<f32> = []
+    /// How far into the dashes the line begins. When it grows, they walk back towards the beginning.
+    pub dash_start: f32 = 0.0
+}
+
+/// Each corner that turns by less than this gets a point, as nobody can tell. It is the cosine of 1 degree.
+priv const NO_TURN: f32 = 0.999_85
+
+/// The same within a curve, where the lines are so short that the point is just the curve. 20 degrees.
+priv const CURVE_TURN: f32 = 0.94
+
+/// Room for the dashes of a path.
+priv struct PenRoom { dashed: Lines = Lines.new() }
+
+/// Puts what a pen leaves along a path into `into`, in place of what was there. It is to be filled by
+/// `Inside.NotZero`. Curves are followed as closely as a picture with so many `dots` in a point needs.
+pub fn Path.outline_into(path: Path, pen: Pen, dots: f32, mut into: Path, mut room: PathRoom) {
+    draw_outline(path, pen, LOOSE / dots, mut room.lines, mut room.pen, mut into)
+}
+
+/// Adds the triangles for a pen that goes along a path. The path and the width of the pen are seen through
+/// `affine`. The rule in `how` does not count.
+pub fn Path.trace_into(
+    path: Path,
+    affine: Affine,
+    pen: Pen,
+    how: Filling,
+    mut pieces: Pieces,
+    mut room: PathRoom,
+) requires how.dots > 0.0 {
+    let loose = careful(how.loose) / (how.dots * most_growth(affine))
+    draw_outline(path, pen, loose, mut room.lines, mut room.pen, mut room.drawn)
+    let in_dots = affine.then(Affine.resized(math.Vec2.splat(how.dots)))
+    room.drawn.lines_into(in_dots, how.loose, mut room.lines)
+    fill_lines(mut room, Filling { rule: .NotZero, ..how }, mut pieces)
+}
+
+/// How much longer a line can become at most.
+priv fn most_growth(affine: Affine) -> f32 {
+    let squares = affine.x.length_sq() + affine.y.length_sq()
+    let growth = affine.growth()
+    let left = std.f32.max(squares * squares - 4.0 * growth * growth, 0.0)
+    std.f32.sqrt((squares + std.f32.sqrt(left)) / 2.0)
+}
+
+priv fn draw_outline(
+    path: Path,
+    pen: Pen,
+    loose: f32,
+    mut lines: Lines,
+    mut room: PenRoom,
+    mut into: Path,
+) {
+    into.clear()
+    if !(pen.wide > 0.0) || !std.f32.is_finite(pen.wide) { return }
+
+    let half = pen.wide / 2.0
+    let turning = turning_for(half, careful(loose))
+    flatten(path, Flattening { affine: Affine.SAME, loose, turning }, mut lines)
+    let dashes = usable_dashes(pen)
+    if dashes == 0.0 {
+        for stretch in lines.outlines {
+            draw_stretch(lines, stretch, half, pen, mut into)
+        }
+        return
+    }
+    room.dashed.clear()
+    for stretch in lines.outlines {
+        cut_dashes(lines, stretch, pen, dashes, mut room.dashed)
+    }
+    for stretch in room.dashed.outlines {
+        draw_stretch(room.dashed, stretch, half, pen, mut into)
+    }
+}
+
+/// The cosine of how far a curve may turn between two lines, so that half of the pen adds no more than
+/// another `loose` on its outer side.
+priv fn turning_for(half: f32, loose: f32) -> f32 {
+    if half <= loose { return -1.0 }
+    let half_turn = 1.0 - loose / half
+    2.0 * half_turn * half_turn - 1.0
+}
+
+/// Draws around one outline or dash.
+priv fn draw_stretch(lines: Lines, stretch: LineStretch, half: f32, pen: Pen, mut into: Path) {
+    let count = stretch.to - stretch.from
+    if count == 0 { return }
+    if count == 1 { return draw_dot(lines.places[stretch.from], half, pen.ends, mut into) }
+
+    if stretch.is_closed {
+        for i in 0..count {
+            draw_corner(corner_of(lines, stretch, i, false), half, pen, mut into)
+        }
+        into.close()
+        for i in 0..count {
+            draw_corner(corner_of(lines, stretch, count - 1 - i, true), half, pen, mut into)
+        }
+        into.close()
+        return
+    }
+    for i in 1..count - 1 {
+        draw_corner(corner_of(lines, stretch, i, false), half, pen, mut into)
+    }
+    draw_end(lines.places[stretch.to - 2], lines.places[stretch.to - 1], half, pen.ends, mut into)
+    for i in 1..count - 1 {
+        draw_corner(corner_of(lines, stretch, count - 1 - i, true), half, pen, mut into)
+    }
+    draw_end(lines.places[stretch.from + 1], lines.places[stretch.from], half, pen.ends, mut into)
+    into.close()
+}
+
+/// A place where a line turns, with the places before and after it.
+@derive(Copy)
+priv struct Turning {
+    from: math.Vec2
+    at: math.Vec2
+    to: math.Vec2
+    /// Whether the path has a corner there, and not only a curve.
+    is_corner: bool
+}
+
+/// Place number `i` of an outline. On the way back the places come the other way around.
+priv fn corner_of(lines: Lines, stretch: LineStretch, i: u64, is_back: bool) -> Turning {
+    let count = stretch.to - stretch.from
+    let before = lines.places[stretch.from + (i + count - 1) % count]
+    let after = lines.places[stretch.from + (i + 1) % count]
+    let at = lines.places[stretch.from + i]
+    let is_corner = lines.is_corner[stretch.from + i]
+    if is_back { return Turning { from: after, at, to: before, is_corner } }
+    Turning { from: before, at, to: after, is_corner }
+}
+
+/// The side of the pen: what lies left of someone who goes this way.
+priv fn left_of(way: math.Vec2) -> math.Vec2 { math.Vec2.new(way.y, -way.x) }
+
+/// Goes on along the left side of the pen, past a place where the line turns.
+priv fn draw_corner(turning: Turning, half: f32, pen: Pen, mut into: Path) {
+    let (way, next) = (turning.at.sub(turning.from), turning.to.sub(turning.at))
+    let along = way.normalize_or_zero()
+    let next_along = next.normalize_or_zero()
+    let (left, next_left) = (left_of(along).scale(half), left_of(next_along).scale(half))
+    // The sine and cosine of the turn.
+    let turn = along.x * next_along.y - along.y * next_along.x
+    let straight = along.dot(next_along)
+    // Where both sides meet, half of the width times `reach` away from being level with the place.
+    let point = left.add(next_left).scale(1.0 / (1.0 + straight))
+    let is_outer = turn >= 0.0
+
+    if !is_outer {
+        let reach = half * -turn / (1.0 + straight)
+        let shorter = std.f32.min(way.length(), next.length())
+        if reach < shorter / 2.0 { return walk_on(mut into, turning.at.add(point)) }
+        // The two sides do not meet between the ends of these lines. Through the middle nothing goes around
+        // the wrong way.
+        walk_on(mut into, turning.at.add(left))
+        into.line_to(turning.at)
+        into.line_to(turning.at.add(next_left))
+        return
+    }
+    let is_curve = !turning.is_corner && straight > CURVE_TURN
+    if straight > NO_TURN || is_curve { return walk_on(mut into, turning.at.add(point)) }
+
+    let corners = if turning.is_corner { pen.corners } else { LineCorners.Round }
+    let limit = pen.point_limit
+    if corners == .Pointed && (1.0 + straight) / 2.0 * limit * limit >= 1.0 {
+        return walk_on(mut into, turning.at.add(point))
+    }
+    walk_on(mut into, turning.at.add(left))
+    if corners == .Round {
+        // Where the line goes right back, the turn can be a 0 with a minus, which leads around the inside.
+        let angle = std.f32.atan2(std.f32.abs(turn), straight)
+        add_round(mut into, turning.at, half, left, angle)
+        return
+    }
+    into.line_to(turning.at.add(next_left))
+}
+
+/// Goes around the end of a line, from its left side to its right one.
+priv fn draw_end(from: math.Vec2, at: math.Vec2, half: f32, ends: LineEnds, mut into: Path) {
+    let along = at.sub(from).normalize_or_zero().scale(half)
+    let left = left_of(along)
+    match ends {
+        .Flat => {
+            walk_on(mut into, at.add(left))
+            into.line_to(at.sub(left))
+        }
+        .Square => {
+            walk_on(mut into, at.add(left).add(along))
+            into.line_to(at.sub(left).add(along))
+        }
+        .Round => {
+            walk_on(mut into, at.add(left))
+            add_round(mut into, at, half, left, std.f32.PI)
+        }
+    }
+}
+
+/// A line without a length is a dot, or nothing with flat ends.
+priv fn draw_dot(at: math.Vec2, half: f32, ends: LineEnds, mut into: Path) {
+    match ends {
+        .Flat => {}
+        .Round => into.circle(at, half)
+        .Square => into.rectangle(Area.new(at.x - half, at.y - half, 2.0 * half, 2.0 * half))
+    }
+}
+
+priv fn add_round(mut into: Path, middle: math.Vec2, radius: f32, from: math.Vec2, by: f32) {
+    let round = Affine.resized(math.Vec2.splat(radius)).then(Affine.moved(middle))
+    add_arc(mut into, round, std.f32.atan2(from.y, from.x), by)
+}
+
+/// Goes to a place, and begins there when nothing has been begun.
+priv fn walk_on(mut into: Path, place: math.Vec2) {
+    if into.is_open() { into.line_to(place) } else { into.move_to(place) }
+}

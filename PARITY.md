@@ -72,19 +72,19 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `physics.vehicles` 8: cars and others on wheels, with springs, motor, brakes, steering and tyres that slip
 
 ## Physics in 2D
-- [ ] `physics2d.bodies` 4: as in 3D, with one angle
-- [ ] `physics2d.shapes` 4: circle, box, capsule, polygon with 8 corners and round edges, compound
-- [ ] `physics2d.chains-tiles` 4: lines of ground, open and closed, one or both sides; tiles joined into such lines; a material for each tile
-- [ ] `physics2d.one-way` 4: platforms to jump up through and drop down from
-- [ ] `physics2d.solver` 4: stacks, contacts that are kept, events. **Better:** small steps, and stacks as steady as in 3D
-- [ ] `physics2d.trees` 4: trees for fixed, driven and loose bodies
-- [ ] `physics2d.casts` 4: rays, circles and shapes along a line, points, searches, distances
-- [ ] `physics2d.areas` 4: areas, water, and contacts that begin, end and hit
-- [ ] `physics2d.moving` 4: moving a shape that slides, stops, passes or bounces, with any direction as up
-- [ ] `physics2d.joints` 4: distance, spring, hinge, slider, weld, wheel, motor, rope, and pairs that ignore each other; limits, motors, breaking
-- [ ] `physics2d.characters` 4: slopes, snapping to the ground, ducking, jumping late or early, higher when held, sliding and jumping off walls, slipping round corners, moving platforms
-- [ ] `physics2d.snapshots` 4: the whole world as bytes, going back, and a sum
-- [ ] `physics2d.debug` 4: outlines
+- [x] `physics2d.bodies` 4: as in 3D, with one angle
+- [x] `physics2d.shapes` 4: circle, box, capsule, polygon with 8 corners and round edges, compound
+- [x] `physics2d.chains-tiles` 4: lines of ground, open and closed, one or both sides; tiles joined into such lines; a material for each tile
+- [x] `physics2d.one-way` 4: platforms to jump up through and drop down from
+- [x] `physics2d.solver` 4: stacks, contacts that are kept, events. **Better:** small steps, and stacks as steady as in 3D
+- [x] `physics2d.trees` 4: trees for fixed, driven and loose bodies
+- [x] `physics2d.casts` 4: rays, circles and shapes along a line, points, searches, distances
+- [x] `physics2d.areas` 4: areas, water, and contacts that begin, end and hit
+- [x] `physics2d.moving` 4: moving a shape that slides, stops, passes or bounces, with any direction as up
+- [x] `physics2d.joints` 4: distance, spring, hinge, slider, weld, wheel, motor, rope, and pairs that ignore each other; limits, motors, breaking
+- [x] `physics2d.characters` 4: slopes, snapping to the ground, ducking, jumping late or early, higher when held, sliding and jumping off walls, slipping round corners, moving platforms
+- [x] `physics2d.snapshots` 4: the whole world as bytes, going back, and a sum
+- [x] `physics2d.debug` 4: outlines
 
 ## Drawing in 3D
 - [x] `draw.meshes` 2: meshes kept on the card, changed and removed, and cubes, planes and balls at once. **Better:** everything is kept on the card by itself
@@ -136,27 +136,27 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `model.holding` 6c: things that hang on a bone, such as a weapon in a hand or a hat, with a place and turn of their own, and the other hand that reaches for them
 
 ## Drawing in 2D
-- [ ] `draw2d.camera` 4: a camera with place, turn and size
-- [ ] `draw2d.shapes` 4: pixels, lines, thick and dashed lines, curves, rectangles, round corners, colour runs, circles, rings, slices, ellipses, polygons
-- [ ] `draw2d.touching` 4: whether shapes, points and lines touch
-- [ ] `draw2d.paths` 4: paths from lines, curves and arcs, moved and turned; filled in two ways; outlines with ends, corners and dashes; even edges
-- [ ] `draw2d.pictures` 4: making pictures from colours, checks, runs and three kinds of noise; pixels, blur, normals from heights, reading and writing PNG
-- [ ] `draw2d.textures` 4: pictures on the card: changing parts, smoothing, repeating, smaller copies, sharp at an angle, right colours
-- [ ] `draw2d.nine-patches` 4: frames that grow without stretching their corners
-- [ ] `draw2d.sprites` 4: sheets, movements with events for frames, once, again and to and fro; states that change by rules
-- [ ] `draw2d.tiles` 4: maps of tiles, solid ones, sliding along them, only drawn where seen
-- [ ] `draw2d.particles` 4: as in 3D, bouncing off the world
-- [ ] `draw2d.trails` 4: ribbons
-- [ ] `draw2d.targets` 4: drawing into pictures, smooth, with bright light and with depth
-- [ ] `draw2d.masks` 4: masks of any shape, inside or outside, and cutting to a rectangle
-- [ ] `draw2d.blending` 4: normal, add, multiply, already multiplied, screen, subtract
-- [ ] `draw2d.fonts` 4: a small font inside, TrueType, collections, CFF; other fonts for letters that one lacks
-- [ ] `draw2d.sharp-text` 4: letters that stay sharp at any size
-- [ ] `draw2d.text-layout` 4: lines that wrap, four ways to align, kerning, joined letters, marks, right to left
-- [ ] `draw2d.shaders` 4: shaders of the game, many at once, that see the picture behind them and the depth, on the card and on the CPU
-- [ ] `draw2d.effects` 4: all 16: none, bloom in two ways (three passes), screen lines, colour fringes, vignette and grading, ripples, edges, AgX tone, tilt blur, corner and contact shadow, mist,
+- [x] `draw2d.camera` 4: a camera with place, turn and size
+- [x] `draw2d.shapes` 4: pixels, lines, thick and dashed lines, curves, rectangles, round corners, colour runs, circles, rings, slices, ellipses, polygons
+- [x] `draw2d.touching` 4: whether shapes, points and lines touch
+- [x] `draw2d.paths` 4: paths from lines, curves and arcs, moved and turned; filled in two ways; outlines with ends, corners and dashes; even edges
+- [x] `draw2d.pictures` 4: making pictures from colours, checks, runs and three kinds of noise; pixels, blur, normals from heights, reading and writing PNG
+- [x] `draw2d.textures` 4: pictures on the card: changing parts, smoothing, repeating, smaller copies, sharp at an angle, right colours
+- [x] `draw2d.nine-patches` 4: frames that grow without stretching their corners
+- [x] `draw2d.sprites` 4: sheets, movements with events for frames, once, again and to and fro; states that change by rules
+- [x] `draw2d.tiles` 4: maps of tiles, solid ones, sliding along them, only drawn where seen
+- [x] `draw2d.particles` 4: as in 3D, bouncing off the world
+- [x] `draw2d.trails` 4: ribbons
+- [x] `draw2d.targets` 4: drawing into pictures, smooth, with bright light and with depth
+- [x] `draw2d.masks` 4: masks of any shape, inside or outside, and cutting to a rectangle
+- [x] `draw2d.blending` 4: normal, add, multiply, already multiplied, screen, subtract
+- [x] `draw2d.fonts` 4: a small font inside, TrueType, collections, CFF; other fonts for letters that one lacks
+- [x] `draw2d.sharp-text` 4: letters that stay sharp at any size
+- [x] `draw2d.text-layout` 4: lines that wrap, four ways to align, kerning, joined letters, marks, right to left
+- [x] `draw2d.shaders` 4: shaders of the game, many at once, that see the picture behind them and the depth, on the card and on the CPU
+- [x] `draw2d.effects` 4: all 16: none, bloom in two ways (three passes), screen lines, colour fringes, vignette and grading, ripples, edges, AgX tone, tilt blur, corner and contact shadow, mist,
       sharpening, reflections, smoothing
-- [ ] `draw2d.software` 4: the same picture worked out on the CPU, for tests
+- [x] `draw2d.software` 4: the same picture worked out on the CPU, for tests
 - [ ] `draw2d.bones` 16: flat figures with bones: pictures that hang on them or bend with them, clothes to change, reaching, and movements that fade into one another
 - [ ] `draw2d.lights` 16: lamps in a flat world, with shadows behind walls and tiles, and maps for normals
 
@@ -244,7 +244,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `game.saves` 6a: saved games that survive a crash while writing, fall back to the one before, and know their version
 - [ ] `game.settings` 6a: volumes, text size, full screen and keys that are remembered
 - [ ] `game.menus` 6a: ready menus for start, pause, settings and keys, with pages of the game's own among them
-- [ ] `game.sheet` 4: text, bars and pictures over the game, in a few words
+- [x] `game.sheet` 4: text, bars and pictures over the game, in a few words
 - [ ] `game.developer` 6c: for whoever makes the game: pause, single steps, slow motion, and how long each part of a frame took, as a graph
 - [ ] `game.feet` 8: feet that stand on slopes and stairs, with hips that follow
 - [ ] `game.streaming` 18: the squares of a large world come before somebody gets there and go behind them, within the memory that the game allows
@@ -293,10 +293,10 @@ These have no function to point to, so each has its proof. None may be given up 
 | Name | What | Proof |
 |---|---|---|
 | [x] `better.stacks` 1 | Boxes that are stacked stay stacked | Towers of 20 and 40, pyramids of 210 and 465 and a block of 512 stand after a minute, with the settings that a game gets from the start |
-| [x] `better.fast` 1 | Slower than no rival in `bench` in any part, and faster in every scene of physics, on one thread | `bench`, with scenes chosen beforehand and each engine in the fastest way that it offers; less than 10% apart is a draw; each part when its stage is done. Measured on 29 December 2026 for physics, rays and entities |
+| [ ] `better.fast` 1 | Slower than no rival in `bench` in any part, and faster in every scene of physics, in 3D and in 2D, on one thread | `bench`, with scenes chosen beforehand and each engine in the fastest way that it offers; less than 10% apart is a draw; each part when its stage is done. Measured on 29 December 2026 for physics, rays and entities |
 | [x] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards. Beside the steadiest rival in `bench`, in every scene that is not chaos: each box at most 5 cm higher or lower than there, and none gone aside more than 1 cm further than the furthest there. Measured on 29 December 2026 |
 | [x] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and those for joints, meshes and shapes in stage 8 |
-| [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest. Measured on 29 December 2026: 3.1 MB from the first hour to the fourth, and nobody fell out |
+| [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest, in six games that begin differently. Measured on 30 December 2026: 7.4 MB from the first hour to the fourth, and nobody fell out |
 | [x] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |
 | [x] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |
 | [x] `better.small` 2 | Small programs | A game with figures, physics, sound and a camera stays under 3 MB. Measured on 29 December 2026: 1.2 MB |

@@ -1,0 +1,162 @@
+/// A font: the outlines of its letters, how wide they are, and how they go together.
+namespace rubra.draw2d
+
+/// The outlines of letters, and everything that it takes to put them in a row. Sizes in here are parts of
+/// the em, with y down: in a text of size 20, a letter with a width of 0.5 is 10 points wide.
+pub struct Font {
+    /// What the font is called, such as "Rubra Plain".
+    pub family: str = ""
+    /// Which font of its family it is, such as "Bold".
+    pub cut: str = ""
+    /// How far its letters reach above the line that they stand on.
+    pub above: f32 = 0.0
+    /// How far they reach below it.
+    pub below: f32 = 0.0
+    /// What the font wants to be left empty between two lines.
+    pub gap: f32 = 0.0
+    /// How many letters it has.
+    priv count: u64 = 0
+    priv per_em: f32 = 1.0
+    /// The tables of a font file, one after the other.
+    priv bytes: Vec<u8> = []
+    priv tables: FontTables = FontTables {}
+    priv map: LetterMap = LetterMap {}
+    priv has_long_places: bool = false
+    /// How many letters have a width of their own. All further ones are as wide as the last of these.
+    priv widths: u64 = 0
+    priv postscript: Option<PostScript> = .None
+    priv plans: RulePlans = RulePlans {}
+    /// How thick the lines of the font inside are, or 0 for one that was read from a file.
+    priv thickness: f32 = 0.0
+}
+
+/// The largest and the smallest em that the format allows.
+priv const SMALLEST_EM: u64 = 16
+priv const LARGEST_EM: u64 = 16_384
+/// The font wants the heights to be used that people chose, and not those that old programs needed.
+priv const USES_CHOSEN_HEIGHTS: u64 = 128
+
+/// Reads a font from the bytes of a `.ttf`, `.otf`, `.ttc` or `.otc` file. The last two hold several fonts,
+/// of which `number` picks one. What the font needs of the file is copied, so that the bytes can go.
+pub fn Font.read(bytes: [u8], number: u64 = 0) -> Font fails { FontRefused } {
+    let font = Font {}
+    font.tables = read_tables(bytes, number, mut font.bytes)?
+    read_sizes(mut font)?
+    font.map = read_letter_map(table_of(font, font.tables.cmap))?
+    read_heights(mut font)
+    if font.tables.cff.length > 0 {
+        let postscript = read_postscript(table_of(font, font.tables.cff), font.per_em)?
+        font.count = std.num.min(font.count, postscript.letters.count)
+        font.postscript = .Some(postscript)
+    } else if font.tables.glyf.length == 0 || font.tables.loca.length == 0 {
+        fail .Unknown("the font has no outlines, only pictures")
+    }
+
+    font.plans = read_plans(table_of(font, font.tables.gsub), table_of(font, font.tables.gpos))
+    font.family = read_name(table_of(font, font.tables.names), NAME_WIDER_FAMILY, NAME_FAMILY)
+    font.cut = read_name(table_of(font, font.tables.names), NAME_WIDER_CUT, NAME_CUT)
+    font
+}
+
+/// The bytes of one table.
+priv fn table_of(font: Font, table: FontTable) -> [u8] from { font } {
+    font.bytes.view_of()[table.start..table.start + table.length]
+}
+
+/// Reads how many letters there are, how large the em is, and how widths are listed.
+priv fn read_sizes(mut font: Font) fails { FontRefused } {
+    let head = piece_of(table_of(font, font.tables.head), 0, 54, "the table head")?
+    let per_em = short_at(head, 18)
+    if per_em < SMALLEST_EM || per_em > LARGEST_EM { fail .Damaged("the em of the font has $per_em units") }
+
+    let count = short_at(piece_of(table_of(font, font.tables.maxp), 0, 6, "the table maxp")?, 4)
+    if count == 0 { fail .Damaged("the font has no letters") }
+    let has_long_places = short_at(head, 50) != 0
+
+    let widths = short_at(piece_of(table_of(font, font.tables.hhea), 0, 36, "the table hhea")?, 34)
+    if widths == 0 || widths > count { fail .Damaged("the font has $widths widths for $count letters") }
+    let _ = piece_of(table_of(font, font.tables.hmtx), 0, widths * 4, "the table of widths")?
+
+    font.per_em = per_em.to_f32()
+    font.count = count
+    font.has_long_places = has_long_places
+    font.widths = widths
+}
+
+/// Reads how high letters reach. Files say so in up to three places, and not all of them are filled in.
+priv fn read_heights(mut font: Font) {
+    let os2 = table_of(font, font.tables.os2)
+    let hhea = table_of(font, font.tables.hhea)
+    let is_chosen = short_at(os2, 62) & USES_CHOSEN_HEIGHTS != 0
+    let above = signed_short_at(hhea, 4)
+    let below = 0 - signed_short_at(hhea, 6)
+    let gap = signed_short_at(hhea, 8)
+    if is_chosen || above == 0 && below == 0 {
+        let chosen = signed_short_at(os2, 68)
+        if chosen != 0 {
+            above = chosen
+            below = 0 - signed_short_at(os2, 70)
+            gap = signed_short_at(os2, 72)
+        }
+    }
+    if above == 0 && below == 0 {
+        above = short_at(os2, 74).to_i64()
+        below = short_at(os2, 76).to_i64()
+    }
+    font.above = above.to_f32() / font.per_em
+    font.below = below.to_f32() / font.per_em
+    font.gap = std.num.max(gap, 0).to_f32() / font.per_em
+}
+
+/// How many letters the font has. Their numbers go from 0 to one less than this. Letter 0 is the mark for
+/// letters that are not there.
+pub fn Font.letters(font: Font) -> u64 { font.count }
+
+/// The number of a letter in this font, or 0 when the font lacks it. `letter` is its number in Unicode, such
+/// as 'A'.
+pub fn Font.number_of(font: Font, letter: u32) -> u64 { number_in_font(font, letter) }
+
+priv fn number_in_font(font: Font, code: u32) -> u64 {
+    if font.thickness > 0.0 { return plain_number(code) }
+
+    let number = look_up(font.map, table_of(font, font.tables.cmap), code)
+    if number < font.count { number } else { 0 }
+}
+
+/// How far the next letter stands from this one.
+pub fn Font.width_of(font: Font, number: u64) -> f32 { units_of(font, number).to_f32() / font.per_em }
+
+/// The width of a letter in the units of the font, or 0 for one that is not there.
+priv fn units_of(font: Font, number: u64) -> i64 {
+    if number >= font.count { return 0 }
+    if font.thickness > 0.0 { return plain_width(number, font.thickness) }
+
+    let row = std.num.min(number, font.widths - 1)
+    short_at(table_of(font, font.tables.hmtx), row * 4).to_i64()
+}
+
+/// How far right of its place the leftmost point of a letter stands, in the units of the font.
+priv fn left_side_of(font: Font, number: u64) -> i64 {
+    let table = table_of(font, font.tables.hmtx)
+    if number < font.widths { return signed_short_at(table, number * 4 + 2) }
+    signed_short_at(table, font.widths * 4 + (number - font.widths) * 2)
+}
+
+/// The outline of a letter, to be filled by the rule "not zero". A space has an empty one. A letter that is
+/// broken in the file looks like one that nobody has, so that a player can see that something is missing.
+pub fn Font.outline(font: Font, number: u64) -> Path {
+    (try font.read_outline(number)).ok() ?? plain_outline(0, PLAIN_THICKNESS)
+}
+
+/// The outline of a letter, or the reason why it cannot be drawn.
+pub fn Font.read_outline(font: Font, number: u64) -> Path fails { FontRefused } {
+    if number >= font.count { fail .Damaged("letter $number is asked for, and the font has ${font.count}") }
+    if font.thickness > 0.0 { return plain_outline(number, font.thickness) }
+
+    match font.postscript {
+        .Some(postscript) => {
+            postscript_outline(postscript, table_of(font, font.tables.cff), number, font.per_em)?
+        }
+        .None => truetype_outline(font, number)?
+    }
+}

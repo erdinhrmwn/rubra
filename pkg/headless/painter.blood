@@ -4,11 +4,17 @@ namespace rubra.headless
 /// A picture has at most so many dots along a side.
 priv const MOST_DOTS: u64 = 4096
 /// Places in `Given.images` that every picture needs: a white dot for where there is no picture, the layers
-/// of shadows, how far away the solid things are, and the depth of nothing at all.
+/// of shadows, how far away the solid things are, the depth of nothing at all, and the light of nothing.
 priv const WHITE_AT: u64 = 0
 priv const SHADOWS_KEPT_AT: u64 = 1
 priv const SOLID_KEPT_AT: u64 = 2
 priv const ENDLESS_AT: u64 = 3
+priv const BLANK_AT: u64 = 4
+/// The picture as it is before something looks at it, how far away everything in the 3D picture is, and the
+/// first of the smaller pictures of an effect.
+priv const BEHIND_KEPT_AT: u64 = 5
+priv const DEPTH_KEPT_AT: u64 = 6
+priv const HALVINGS_AT: u64 = 7
 /// How often a card looks into a picture that is seen from the side.
 priv const LOOKS_FROM_THE_SIDE: u64 = 8
 
@@ -35,15 +41,26 @@ pub struct Painter {
     /// That of the sky, and then as they were needed.
     priv stages: Vec<Stages>
     priv known: Map<StagesKey, u64>
+    /// Those for sheets and for effects, as they were needed. One that is at work is taken out.
+    priv flat: Vec<Option<Stages>>
+    priv known_flat: Map<FlatKey, u64>
+    priv changes: Vec<rubra.shader.Program>
+    priv known_changes: Map<rubra.draw2d.PassKind, u64>
+    /// Places of the masks in `Given.images`, by their place in `Sheet.kept_shown`.
+    priv masks: Vec<u64>
+    /// By their numbers, and the number of the next one.
+    priv targets: Map<u64, KeptTarget>
+    priv next_target: u64
     priv given: rubra.shader.Given
     priv images: Map<ImageKey, u64>
     priv frame: rubra.draw.Frame
-    priv sheet: Sheet
+    priv paper: Paper
     /// Room that is used again: the corners of a thing, a shape that is cut, and how numbers change along it.
     priv seen: Vec<f32>
     priv shape: Vec<f32>
     priv spare: Vec<f32>
     priv slopes: Vec<f32>
+    priv numbers: Vec<f32>
 }
 
 /// Something that draws on the CPU.
@@ -51,60 +68,32 @@ pub fn Painter.new() -> Painter fails { Problem } {
     let given = rubra.shader.Given.new()
     given.images.push(rubra.shader.Image.from_dots([255, 255, 255, 255], 1, 1, false))
     for _ in 0..3 { given.images.push(rubra.shader.Image.with_depths(1, 1)) }
+    // What comes behind these gets another picture whenever it is needed.
+    for _ in BLANK_AT..HALVINGS_AT + rubra.draw2d.MOST_HALVINGS {
+        given.images.push(rubra.shader.Image.from_dots([0, 0, 0, 0], 1, 1, false))
+    }
     let stages: Vec<Stages> = []
     stages.push(stages_of(rubra.draw.sky_shader(), "see_sky", "paint_sky")?)
     Painter {
         stages
         known: Map.new()
+        flat: []
+        known_flat: Map.new()
+        changes: []
+        known_changes: Map.new()
+        masks: []
+        targets: Map.new()
+        next_target: 1
         given
         images: Map.new()
         frame: rubra.draw.Frame.new()
-        sheet: new_sheet()
+        paper: new_paper()
         seen: []
         shape: []
         spare: []
         slopes: []
+        numbers: []
     }
-}
-
-/// Draws a picture with so many dots.
-///
-///     let shot = painter.shoot(picture, 128, 128)?
-///     assert shot.at(64, 64) == rubra.core.Colour.RED
-pub fn Painter.shoot(
-    mut painter: Painter,
-    picture: rubra.draw.Picture,
-    wide: u64,
-    high: u64,
-) -> rubra.draw.Shot fails { Problem } {
-    if wide == 0 || high == 0 || wide > MOST_DOTS || high > MOST_DOTS {
-        fail Problem { why: "a picture has 1 to $MOST_DOTS dots along each side, and not $wide by $high" }
-    }
-    // The frame is taken out while it is worked with, and put back with its room.
-    let frame = std.mem.replace(mut painter.frame, rubra.draw.Frame.new())
-    picture.lay_out(mut frame, wide, high)
-    let drawn = try draw_frame(mut painter, picture, frame, wide, high)
-    painter.frame = move frame
-    drawn?
-    joined(painter.sheet)
-}
-
-priv fn draw_frame(
-    mut painter: Painter,
-    picture: rubra.draw.Picture,
-    frame: rubra.draw.Frame,
-    wide: u64,
-    high: u64,
-) fails { Problem } {
-    let behind = if picture.sky is .Plain(colour) { colour } else { rubra.core.Colour.BLACK }
-    clear(mut painter.sheet, wide, high, behind)
-    give_all(mut painter, picture, frame)
-    draw_shadows(mut painter, picture, frame)?
-    painter.given.image_at[rubra.draw.SOLID_DEPTH_AT] = ENDLESS_AT
-    draw_batch(mut painter, picture, frame.solids)?
-    if frame.has_sky { draw_sky(mut painter) }
-    if frame.needs_depth { keep_solid_depths(mut painter) }
-    draw_batch(mut painter, picture, frame.see_through)?
 }
 
 /// Hands over what is the same for everything in a picture.
@@ -326,7 +315,7 @@ priv fn draw_batch(
             give_material(mut painter, picture, material, at)
             before = .Some((order.material, order.mesh))
         }
-        let how = How { states: material.states, is_sky: false }
+        let how = How { states: material.states }
         let .Some(number) = order.mesh else {
             draw_loose(mut painter, at, picture, order, how)
             continue
@@ -378,7 +367,7 @@ priv fn draw_seen(mut painter: Painter, at: u64, triangles: [u32], base: u32, ho
         take_shape(mut painter, triangles[t * 3..t * 3 + 3], base, numbers, 0)
         for corner in 2..painter.shape.len() / numbers {
             draw_triangle(
-                mut painter.sheet,
+                mut painter.paper,
                 mut painter.stages[at],
                 painter.given,
                 painter.shape,
@@ -402,12 +391,11 @@ priv fn draw_sky(mut painter: Painter) {
     draw_seen(mut painter, 0, [0, 1, 2], 0, How { states, is_sky: true })
 }
 
-/// Keeps how far away the solid things are, for shaders that ask what is behind something. As on a card,
-/// the first sample of a dot speaks for it.
-priv fn keep_solid_depths(mut painter: Painter) {
-    let (wide, high) = (painter.sheet.wide, painter.sheet.high)
+/// Keeps how far away everything is, for shaders that ask for it. As on a card, the first sample of a dot
+/// speaks for it.
+priv fn keep_depths(mut painter: Painter, at: u64) {
+    let (wide, high) = (painter.paper.wide, painter.paper.high)
     let solid = rubra.shader.Image.with_depths(wide, high)
-    for dot in 0..wide * high { solid.depths[dot] = painter.sheet.depths[dot * SAMPLES] }
-    painter.given.images[SOLID_KEPT_AT] = move solid
-    painter.given.image_at[rubra.draw.SOLID_DEPTH_AT] = SOLID_KEPT_AT
+    for dot in 0..wide * high { solid.depths[dot] = painter.paper.depths[dot * SAMPLES] }
+    painter.given.images[at] = move solid
 }

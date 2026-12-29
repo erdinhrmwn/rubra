@@ -1,0 +1,270 @@
+/// Fills the lines of a paragraph.
+namespace rubra.draw2d
+
+/// Widths are sums of many small numbers, so that a text that just fits may seem a little too wide. This part
+/// of the size is let through.
+priv const WIDTH_LEEWAY: f32 = 0.001
+
+/// Lays out one paragraph, the letters `from` to `past` of the text, and adds its lines.
+priv fn lay_paragraph(mut layout: Layout, fonts: Fonts, style: TextStyle, from: u64, past: u64) {
+    let codes = layout.work.codes.view_of()[from..past]
+    let level = turn_paragraph(mut layout.work.turning, codes, style.direction)
+    let paragraph = TextParagraph { from, past, level }
+    choose_fonts(mut layout.work, fonts, from, past)
+
+    let flow = std.mem.take(mut layout.work.flow)
+    flow.clear()
+    shape_part(mut layout.work, fonts, style, paragraph, from, past, mut flow)
+    measure_letters(mut layout.work, flow, from, past)
+
+    let line = std.mem.take(mut layout.work.line)
+    let start = from
+    let next_letter: u64 = 0
+    loop {
+        let end = find_end(layout.work, fonts, style, paragraph, start)
+        line.clear()
+        while next_letter < flow.len() && flow[next_letter].start < start { next_letter += 1 }
+        let last = next_letter
+        while last < flow.len() && flow[last].start < end { last += 1 }
+        if is_clean(flow, next_letter, start, from) && is_clean(flow, last, end, past) {
+            for k in next_letter..last { line.push(flow[k]) }
+        } else {
+            end = shape_line(mut layout.work, fonts, style, paragraph, start, end, mut line)
+        }
+        add_line(mut layout, fonts, style, paragraph, start, end, mut line)
+        if end >= past { break }
+        start = end
+    }
+    layout.work.flow = move flow
+    layout.work.line = move line
+}
+
+/// Whether the text can be cut before letter `at` without changing the shape of any letter. `k` is the first
+/// shaped letter from there on.
+priv fn is_clean(flow: [FlowLetter], k: u64, at: u64, edge: u64) -> bool {
+    if at == edge { return true }
+    k < flow.len() && flow[k].start == at && !flow[k].is_tied
+}
+
+/// Adds up how wide each letter of the paragraph is.
+priv fn measure_letters(mut work: TextWork, flow: [FlowLetter], from: u64, past: u64) {
+    work.widths.clear()
+    for _ in from..past { work.widths.push(0.0) }
+    for letter in flow { work.widths[letter.start - from] += letter.wide }
+}
+
+/// Points up to the next place that a tab jumps to, from `x` on.
+priv fn tab_width(font: view Font, style: TextStyle, x: f32) -> f32 {
+    let space = font.width_of(number_in_font(font, ' ')) * style.size + style.spacing
+    let step = space * style.tab
+    if step <= 0.0 { return 0.0 }
+    // A tab is never narrower than a space, so that words do not touch.
+    let next = ((x + space) / step).ceil() * step
+    next - x
+}
+
+/// Where the line ends that begins at letter `start`: at the last good place before it gets too wide, or in
+/// the middle of a word when there is none.
+priv fn find_end(
+    work: TextWork,
+    fonts: Fonts,
+    style: TextStyle,
+    paragraph: TextParagraph,
+    start: u64,
+) -> u64 {
+    let .Some(room) = style.widest else { return paragraph.past }
+
+    let widest = room + style.size * WIDTH_LEEWAY + style.spacing.max(0.0)
+    let x: f32 = 0.0
+    let good = NO_LETTER
+    let torn = NO_LETTER
+    for i in start..paragraph.past {
+        let code = work.codes[i]
+        if i > start && may_end_before(work.codes, i) { good = i }
+        if i > start && begins_letter(work.codes, i) {
+            torn = i
+            // Not even the first letter fits, and stands alone.
+            if x > widest && good == NO_LETTER { return i }
+        }
+        x += if code == '\t' { tab_width(fonts.main(), style, x) } else { work.widths[i - paragraph.from] }
+        if x <= widest || is_text_space(code) { continue }
+        if good != NO_LETTER { return good }
+        if torn != NO_LETTER { return torn }
+    }
+    paragraph.past
+}
+
+/// Shapes a line again that was cut in the middle of a word, where letters may look different now. When it
+/// got wider by that, its last letters go to the next line. Gives where it ends.
+priv fn shape_line(
+    mut work: TextWork,
+    fonts: Fonts,
+    style: TextStyle,
+    paragraph: TextParagraph,
+    start: u64,
+    end: u64,
+    mut line: Vec<FlowLetter>,
+) -> u64 {
+    let past = end
+    loop {
+        line.clear()
+        shape_part(mut work, fonts, style, paragraph, start, past, mut line)
+        let .Some(room) = style.widest else { return past }
+
+        let visible = end_of_words(work.codes, start, past)
+        let x: f32 = 0.0
+        for letter in line {
+            if letter.start >= visible { continue }
+            let is_tab = work.codes[letter.start] == '\t'
+            x += if is_tab { tab_width(fonts.main(), style, x) } else { letter.wide }
+        }
+        if x <= room + style.size * WIDTH_LEEWAY + style.spacing.max(0.0) { return past }
+
+        let shorter = past - 1
+        while shorter > start && !begins_letter(work.codes, shorter) { shorter -= 1 }
+        if shorter == start { return past }
+        past = shorter
+    }
+}
+
+/// Where the spaces begin that a line ends with.
+priv fn end_of_words(codes: [u32], start: u64, past: u64) -> u64 {
+    let end = past
+    while end > start && (is_text_space(codes[end - 1]) || veil_of(codes[end - 1]) != .Nothing) { end -= 1 }
+    end
+}
+
+/// Adds the line with the letters `start` to `past` to the layout, as if it stood at the upper left corner.
+priv fn add_line(
+    mut layout: Layout,
+    fonts: Fonts,
+    style: TextStyle,
+    paragraph: TextParagraph,
+    start: u64,
+    past: u64,
+    mut line: Vec<FlowLetter>,
+) {
+    let visible = end_of_words(layout.work.codes, start, past)
+    let wide: f32 = 0.0
+    let hanging: f32 = 0.0
+    let last = NO_LETTER
+    for k in 0..line.len() {
+        let at = line[k].start
+        if layout.work.codes[at] == '\t' { line[k].wide = tab_width(fonts.main(), style, wide + hanging) }
+        // Rule L1: spaces at the end stand where the line ends, whichever way its last word runs.
+        let hangs = at >= visible
+        if hangs || layout.work.codes[at] == '\t' { line[k].level = paragraph.level }
+        if hangs { hanging += line[k].wide } else { wide += line[k].wide }
+        if !hangs && !line[k].is_mark { last = k }
+    }
+    // The room after the last letter belongs to no one.
+    if last != NO_LETTER && has_spacing(layout.work, paragraph, line[last]) {
+        wide -= style.spacing
+        line[last].wide -= style.spacing
+    }
+    if style.align == .Both && past < paragraph.past {
+        let spare = (style.widest ?? wide) - wide
+        wide += widen_spaces(layout.work.codes, mut line, visible, spare)
+    }
+
+    note_ends(mut line, past)
+    let first = layout.letters.len()
+    let is_leftward = paragraph.level % 2 == 1
+    order_line(mut layout.work.order, line)
+    let x = if is_leftward { 0.0 - hanging } else { 0.0 }
+    for k in layout.work.order {
+        let letter = line[k]
+        layout.letters.push(Letter {
+            font: letter.font
+            number: letter.number
+            place: math.Vec2.new(x + letter.x, letter.y)
+            wide: letter.wide
+            // Signs at the start that nobody sees go with the first letter.
+            from: layout.work.starts[if letter.start == line[0].start { start } else { letter.start }]
+            past: layout.work.starts[letter.past]
+            line: layout.lines.len()
+            is_leftward: letter.level % 2 == 1
+            is_mark: letter.is_mark
+        })
+        x += letter.wide
+    }
+    layout.lines.push(TextLine {
+        first
+        past: layout.letters.len()
+        from: layout.work.starts[start]
+        to: layout.work.starts[past]
+        left: 0.0
+        top: 0.0
+        base: 0.0
+        wide
+        is_leftward
+    })
+}
+
+/// Whether a letter got the room between letters. Tabs and scripts that join their letters do not.
+priv fn has_spacing(work: TextWork, paragraph: TextParagraph, letter: FlowLetter) -> bool {
+    work.codes[letter.start] != '\t' && !joins_letters(work.scripts[letter.start - paragraph.from])
+}
+
+/// Shares `room` among the spaces between words, after the last tab. Gives how much was shared.
+priv fn widen_spaces(codes: [u32], mut line: Vec<FlowLetter>, visible: u64, room: f32) -> f32 {
+    let first: u64 = 0
+    let count: u64 = 0
+    for k in 0..line.len() {
+        let code = codes[line[k].start]
+        if code == '\t' {
+            first = k + 1
+            count = 0
+        } else if is_text_space(code) && line[k].start < visible {
+            count += 1
+        }
+    }
+    if count == 0 || room <= 0.0 { return 0.0 }
+
+    let more = room / count.to_f32()
+    for k in first..line.len() {
+        if is_text_space(codes[line[k].start]) && line[k].start < visible { line[k].wide += more }
+    }
+    room
+}
+
+/// Rule L2: finds out which letter stands where, from left to right. What lies deepest is turned round first.
+priv fn order_line(mut order: Vec<u64>, line: [FlowLetter]) {
+    order.clear()
+    let deepest: u8 = 0
+    for k in 0..line.len() {
+        order.push(k)
+        deepest = std.num.max(deepest, line[k].level)
+    }
+    let level = deepest
+    while level > 0 {
+        let k: u64 = 0
+        while k < line.len() {
+            let past = k
+            while past < line.len() && line[past].level >= level { past += 1 }
+            turn_letters_round(mut order, k, past)
+            k = past + 1
+        }
+        level -= 1
+    }
+}
+
+priv fn turn_letters_round(mut order: Vec<u64>, from: u64, past: u64) {
+    if past < from + 2 { return }
+    for i in 0..(past - from) / 2 { order.swap(from + i, past - 1 - i) }
+}
+
+/// Tells each letter of a line where the next one begins that is not part of the same letters.
+priv fn note_ends(mut line: Vec<FlowLetter>, past: u64) {
+    let next = past
+    let now = past
+    let k = line.len()
+    while k > 0 {
+        k -= 1
+        if line[k].start != now {
+            next = now
+            now = line[k].start
+        }
+        line[k].past = next
+    }
+}

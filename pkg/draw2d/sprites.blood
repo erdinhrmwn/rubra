@@ -1,0 +1,300 @@
+/// Figures made of many small pictures that are shown one after the other.
+namespace rubra.draw2d
+
+/// No picture is shown for less than this, in seconds. Shorter ones would never be seen.
+priv const LEAST_SECONDS: f64 = 0.001
+/// More seconds than this are not made up for in one step.
+priv const LONGEST_STEP: f64 = 100.0
+
+/// One picture of a figure.
+@derive(Copy)
+pub struct SpriteFrame {
+    /// The part of the picture, in dots.
+    pub part: Area
+    /// The point that lies at the place where the figure is drawn, such as between its feet: in dots from the
+    /// upper left corner of the part. The figure is turned and mirrored around it.
+    pub stands: math.Vec2 = math.Vec2.ZERO
+    /// How long it is shown, unless a movement says something else.
+    pub seconds: f32 = 0.1
+}
+
+/// How a movement goes on at its end.
+@derive(Copy, Eq)
+pub enum Goes {
+    /// It stays at its last picture, such as falling down.
+    Once
+    /// It begins again, such as walking.
+    Again
+    /// It goes back and forth, such as breathing. The first and the last picture are shown once each time.
+    ToAndFro
+}
+
+/// A picture within a movement.
+@derive(Copy)
+pub struct ShownFrame {
+    /// Its number in `Sprites.frames`.
+    pub frame: u64
+    /// Seconds in place of those of the frame.
+    pub seconds: Option<f32> = .None
+    /// What the game is told when this picture appears, such as the sound of a step.
+    pub event: Option<u64> = .None
+}
+
+/// Pictures in an order, such as walking or jumping.
+pub struct Movement {
+    pub name: str = ""
+    pub shown: Vec<ShownFrame>
+    pub goes: Goes = .Again
+    pub is_mirrored: bool = false
+    pub is_upside_down: bool = false
+}
+
+/// All pictures and movements of a kind of figure. Many figures share it, each with its own `Player`.
+pub struct Sprites {
+    pub image: ImageId
+    pub frames: Vec<SpriteFrame>
+    pub movements: Vec<Movement>
+}
+
+/// A movement of `count` pictures that follow each other, from number `first` on.
+pub fn Movement.new(name: str, first: u64, count: u64, goes: Goes = .Again) -> Movement requires count > 0 {
+    Movement { name: name.clone(), shown: [ ShownFrame { frame } for frame in first..first + count ], goes }
+}
+
+/// A figure whose pictures lie in `parts`. Each stands on the point `stands` of itself, from 0 to 1 from the
+/// upper left, which is the middle of its lower edge if nothing else is said.
+///
+///     let parts = sheet.keep_parts(dots, rubra.draw2d.grid(dots.wide, dots.high, 32, 32))
+///     let hero = rubra.draw2d.Sprites.new(parts)
+///     let running = hero.add(rubra.draw2d.Movement.new("run", 4, 8))
+///     let player = rubra.draw2d.Player.new()
+///     // In every frame:
+///     player.play(hero, running)
+///     player.advance(hero, clock.seconds)
+///     sheet.sprite(hero, player, place)
+pub fn Sprites.new(
+    parts: Parts,
+    stands: math.Vec2 = math.Vec2 { x: 0.5, y: 1.0 },
+    seconds: f32 = 0.1,
+) -> Sprites {
+    let frames = [ SpriteFrame {
+        part
+        stands: math.Vec2.new(part.wide * stands.x, part.high * stands.y)
+        seconds
+    } for part in parts.areas ]
+    Sprites { image: parts.image, frames: move frames, movements: [] }
+}
+
+/// Adds a movement and returns its number.
+pub fn Sprites.add(mut sprites: Sprites, move movement: Movement) -> u64 requires !movement.shown.is_empty() {
+    for shown in movement.shown { assert shown.frame < sprites.frames.len() }
+    sprites.movements.push(move movement)
+    sprites.movements.len() - 1
+}
+
+/// The number of a movement with this name.
+pub fn Sprites.find(sprites: Sprites, name: str) -> Option<u64> {
+    for i in 0..sprites.movements.len() {
+        if sprites.movements[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Seconds from the beginning of a movement to its end, or until it begins again.
+pub fn Sprites.seconds_of(sprites: Sprites, movement: u64) -> f32 {
+    let sum: f64 = 0.0
+    for step in 0..count_of_steps(sprites, movement) { sum += seconds_at(sprites, movement, step) }
+    sum.to_f32()
+}
+
+/// How many pictures a round has. To and fro all but the first and the last are shown twice.
+priv fn count_of_steps(sprites: Sprites, movement: u64) -> u64 {
+    let count = sprites.movements[movement].shown.len()
+    if sprites.movements[movement].goes == .ToAndFro && count > 1 { count * 2 - 2 } else { count }
+}
+
+/// What is shown at a step of a round.
+priv fn shown_at(sprites: Sprites, movement: u64, step: u64) -> ShownFrame {
+    let count = sprites.movements[movement].shown.len()
+    sprites.movements[movement].shown[if step < count { step } else { count * 2 - 2 - step }]
+}
+
+priv fn seconds_at(sprites: Sprites, movement: u64, step: u64) -> f64 {
+    let shown = shown_at(sprites, movement, step)
+    let seconds = (shown.seconds ?? sprites.frames[shown.frame].seconds).to_f64()
+    if seconds > LEAST_SECONDS { seconds } else { LEAST_SECONDS }
+}
+
+/// How far one figure is in its movement.
+@derive(Copy)
+pub struct Player {
+    /// How fast time goes for it. Below 0 movements go backwards.
+    pub speed: f32
+    pub is_paused: bool
+    priv movement: u64
+    /// Which picture of the round, and for how many seconds of its own time it was shown.
+    priv step: u64
+    priv into: f64
+    priv rounds: u64
+    priv is_over: bool
+    /// Whether the event of the first picture was not told yet.
+    priv is_new: bool
+}
+
+/// A player at the beginning of movement number 0.
+pub fn Player.new(speed: f32 = 1.0) -> Player {
+    Player {
+        speed
+        is_paused: false
+        movement: 0
+        step: 0
+        into: 0.0
+        rounds: 0
+        is_over: false
+        is_new: true
+    }
+}
+
+/// Goes over to a movement. The one that plays already goes on or stays at its end, so this may be called in
+/// every frame, unless `is_anew` says that it is to begin again. Backwards it begins at its end.
+pub fn Player.play(
+    mut player: Player,
+    sprites: Sprites,
+    movement: u64,
+    is_anew: bool = false,
+) requires movement < sprites.movements.len() {
+    if player.movement == movement && !is_anew && !player.is_new { return }
+    player.movement = movement
+    player.is_over = false
+    player.is_new = true
+    player.rounds = 0
+    player.step = 0
+    player.into = 0.0
+    if player.speed >= 0.0 { return }
+    player.step = count_of_steps(sprites, movement) - 1
+    player.into = seconds_at(sprites, movement, player.step)
+}
+
+/// Lets seconds go by.
+pub fn Player.advance(mut player: Player, sprites: Sprites, seconds: f32) {
+    let _ = go_on(mut player, sprites, seconds.to_f64()) { _ => {} }
+}
+
+/// The same, and tells the event of each picture that appeared meanwhile, in their order. Each is told just
+/// once, also when a frame of the game takes longer than many pictures.
+///
+///     player.advance_telling(hero, clock.seconds) { event =>
+///         if event == FOOT_DOWN { sounds.play(step) }
+///     }
+pub fn Player.advance_telling(mut player: Player, sprites: Sprites, seconds: f32, tell: u64 -> ()) {
+    let _ = go_on(mut player, sprites, seconds.to_f64()) { event => tell(event) }
+}
+
+/// Goes on, and returns the seconds that are left after the end of a movement that runs once.
+priv fn go_on(mut player: Player, sprites: Sprites, seconds: f64, tell: u64 -> ()) -> f64 {
+    let speed = std.f64.abs(player.speed.to_f64())
+    let time = std.f64.min(seconds, LONGEST_STEP) * speed
+    if player.is_paused || !(time > 0.0 && std.f64.is_finite(time)) { return 0.0 }
+    if player.is_new {
+        player.is_new = false
+        if shown_at(sprites, player.movement, player.step).event is .Some(event) { tell(event) }
+    }
+    if player.is_over { return time / speed }
+
+    let is_back = player.speed < 0.0
+    let last = count_of_steps(sprites, player.movement) - 1
+    while true {
+        let long = seconds_at(sprites, player.movement, player.step)
+        let room = if is_back { player.into } else { long - player.into }
+        if time < room {
+            player.into += if is_back { -time } else { time }
+            return 0.0
+        }
+        time -= room
+        let is_at_end = player.step == (if is_back { 0 } else { last })
+        if is_at_end && sprites.movements[player.movement].goes == .Once {
+            player.into = if is_back { 0.0 } else { long }
+            player.is_over = true
+            return time / speed
+        }
+        if is_at_end {
+            player.rounds += 1
+            player.step = if is_back { last } else { 0 }
+        } else {
+            player.step = if is_back { player.step - 1 } else { player.step + 1 }
+        }
+        player.into = if is_back { seconds_at(sprites, player.movement, player.step) } else { 0.0 }
+        if shown_at(sprites, player.movement, player.step).event is .Some(event) { tell(event) }
+    }
+    0.0
+}
+
+/// The movement that plays.
+pub fn Player.playing(player: Player) -> u64 { player.movement }
+
+/// The number of the picture that is shown now.
+pub fn Player.frame(player: Player, sprites: Sprites) -> u64 {
+    shown_at(sprites, player.movement, player.step).frame
+}
+
+/// Whether a movement that runs once has come to its end.
+pub fn Player.is_over(player: Player) -> bool { player.is_over }
+
+/// How many times it has begun again.
+pub fn Player.rounds(player: Player) -> u64 { player.rounds }
+
+/// How many seconds into this round it is.
+pub fn Player.seconds(player: Player, sprites: Sprites) -> f32 {
+    let sum = player.into
+    for step in 0..player.step { sum += seconds_at(sprites, player.movement, step) }
+    sum.to_f32()
+}
+
+/// How a figure is drawn.
+@derive(Copy)
+pub struct Stance {
+    /// How many points a dot of the picture is, across and down.
+    pub size: math.Vec2 = math.Vec2.ONE
+    /// Radians by which it is turned with the clock.
+    pub turn: f32 = 0.0
+    pub is_mirrored: bool = false
+    pub is_upside_down: bool = false
+    /// The colour of the light that falls on it. White leaves it as it is.
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+}
+
+/// Draws a figure at a place, where its picture stands on its point.
+pub fn Sheet.sprite(
+    mut sheet: Sheet,
+    sprites: Sprites,
+    player: Player,
+    place: math.Vec2,
+    stance: Stance = Stance {},
+) requires player.movement < sprites.movements.len() {
+    let movement: view Movement = sprites.movements[player.movement]
+    let all = Stance {
+        is_mirrored: stance.is_mirrored != movement.is_mirrored
+        is_upside_down: stance.is_upside_down != movement.is_upside_down
+        ..stance
+    }
+    sheet.sprite_frame(sprites, player.frame(sprites), place, all)
+}
+
+/// Draws one picture of a figure, whatever it plays.
+pub fn Sheet.sprite_frame(
+    mut sheet: Sheet,
+    sprites: Sprites,
+    number: u64,
+    place: math.Vec2,
+    stance: Stance = Stance {},
+) requires number < sprites.frames.len() {
+    let frame = sprites.frames[number]
+    let across = if stance.is_mirrored { -stance.size.x } else { stance.size.x }
+    let down = if stance.is_upside_down { -stance.size.y } else { stance.size.y }
+    let resized = Affine.resized(math.Vec2.new(across, down))
+    let before = sheet.placing
+    sheet.placing = resized.then(Affine.turned(stance.turn)).then(Affine.moved(place)).then(before)
+    let area = Area.new(-frame.stands.x, -frame.stands.y, frame.part.wide, frame.part.high)
+    sheet.picture(sprites.image, area, stance.colour, .Some(frame.part))
+    sheet.placing = before
+}

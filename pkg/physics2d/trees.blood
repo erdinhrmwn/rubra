@@ -1,0 +1,379 @@
+/// Trees of rectangles, which find what something may touch without looking at everything.
+///
+/// There is one tree for all that is fixed, one for what is driven, and one for what is loose. So ground of
+/// thousands of tiles is sorted once and then left alone, however much moves about on it.
+///
+/// Each node has room for four children, whose rectangles are compared at once. What moves gets a larger one
+/// where it hangs, and those above grow with it. That makes a tree worse with time, so after enough of such
+/// changes it is made anew.
+namespace rubra.physics2d
+
+/// The children of a node: other nodes, or leaves with `LEAF` set.
+priv const NO_CHILD: u32 = 0xFFFF_FFFF
+priv const LEAF: u32 = 0x8000_0000
+/// More than ever wait on the way down: each level leaves three behind, and there are at most `MOST_LEVELS`
+/// and as many as a part that was made anew has.
+priv const PILE: u64 = 160
+/// Leaves that come in one after the other along a line would hang each on the one before. Where that gets
+/// deeper than this, the part of the tree that begins so many levels above is made anew.
+priv const MOST_LEVELS: u64 = 32
+priv const LEVELS_ANEW: u64 = 20
+/// A tree is made anew after as many changes as it has leaves, but not after fewer than this.
+priv const LEAST_CHANGES: u64 = 64
+
+@derive(Copy)
+priv struct Node {
+    min_x: simd<f32, 4>
+    min_y: simd<f32, 4>
+    max_x: simd<f32, 4>
+    max_y: simd<f32, 4>
+    children: [u32; 4]
+    parent: u32
+    /// Which child of the parent it is.
+    lane: u32
+}
+
+/// Where a leaf hangs.
+@derive(Copy)
+priv struct Seat { node: u32, lane: u32 }
+
+priv const NOWHERE: Seat = Seat { node: NO_CHILD, lane: 0 }
+
+/// The leaves are pieces, by number.
+priv struct BoundsTree {
+    nodes: Vec<Node>
+    seats: Vec<Seat>
+    bounds: Vec<Bounds>
+    count: u64
+    changes: u64
+    /// Leaves in the order in which they are sorted into a new tree.
+    order: Vec<u32>
+}
+
+/// A rectangle so far away that nothing touches it and no ray gets there.
+priv const FAR_AWAY: Bounds = Bounds {
+    min: math.Vec2 { x: std.f32.INFINITY, y: std.f32.INFINITY }
+    max: math.Vec2 { x: std.f32.INFINITY, y: std.f32.INFINITY }
+}
+
+priv fn empty_node(parent: u32, lane: u32) -> Node {
+    let nowhere = same(std.f32.INFINITY)
+    Node {
+        min_x: nowhere
+        min_y: nowhere
+        max_x: nowhere
+        max_y: nowhere
+        children: [NO_CHILD; 4]
+        parent
+        lane
+    }
+}
+
+priv fn empty_tree() -> BoundsTree {
+    BoundsTree { nodes: [empty_node(NO_CHILD, 0)], seats: [], bounds: [], count: 0, changes: 0, order: [] }
+}
+
+@inline(always)
+priv fn with_lane(v: simd<f32, 4>, i: u64, x: f32) -> simd<f32, 4> {
+    let all = std.simd.f32x4.to_array(v)
+    all[i] = x
+    std.simd.f32x4.from_array(all)
+}
+
+priv fn set_bounds(mut node: Node, i: u64, bounds: Bounds) {
+    node.min_x = with_lane(node.min_x, i, bounds.min.x)
+    node.min_y = with_lane(node.min_y, i, bounds.min.y)
+    node.max_x = with_lane(node.max_x, i, bounds.max.x)
+    node.max_y = with_lane(node.max_y, i, bounds.max.y)
+}
+
+priv fn bounds_of_child(node: Node, i: u64) -> Bounds {
+    Bounds {
+        min: math.Vec2 { x: lane(node.min_x, i), y: lane(node.min_y, i) }
+        max: math.Vec2 { x: lane(node.max_x, i), y: lane(node.max_y, i) }
+    }
+}
+
+/// Half of the way around a rectangle, which is how likely a ray is to hit it.
+priv fn way_around(bounds: Bounds) -> f32 { bounds.max.x - bounds.min.x + bounds.max.y - bounds.min.y }
+
+priv fn hangs_in(tree: BoundsTree, leaf: u64) -> bool {
+    leaf < tree.seats.len() && tree.seats[leaf].node != NO_CHILD
+}
+
+/// Gives a leaf a rectangle, whether it had one or not.
+priv fn put_leaf(mut tree: BoundsTree, leaf: u32, bounds: Bounds) {
+    let at = leaf.to_u64()
+    while tree.seats.len() <= at {
+        tree.seats.push(NOWHERE)
+        tree.bounds.push(bounds)
+    }
+    tree.bounds[at] = bounds
+    tree.changes += 1
+    if tree.seats[at].node == NO_CHILD {
+        tree.count += 1
+        hang_leaf(mut tree, leaf, bounds)
+        return
+    }
+    let seat = tree.seats[at]
+    set_bounds(mut tree.nodes[seat.node.to_u64()], seat.lane.to_u64(), bounds)
+    grow_above(mut tree, seat.node, bounds)
+}
+
+priv fn take_leaf(mut tree: BoundsTree, leaf: u32) {
+    let at = leaf.to_u64()
+    if !hangs_in(tree, at) { return }
+    let seat = tree.seats[at]
+    set_bounds(mut tree.nodes[seat.node.to_u64()], seat.lane.to_u64(), FAR_AWAY)
+    tree.nodes[seat.node.to_u64()].children[seat.lane.to_u64()] = NO_CHILD
+    tree.seats[at] = NOWHERE
+    tree.count -= 1
+    tree.changes += 1
+}
+
+/// Lets the rectangles on the way up hold `bounds` as well.
+priv fn grow_above(mut tree: BoundsTree, from: u32, bounds: Bounds) {
+    let at = from
+    loop {
+        let (parent, i) = (tree.nodes[at.to_u64()].parent, tree.nodes[at.to_u64()].lane.to_u64())
+        if parent == NO_CHILD { return }
+        let now = bounds_of_child(tree.nodes[parent.to_u64()], i)
+        if holds_bounds(now, bounds) { return }
+        set_bounds(mut tree.nodes[parent.to_u64()], i, both_bounds(now, bounds))
+        at = parent
+    }
+}
+
+/// Walks down to where a new leaf makes the rectangles grow the least.
+priv fn hang_leaf(mut tree: BoundsTree, leaf: u32, bounds: Bounds) {
+    let at: u32 = 0
+    for level in 0..MOST_LEVELS + PILE {
+        let (free, best) = place_in(tree.nodes[at.to_u64()], bounds)
+        if free is .Some(i) {
+            seat_leaf(mut tree, at, i, leaf, bounds)
+            grow_above(mut tree, at, bounds)
+            return
+        }
+        let child = tree.nodes[at.to_u64()].children[best]
+        if child & LEAF == 0 {
+            at = child
+            continue
+        }
+        // Two leaves share a new node where one was.
+        let inner = tree.nodes.len().to_u32()
+        tree.nodes.push(empty_node(at, best.to_u32()))
+        tree.nodes[at.to_u64()].children[best] = inner
+        let other = child & ~LEAF
+        seat_leaf(mut tree, inner, 0, other, tree.bounds[other.to_u64()])
+        seat_leaf(mut tree, inner, 1, leaf, bounds)
+        grow_above(mut tree, inner, bounds)
+        if level >= MOST_LEVELS { flatten(mut tree, inner) }
+        return
+    }
+}
+
+/// A free child of a node, and else the one whose rectangle grows the least.
+priv fn place_in(node: Node, bounds: Bounds) -> (Option<u64>, u64) {
+    let best: u64 = 0
+    let least = std.f32.INFINITY
+    for i in 0..4 {
+        if node.children[i] == NO_CHILD { return (.Some(i), i) }
+        let now = bounds_of_child(node, i)
+        let more = way_around(both_bounds(now, bounds)) - way_around(now)
+        if more < least {
+            least = more
+            best = i
+        }
+    }
+    (.None, best)
+}
+
+/// Makes the part of the tree anew that begins `LEVELS_ANEW` above a node. Its old nodes are left behind
+/// until all of the tree is made anew.
+priv fn flatten(mut tree: BoundsTree, from: u32) {
+    let top = from
+    for _ in 0..LEVELS_ANEW { top = tree.nodes[top.to_u64()].parent }
+    let (parent, i) = (tree.nodes[top.to_u64()].parent, tree.nodes[top.to_u64()].lane)
+    tree.order.clear()
+    gather_leaves(mut tree, top)
+    let begin = tree.nodes.len().to_u32()
+    let count = tree.order.len()
+    let _ = make_node(mut tree, 0, count, parent, i)
+    tree.nodes[parent.to_u64()].children[i.to_u64()] = begin
+}
+
+priv fn gather_leaves(mut tree: BoundsTree, node: u32) {
+    for child in tree.nodes[node.to_u64()].children {
+        if child == NO_CHILD { continue }
+        if child & LEAF == 0 { gather_leaves(mut tree, child) } else { tree.order.push(child & ~LEAF) }
+    }
+}
+
+priv fn seat_leaf(mut tree: BoundsTree, node: u32, i: u64, leaf: u32, bounds: Bounds) {
+    set_bounds(mut tree.nodes[node.to_u64()], i, bounds)
+    tree.nodes[node.to_u64()].children[i] = leaf | LEAF
+    tree.seats[leaf.to_u64()] = Seat { node, lane: i.to_u32() }
+}
+
+/// Makes the tree anew when it has changed a lot since that was done.
+priv fn tidy_tree(mut tree: BoundsTree) {
+    if tree.changes < std.num.max(tree.count, LEAST_CHANGES) { return }
+    tree.changes = 0
+    tree.order.clear()
+    for leaf in 0..tree.seats.len() {
+        if tree.seats[leaf].node != NO_CHILD { tree.order.push(leaf.to_u32()) }
+    }
+    tree.nodes.clear()
+    let count = tree.order.len()
+    let _ = make_node(mut tree, 0, count, NO_CHILD, 0)
+}
+
+/// Makes a node for the leaves from `begin` to `end` of the order, and returns the rectangle around them.
+priv fn make_node(mut tree: BoundsTree, begin: u64, end: u64, parent: u32, i: u32) -> Bounds {
+    let me = tree.nodes.len().to_u32()
+    tree.nodes.push(empty_node(parent, i))
+    let middle = split(mut tree, begin, end)
+    let first = split(mut tree, begin, middle)
+    let last = split(mut tree, middle, end)
+    let parts = [(begin, first), (first, middle), (middle, last), (last, end)]
+    let all = NO_BOUNDS
+    for k in 0..4 {
+        let (from, to) = parts[k]
+        if from == to { continue }
+        let bounds = if to - from == 1 {
+            let leaf = tree.order[from]
+            let own = tree.bounds[leaf.to_u64()]
+            seat_leaf(mut tree, me, k, leaf, own)
+            own
+        } else {
+            let child = tree.nodes.len().to_u32()
+            let inner = make_node(mut tree, from, to, me, k.to_u32())
+            set_bounds(mut tree.nodes[me.to_u64()], k, inner)
+            tree.nodes[me.to_u64()].children[k] = child
+            inner
+        }
+        all = both_bounds(all, bounds)
+    }
+    all
+}
+
+/// Sorts leaves into two halves that are apart along the longer direction, and returns where the second
+/// begins.
+priv fn split(mut tree: BoundsTree, begin: u64, end: u64) -> u64 {
+    if end - begin < 2 { return end }
+    let middles = NO_BOUNDS
+    for i in begin..end {
+        let middle = middle_of(tree.bounds[tree.order[i].to_u64()])
+        middles = both_bounds(middles, Bounds { min: middle, max: middle })
+    }
+    let size = middles.max.sub(middles.min)
+    let is_wide = size.x >= size.y
+    let level = middle_of(middles)
+    let at = begin
+    for i in begin..end {
+        let middle = middle_of(tree.bounds[tree.order[i].to_u64()])
+        if (if is_wide { middle.x >= level.x } else { middle.y >= level.y }) { continue }
+        tree.order.swap(i, at)
+        at += 1
+    }
+    // All in one place, or nearly all on one side: halves of equal size keep the tree flat.
+    let least = (end - begin) / 8
+    if at - begin <= least || end - at <= least { begin + (end - begin) / 2 } else { at }
+}
+
+priv fn middle_of(bounds: Bounds) -> math.Vec2 { bounds.min.add(bounds.max).scale(0.5) }
+
+/// Shows every leaf whose rectangle touches `bounds`.
+priv fn each_in_bounds(tree: BoundsTree, bounds: Bounds, visit: u32 -> ()) {
+    let (low_x, low_y) = (same(bounds.min.x), same(bounds.min.y))
+    let (high_x, high_y) = (same(bounds.max.x), same(bounds.max.y))
+    let waiting: [u32; 160] = [0; 160]
+    let count: u64 = 1
+    while count > 0 {
+        count -= 1
+        let node: view Node = tree.nodes[waiting[count].to_u64()]
+        let touches = (node.min_x <= high_x) & (node.max_x >= low_x)
+            & (node.min_y <= high_y) & (node.max_y >= low_y)
+        let left = std.simd.boolx4.bitmask(touches)
+        while left != 0 {
+            let child = node.children[std.u32.trailing_zeros(left).to_u64()]
+            left = left & (left - 1)
+            if child & LEAF != 0 {
+                // A search without an end reaches the places where nobody is.
+                if child != NO_CHILD { visit(child & ~LEAF) }
+                continue
+            }
+            waiting[count] = child
+            count += 1
+        }
+    }
+}
+
+/// Shows every leaf whose rectangle a ray goes through, nearer ones mostly first. `visit` returns how far the
+/// ray still has to be followed, so that what lies behind a hit is left alone.
+priv fn each_on_ray(
+    tree: BoundsTree,
+    from: math.Vec2,
+    along: math.Vec2,
+    far: f32,
+    visit: (u32, f32) -> f32,
+) -> f32 {
+    // Where a ray meets a line at x is x · by - from · by, and which of two sides comes first only depends on
+    // its direction.
+    let by = math.Vec2 { x: steepness(along.x), y: steepness(along.y) }
+    let (by_x, by_y) = (same(by.x), same(by.y))
+    let (less_x, less_y) = (same(-from.x * by.x), same(-from.y * by.y))
+    let (back_x, back_y) = (by.x < 0.0, by.y < 0.0)
+    let left_to_go = far
+    // Where each begins, and below that the child. As whole numbers they sort like the distances do.
+    let waiting: [u64; 160] = [0; 160]
+    let count: u64 = 0
+    let next: u64 = 0
+    loop {
+        let (begin, child) = apart(next)
+        if begin <= left_to_go {
+            if child & LEAF != 0 {
+                left_to_go = visit(child & ~LEAF, left_to_go)
+            } else {
+                let node: view Node = tree.nodes[child.to_u64()]
+                let (x0, x1) = if back_x { (node.max_x, node.min_x) } else { (node.min_x, node.max_x) }
+                let (y0, y1) = if back_y { (node.max_y, node.min_y) } else { (node.min_y, node.max_y) }
+                let enters = larger(larger(fma(x0, by_x, less_x), fma(y0, by_y, less_y)), ZEROS)
+                let leaves = smaller(fma(x1, by_x, less_x), fma(y1, by_y, less_y))
+                let left = std.simd.boolx4.bitmask(enters <= smaller(leaves, same(left_to_go)))
+                let first = count
+                while left != 0 {
+                    let i = std.u32.trailing_zeros(left).to_u64()
+                    left = left & (left - 1)
+                    if node.children[i] == NO_CHILD { continue }
+                    let one = together(lane(enters, i), node.children[i])
+                    // The nearest ends up on top of the pile.
+                    let at = count
+                    while at > first && waiting[at - 1] < one {
+                        waiting[at] = waiting[at - 1]
+                        at -= 1
+                    }
+                    waiting[at] = one
+                    count += 1
+                }
+            }
+        }
+        if count == 0 { return left_to_go }
+        count -= 1
+        next = waiting[count]
+    }
+}
+
+/// One over a part of a direction, and next to infinite where that is next to nothing.
+priv fn steepness(part: f32) -> f32 {
+    let least: f32 = 1.0e-18
+    1.0 / (if std.f32.abs(part) < least { std.f32.copysign(least, part) } else { part })
+}
+
+@inline(always)
+priv fn together(begin: f32, child: u32) -> u64 { begin.to_bits().to_u64() << 32 | child.to_u64() }
+
+@inline(always)
+priv fn apart(one: u64) -> (f32, u32) {
+    (std.f32.from_bits((one >> 32).to_u32()), (one & 0xFFFF_FFFF).to_u32())
+}

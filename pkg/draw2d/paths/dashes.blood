@@ -1,0 +1,140 @@
+/// Cutting a line into dashes, which go around corners like the line itself.
+namespace rubra.draw2d
+
+/// An outline with more dashes than this is drawn whole. They would be too fine to be seen on any screen.
+priv const MOST_DASHES: f32 = 100_000.0
+
+/// How long a dash of 0 is made, as a part of the width, so that it still has a direction.
+priv const SHORTEST_DASH: f32 = 0.001
+
+/// The dashes and gaps in turn, and how much is left of the one that is being drawn.
+@derive(Copy)
+priv struct Dashing {
+    /// Even ones are dashes, and odd ones gaps.
+    number: u64
+    left: f32
+}
+
+/// How long all dashes and gaps are together before they begin again, or 0 when the line is to be whole.
+priv fn usable_dashes(pen: Pen) -> f32 {
+    let length: f32 = 0.0
+    for dash in pen.dashes {
+        if !(dash >= 0.0) || !std.f32.is_finite(dash) { return 0.0 }
+        length += dash
+    }
+    if !std.f32.is_finite(length) || !std.f32.is_finite(pen.dash_start) { return 0.0 }
+    // With an odd number of them, dashes and gaps change places each time.
+    if pen.dashes.len() % 2 == 1 { 2.0 * length } else { length }
+}
+
+priv fn dash_length(pen: Pen, number: u64) -> f32 { pen.dashes[number % pen.dashes.len()] }
+
+/// Adds the dashes of an outline to `into`. `length` is what `usable_dashes` gave.
+priv fn cut_dashes(lines: Lines, stretch: LineStretch, pen: Pen, length: f32, mut into: Lines) {
+    let count = stretch.to - stretch.from
+    let ways = if stretch.is_closed && count > 1 { count } else { count - 1 }
+    let whole: f32 = 0.0
+    for i in 0..ways {
+        whole += lines.places[place_in(stretch, i + 1)].distance(lines.places[stretch.from + i])
+    }
+    if count == 1 || whole / length * pen.dashes.len().to_f32() > MOST_DASHES {
+        copy_stretch(lines, stretch, mut into)
+        return
+    }
+
+    let dashing = first_dash(pen, length)
+    let first = into.outlines.len()
+    let begins_with_dash = dashing.number % 2 == 0
+    if begins_with_dash { begin(mut into, lines.places[stretch.from]) }
+    for i in 0..ways {
+        let next = place_in(stretch, i + 1)
+        let from = lines.places[stretch.from + i]
+        dashing = dash_line(from, lines.places[next], pen, dashing, mut into)
+        if dashing.number % 2 == 0 { add_to_dash(mut into, lines.places[next], lines.is_corner[next]) }
+    }
+    if dashing.number % 2 == 1 { return }
+
+    end_dash(mut into)
+    if stretch.is_closed && begins_with_dash { join_ends(mut into, first) }
+}
+
+priv fn copy_stretch(lines: Lines, stretch: LineStretch, mut into: Lines) {
+    let from = into.places.len()
+    for i in stretch.from..stretch.to {
+        into.places.push(lines.places[i])
+        into.is_corner.push(lines.is_corner[i])
+    }
+    into.outlines.push(LineStretch { from, to: into.places.len(), is_closed: stretch.is_closed })
+}
+
+/// Which dash or gap the line begins with.
+priv fn first_dash(pen: Pen, length: f32) -> Dashing {
+    let left = std.f32.rem_euclid(pen.dash_start, length)
+    let number: u64 = 0
+    // A dash of 0 right at the beginning is one to be drawn.
+    while number + 1 < 2 * pen.dashes.len() && left > 0.0 && left >= dash_length(pen, number) {
+        left -= dash_length(pen, number)
+        number += 1
+    }
+    Dashing { number, left: std.f32.max(dash_length(pen, number) - left, 0.0) }
+}
+
+/// Goes along one line, and ends and begins dashes on the way.
+priv fn dash_line(from: math.Vec2, to: math.Vec2, pen: Pen, begun: Dashing, mut into: Lines) -> Dashing {
+    let dashing = begun
+    let length = to.distance(from)
+    let along = to.sub(from).scale(1.0 / length)
+    let far: f32 = 0.0
+    while far + dashing.left < length {
+        far += dashing.left
+        let place = from.add(along.scale(far))
+        if dashing.number % 2 == 0 {
+            add_to_dash(mut into, place, true)
+            give_length(mut into, along.scale(pen.wide * SHORTEST_DASH))
+            end_dash(mut into)
+        } else {
+            begin(mut into, place)
+        }
+        dashing.number += 1
+        dashing.left = dash_length(pen, dashing.number)
+    }
+    dashing.left -= length - far
+    dashing
+}
+
+priv fn add_to_dash(mut into: Lines, place: math.Vec2, is_corner: bool) {
+    if into.places[into.places.len() - 1] == place { return }
+    into.places.push(place)
+    into.is_corner.push(is_corner)
+}
+
+/// A dash that has only one place gets a second one.
+priv fn give_length(mut into: Lines, way: math.Vec2) {
+    let from = into.outlines[into.outlines.len() - 1].from
+    if into.places.len() - from == 1 { add_to_dash(mut into, into.places[from].add(way), true) }
+}
+
+priv fn end_dash(mut into: Lines) {
+    let last = into.outlines.len() - 1
+    let from = into.outlines[last].from
+    into.outlines[last] = LineStretch { from, to: into.places.len(), is_closed: false }
+}
+
+/// Where a closed outline ends within a dash and begins within one, both are the same dash, which goes around
+/// the place where they meet.
+priv fn join_ends(mut into: Lines, first: u64) {
+    let last = into.outlines.len() - 1
+    let start = into.outlines[first]
+    if first == last {
+        // One dash goes all the way around. Its last place is the first once more.
+        into.places.truncate(start.to - 1)
+        into.is_corner.truncate(start.to - 1)
+        into.outlines[last] = LineStretch { from: start.from, to: start.to - 1, is_closed: true }
+        return
+    }
+    for i in start.from + 1..start.to {
+        add_to_dash(mut into, into.places[i], into.is_corner[i])
+    }
+    end_dash(mut into)
+    into.outlines[first] = LineStretch { from: start.from, to: start.from, is_closed: false }
+}

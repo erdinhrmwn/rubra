@@ -1,0 +1,258 @@
+/// The outside of fonts with PostScript outlines: the table `CFF `. The letters themselves are small
+/// programs, which `postscript_letters.blood` runs.
+namespace rubra.draw2d
+
+/// A list of pieces of different length. Places are within the table `CFF `.
+@derive(Copy)
+priv struct PieceList {
+    count: u64 = 0
+    /// Where the list says where its pieces are, and in how many bytes each time.
+    places: u64 = 0
+    width: u64 = 1
+    /// Where the first piece lies, less 1, as the list counts from 1.
+    base: u64 = 0
+}
+
+/// What letters of one group share. Fonts with thousands of letters have some dozens of such groups.
+@derive(Copy)
+priv struct LetterGroup {
+    routines: PieceList = PieceList {}
+    /// How much larger letters are drawn than the units of the font say.
+    scale: f32 = 1.0
+}
+
+/// A font with PostScript outlines.
+priv struct PostScript {
+    letters: PieceList = PieceList {}
+    routines: PieceList = PieceList {}
+    groups: Vec<LetterGroup> = []
+    /// Where the list lies that says for each letter in which group it is, or 0 when there is only one.
+    group_list: u64 = 0
+}
+
+/// What a font says about itself, as far as it matters here. Each is a number and what it is about.
+@derive(Copy)
+priv struct PostScriptFacts {
+    letters: u64 = 0
+    private_length: u64 = 0
+    private_start: u64 = 0
+    routines: u64 = 0
+    groups: u64 = 0
+    group_list: u64 = 0
+    form: u64 = 2
+    scale: f32 = 0.0
+}
+
+/// The most groups, as each letter names its group in one byte.
+priv const MOST_GROUPS: u64 = 256
+/// Most fonts have 1,000 units in the em, and then say nothing about their scale.
+priv const USUAL_SCALE: f32 = 0.001
+/// The names of facts. Those from 256 on are written as 12 and the rest.
+priv const FACT_LETTERS: u64 = 17
+priv const FACT_PRIVATE: u64 = 18
+priv const FACT_ROUTINES: u64 = 19
+priv const FACT_FORM: u64 = 262
+priv const FACT_SCALE: u64 = 263
+priv const FACT_GROUPS: u64 = 292
+priv const FACT_GROUP_LIST: u64 = 293
+
+/// Reads all of a font but its letters.
+priv fn read_postscript(cff: [u8], per_em: f32) -> PostScript fails { FontRefused } {
+    if octet_at(cff, 0) != 1 { fail .Unknown("the font has PostScript outlines of a kind other than 1") }
+
+    let at = octet_at(cff, 2)
+    let _ = piece_list(cff, mut at, "the list of names")?
+    let tops = piece_list(cff, mut at, "the list of fonts")?
+    let _ = piece_list(cff, mut at, "the list of words")?
+    let routines = piece_list(cff, mut at, "the list of shared routines")?
+    if tops.count != 1 { fail .Damaged("the PostScript part holds ${tops.count} fonts and not one") }
+
+    let facts = facts_in(piece_in(tops, cff, 0)?)?
+    if facts.form != 2 { fail .Unknown("the letters are written in form ${facts.form}, and only 2 is known") }
+    let letters_at = facts.letters
+    let letters = piece_list(cff, mut letters_at, "the list of letters")?
+    if letters.count == 0 { fail .Damaged("the font has no letters") }
+
+    let font = PostScript { letters, routines, group_list: facts.group_list }
+    let scale = if facts.scale == 0.0 { USUAL_SCALE } else { facts.scale }
+    if facts.groups == 0 {
+        font.groups.push(read_group(cff, facts, scale * per_em)?)
+        font.group_list = 0
+        return font
+    }
+
+    let groups_at = facts.groups
+    let groups = piece_list(cff, mut groups_at, "the list of groups")?
+    if groups.count == 0 || groups.count > MOST_GROUPS {
+        fail .Damaged("the font has ${groups.count} groups of letters")
+    }
+    for i in 0..groups.count {
+        let own = facts_in(piece_in(groups, cff, i)?)?
+        // Either the font or its groups say how large the letters are, or both together.
+        let own_scale = if own.scale == 0.0 {
+            scale
+        } else if facts.scale == 0.0 {
+            own.scale
+        } else {
+            own.scale * facts.scale
+        }
+        font.groups.push(read_group(cff, own, own_scale * per_em)?)
+    }
+    font
+}
+
+/// The routines that letters of a group share.
+priv fn read_group(cff: [u8], facts: PostScriptFacts, scale: f32) -> LetterGroup fails { FontRefused } {
+    let what = "the settings of a group of letters"
+    let facts_of_group = facts_in(piece_of(cff, facts.private_start, facts.private_length, what)?)?
+    if facts_of_group.routines == 0 { return LetterGroup { scale } }
+
+    let at = facts.private_start + facts_of_group.routines
+    LetterGroup { routines: piece_list(cff, mut at, "the list of routines")?, scale }
+}
+
+/// Reads the head of a list at `at`, and moves on to what comes after it.
+priv fn piece_list(cff: [u8], mut at: u64, what: str) -> PieceList fails { FontRefused } {
+    let count = short_at(piece_of(cff, at, 2, what)?, 0)
+    if count == 0 {
+        at += 2
+        return PieceList {}
+    }
+
+    let width = octet_at(cff, at + 2)
+    if width == 0 || width > 4 { fail .Damaged("$what has numbers of $width bytes") }
+    let places = at + 3
+    let _ = piece_of(cff, places, (count + 1) * width, what)?
+    let list = PieceList { count, places, width, base: places + (count + 1) * width - 1 }
+    at = list.base + number_of_width(cff, places + count * width, width)
+    list
+}
+
+priv fn number_of_width(bytes: [u8], at: u64, width: u64) -> u64 {
+    let number: u64 = 0
+    for i in 0..width { number = number << 8 | octet_at(bytes, at + i) }
+    number
+}
+
+priv fn piece_in(
+    list: PieceList,
+    cff: [u8],
+    number: u64,
+) -> [u8] from { cff } fails { FontRefused } {
+    if number >= list.count { fail .Damaged("piece $number is asked for, of only ${list.count}") }
+
+    let from = number_of_width(cff, list.places + number * list.width, list.width)
+    let past = number_of_width(cff, list.places + (number + 1) * list.width, list.width)
+    if from == 0 || past < from { fail .Damaged("piece $number of a list ends before it begins") }
+    look_for_piece(cff, list.base + from, past - from, "piece $number of a list")?
+    cff[list.base + from..list.base + past]
+}
+
+/// Reads facts: first the numbers, and then a sign that says what they are about.
+priv fn facts_in(bytes: [u8]) -> PostScriptFacts fails { FontRefused } {
+    let facts = PostScriptFacts {}
+    let numbers: [f64; 48] = [0.0; 48]
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        let first = octet_at(bytes, at)
+        at += 1
+        if first > 21 {
+            if count == numbers.len() { fail .Damaged("a fact about the font has too many numbers") }
+            numbers[count] = fact_number(bytes, first, mut at)
+            count += 1
+            continue
+        }
+
+        let name = if first == 12 { 256 + octet_at(bytes, at) } else { first }
+        if first == 12 { at += 1 }
+        let one = numbers[0].to_u64()
+        match name {
+            FACT_LETTERS => facts.letters = one
+            FACT_PRIVATE => {
+                facts.private_length = one
+                facts.private_start = numbers[1].to_u64()
+            }
+            FACT_ROUTINES => facts.routines = one
+            FACT_FORM => facts.form = one
+            FACT_SCALE => facts.scale = numbers[0].to_f32()
+            FACT_GROUPS => facts.groups = one
+            FACT_GROUP_LIST => facts.group_list = one
+            _ => ()
+        }
+        count = 0
+        numbers = [0.0; 48]
+    }
+    facts
+}
+
+/// A number whose first byte has been read. Numbers with a point are written in half bytes.
+priv fn fact_number(bytes: [u8], first: u64, mut at: u64) -> f64 {
+    let from = at
+    if first == 28 {
+        at += 2
+        return signed_short_at(bytes, from).to_f64()
+    }
+    if first == 29 {
+        at += 4
+        return long_at(bytes, from).to_i32().to_f64()
+    }
+    if first == 30 { return written_number(bytes, mut at) }
+    if first < 32 || first == 255 { return 0.0 }
+    small_number(bytes, first, mut at).to_f64()
+}
+
+/// A whole number of one or two bytes, which letters have too.
+priv fn small_number(bytes: [u8], first: u64, mut at: u64) -> i64 {
+    if first < 247 { return first.to_i64() - 139 }
+
+    let second = octet_at(bytes, at)
+    at += 1
+    if first < 251 {
+        ((first - 247) * 256 + second + 108).to_i64()
+    } else {
+        0 - ((first - 251) * 256 + second + 108).to_i64()
+    }
+}
+
+/// A number such as 0.001 or 1E-3, with one sign in each half byte.
+priv fn written_number(bytes: [u8], mut at: u64) -> f64 {
+    let text = ""
+    loop {
+        if at >= bytes.len() || text.len() > 40 { break }
+        let pair = octet_at(bytes, at)
+        at += 1
+        let is_over = false
+        for half in [pair >> 4, pair & 15] {
+            match half {
+                10 => text.push(".")
+                11 => text.push("E")
+                12 => text.push("E-")
+                14 => text.push("-")
+                15 => is_over = true
+                _ => if half < 10 && !is_over { text.push("$half") }
+            }
+        }
+        if is_over { break }
+    }
+    std.num.parse_f64(text) ?? 0.0
+}
+
+/// In which group a letter is.
+priv fn group_of(font: PostScript, cff: [u8], number: u64) -> LetterGroup {
+    if font.group_list == 0 { return font.groups[0] }
+
+    let list = rest_from(cff, font.group_list)
+    let group: u64 = 0
+    if octet_at(list, 0) == 0 { group = octet_at(list, 1 + number) }
+    if octet_at(list, 0) == 3 {
+        let low: u64 = 0
+        let high = short_at(list, 1)
+        while high > low + 1 {
+            let middle = (low + high) / 2
+            if short_at(list, 3 + middle * 3) <= number { low = middle } else { high = middle }
+        }
+        group = octet_at(list, 5 + low * 3)
+    }
+    font.groups[std.num.min(group, font.groups.len() - 1)]
+}

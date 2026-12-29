@@ -1,0 +1,186 @@
+/// Frames, buttons and speech bubbles made of a picture, at any size and with corners that stay as they are.
+namespace rubra.draw2d
+
+/// The most pieces of an edge or a middle that are laid side by side. When there would be more, they are
+/// stretched, as nobody can count them anyway.
+priv const MOST_PIECES: u64 = 256
+
+/// A picture cut into nine by two lines down and two across. The corners stay as they are, the edges grow in
+/// one direction and the middle in both.
+///
+///     let button = rubra.draw2d.NinePatch.new(picture, 6.0)
+///     sheet.nine_patch(button, rubra.draw2d.Area.new(20.0, 20.0, 240.0, 48.0))
+@derive(Copy)
+pub struct NinePatch {
+    pub image: ImageId
+    /// Only this part of the picture, in dots, or all of it.
+    pub part: Option<Area> = .None
+    /// How many dots of the picture the corners are wide and high, on each side.
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub right: f32 = 0.0
+    pub bottom: f32 = 0.0
+    /// How many points a dot of the picture is, for games with large dots.
+    pub size: f32 = 1.0
+    /// Whether edges and middle are laid side by side in place of stretched. As many whole ones as fit are
+    /// taken, a little wider or narrower than they are.
+    pub is_repeated: bool = false
+}
+
+/// A patch from a whole picture whose corners are `corner` dots along both sides.
+pub fn NinePatch.new(image: ImageId, corner: f32) -> NinePatch {
+    NinePatch { image, left: corner, top: corner, right: corner, bottom: corner }
+}
+
+/// Draws a patch into an area. When that is smaller than two corners, these become smaller and keep their
+/// shape.
+pub fn Sheet.nine_patch(
+    mut sheet: Sheet,
+    patch: NinePatch,
+    area: Area,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+) requires patch.image.index.to_u64() < sheet.images.len() && patch.size > 0.0 {
+    if !(area.wide > 0.0 && area.high > 0.0) { return }
+    let dots = dots_of(sheet, .Some(patch.image))
+    let from = patch.part ?? Area.new(0.0, 0.0, dots.x, dots.y)
+    assert patch.left + patch.right <= from.wide && patch.top + patch.bottom <= from.high
+
+    let size = std.f32.min(
+        patch.size,
+        std.f32.min(
+            area.wide / std.f32.max(patch.left + patch.right, 1e-6),
+            area.high / std.f32.max(patch.top + patch.bottom, 1e-6),
+        ),
+    )
+    let columns = [
+        Strip.new(area.x, patch.left * size, from.x, patch.left)
+        Strip.between(area.x, area.wide, from.x, from.wide, patch.left, patch.right, size)
+        Strip.new(
+            area.x + area.wide - patch.right * size,
+            patch.right * size,
+            from.x + from.wide - patch.right,
+            patch.right,
+        )
+    ]
+    let rows = [
+        Strip.new(area.y, patch.top * size, from.y, patch.top)
+        Strip.between(area.y, area.high, from.y, from.high, patch.top, patch.bottom, size)
+        Strip.new(
+            area.y + area.high - patch.bottom * size,
+            patch.bottom * size,
+            from.y + from.high - patch.bottom,
+            patch.bottom,
+        )
+    ]
+    let light = light_of(colour, sheet.mixing)
+    let kept_off = kept_off_seams(sheet, patch, size)
+    let run = begin_run(sheet, .Some(patch.image))
+    for row in rows {
+        for column in columns { add_patch(mut sheet, patch, column, row, dots, light, kept_off) }
+    }
+    end_run(mut sheet, run)
+}
+
+/// How many dots of the picture two pieces that lie side by side are kept off their ends, or what is beside
+/// them in the picture would be seen between them. Smooth pictures mix half a dot of it. In blocky ones a dot
+/// of the screen can lie half beyond the end, unless pieces begin with one.
+priv fn kept_off_seams(sheet: Sheet, patch: NinePatch, size: f32) -> f32 {
+    if !sheet.images[patch.image.index.to_u64()].look.is_blocky { return 0.5 }
+    if is_upright(sheet.placing) { return 0.0 }
+    let least = std.f32.min(sheet.placing.x.length(), sheet.placing.y.length())
+    std.f32.min(0.51 / std.f32.max(least * sheet.sharpness * size, 1e-6), 0.5)
+}
+
+priv fn is_upright(placing: Affine) -> bool { placing.x.y == 0.0 && placing.y.x == 0.0 }
+
+/// The place nearby that begins with a dot of the screen, for `grown` times its size and `at` more.
+priv fn on_whole_dot(place: f32, grown: f32, at: f32, sharpness: f32) -> f32 {
+    let dot = std.f32.round((place * grown + at) * sharpness)
+    (dot / sharpness - at) / grown
+}
+
+/// A column or a row of a patch: from where to where it reaches on the sheet, and which dots it shows.
+@derive(Copy)
+priv struct Strip { begin: f32, end: f32, from: f32, long: f32, pieces: u64 }
+
+priv fn Strip.new(begin: f32, size: f32, from: f32, long: f32) -> Strip {
+    Strip { begin, end: begin + size, from, long, pieces: 1 }
+}
+
+/// The strip between two corners. Its ends are worked out just as those of the corners are, so that no gap
+/// is left.
+priv fn Strip.between(
+    at: f32,
+    all: f32,
+    from: f32,
+    dots: f32,
+    first: f32,
+    last: f32,
+    size: f32,
+) -> Strip {
+    let long = dots - first - last
+    let (begin, end) = (at + first * size, at + all - last * size)
+    let fitting = std.f32.round((end - begin) / std.f32.max(long * size, 1e-6))
+    let is_fine = fitting >= 1.0 && fitting <= MOST_PIECES.to_f32()
+    Strip { begin, end, from: from + first, long, pieces: if is_fine { fitting.to_u64() } else { 1 } }
+}
+
+/// Where a piece of a strip begins. The last one ends where the strip does.
+priv fn Strip.place(strip: Strip, piece: u64) -> f32 {
+    if piece == 0 { return strip.begin }
+    if piece == strip.pieces { return strip.end }
+    strip.begin + (strip.end - strip.begin) * piece.to_f32() / strip.pieces.to_f32()
+}
+
+/// The same for a column or a row on this sheet. Where nothing is turned the pieces begin with whole dots.
+priv fn Strip.place_on(strip: Strip, sheet: Sheet, piece: u64, is_column: bool) -> f32 {
+    let (place, placing) = (strip.place(piece), sheet.placing)
+    if piece == 0 || piece == strip.pieces || !is_upright(placing) { return place }
+    let (grown, at) = if is_column { (placing.x.x, placing.at.x) } else { (placing.y.y, placing.at.y) }
+    if grown == 0.0 { return place }
+    on_whole_dot(place, grown, at, sheet.sharpness)
+}
+
+/// From where to where in the picture a piece looks, in dots.
+priv fn Strip.shown(strip: Strip, piece: u64, kept_off: f32) -> (f32, f32) {
+    let less = std.f32.min(kept_off, strip.long / 4.0)
+    let first = if piece > 0 { strip.from + less } else { strip.from }
+    let last = strip.from + strip.long
+    (first, if piece + 1 < strip.pieces { last - less } else { last })
+}
+
+priv fn add_patch(
+    mut sheet: Sheet,
+    patch: NinePatch,
+    column: Strip,
+    row: Strip,
+    dots: math.Vec2,
+    light: math.Vec4,
+    kept_off: f32,
+) {
+    if !(column.end > column.begin && row.end > row.begin) { return }
+    let columns: u64 = if patch.is_repeated { column.pieces } else { 1 }
+    let rows: u64 = if patch.is_repeated { row.pieces } else { 1 }
+    let (across, down) = (Strip { pieces: columns, ..column }, Strip { pieces: rows, ..row })
+    for y in 0..rows {
+        let (y0, y1) = (down.place_on(sheet, y, false), down.place_on(sheet, y + 1, false))
+        let (first_y, last_y) = down.shown(y, kept_off)
+        let (top, bottom) = (first_y / dots.y, last_y / dots.y)
+        for x in 0..columns {
+            let (x0, x1) = (across.place_on(sheet, x, true), across.place_on(sheet, x + 1, true))
+            let (first_x, last_x) = across.shown(x, kept_off)
+            let (left, right) = (first_x / dots.x, last_x / dots.x)
+            let corners = [
+                (x0, y0, left, top)
+                (x1, y0, right, top)
+                (x1, y1, right, bottom)
+                (x0, y1, left, bottom)
+            ]
+            for (px, py, u, v) in corners {
+                let place = sheet.placing.place(math.Vec2.new(px, py))
+                add_corner(mut sheet, place, math.Vec2.new(u, v), light, PLAIN_CORNER)
+            }
+            close_square(mut sheet)
+        }
+    }
+}

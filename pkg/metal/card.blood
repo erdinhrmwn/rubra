@@ -37,6 +37,8 @@ pub struct Card {
     priv device: Obj
     priv queue: Obj
     priv pipelines: Map<PipelineKey, Obj>
+    /// For everything flat, made when they are first needed.
+    priv flat: Map<FlatKey, Obj>
     priv sky: Obj
     /// By `depth_number`.
     priv depths: Vec<Obj>
@@ -49,8 +51,14 @@ pub struct Card {
     priv white: Obj
     /// The depth of nothing at all, for where nobody knows better.
     priv no_depth: Obj
-    /// What a picture is drawn on while a shader asks for the depth of what is behind it.
-    priv deep: Option<DeepPaper>
+    /// The light of nothing at all.
+    priv blank: Obj
+    /// What pictures are drawn on before they are done, and the pipelines of effects.
+    priv papers: Map<PaperKey, LoadedImage>
+    priv changes: Map<ChangeKey, Obj>
+    /// By their numbers, and the number of the next one.
+    priv targets: Map<u64, LoadedTarget>
+    priv next_target: u64
     priv shadows: Obj
     priv shadow_dots: u64
     priv images: Map<ImageKey, LoadedImage>
@@ -73,6 +81,7 @@ pub fn open() -> Card needs { Metal } fails { Problem } {
         device
         queue
         pipelines: usual_pipelines(device)?
+        flat: Map.new()
         sky: pipeline_of(device, rubra.draw.sky_shader(), "see_sky", "paint_sky", .Sky)?
         // What is closer to the eye has the larger depth, and the sky has none. Seen from the sun it is the
         // other way round.
@@ -82,9 +91,13 @@ pub fn open() -> Card needs { Metal } fails { Problem } {
         samplers: all_samplers(device)?
         sky_sampler: sampler_for_sky
         shadow_sampler: shadow_sampler(device)?
-        white: white_dot(device, queue)?
+        white: dot_on_card(device, queue, [255, 255, 255, 255])?
         no_depth: endless_depth(device)?
-        deep: .None
+        blank: dot_on_card(device, queue, [0, 0, 0, 0])?
+        papers: Map.new()
+        changes: Map.new()
+        targets: Map.new()
+        next_target: 1
         shadows: shadow_layers(device, 1)?
         shadow_dots: 1
         images: Map.new()
@@ -128,9 +141,9 @@ priv fn depth_number(states: rubra.draw.States) -> u64 {
     hides + is_hidden
 }
 
-priv fn white_dot(device: Obj, queue: Obj) -> Obj needs { Metal } fails { Problem } {
+priv fn dot_on_card(device: Obj, queue: Obj, colour: [u8; 4]) -> Obj needs { Metal } fails { Problem } {
     let picture = rubra.draw.Picture.new()
-    let id = picture.keep_dots([255, 255, 255, 255], 1, 1)
+    let id = picture.keep_dots(colour.to_vec(), 1, 1)
     image_on(device, queue, picture.kept_images()[id.number()], false)?
 }
 
@@ -156,12 +169,25 @@ pub fn Card.close(move card: Card) needs { Metal } {
         if card.images.get_view(key) is .Some(image) { Metal.release(image.texture) }
     }
     for one in card.samplers { Metal.release(one) }
-    for one in [card.sky_sampler, card.shadow_sampler, card.white, card.shadows] { Metal.release(one) }
+    for one in [card.sky_sampler, card.shadow_sampler, card.white, card.blank, card.shadows] {
+        Metal.release(one)
+    }
+    for key in card.papers.keys_view() {
+        if card.papers.lookup(key) is .Some(paper) { Metal.release(paper.texture) }
+    }
+    for number in card.targets.keys_view() {
+        if card.targets.lookup(number) is .Some(target) { release_target(target) }
+    }
+    for key in card.changes.keys_view() {
+        if card.changes.lookup(key) is .Some(pipeline) { Metal.release(pipeline) }
+    }
     for key in card.pipelines.keys_view() {
         if card.pipelines.lookup(key) is .Some(pipeline) { Metal.release(pipeline) }
     }
+    for key in card.flat.keys_view() {
+        if card.flat.lookup(key) is .Some(pipeline) { Metal.release(pipeline) }
+    }
     for one in card.depths { Metal.release(one) }
-    if card.deep is .Some(deep) { release_deep(deep) }
     for one in [card.no_depth, card.depth_of_sky, card.depth_from_sun, card.sky] { Metal.release(one) }
     for one in [card.queue, card.device] { Metal.release(one) }
 }
@@ -201,67 +227,13 @@ priv fn texture_of(
     texture
 }
 
-/// What is drawn on besides the picture itself: the samples of each dot and their depths.
-priv struct Paper { samples: Obj, depths: Obj, wide: u64, high: u64 }
-
-priv fn paper_of(device: Obj, wide: u64, high: u64) -> Paper needs { Metal } fails { Problem } {
-    let samples = texture_of(device, FOR_EYES, wide, high, SAMPLES)?
-    let depths = texture_of(device, DEPTH_FLOAT, wide, high, SAMPLES) catch {
-        why => {
-            Metal.release(samples)
-            fail why
-        }
-    }
-    Paper { samples, depths, wide, high }
-}
-
-priv fn release_paper(paper: Paper) needs { Metal } {
-    Metal.release(paper.samples)
-    Metal.release(paper.depths)
-}
-
 priv fn need_size(wide: u64, high: u64) fails { Problem } {
     if wide > 0 && high > 0 && wide <= MOST_DOTS && high <= MOST_DOTS { return () }
     fail Problem { why: "a picture has 1 to $MOST_DOTS dots along each side, and not $wide by $high" }
 }
 
-/// Lays a picture out and orders it onto a texture. Whoever calls it commits the orders.
-priv fn order(
-    mut card: Card,
-    picture: rubra.draw.Picture,
-    paper: Paper,
-    onto: Obj,
-) -> Obj needs { Metal } fails { Problem } {
-    // The frame is taken out while the card works with it, and put back with its room.
-    let frame = std.mem.replace(mut card.frame, rubra.draw.Frame.new())
-    let made = try card.order_frame(picture, mut frame, paper, onto)
-    card.frame = move frame
-    made?
-}
-
-priv fn Card.order_frame(
-    mut card: Card,
-    picture: rubra.draw.Picture,
-    mut frame: rubra.draw.Frame,
-    paper: Paper,
-    onto: Obj,
-) -> Obj needs { Metal } fails { Problem } {
-    card.shots += 1
-    picture.lay_out(mut frame, paper.wide, paper.high)
-    let orders = Metal.orders(card.queue)
-    let lists = lists_of(card, picture, frame)?
-    let drawn = try {
-        card.order_shadows(orders, picture, frame, lists.poses)?
-        order_seen(mut card, orders, picture, frame, lists, paper, onto)?
-    }
-    release_lists(lists)
-    drawn?
-    card.forget_old()
-    orders
-}
-
 /// Draws how far everything is away from the sun, for each layer.
-priv fn Card.order_shadows(
+priv fn order_shadows(
     mut card: Card,
     orders: Obj,
     picture: rubra.draw.Picture,
@@ -322,8 +294,8 @@ priv fn Card.order_layer(
 
 /// Numbers on the card for this frame. Let go of them once they are ordered: the orders hold on to them.
 priv fn numbers_on(card: Card, numbers: [f32]) -> Obj needs { Metal } fails { Problem } {
-    // Without any there still has to be something there.
-    if numbers.is_empty() { return numbers_on(card, [0.0])? }
+    // Without any there still has to be something there, as large as whatever the list is made of.
+    if numbers.is_empty() { return numbers_on(card, [0.0f32; 16])? }
     let .Some(made) = Metal.buffer(card.device, numbers, numbers.len() * BYTES_OF_FLOAT, SHARED) else {
         fail Problem { why: "the card has no room for ${numbers.len()} numbers" }
     }
@@ -332,7 +304,7 @@ priv fn numbers_on(card: Card, numbers: [f32]) -> Obj needs { Metal } fails { Pr
 
 /// The same for whole numbers.
 priv fn whole_numbers_on(card: Card, numbers: [u32]) -> Obj needs { Metal } fails { Problem } {
-    if numbers.is_empty() { return whole_numbers_on(card, [0])? }
+    if numbers.is_empty() { return whole_numbers_on(card, [0u32; 16])? }
     let long = numbers.len() * BYTES_OF_FLOAT
     let .Some(made) = Metal.buffer_of_corners(card.device, numbers, long, SHARED) else {
         fail Problem { why: "the card has no room for ${numbers.len()} numbers" }
@@ -347,7 +319,7 @@ priv fn endless_depth(device: Obj) -> Obj needs { Metal } fails { Problem } {
     texture
 }
 
-priv fn Card.forget_old(mut card: Card) needs { Metal } {
+priv fn forget_old(mut card: Card) needs { Metal } {
     let old = [
         mark for mark in card.meshes.keys_view() if is_old(card.meshes.lookup(mark), card.shots)
     ]
@@ -361,6 +333,7 @@ priv fn Card.forget_old(mut card: Card) needs { Metal } {
     for key in unused {
         if card.images.remove(key) is .Some(image) { Metal.release(image.texture) }
     }
+    forget_papers(mut card)
 }
 
 priv fn is_unused(image: Option<LoadedImage>, shots: u64) -> bool {

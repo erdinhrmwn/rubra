@@ -1,0 +1,141 @@
+/// Steps the scenes of `flat_scenes.blood` in Rubra and in Rapier's own 2D version.
+namespace bench
+
+priv const FLAT_SCENE_FILE: str = "dist/flat-scene.txt"
+priv const FLAT_RAYS_FILE: str = "dist/flat-rays.txt"
+priv const FLAT_RAYS: u64 = 20_000
+
+priv fn compare_flat_physics() needs { std.sys.Host } {
+    say("\n## Flat physics\n")
+    say("Milliseconds for a step with nothing asleep, and how much longer than in Rubra.\n")
+    say("| Scene | Engine | ms | Delta | Afterwards |\n|---|---|---:|---:|---|")
+    let rival = rapier2d()
+    for scene in flat_scenes() {
+        let ours = flat_in_rubra(scene)
+        say_flat_row(scene, "Rubra", ours, ours)
+        if !has_written(FLAT_SCENE_FILE, text_of_flat_scene(scene)) { return }
+        let words: Vec<str> = [rival.program.clone(), FLAT_SCENE_FILE, "$WARM", "$STEPS", "$RUNS"]
+        if flat_outcome(said_by(words)) is .Some(theirs) {
+            say_flat_row(scene, rival.name, theirs, ours)
+        } else {
+            say("| ${scene.name} | ${rival.name} | not built | | |")
+        }
+    }
+    compare_flat_rays()
+}
+
+priv fn say_flat_row(scene: FlatScene, who: str, o: Outcome, ours: Outcome) needs { std.sys.Stdio } {
+    let settled = Outcome { ms: o.ms, sank: o.sank - scene.settles, strayed: o.strayed, ends: [] }
+    let end = if scene.stacked { how_it_stands(settled) } else { "a heap" }
+    say("| ${scene.name} | $who | ${fixed(o.ms, 3)} | ${delta(o.ms, ours.ms)} | $end |")
+}
+
+/// The first line of what the rival prints.
+priv fn flat_outcome(said: Option<str>) -> Option<Outcome> {
+    let .Some(text) = said else { return .None }
+    let .Some((ms, sank, strayed)) = three_numbers(text.lines()[0]) else { return .None }
+    .Some(Outcome { ms, sank: sank.to_f32(), strayed: strayed.to_f32(), ends: [] })
+}
+
+priv fn flat_shape(thing: FlatThing) -> rubra.physics2d.Shape {
+    match thing.kind {
+        .Wall | .Box => .Box(thing.size)
+        .Ball => .Ball(thing.size.x)
+        .Capsule => .Capsule { half: thing.size.x, radius: thing.size.y }
+        .Hexagon => .Polygon(rubra.physics2d.Polygon.regular(6, thing.size.x))
+    }
+}
+
+priv fn flat_world(scene: FlatScene) -> (rubra.physics2d.World, Vec<rubra.core.Entity>) {
+    let entities = rubra.core.Entities.new()
+    let world = rubra.physics2d.World.new()
+    world.may_sleep = false
+    let ground = rubra.physics2d.Body.fixed(.Box(math.Vec2.new(200.0, 1.0)), math.Vec2.Y)
+    world.add(entities.spawn(), rubra.physics2d.Body { friction: 0.5, bounce: 0.0, ..ground })
+    let all: Vec<rubra.core.Entity> = []
+    for thing in scene.things {
+        let shape = flat_shape(thing)
+        let body = if thing.kind is .Wall {
+            rubra.physics2d.Body.fixed(shape, thing.at)
+        } else {
+            rubra.physics2d.Body.loose(shape, thing.at, 500.0)
+        }
+        let one = entities.spawn()
+        world.add(one, rubra.physics2d.Body { friction: 0.5, bounce: 0.0, ..body })
+        all.push(one)
+    }
+    for hinge in scene.hinges {
+        // Those that are joined still meet each other, as in the rival.
+        let joint = rubra.physics2d.Joint {
+            on_one: .Some(hinge.on_one)
+            on_other: .Some(hinge.on_other)
+            do_meet: true
+            ..rubra.physics2d.Joint.hinge(all[hinge.one], all[hinge.other], math.Vec2.ZERO)
+        }
+        let _ = world.join(entities.spawn(), joint)
+    }
+    (move world, move all)
+}
+
+priv fn flat_in_rubra(scene: FlatScene) -> Outcome needs { std.sys.Clock } {
+    let best = std.f64.INFINITY
+    let (sank, strayed) = (0.0f32, 0.0f32)
+    for _ in 0..RUNS {
+        let (world, all) = flat_world(scene)
+        for _ in 0..WARM { world.step(1.0 / 60.0) }
+        let from = std.sys.Clock.now()
+        for _ in 0..STEPS { world.step(1.0 / 60.0) }
+        best = std.f64.min(best, (std.sys.Clock.now() - from).to_f64() / 1.0e6 / STEPS.to_f64())
+        for i in 0..all.len() {
+            let .Some(body) = world.body(all[i]) else { continue }
+            sank = std.f32.max(sank, body.position.y - scene.things[i].at.y)
+            strayed = std.f32.max(strayed, std.f32.abs(body.position.x - scene.things[i].at.x))
+        }
+    }
+    Outcome { ms: best, sank, strayed, ends: [] }
+}
+
+/// Rays from all sides at the heap in the pit.
+priv fn compare_flat_rays() needs { std.sys.Host } {
+    let scenes = flat_scenes()
+    let scene: view FlatScene = scenes[5]
+    let chance = Chance { state: SEED }
+    let (rays, lines): (Vec<(math.Vec2, math.Vec2)>, Vec<str>) = ([], [])
+    for i in 0..FLAT_RAYS {
+        let x = some_between(mut chance, -19.0, 19.0)
+        let from = math.Vec2.new(x, some_between(mut chance, -125.0, -1.0))
+        let (sine, cosine) = std.f32.sin_cos(i.to_f32() * 0.618 * std.f32.TAU)
+        let way = math.Vec2.new(cosine, sine)
+        rays.push((from, way))
+        lines.push("${from.x} ${from.y} ${way.x} ${way.y}")
+    }
+    let written = has_written(FLAT_SCENE_FILE, text_of_flat_scene(scene))
+    if !written || !has_written(FLAT_RAYS_FILE, std.text.join(lines, "\n")) { return }
+
+    let (world, _) = flat_world(scene)
+    world.step(1.0 / 60.0)
+    let (best, hits, sum) = (std.u64.MAX, 0u64, 0.0f64)
+    for _ in 0..RAY_RUNS {
+        hits = 0
+        sum = 0.0
+        let from = std.sys.Clock.now()
+        for (at, way) in rays {
+            if world.raycast(at, way, 1.0e6) is .Some(hit) {
+                hits += 1
+                sum += hit.distance.to_f64()
+            }
+        }
+        best = std.num.min(best, std.sys.Clock.now() - from)
+    }
+    let ours = best.to_f64() / FLAT_RAYS.to_f64()
+    say("\n| A ray at that heap | ns | Delta | Hits | Metres in all |\n|---|---:|---:|---:|---:|")
+    say("| Rubra | ${fixed(ours, 0)} | 0% | $hits | ${fixed(sum, 0)} |")
+    let rival = rapier2d()
+    let words: Vec<str> = [rival.program.clone(), "rays", FLAT_SCENE_FILE, FLAT_RAYS_FILE, "$RAY_RUNS"]
+    let .Some(text) = said_by(words) else { return }
+    let parts = text.trim().split(" ")
+    if parts.len() < 3 { return }
+    let theirs = number(parts[0]) ?? 0.0
+    let metres = fixed(number(parts[2]) ?? 0.0, 0)
+    say("| ${rival.name} | ${fixed(theirs, 0)} | ${delta(theirs, ours)} | ${parts[1]} | $metres |")
+}

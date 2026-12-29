@@ -1,0 +1,159 @@
+/// Softening pictures, making them smaller, and telling from heights which way a surface looks.
+namespace rubra.draw2d
+
+/// Beyond so many times the strength of a blur the bell curve has nothing left that 255 steps could show.
+priv const REACH_OF_BLUR: f32 = 4.0
+/// The most dots that a blur reaches to one side.
+priv const MOST_REACH: f32 = 1024.0
+
+/// Softens pictures and keeps its room, for whoever does that in every frame. The second picture of the same
+/// size asks for no memory.
+pub struct Softener {
+    priv lights: Vec<f32>
+    /// How much a dot counts by how many dots it is away.
+    priv weights: Vec<f32>
+    priv across: Vec<math.Vec4>
+    priv row: Vec<math.Vec4>
+}
+
+/// A blur without any room yet.
+pub fn Softener.new() -> Softener { Softener { lights: all_lights(), weights: [], across: [], row: [] } }
+
+/// Softens a picture once. `strength` is the width of the bell curve in dots, that is its standard deviation:
+/// an edge becomes about four times that wide.
+pub fn Dots.blur(mut dots: Dots, strength: f32) {
+    let blur = Softener.new()
+    blur.soften(mut dots, strength)
+}
+
+/// Softens a picture as `Dots.blur` does. Light is mixed, and nothing dark comes out of dots that are not
+/// solid. At the edges their last dots go on.
+///
+/// The time grows with the strength: each dot looks at `8 * strength` others along each side.
+pub fn Softener.soften(mut blur: Softener, mut dots: Dots, strength: f32) {
+    if !(strength > 0.0) { return }
+    let reach = std.f32.min(std.f32.ceil(strength * REACH_OF_BLUR), MOST_REACH).to_u64()
+    blur.weights.clear()
+    let whole: f32 = 0.0
+    for i in 0..=reach {
+        let away = i.to_f32() / strength
+        let weight = std.f32.exp(-0.5 * away * away)
+        blur.weights.push(weight)
+        whole += if i == 0 { weight } else { 2.0 * weight }
+    }
+    for i in 0..blur.weights.len() { blur.weights[i] /= whole }
+    blur_across(mut blur, dots, reach)
+    blur_down(mut blur, mut dots, reach)
+}
+
+/// Mixes the dots of each row, from `dots` into `blur.across`.
+priv fn blur_across(mut blur: Softener, dots: Dots, reach: u64) {
+    blur.across.clear()
+    for y in 0..dots.high {
+        blur.row.clear()
+        for x in 0..dots.wide {
+            blur.row.push(less_light_at(blur.lights, dots.bytes, (y * dots.wide + x) * BYTES_OF_DOT))
+        }
+        for x in 0..dots.wide {
+            let sum = blur.row[x].scale(blur.weights[0])
+            for i in 1..=reach {
+                let left = blur.row[std.num.max(x, i) - i]
+                let right = blur.row[std.num.min(x + i, dots.wide - 1)]
+                sum = sum.add(left.add(right).scale(blur.weights[i]))
+            }
+            blur.across.push(sum)
+        }
+    }
+}
+
+/// Mixes the rows with each other, from `blur.across` into `dots`.
+priv fn blur_down(mut blur: Softener, mut dots: Dots, reach: u64) {
+    let wide = dots.wide
+    for y in 0..dots.high {
+        blur.row.clear()
+        for x in 0..wide { blur.row.push(blur.across[y * wide + x].scale(blur.weights[0])) }
+        for i in 1..=reach {
+            let (above, below) = (std.num.max(y, i) - i, std.num.min(y + i, dots.high - 1))
+            let weight = blur.weights[i]
+            for x in 0..wide {
+                let both = blur.across[above * wide + x].add(blur.across[below * wide + x])
+                blur.row[x] = blur.row[x].add(both.scale(weight))
+            }
+        }
+        for x in 0..wide { dots.set(x, y, from_less(blur.row[x])) }
+    }
+}
+
+/// A smaller copy, in which each dot has the light of all that it stands for.
+pub fn Dots.smaller(
+    dots: Dots,
+    wide: u64,
+    high: u64,
+) -> Dots requires wide > 0 && high > 0 && wide <= dots.wide && high <= dots.high {
+    let lights = all_lights()
+    let (step_x, step_y) = (dots.wide.to_f64() / wide.to_f64(), dots.high.to_f64() / high.to_f64())
+    made_of(wide, high) { x, y =>
+        let (left, right) = (x.to_f64() * step_x, (x + 1).to_f64() * step_x)
+        let (top, bottom) = (y.to_f64() * step_y, (y + 1).to_f64() * step_y)
+        let (sum, whole) = (math.Vec4.ZERO, 0.0f32)
+        for from_y in top.to_u64()..std.num.min(std.f64.ceil(bottom).to_u64(), dots.high) {
+            let down = part_covered(from_y, top, bottom)
+            for from_x in left.to_u64()..std.num.min(std.f64.ceil(right).to_u64(), dots.wide) {
+                let part = down * part_covered(from_x, left, right)
+                let light = less_light_at(lights, dots.bytes, (from_y * dots.wide + from_x) * BYTES_OF_DOT)
+                sum = sum.add(light.scale(part))
+                whole += part
+            }
+        }
+        from_less(sum.scale(1.0 / whole))
+    }
+}
+
+/// How much of the dot with this number lies between two places.
+priv fn part_covered(number: u64, from: f64, to: f64) -> f32 {
+    let begin = std.f64.max(number.to_f64(), from)
+    (std.f64.min((number + 1).to_f64(), to) - begin).to_f32()
+}
+
+/// All smaller copies, each half as wide and as high as the one before, down to a single dot.
+pub fn Dots.sizes(dots: Dots) -> Vec<Dots> {
+    let all: Vec<Dots> = []
+    let (wide, high) = (dots.wide, dots.high)
+    while wide > 1 || high > 1 {
+        wide = std.num.max(wide / 2, 1)
+        high = std.num.max(high / 2, 1)
+        let count = all.len()
+        all.push(if count == 0 { dots.smaller(wide, high) } else { all[count - 1].smaller(wide, high) })
+    }
+    all
+}
+
+/// Which way a surface looks at each dot when the brightness of this picture is its height, for lamps that
+/// shine on something flat. `height` says how many dots white lies above black. With `goes_on` the picture
+/// begins again beyond its edges, and otherwise its last dots go on.
+///
+/// Red is to the right, green up and blue towards the eye, each from -1 to 1 as 0 to 255.
+pub fn Dots.normals(dots: Dots, height: f32 = 4.0, goes_on: bool = false) -> Dots {
+    made_of(dots.wide, dots.high) { x, y =>
+        let (left, right) = beside(x, dots.wide, goes_on)
+        let (above, below) = beside(y, dots.high, goes_on)
+        let across = height_of(dots, right, y) - height_of(dots, left, y)
+        let down = height_of(dots, x, below) - height_of(dots, x, above)
+        let slope = math.Vec3.new(-across * height / 2.0, down * height / 2.0, 1.0)
+        let way = slope.normalize_or_zero()
+        rubra.core.Colour.new(byte_of_way(way.x), byte_of_way(way.y), byte_of_way(way.z))
+    }
+}
+
+/// The dots before and after one.
+priv fn beside(i: u64, count: u64, goes_on: bool) -> (u64, u64) {
+    if goes_on { return ((i + count - 1) % count, (i + 1) % count) }
+    (if i > 0 { i - 1 } else { 0 }, std.num.min(i + 1, count - 1))
+}
+
+priv fn height_of(dots: Dots, x: u64, y: u64) -> f32 {
+    let colour = dots.at(x, y)
+    (colour.r.to_f32() + colour.g.to_f32() + colour.b.to_f32()) / (3.0 * 255.0)
+}
+
+priv fn byte_of_way(part: f32) -> u8 { ((part * 0.5 + 0.5) * 255.0 + 0.5).to_u8() }
