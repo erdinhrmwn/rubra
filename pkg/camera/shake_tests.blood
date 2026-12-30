@@ -1,0 +1,233 @@
+namespace rubra.camera
+
+/// A camera in somebody's head, that looks along `-z`.
+priv fn eyes() -> Camera {
+    let camera = Camera.new()
+    camera.distance = 0.0
+    camera.tilt = 0.0
+    camera.follow(vec(0.0, 1.7, 0.0), FRAME)
+    camera
+}
+
+/// How far the picture is turned up, to the right and leaning, in radians, and how far it is moved.
+priv fn seen(shake: Shake, camera: Camera) -> (math.Vec3, math.Vec3) {
+    let eye = shake.eye(camera)
+    let way = eye.goal.sub(eye.place).normalize_or_zero()
+    let up = std.f32.asin(way.dot(camera.upward()))
+    let right = std.f32.asin(way.dot(camera.right()))
+    let lean = std.f32.asin(eye.up.dot(camera.right()))
+    (vec(up, right, lean), eye.place.sub(camera.place()))
+}
+
+test "game.camera-shake: a shot kicks the picture up, and it comes back softly within a second" {
+    let camera = eyes()
+    let shake = Shake.new()
+    let kick = Kick { up: 0.03, aside: 0.0, lean: 0.0, back: 0.02 }
+    shake.kick(kick)
+    let (last, highest, furthest) = (0.0f32, 0.0f32, 0.0f32)
+    for frame in 0..240 {
+        shake.advance(1.0 / 240.0)
+        let (turn, moved) = seen(shake, camera)
+        assert turn.x >= -0.00001 && abs(turn.y) < 0.00001
+        // Softly: on the way back never faster than its speed at 2 / 20 of a second, by the same formula.
+        assert last - turn.x < 0.03 * 20.0 / std.f32.E / 240.0 * 1.01
+        // The formula of a spring that does not swing, which is at its highest after 1 / 20 of a second.
+        let t = (frame + 1).to_f32() / 240.0 * 20.0
+        assert abs(turn.x - 0.03 * t * std.f32.exp(1.0 - t)) < 0.0001
+        highest = std.num.max(highest, turn.x)
+        // It looks along -z, so back is towards +z.
+        furthest = std.num.max(furthest, moved.z)
+        last = turn.x
+    }
+    assert abs(highest - 0.03) < 0.0002 && abs(furthest - 0.02) < 0.0002
+    assert last < 0.0001
+}
+
+test "game.camera-shake: chance chooses the side, and the same one again for the same seed" {
+    let camera = eyes()
+    let (left, right) = (0u64, 0u64)
+    for seed in 0..50 {
+        let (one, other) = (Shake.new(seed), Shake.new(seed))
+        one.kick()
+        other.kick()
+        one.advance(0.05)
+        other.advance(0.05)
+        let (turn, _) = seen(one, camera)
+        assert (seen(other, camera)).0 == turn && abs(turn.y) <= 0.0061
+        if turn.y > 0.0 { right += 1 } else { left += 1 }
+    }
+    assert left > 10 && right > 10
+}
+
+test "game.camera-shake: a machine gun and a hundred blasts together stay within their limits" {
+    let camera = eyes()
+    let shake = Shake.new()
+    let (furthest, moved_most) = (0.0f32, 0.0f32)
+    for frame in 0..1200 {
+        if frame % 3 == 0 { shake.kick(Kick { up: 0.05, aside: 0.05, lean: 0.05, back: 0.05 }) }
+        // One much harder than any should be.
+        if frame % 100 == 0 { shake.kick(Kick { up: 9.0, aside: 9.0, back: 9.0 }) }
+        for _ in 0..5 { shake.blast(camera, vec(1.0, 1.7, 0.0)) }
+        shake.sway(frame.to_f32() * 0.01, 7.0)
+        shake.advance(FRAME)
+        let (turn, moved) = seen(shake, camera)
+        furthest = std.num.max(furthest, turn.length())
+        moved_most = std.num.max(moved_most, moved.length())
+    }
+    // 0.12 for all kicks, 0.03 for a blast about each axis and 0.004 for the steps. The small rest is that
+    // three turns after each other are not quite their sum.
+    assert furthest > 0.1 && furthest < 0.12 + 0.03 * std.f32.sqrt(3.0) + 0.004 + 0.005
+    // It never comes as far as the 15 centimetres that a camera keeps from a wall.
+    assert moved_most > 0.05 && moved_most < 0.15
+    // And all of it is over soon.
+    for _ in 0..120 { shake.advance(FRAME) }
+    shake.sway(0.0, 0.0)
+    let (turn, moved) = seen(shake, camera)
+    assert turn.length() < 0.0001 && moved.length() < 0.0001
+}
+
+/// How strongly a blast shakes the picture from that far away, over half a second.
+priv fn shaking_at(metres: f32) -> f32 {
+    let camera = eyes()
+    let shake = Shake.new(4)
+    shake.blast(camera, vec(metres, 1.7, 0.0), 1.0, 40.0)
+    let most: f32 = 0.0
+    for _ in 0..30 {
+        shake.advance(FRAME)
+        let (turn, _) = seen(shake, camera)
+        most = std.num.max(most, turn.length())
+    }
+    most
+}
+
+test "game.camera-shake: a blast shakes less the further away it is, and not at all out of its reach" {
+    let near = shaking_at(0.0)
+    assert near > 0.01
+    // Half way to its reach it is a quarter, and at three quarters a sixteenth.
+    assert abs(shaking_at(20.0) / near - 0.25) < 0.01 && abs(shaking_at(30.0) / near - 0.0625) < 0.01
+    assert shaking_at(40.0) == 0.0 && shaking_at(90.0) == 0.0
+}
+
+/// What is seen after each half second of shots, blasts and steps, at so many frames a second.
+priv fn shaken_at(frames_a_second: u64) -> Vec<math.Vec3> {
+    let camera = eyes()
+    let shake = Shake.new(11)
+    let all: Vec<math.Vec3> = []
+    let seconds = 1.0 / frames_a_second.to_f32()
+    for frame in 0..frames_a_second * 2 {
+        // Six times a second. All of these rates have a frame there.
+        if frame % (frames_a_second / 6) == 0 { shake.kick() }
+        if frame % frames_a_second == 0 { shake.blast(camera, vec(5.0, 0.0, 0.0)) }
+        shake.advance(seconds)
+        shake.sway((frame + 1).to_f32() * seconds * 1.4, 0.6)
+        if (frame + 1) % (frames_a_second / 6) == 0 {
+            let (turn, moved) = seen(shake, camera)
+            all.push(turn)
+            all.push(moved)
+        }
+    }
+    all
+}
+
+test "game.camera-shake: 30, 60 and 144 frames a second shake the picture the same way" {
+    let slow = shaken_at(30)
+    assert slow.len() == 24
+    let largest: f32 = 0.0
+    for one in slow { largest = std.num.max(largest, one.length()) }
+    assert largest > 0.02
+    for rate in [60u64, 144, 240] {
+        let other = shaken_at(rate)
+        for i in 0..24 { assert slow[i].distance(other[i]) < 0.0001 }
+    }
+}
+
+test "game.camera-shake: a head is over the foot that stands, and highest there, twice in a stride" {
+    let camera = eyes()
+    let shake = Shake.new()
+    let stride = [(0.0f32, -1.0f32, 1.0f32), (0.25, 0.0, -1.0), (0.5, 1.0, 1.0), (0.75, 0.0, -1.0)]
+    for (phase, right, up) in stride {
+        shake.sway(phase, 1.0)
+        let (turn, moved) = seen(shake, camera)
+        assert abs(moved.dot(camera.right()) - 0.02 * right) < 0.0001 && abs(moved.y - 0.025 * up) < 0.0001
+        assert abs(turn.z - 0.004 * right) < 0.0001
+        shake.sway(phase, 0.5)
+        let (_, half) = seen(shake, camera)
+        assert half.distance(moved.scale(0.5)) < 0.0001
+    }
+    shake.sway(0.3, 0.0)
+    assert shake.eye(camera).place == camera.eye().place
+}
+
+test "game.camera-shake: one number turns all of it down, or off to the last bit" {
+    let camera = eyes()
+    let shake = Shake.new()
+    shake.kick()
+    shake.rattle(1.0)
+    shake.sway(0.1, 1.0)
+    shake.advance(0.04)
+    let (whole, moved) = seen(shake, camera)
+    shake.strength = 0.5
+    let (half, half_moved) = seen(shake, camera)
+    assert half.distance(whole.scale(0.5)) < 0.0005 && half_moved.distance(moved.scale(0.5)) < 0.0001
+    for none in [0.0f32, -1.0, std.f32.NAN] {
+        shake.strength = none
+        let (eye, still) = (shake.eye(camera), camera.eye())
+        assert eye.place == still.place && eye.goal == still.goal && eye.up == still.up
+    }
+    // More than all of it is not possible.
+    shake.strength = 9.0
+    assert (seen(shake, camera)).0.distance(whole) < 0.00001
+}
+
+test "game.camera-shake: a shot goes where the crosshair is, however the picture is kicked" {
+    let camera = eyes()
+    camera.look(mouse(120.0, -30.0), FRAME)
+    camera.follow(vec(2.0, 1.7, 1.0), FRAME)
+    let shake = Shake.new()
+    shake.kick(Kick { up: 0.05 })
+    shake.rattle(0.7)
+    shake.advance(0.05)
+    // What the shot hits, 60 metres away.
+    let hit = camera.place().add(camera.forward().scale(60.0))
+    let .Some(dot) = shake.eye(camera).dot_of(hit, 1920, 1080) else { assert false; return }
+    // The picture goes up, so the place that is aimed at goes down in it, and the crosshair with it.
+    assert dot.y > 560.0 && dot.y < 640.0
+    let (from, along) = shake.eye(camera).ray_through(dot, 1920, 1080)
+    let to_hit = hit.sub(from).normalize_or_zero()
+    assert along.distance(to_hit) < 0.0001
+    // Without shaking the crosshair is in the middle.
+    shake.strength = 0.0
+    let .Some(middle) = shake.eye(camera).dot_of(hit, 1920, 1080) else { assert false; return }
+    assert middle.distance(math.Vec2.new(960.0, 540.0)) < 0.01
+}
+
+test "game.camera-shake: what is no number changes nothing, and a long pause ends all shaking" {
+    let camera = eyes()
+    let shake = Shake.new()
+    shake.kick(Kick { up: std.f32.NAN })
+    shake.kick(Kick { back: std.f32.INFINITY })
+    shake.rattle(std.f32.NAN)
+    shake.sway(std.f32.NAN, 1.0)
+    shake.blast(camera, vec(std.f32.NAN, 0.0, 0.0))
+    shake.advance(std.f32.NAN)
+    assert shake.eye(camera).place == camera.eye().place && shake.eye(camera).goal.is_finite()
+    shake.kick()
+    shake.rattle(1.0)
+    shake.advance(3600.0)
+    let (turn, moved) = seen(shake, camera)
+    assert turn.length() < 0.00001 && moved.length() < 0.00001
+}
+
+@budget(max_heap_allocs: 0)
+priv fn shake_on(mut shake: Shake, camera: Camera) -> f32 {
+    shake.kick()
+    shake.blast(camera, math.Vec3.ZERO)
+    shake.sway(0.2, 1.0)
+    shake.advance(FRAME)
+    shake.eye(camera).place.y
+}
+
+test "better.no-alloc: shaking asks for no memory" {
+    let shake = Shake.new()
+    for _ in 0..10 { assert shake_on(mut shake, eyes()).is_finite() }
+}

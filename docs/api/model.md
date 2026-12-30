@@ -1474,6 +1474,98 @@ pub fn Figure.has_above(figure: Figure, node: u64, count: u64) -> bool
 
 Whether there are that many nodes above this one.
 
+## Held
+
+```blood
+@derive(Copy)
+pub struct Held {
+    /// The number of the bone, such as that of the right hand. See `Figure.find`.
+    pub node: u64
+    /// Where it is, how it is turned and how large it is, as seen from that bone. Lengths are those of the
+    /// model, also when the bones of a file are a hundred times smaller.
+    pub placing: rubra.core.Placing = rubra.core.Placing.SAME
+}
+```
+
+Something that a figure carries, and where it hangs.
+
+## Grip
+
+```blood
+@derive(Copy)
+pub struct Grip {
+    /// The number of the node of that hand. The two bones above it are its arm.
+    pub hand: u64
+    /// The place on the thing, as seen from the thing.
+    pub at: math.Vec3 = math.Vec3.ZERO
+    /// How the hand is turned, as seen from the thing. Without it the hand goes along with its arm.
+    pub rotation: Option<math.Quat> = .None
+    /// The side to which the elbow points, as a place seen from the model. Without it that is where the
+    /// movement has it, which an arm that is held out straight does not say.
+    pub elbow: Option<math.Vec3> = .None
+}
+```
+
+Where a second hand takes hold of something.
+
+## Figure.place_held
+
+```blood
+pub fn Figure.place_held(
+    figure: Figure,
+    pose: Pose,
+    held: Held,
+    standing: rubra.core.Placing = rubra.core.Placing.SAME,
+) -> rubra.core.Placing requires figure.fits(pose) && held.node < figure.nodes.len()
+```
+
+Where a thing is that a figure holds, for drawing it. `standing` is where the figure itself is, and
+without it the place is as seen from the model. The pose has to be settled.
+
+```blood
+picture.mesh(sword, hero.figure.place_held(pose, held, hero_placing))
+```
+
+## Figure.hold
+
+```blood
+pub fn Figure.hold(
+    figure: Figure,
+    pose: Pose,
+    node: u64,
+    thing: rubra.core.Placing,
+    standing: rubra.core.Placing = rubra.core.Placing.SAME,
+) -> Held requires figure.fits(pose) && node < figure.nodes.len()
+```
+
+Takes hold of something with a bone right where it is, so that nothing jumps when it is picked up. For a
+softer way let `Held.placing` go from there to where it belongs, with a `rubra.core.Tween`.
+
+```blood
+let held = hero.figure.hold(pose, hand, sword_placing, hero_placing)
+```
+
+## Figure.grab
+
+```blood
+pub fn Figure.grab(
+    figure: Figure,
+    mut pose: Pose,
+    held: Held,
+    grip: Grip,
+    part: f32 = 1.0,
+) -> bool requires figure.fits(pose) && held.node < figure.nodes.len()
+```
+
+Bends an arm so that its hand is on something that another bone holds, and returns whether the arm is long
+enough. Call it after the pose was made and before it is drawn. `part` says how much of it is seen, from 0
+to 1, for a hand that lets go softly: with 0 the pose stays as it is.
+
+```blood
+let reload = rubra.model.Grip { hand: left_hand, at: math.Vec3.new(0.0, 0.0, 0.3) }
+let _ = hero.figure.grab(mut pose, rifle, reload, 1.0 - actor.share(reloading))
+```
+
 ## Refused
 
 ```blood
@@ -1560,3 +1652,419 @@ pub fn Model.shape_into(model: Model, pose: Pose, part: u64, mut shape: Shape)
 
 Works out where the corners of a part are in this pose: first its morphs, and then its bones. What has a
 skin is then placed in the model, and what has none is placed by `Model.place_of`.
+
+## Actor
+
+```blood
+pub struct Actor {
+    /// How fast time goes for it. 1 is as fast as it is.
+    pub speed: f32 = 1.0
+}
+```
+
+Where one figure is in its states. Each figure in the world has one of its own, and all of a kind share
+the same `States` and `Figure`.
+
+## Actor.new
+
+```blood
+pub fn Actor.new(states: States, figure: Figure) -> Actor requires states.fits(figure)
+```
+
+Somebody in the first state of each layer. Everything has to be added to `states` before.
+
+```blood
+let actor = rubra.model.Actor.new(states, hero.figure)
+let pose = hero.figure.rest()
+// Once in every frame:
+actor.set(speed, 3.2)
+if input.is_clicked(.Left) { actor.tell(shot) }
+actor.advance(states, seconds)
+actor.pose(states, hero.figure, mut pose)
+```
+
+## States.fits
+
+```blood
+pub fn States.fits(states: States, figure: Figure) -> bool
+```
+
+Whether these states were made for a figure like this one.
+
+## Actor.set
+
+```blood
+pub fn Actor.set(mut actor: Actor, number: NumberId, value: f32)
+```
+
+Sets a number, and it stays that until it is set again. What is no number is left out. A number that jumps
+makes a mixture jump, so give one that changes softly, such as `Gait.speed` or a `rubra.core.Spring`.
+
+## Actor.set_flag
+
+```blood
+pub fn Actor.set_flag(mut actor: Actor, flag: FlagId, is_so: bool)
+```
+
+Sets a yes or no, and it stays that until it is set again.
+
+## Actor.tell
+
+```blood
+pub fn Actor.tell(mut actor: Actor, signal: SignalId)
+```
+
+Tells that something has happened. The next `advance` hears it, and one rule of each layer can use it.
+When none does it is forgotten, so that no shot comes long after the trigger was pulled.
+
+## Actor.enter
+
+```blood
+pub fn Actor.enter(mut actor: Actor, states: States, state: StateId, fade: f32 = 0.0)
+```
+
+Goes over to a state whatever the rules say, for somebody who gets up again or for a scene of a film. It
+goes on from there by the rules.
+
+## Actor.state
+
+```blood
+pub fn Actor.state(actor: Actor, layer: u64 = 0) -> Option<StateId>
+```
+
+The state that a layer is in or on its way to, and nothing for a layer without any.
+
+## Actor.share
+
+```blood
+pub fn Actor.share(actor: Actor, state: StateId) -> f32
+```
+
+How much of a state is seen on its layer, from 0 to 1. This is for what goes along with a state, such as
+a hand that lets go of a weapon while it is loaded.
+
+## Actor.is_changing
+
+```blood
+pub fn Actor.is_changing(actor: Actor, layer: u64 = 0) -> bool
+```
+
+Whether a layer is still on its way from one state to another.
+
+## Actor.seconds
+
+```blood
+pub fn Actor.seconds(actor: Actor, layer: u64 = 0) -> f32
+```
+
+Seconds since a layer went over to the state that it is in.
+
+## Actor.phase
+
+```blood
+pub fn Actor.phase(actor: Actor, layer: u64 = 0) -> f32
+```
+
+How far through its movement or its stride a layer is, from 0 to 1.
+
+## Actor.cues
+
+```blood
+pub fn Actor.cues(actor: Actor) -> [CueId] from { actor }
+```
+
+What the movements told in the last `advance`. Each cue is in here once for each time that it came.
+
+```blood
+for cue in actor.cues() {
+    if cue == foot_down { mixer.play(step) }
+}
+```
+
+## Actor.advance
+
+```blood
+pub fn Actor.advance(mut actor: Actor, states: States, seconds: f32) requires
+    actor.layers.len() == states.layers.len()
+
+```
+
+Lets `seconds` go by, and changes states where a rule says so. A state that ends within a frame ends
+right then and not with the frame, so it comes out the same at any frame rate.
+
+## Actor.pose
+
+```blood
+pub fn Actor.pose(mut actor: Actor, states: States, figure: Figure, mut pose: Pose) requires
+    states.fits(figure) && figure.fits(pose)
+
+```
+
+Stands `pose` the way that all layers want it now, ready to be drawn.
+
+## MOST_MIXED
+
+```blood
+pub const MOST_MIXED: u64 = 16
+```
+
+How many movements one state may mix.
+
+## NumberId
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct NumberId { priv index: u64 }
+```
+
+A number that the game sets, such as how fast somebody goes.
+
+## FlagId
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct FlagId { priv index: u64 }
+```
+
+A yes or no that the game sets, such as whether somebody ducks.
+
+## SignalId
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct SignalId { priv index: u64 }
+```
+
+Something that happens once, such as a shot.
+
+## CueId
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct CueId { priv index: u64 }
+```
+
+Something that a movement tells the game, such as a foot that comes down.
+
+## StateId
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct StateId { priv index: u64 }
+```
+
+A state of `States`.
+
+## Showing
+
+```blood
+@derive(Copy)
+pub struct Showing {
+    /// Its number in `Figure.movements`.
+    pub movement: u64
+    /// The values of `State.x` and `State.y` at which this movement shows alone.
+    pub at: math.Vec2 = math.Vec2.ZERO
+    /// Whether it goes as far through its stride as the others, however long each takes. Leave that out for
+    /// standing, which has no steps.
+    pub is_in_step: bool = true
+    /// How far through its stride it is when the others begin theirs, from 0 to 1, for a movement that begins
+    /// with the other foot.
+    pub shift: f32 = 0.0
+}
+```
+
+A movement in a state, and for which values it is made.
+
+## State
+
+```blood
+pub struct State {
+    pub name: str = ""
+    /// What it shows. With no movement at all the layers below are seen, or the figure at rest.
+    pub shows: Vec<Showing> = []
+    /// Which numbers choose between several movements: one for a row of them, or two for a field.
+    pub x: Option<NumberId> = .None
+    pub y: Option<NumberId> = .None
+    /// Whether it goes on and on, such as walking, or is over at the end, such as a shot.
+    pub is_repeated: bool = true
+    /// How fast its movements go. 1 is as fast as they were made.
+    pub speed: f32 = 1.0
+    /// A number that says how far through the stride it is, from 0 to 1, in place of the time that goes by.
+    /// `rubra.character.Gait.phase` is one, and with that no foot slides.
+    pub phase: Option<NumberId> = .None
+    /// The layer that it belongs to, see `States.add_layer`.
+    pub layer: u64 = 0
+}
+```
+
+Something that a figure can be in the middle of.
+
+## When
+
+```blood
+@derive(Copy)
+pub enum When {
+    /// A number is larger than this.
+    Above(NumberId, f32)
+    /// A number is smaller than this.
+    Below(NumberId, f32)
+    Is(FlagId)
+    IsNot(FlagId)
+    /// The game told this since the last `Actor.advance`.
+    Told(SignalId)
+    /// The state has come to its end. One that is repeated never does.
+    Over
+    /// No more than so many seconds are left to its end.
+    Ending(f32)
+    /// It has been in this state for so many seconds.
+    After(f32)
+}
+```
+
+Something that has to be so for a rule.
+
+## Rule
+
+```blood
+pub struct Rule {
+    /// Only from this state, or without one from any other of the layer. A state gives way to itself only
+    /// when it is named here, and one that is over begins again that way.
+    pub from: Option<StateId> = .None
+    pub to: StateId
+    /// All of these have to be so. Without any the rule always counts.
+    pub when: Vec<When> = []
+    /// Seconds in which it goes over.
+    pub fade: f32 = 0.2
+    /// Whether the new state begins as far through its stride as the old one was, so that the same foot is
+    /// in front.
+    pub keeps_step: bool = false
+}
+```
+
+When one state gives way to another.
+
+## States
+
+```blood
+pub struct States {
+}
+```
+
+What a kind of figure can do: its states, and the rules between them.
+
+## State.of
+
+```blood
+pub fn State.of(name: str, movement: u64) -> State
+```
+
+One movement that goes on and on.
+
+## State.once
+
+```blood
+pub fn State.once(name: str, movement: u64) -> State
+```
+
+One movement that is over at its end.
+
+## States.new
+
+```blood
+pub fn States.new(figure: Figure) -> States
+```
+
+No states yet, for the movements of `figure`. There is one layer, number 0, for the whole body.
+
+```blood
+let states = rubra.model.States.new(hero.figure)
+let speed = states.number()
+let standing = states.add(rubra.model.State.of("standing", idle))
+let going = states.add(rubra.model.State.of("going", walk))
+states.rule(rubra.model.Rule { from: .Some(standing), to: going, when: [.Above(speed, 0.1)] })
+states.rule(rubra.model.Rule { from: .Some(going), to: standing, when: [.Below(speed, 0.1)] })
+```
+
+## States.number
+
+```blood
+pub fn States.number(mut states: States, first: f32 = 0.0) -> NumberId
+```
+
+Adds a number for rules and for mixing, and what it is before the game sets it.
+
+## States.flag
+
+```blood
+pub fn States.flag(mut states: States, first: bool = false) -> FlagId
+```
+
+Adds a yes or no, and what it is before the game sets it.
+
+## States.signal
+
+```blood
+pub fn States.signal(mut states: States) -> SignalId requires states.signal_count < MOST_SIGNALS
+```
+
+Adds something that happens once. There can be 64 of them.
+
+## States.cue
+
+```blood
+pub fn States.cue(mut states: States) -> CueId
+```
+
+Adds something that movements can tell the game. `mark` says when they do.
+
+## States.mark
+
+```blood
+pub fn States.mark(mut states: States, movement: u64, seconds: f32, cue: CueId)
+```
+
+Lets a movement tell a cue so many seconds after its beginning, in every state that shows it. Cues can be
+told by many movements, and by one several times, such as once for each foot.
+
+## States.add_layer
+
+```blood
+pub fn States.add_layer(mut states: States, move mask: Vec<f32>) -> u64
+```
+
+Adds a layer over all others and returns its number. It counts for each node as much as `mask` says, from
+0 to 1, see `Figure.mask_below`. It goes through states of its own at the same time.
+
+## States.add
+
+```blood
+pub fn States.add(mut states: States, move state: State) -> StateId requires
+    state.layer < states.layers.len() && state.speed >= 0.0 && state.shows.len() <= MOST_MIXED
+
+```
+
+Adds a state. The first one of each layer is what it begins with.
+
+## States.rule
+
+```blood
+pub fn States.rule(mut states: States, move rule: Rule) requires rule.fade >= 0.0
+```
+
+Adds a rule. When several count at once, the one that was added first does.
+
+## States.find
+
+```blood
+pub fn States.find(states: States, name: str) -> Option<StateId>
+```
+
+The state with this name.
+
+## States.name
+
+```blood
+pub fn States.name(states: States, state: StateId) -> str
+```
+
+What a state was called when it was added, for a tool that shows it.

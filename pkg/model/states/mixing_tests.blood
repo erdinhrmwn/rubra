@@ -1,0 +1,280 @@
+namespace rubra.model
+
+/// Movements 0, 1, 2 and so on at these places.
+priv fn state_with(places: [math.Vec2]) -> State {
+    let shows: Vec<Showing> = []
+    for i in 0..places.len() { shows.push(Showing { movement: i, at: places[i] }) }
+    State { shows: move shows, x: .Some(NumberId { index: 0 }), y: .Some(NumberId { index: 1 }) }
+}
+
+priv fn sum_of(shares: Shares) -> f32 {
+    let sum: f32 = 0.0
+    for share in shares.of { sum += share }
+    sum
+}
+
+test "model.states: a row mixes the two neighbours of a speed, and the last one beyond its end" {
+    let speeds = [math.Vec2.ZERO, math.Vec2.new(1.5, 0.0), math.Vec2.new(5.0, 0.0)]
+    let row = State { y: .None, ..state_with(speeds) }
+    for (speed, first, second, third) in [
+        (0.0f32, 1.0f32, 0.0f32, 0.0f32),
+        (0.75, 0.5, 0.5, 0.0),
+        (1.5, 0.0, 1.0, 0.0),
+        // 3 metres a second are 3 sevenths of the way from 1.5 to 5.
+        (3.0, 0.0, 4.0 / 7.0, 3.0 / 7.0),
+        (5.0, 0.0, 0.0, 1.0),
+        (90.0, 0.0, 0.0, 1.0),
+        (-3.0, 1.0, 0.0, 0.0),
+    ] {
+        let shares = shares_in(row, [speed, 7.0])
+        assert near(shares.of[0], first) && near(shares.of[1], second) && near(shares.of[2], third)
+    }
+}
+
+/// Seven places in a field, no two of them closer to each other than 1.5.
+priv fn random_places(mut chance: rubra.core.Random, has_middle: bool) -> Vec<math.Vec2> {
+    let places: Vec<math.Vec2> = []
+    if has_middle { places.push(math.Vec2.ZERO) }
+    while places.len() < 7 {
+        let next = math.Vec2.new(chance.between(-5.0, 5.0), chance.between(-5.0, 5.0))
+        if places.find_index({ place => place.distance(next) < 1.5 }).is_none() { places.push(next) }
+    }
+    places
+}
+
+test "model.states: in a field each movement is alone at its place, and on the way there nothing jumps" {
+    let chance = rubra.core.Random.new(5)
+    for round in 0..40 {
+        // Every second field has one in its middle, and is mixed around that.
+        let places = random_places(mut chance, round % 2 == 0)
+        let state = state_with(places)
+        for i in 0..places.len() {
+            assert near(shares_in(state, [places[i].x, places[i].y]).of[i], 1.0, 0.001)
+        }
+        // Straight through the field from one side to the other, in steps of 1.5 millimetres.
+        let from = math.Vec2.new(-6.0, chance.between(-6.0, 6.0))
+        let to = math.Vec2.new(6.0, chance.between(-6.0, 6.0))
+        let before = shares_in(state, [from.x, from.y])
+        for step in 1..8001 {
+            let here = from.lerp(to, step.to_f32() / 8000.0)
+            let now = shares_in(state, [here.x, here.y])
+            assert near(sum_of(now), 1.0)
+            // From nothing to all of it takes 1.5 metres at least, or 1000 of these steps. Only close to the
+            // middle, where it is a short way around, it is faster: 4 centimetres from there a share of up
+            // to 0.03 can come and go at once, and nobody sees that.
+            for i in 0..7 {
+                assert now.of[i] >= 0.0 && std.f32.abs(now.of[i] - before.of[i]) < 0.03
+            }
+            before = now
+        }
+    }
+}
+
+test "model.states: walking ahead and to the side at once is half of each, and no standing" {
+    let ahead = math.Vec2.new(0.0, 4.0)
+    let right = math.Vec2.new(4.0, 0.0)
+    let ways = state_with([math.Vec2.ZERO, ahead, right, ahead.neg(), right.neg()])
+    let side = 4.0 * std.f32.sqrt(0.5)
+    let shares = shares_in(ways, [side, side])
+    assert near(shares.of[1], 0.5) && near(shares.of[2], 0.5) && near(shares.of[0], 0.0)
+    let back = shares_in(ways, [-side, -side])
+    assert near(back.of[3], 0.5) && near(back.of[4], 0.5)
+    // Twice as fast is still the same movement.
+    assert near(shares_in(ways, [0.0, 8.0]).of[1], 1.0) && near(shares_in(ways, [0.0, 0.0]).of[0], 1.0)
+    // Half as fast is half standing.
+    let slow = shares_in(ways, [0.0, 2.0])
+    assert near(slow.of[0], 0.5) && near(slow.of[1], 0.5)
+
+    // Going straight to the side with nothing but ahead and back is as much of one as of the other, on
+    // either side.
+    let two = state_with([math.Vec2.ZERO, ahead, ahead.neg()])
+    for x in [-4.0f32, 4.0] {
+        let sideways = shares_in(two, [x, 0.0])
+        assert near(sideways.of[1], sideways.of[2]) && near(sideways.of[0], 0.0)
+    }
+    // Around the whole circle nothing jumps: a degree changes no share by more than a degree of a quarter
+    // turn, and the sum by which they are divided is never below 1.
+    let before = shares_in(ways, [4.0, 0.0])
+    for degree in 1..361 {
+        let (sine, cosine) = std.f32.sin_cos(degree.to_f32() * std.f32.PI / 180.0)
+        let now = shares_in(ways, [4.0 * cosine, 4.0 * sine])
+        for i in 0..5 { assert std.f32.abs(now.of[i] - before.of[i]) < 1.5 / 90.0 }
+        before = now
+    }
+}
+
+test "model.states: without a middle a field is even, such as for aiming at four corners" {
+    let (low, high) = (math.Vec2.new(1.0, -1.0), math.Vec2.new(-1.0, 1.0))
+    let corners = state_with([math.Vec2.new(-1.0, -1.0), low, high, math.Vec2.ONE])
+    let middle = shares_in(corners, [0.0, 0.0])
+    for i in 0..4 { assert near(middle.of[i], 0.25) }
+    let edge = shares_in(corners, [0.0, 1.0])
+    assert near(edge.of[2], 0.5) && near(edge.of[3], 0.5)
+}
+
+/// Standing, walking in 1 second and running in half a second, in a row by speed. All go from 0 to 1 along
+/// x, so where the figure is says how far through each it is.
+priv fn walker(shift: f32 = 0.0) -> (Figure, States, NumberId, CueId) {
+    let figure = mover([(4.0, 0.0, 0.0), (1.0, 0.0, 1.0), (0.5, 0.0, 1.0)])
+    let states = States.new(figure)
+    let (speed, step) = (states.number(), states.cue())
+    // The left foot at the beginning and the right one half way through. Running is a little early.
+    states.mark(1, 0.0, step)
+    states.mark(1, 0.5, step)
+    states.mark(2, 0.01, step)
+    states.mark(2, 0.24, step)
+    let shows = [
+        Showing { movement: 0, is_in_step: false }
+        Showing { movement: 1, at: math.Vec2.new(1.5, 0.0) }
+        Showing { movement: 2, at: math.Vec2.new(4.5, 0.0), shift }
+    ].to_vec()
+    let _ = states.add(State { name: "going", shows, x: .Some(speed) })
+    (figure, states, speed, step)
+}
+
+test "model.states: walking and running stay in step, however long each of them takes" {
+    let (figure, states, speed, _) = walker()
+    let actor = Actor.new(states, figure)
+    // Half of each: a stride takes 0.75 seconds, and both are as far through it at every moment.
+    actor.set(speed, 3.0)
+    for _ in 0..7 {
+        actor.advance(states, 0.075)
+        let phase = actor.phase()
+        assert near(seen_at(actor, states, figure), phase)
+    }
+    assert near(actor.phase(), 0.7)
+    // Running faster changes how fast it goes on, and not where the feet are.
+    actor.set(speed, 4.5)
+    assert near(seen_at(actor, states, figure), 0.7)
+    actor.advance(states, 0.1)
+    assert near(actor.phase(), 0.9)
+    // Standing has no steps, so the legs wait where they are.
+    actor.set(speed, 0.0)
+    actor.advance(states, 0.7)
+    assert near(actor.phase(), 0.9)
+
+    // A movement that begins with the other foot is taken half a stride further.
+    let (_, shifted, _, _) = walker(0.5)
+    let other = Actor.new(shifted, figure)
+    other.set(speed, 4.5)
+    other.advance(shifted, 0.1)
+    assert near(seen_at(other, shifted, figure), 0.7) && near(other.phase(), 0.2)
+}
+
+test "model.states: a new state can go on with the foot that is in front" {
+    for keeps_step in [true, false] {
+        let (figure, states, speed, _) = walker()
+        states.numbers[speed.index] = 1.5
+        let armed = states.flag()
+        let running = states.add(State.of("armed", 2))
+        states.rule(Rule { to: running, when: [.Is(armed)], fade: 0.1, keeps_step })
+        let actor = Actor.new(states, figure)
+        actor.advance(states, 0.4)
+        actor.set_flag(armed, true)
+        actor.advance(states, 0.05)
+        assert actor.state() == .Some(running)
+        assert near(actor.phase(), if keeps_step { 0.5 } else { 0.1 })
+    }
+}
+
+/// How many steps are told while the speed goes from 1.5 to 4.5 and back, and how many there were.
+priv fn steps_at(frames_a_second: u64) -> (u64, f64) {
+    let (figure, states, speed, step) = walker()
+    let actor = Actor.new(states, figure)
+    let told: u64 = 0
+    let strides: f64 = 0.0
+    let before: f32 = 0.0
+    for frame in 0..frames_a_second * 20 {
+        let t = (frame + 1).to_f32() / frames_a_second.to_f32()
+        actor.set(speed, 3.0 - 1.5 * std.f32.cos(t))
+        actor.advance(states, 1.0 / frames_a_second.to_f32())
+        for cue in actor.cues() {
+            if cue == step { told += 1 }
+        }
+        strides += within_one((actor.phase() - before).to_f64())
+        before = actor.phase()
+    }
+    (told, strides)
+}
+
+test "model.states: every step is told once, while walking turns into running and back" {
+    for rate in [30u64, 60, 144, 240] {
+        let (told, strides) = steps_at(rate)
+        assert strides > 20.0
+        // Two for each stride. One may be about to come, or have come just before the end.
+        let steps = strides * 2.0
+        assert told.to_f64() > steps - 1.1 && told.to_f64() < steps + 1.1
+    }
+}
+
+test "model.states: a cue comes with its moment, at the end of a shot too, and in the frame it lies in" {
+    let figure = mover([(0.5, 0.0, 0.0), (1.0, 0.0, 0.0)])
+    let states = States.new(figure)
+    let (bang, shell) = (states.cue(), states.cue())
+    states.mark(0, 0.0, bang)
+    states.mark(0, 0.5, shell)
+    let _ = states.add(State.once("shoot", 0))
+    for steps in [1u64, 2, 3, 5, 7, 50, 64, 100] {
+        let actor = Actor.new(states, figure)
+        let (bangs, shells) = (0u64, 0u64)
+        for i in 0..steps + 5 {
+            actor.advance(states, 0.5 / steps.to_f32())
+            for cue in actor.cues() {
+                if cue == bang {
+                    assert i == 0
+                    bangs += 1
+                } else {
+                    // Rounding may leave the last sliver to the next frame.
+                    assert cue == shell && i + 1 >= steps && i <= steps
+                    shells += 1
+                }
+            }
+        }
+        assert bangs == 1 && shells == 1
+    }
+}
+
+test "model.states: a step right between two frames is told by one of them, in step or not" {
+    for is_in_step in [true, false] {
+        let figure = mover([(1.0, 0.0, 0.0)])
+        let states = States.new(figure)
+        let step = states.cue()
+        for quarter in 0..4 { states.mark(0, quarter.to_f32() * 0.25, step) }
+        let _ = states.add(State { name: "walking", shows: [Showing { movement: 0, is_in_step }] })
+        let actor = Actor.new(states, figure)
+        // Quarters are exact, so every frame ends right on a mark and the next one begins there.
+        for _ in 0..12 {
+            actor.advance(states, 0.25)
+            assert actor.cues().len() == 1
+        }
+        // After a pause of a minute there are not 240 of them.
+        actor.advance(states, 60.0)
+        assert actor.cues().len() == 4
+    }
+}
+
+test "model.states: the phase of a walker leads the legs, and backwards the steps are told as well" {
+    let (figure, states, _, step) = walker()
+    let phase = states.number()
+    let led = states.add(State { name: "led", shows: [Showing { movement: 1 }], phase: .Some(phase) })
+    let actor = Actor.new(states, figure)
+    actor.enter(states, led)
+    let way = [
+        (0.2f32, 1u64),
+        (0.45, 0),
+        (0.55, 1),
+        (0.95, 0),
+        (0.05, 1),
+        (0.05, 0),
+        // And back again.
+        (0.95, 1),
+        (0.6, 0),
+        (0.4, 1),
+    ]
+    for (now, told) in way {
+        actor.set(phase, now)
+        actor.advance(states, 1.0)
+        assert near(seen_at(actor, states, figure), now) && actor.cues().len() == told
+        for cue in actor.cues() { assert cue == step }
+    }
+}

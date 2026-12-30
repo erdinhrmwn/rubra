@@ -1,0 +1,202 @@
+/// Shaking the picture: kicks from shots, blasts, and swaying with the steps. It lies on top of a `Camera`,
+/// which knows nothing of it, so that aiming and everything else a game asks the camera stays right.
+namespace rubra.camera
+
+/// How hard a kick is pulled back. It is at its highest after a twentieth of a second, and nine tenths of it
+/// are gone after a quarter of one.
+priv const PULLS_BACK: f32 = 20.0
+/// The furthest that all kicks together turn the picture, in radians, and move it back, in metres. No camera
+/// comes closer to a wall than 15 centimetres, and kicks, blasts and steps together stay below that.
+priv const MOST_KICK: f32 = 0.12
+priv const MOST_BACK: f32 = 0.06
+/// How far the strongest blast turns the picture about each axis, in radians, and moves it, in metres.
+priv const BLAST_TURNS: f32 = 0.03
+priv const BLAST_MOVES: f32 = 0.02
+/// Seconds after which a third of a blast is left, and how little of it is none.
+priv const BLAST_FADES: f32 = 0.25
+priv const BLAST_IS_OVER: f32 = 0.001
+/// How often a blast shakes in a second: two waves on top of each other for each way, so that nobody sees a
+/// rhythm. A display with 30 frames a second can show up to 15.
+priv const WAVES: [(f64, f64); 6] = [
+    (7.1, 11.3),
+    (7.9, 10.1),
+    (6.7, 9.7),
+    (8.3, 11.9),
+    (6.1, 10.7),
+    (7.3, 9.1),
+]
+/// How far a head goes up and down and to the sides with full steps, in metres, and how far it leans, in
+/// radians.
+priv const STEP_UP: f32 = 0.025
+priv const STEP_ASIDE: f32 = 0.02
+priv const STEP_LEANS: f32 = 0.004
+
+/// What one shot does to the picture. Angles are radians, and it is at its highest right after the shot.
+@derive(Copy)
+pub struct Kick {
+    /// Up, which is a little more than a degree.
+    pub up: f32 = 0.02
+    /// To the left or to the right, no further than this. Chance chooses.
+    pub aside: f32 = 0.006
+    /// The same for leaning.
+    pub lean: f32 = 0.004
+    /// Metres back.
+    pub back: f32 = 0.02
+}
+
+/// Everything that shakes the picture of one player.
+pub struct Shake {
+    /// How much of it is seen, from 0 for nothing at all to 1. This is the one number for the settings of
+    /// the player: some get sick from a picture that shakes.
+    pub strength: f32 = 1.0
+    /// `x` is up, `y` to the right, and `z` how far it leans to the right.
+    priv kicked: rubra.core.Spring<math.Vec3>
+    priv back: rubra.core.Spring<f32>
+    /// How much of the strongest blast there is, seconds since it was calm, and where each wave began.
+    priv blast: f32
+    priv since: f64
+    priv begins: [f32; 6]
+    /// To the right and up, and how far it leans.
+    priv swayed: math.Vec3
+    priv chance: rubra.core.Random
+}
+
+/// Nothing shakes yet. The same `seed` makes the same shaking again.
+///
+///     let shake = rubra.camera.Shake.new()
+///     shake.strength = settings.shaking
+///     // In each frame, after the camera is where it should be:
+///     if has_shot { shake.kick() }
+///     shake.advance(seconds)
+///     picture.eye = shake.eye(camera)
+pub fn Shake.new(seed: u64 = 1) -> Shake {
+    Shake {
+        kicked: rubra.core.Spring.new(math.Vec3.ZERO, PULLS_BACK * PULLS_BACK)
+        back: rubra.core.Spring.new(0.0f32, PULLS_BACK * PULLS_BACK)
+        blast: 0.0
+        since: 0.0
+        begins: [0.0; 6]
+        swayed: math.Vec3.ZERO
+        chance: rubra.core.Random.new(seed)
+    }
+}
+
+/// Kicks the picture, as a shot does. It comes back by itself. Many in a row add up, each a little less than
+/// the one before, and never go further than 7 degrees.
+pub fn Shake.kick(mut shake: Shake, kick: Kick = Kick {}) {
+    let aside = kick.aside * shake.chance.between(-1.0, 1.0)
+    let lean = kick.lean * shake.chance.between(-1.0, 1.0)
+    let wish = math.Vec3 { x: kick.up, y: aside, z: lean }
+    if !wish.is_finite() || !kick.back.is_finite() { return }
+    push(mut shake.kicked, wish, MOST_KICK)
+    push(mut shake.back, kick.back, MOST_BACK)
+}
+
+/// Shakes the picture by `strength`, from 0 to 1, whatever the reason: a hard landing, a hit, an engine that
+/// starts. It fades by itself. Several at once never shake it more than the strongest possible one.
+pub fn Shake.rattle(mut shake: Shake, strength: f32) {
+    if !(strength > 0.0) { return }
+    if shake.blast == 0.0 {
+        shake.since = 0.0
+        for i in 0..shake.begins.len() { shake.begins[i] = shake.chance.between(0.0, std.f32.TAU) }
+    }
+    shake.blast += std.num.min(strength, 1.0) * (1.0 - shake.blast)
+}
+
+/// Shakes the picture by a blast at `place`. Right there it is as strong as `strength`, half way to `reach`
+/// a quarter of that, and from `reach` metres on nothing.
+pub fn Shake.blast(
+    mut shake: Shake,
+    camera: Camera,
+    place: math.Vec3,
+    strength: f32 = 1.0,
+    reach: f32 = 30.0,
+) requires reach > 0.0 {
+    let near = 1.0 - camera.place.distance(place) / reach
+    if near > 0.0 { shake.rattle(strength * near * near) }
+}
+
+/// Sways the picture with the steps, for a camera in the head of somebody. `phase` is how far through the
+/// stride they are, from 0 to 1, with the left foot below the body at 0. `amount` is how much of it is seen,
+/// from 0 for standing to 1. It stays like this, so say it in every frame.
+///
+///     let legs = walker.gait(body, steps.between())
+///     shake.sway(legs.phase, legs.walking * 0.5 + legs.running)
+pub fn Shake.sway(mut shake: Shake, phase: f32, amount: f32) {
+    if !phase.is_finite() || !amount.is_finite() { return }
+    let much = std.f32.clamp(amount, 0.0, 1.0)
+    let around = phase * std.f32.TAU
+    // Over the left foot at 0 and over the right one at a half, and highest over each.
+    let aside = -std.f32.cos(around)
+    let up = std.f32.cos(around * 2.0)
+    let sway = math.Vec3 { x: aside * STEP_ASIDE, y: up * STEP_UP, z: aside * STEP_LEANS }
+    shake.swayed = sway.scale(much)
+}
+
+/// Lets `seconds` go by. The way is the same at any frame rate.
+pub fn Shake.advance(mut shake: Shake, seconds: f32) {
+    if !(seconds > 0.0) || !seconds.is_finite() { return }
+    let _ = shake.kicked.step(seconds)
+    let _ = shake.back.step(seconds)
+    shake.since += seconds.to_f64()
+    shake.blast *= std.f32.exp(-seconds / BLAST_FADES)
+    if shake.blast < BLAST_IS_OVER { shake.blast = 0.0 }
+}
+
+/// What a picture is drawn with, in place of `camera.eye()`. The camera itself stays where it is, so ask that
+/// for where a shot goes: from `camera.place()` along `camera.forward()`. The middle of the picture is not
+/// quite there while it shakes. Draw the crosshair where `dot_of` of this eye has a point on that line.
+pub fn Shake.eye(shake: Shake, camera: Camera) -> rubra.draw.Eye {
+    let eye = camera.eye()
+    let much = if shake.strength > 0.0 { std.num.min(shake.strength, 1.0) } else { 0.0 }
+    if much == 0.0 { return eye }
+
+    let ways = ways_of(camera)
+    let (turn, move_by) = shaken(shake)
+    let up = math.Quat.from_axis_angle(ways.right, turn.x * much)
+    let right = math.Quat.from_axis_angle(ways.up, -turn.y * much)
+    let lean = math.Quat.from_axis_angle(ways.forward, turn.z * much)
+    let whole = right.mul(up).mul(lean)
+    let aside = ways.right.scale(move_by.x * much).add(ways.up.scale(move_by.y * much))
+    let place = eye.place.add(aside).add(ways.forward.scale(move_by.z * much))
+    rubra.draw.Eye {
+        place
+        goal: place.add(whole.mul_vec3(ways.forward).scale(AHEAD))
+        up: whole.mul_vec3(ways.up)
+        ..eye
+    }
+}
+
+/// How far everything together turns the picture up, to the right and leaning, and how far it moves it to
+/// the right, up and ahead.
+priv fn shaken(shake: Shake) -> (math.Vec3, math.Vec3) {
+    let sway = shake.swayed
+    let turn = shake.kicked.value.add(math.Vec3 { x: 0.0, y: 0.0, z: sway.z })
+    let moved = math.Vec3 { x: sway.x, y: sway.y, z: -shake.back.value }
+    if shake.blast == 0.0 { return (turn, moved) }
+
+    let turned = math.Vec3 { x: wave(shake, 0), y: wave(shake, 1), z: wave(shake, 2) }
+    let pushed = math.Vec3 { x: wave(shake, 3), y: wave(shake, 4), z: wave(shake, 5) }
+    let by_blast = turned.scale(BLAST_TURNS * shake.blast)
+    (turn.add(by_blast), moved.add(pushed.scale(BLAST_MOVES * shake.blast)))
+}
+
+/// Where one of the waves of a blast is, from -1 to 1.
+priv fn wave(shake: Shake, i: u64) -> f32 {
+    let (slow, fast) = WAVES[i]
+    let turns = shake.since * std.f64.TAU
+    let begin = shake.begins[i].to_f64()
+    ((std.f64.sin(turns * slow + begin) + std.f64.sin(turns * fast + begin * 2.0)) / 2.0).to_f32()
+}
+
+/// Pushes something on a spring so that it swings out by `wish`, or by less when it is out already. All
+/// pushes together never bring it further than `most`.
+priv fn push<T: rubra.core.Vector + std.Copy>(mut spring: rubra.core.Spring<T>, wish: T, most: f32) {
+    // A spring that does not swing goes out by its speed / (PULLS_BACK · e) at most.
+    let speed_for = PULLS_BACK * std.f32.E
+    let out = spring.value.size() + spring.speed.size() / speed_for
+    let room = std.f32.clamp(1.0 - out / most, 0.0, 1.0)
+    let long = wish.size()
+    let part = if long > most { most / long } else { 1.0 }
+    spring.speed = spring.speed.plus(wish.times(speed_for * room * part))
+}

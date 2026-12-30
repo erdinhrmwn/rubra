@@ -148,6 +148,13 @@ let _ = stage.walkers.edit(hero, { mut walker => walker.duck(true) })
 let _ = stage.play(hero, 3, 0.2, false)
 ```
 
+After `draw`, `place_held` says where something in the hand of a figure is, such as a sword on the bone of the right hand:
+
+<!-- at hand: stage: rubra.scene.Stage, hero: rubra.core.Entity, sword: rubra.model.Held, blade: rubra.draw.MeshId, mut picture: rubra.draw.Picture -->
+```blood
+if stage.place_held(hero, sword) is .Some(at) { picture.mesh(blade, at) }
+```
+
 Whoever walks is then shown standing, walking, running, jumping, falling, climbing and swimming by what they really do. `Gaits.find` looks for the movements by their names, and a game can write their numbers itself. `play` shows
 another movement over that, such as waving, for things that do not walk as well.
 

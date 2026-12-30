@@ -1,0 +1,376 @@
+/// One figure that goes through its states: a game sets a few values, and gets a pose.
+namespace rubra.model
+
+/// Closer than this to when something happens, in seconds, it has happened. Without it rounding could leave
+/// a sliver of time that never goes by.
+priv const NO_TIME: f64 = 0.000_001
+/// How many rules may count at the same moment, one after the other. More than that go round in a circle.
+priv const MOST_CHANGES: u64 = 8
+/// How many cues of one `advance` need no more memory. Any number is told.
+priv const USUAL_CUES: u64 = 16
+
+/// One state of which something is seen.
+@derive(Copy)
+priv struct Shown {
+    state: u64
+    weight: f32
+    /// Seconds since it was gone over to, and seconds that its movements have played.
+    since: f64
+    clock: f64
+    /// How far through its stride it is, from 0 to 1.
+    phase: f64
+}
+
+/// A layer on its way through its states.
+priv struct ActingLayer {
+    /// Those that fade into each other, whose weights add up to 1. They keep their order, as turns that are
+    /// mixed in another one come out a little differently.
+    shown: Vec<Shown>
+    /// Which of them is there to stay, and in how many seconds it is alone.
+    current: u64
+    fade: f64
+}
+
+/// Where one figure is in its states. Each figure in the world has one of its own, and all of a kind share
+/// the same `States` and `Figure`.
+pub struct Actor {
+    /// How fast time goes for it. 1 is as fast as it is.
+    pub speed: f32 = 1.0
+    priv numbers: Vec<f32>
+    priv flags: Vec<bool>
+    /// A bit for each signal that was told since the last `advance`.
+    priv told: u64
+    priv layers: Vec<ActingLayer>
+    /// Seconds that have gone by for it.
+    priv now: f64
+    priv cues: Vec<CueId>
+    /// For each cue when it was told last.
+    priv last_told: Vec<LastTold>
+    /// Room to work in.
+    priv moves: Vec<Move>
+    priv mixed: Pose
+    priv spare: Pose
+}
+
+/// Somebody in the first state of each layer. Everything has to be added to `states` before.
+///
+///     let actor = rubra.model.Actor.new(states, hero.figure)
+///     let pose = hero.figure.rest()
+///     // Once in every frame:
+///     actor.set(speed, 3.2)
+///     if input.is_clicked(.Left) { actor.tell(shot) }
+///     actor.advance(states, seconds)
+///     actor.pose(states, hero.figure, mut pose)
+pub fn Actor.new(states: States, figure: Figure) -> Actor requires states.fits(figure) {
+    let layers: Vec<ActingLayer> = []
+    for layer in states.layers {
+        let shown: Vec<Shown> = Vec.with_capacity(MOST_AT_ONCE)
+        if layer.first is .Some(state) {
+            shown.push(Shown { state, weight: 1.0, since: 0.0, clock: 0.0, phase: 0.0 })
+        }
+        layers.push(ActingLayer { shown: move shown, current: 0, fade: 0.0 })
+    }
+    Actor {
+        numbers: states.numbers.clone()
+        flags: states.flags.clone()
+        told: 0
+        layers: move layers
+        now: 0.0
+        cues: Vec.with_capacity(USUAL_CUES)
+        last_told: Vec.filled(states.cue_count, LastTold {})
+        moves: Vec.with_capacity(MOST_AT_ONCE * MOST_MIXED)
+        mixed: figure.rest()
+        spare: figure.rest()
+    }
+}
+
+/// Whether these states were made for a figure like this one.
+pub fn States.fits(states: States, figure: Figure) -> bool {
+    states.lengths.len() == figure.movements.len()
+}
+
+/// Sets a number, and it stays that until it is set again. What is no number is left out. A number that jumps
+/// makes a mixture jump, so give one that changes softly, such as `Gait.speed` or a `rubra.core.Spring`.
+pub fn Actor.set(mut actor: Actor, number: NumberId, value: f32) {
+    if value.is_finite() { actor.numbers[number.index] = value }
+}
+
+/// Sets a yes or no, and it stays that until it is set again.
+pub fn Actor.set_flag(mut actor: Actor, flag: FlagId, is_so: bool) { actor.flags[flag.index] = is_so }
+
+/// Tells that something has happened. The next `advance` hears it, and one rule of each layer can use it.
+/// When none does it is forgotten, so that no shot comes long after the trigger was pulled.
+pub fn Actor.tell(mut actor: Actor, signal: SignalId) { actor.told |= bit_of(signal) }
+
+priv fn bit_of(signal: SignalId) -> u64 { 1u64 << signal.index }
+
+/// Goes over to a state whatever the rules say, for somebody who gets up again or for a scene of a film. It
+/// goes on from there by the rules.
+pub fn Actor.enter(mut actor: Actor, states: States, state: StateId, fade: f32 = 0.0) {
+    let layer = states.all[state.index].layer
+    change(states, mut actor.layers[layer], state.index, fade, false)
+}
+
+/// The state that a layer is in or on its way to, and nothing for a layer without any.
+pub fn Actor.state(actor: Actor, layer: u64 = 0) -> Option<StateId> {
+    if actor.layers[layer].shown.is_empty() { return .None }
+    .Some(StateId { index: current(actor, layer).state })
+}
+
+/// How much of a state is seen on its layer, from 0 to 1. This is for what goes along with a state, such as
+/// a hand that lets go of a weapon while it is loaded.
+pub fn Actor.share(actor: Actor, state: StateId) -> f32 {
+    let sum: f32 = 0.0
+    for layer in actor.layers {
+        for one in layer.shown {
+            if one.state == state.index { sum += one.weight }
+        }
+    }
+    std.num.min(sum, 1.0)
+}
+
+/// Whether a layer is still on its way from one state to another.
+pub fn Actor.is_changing(actor: Actor, layer: u64 = 0) -> bool { actor.layers[layer].shown.len() > 1 }
+
+/// Seconds since a layer went over to the state that it is in.
+pub fn Actor.seconds(actor: Actor, layer: u64 = 0) -> f32 {
+    if actor.layers[layer].shown.is_empty() { 0.0 } else { current(actor, layer).since.to_f32() }
+}
+
+/// How far through its movement or its stride a layer is, from 0 to 1.
+pub fn Actor.phase(actor: Actor, layer: u64 = 0) -> f32 {
+    if actor.layers[layer].shown.is_empty() { 0.0 } else { current(actor, layer).phase.to_f32() }
+}
+
+/// What the movements told in the last `advance`. Each cue is in here once for each time that it came.
+///
+///     for cue in actor.cues() {
+///         if cue == foot_down { mixer.play(step) }
+///     }
+pub fn Actor.cues(actor: Actor) -> [CueId] from { actor } { actor.cues.view_of() }
+
+/// Lets `seconds` go by, and changes states where a rule says so. A state that ends within a frame ends
+/// right then and not with the frame, so it comes out the same at any frame rate.
+pub fn Actor.advance(mut actor: Actor, states: States, seconds: f32) requires
+    actor.layers.len() == states.layers.len()
+{
+    actor.cues.clear()
+    let passed = seconds.to_f64() * actor.speed.to_f64()
+    if !(passed > 0.0) || !passed.is_finite() { passed = 0.0 }
+    for i in 0..actor.layers.len() {
+        if !actor.layers[i].shown.is_empty() { advance_acting(states, mut actor, i, passed) }
+    }
+    actor.now += passed
+    actor.told = 0
+}
+
+priv fn advance_acting(states: States, mut actor: Actor, at: u64, seconds: f64) {
+    // Each layer hears every signal, and uses it for one rule.
+    let told = actor.told
+    let left = seconds
+    let changes: u64 = 0
+    while true {
+        let may_change = changes < MOST_CHANGES
+        if may_change && next_rule(states, actor, at, told) is .Some(index) {
+            let rule = states.rules.view_of()[index]
+            for when in rule.when {
+                if when is .Told(signal) { told &= ~bit_of(signal) }
+            }
+            change(states, mut actor.layers[at], rule.to.index, rule.fade, rule.keeps_step)
+            changes += 1
+            continue
+        }
+        if left <= 0.0 { return }
+
+        // Up to the next moment at which a rule may count, or to the end of the frame.
+        let part = left
+        if may_change { part = std.num.min(until_next(states, actor, at), left) }
+        go_by(states, mut actor, at, seconds - left, part)
+        left -= part
+        changes = 0
+    }
+}
+
+/// The state of a layer that is there to stay.
+priv fn current(actor: Actor, layer: u64) -> Shown {
+    actor.layers[layer].shown[actor.layers[layer].current]
+}
+
+/// Whether a rule is one for this state.
+priv fn is_for(states: States, rule: Rule, state: u64) -> bool {
+    if states.all[rule.to.index].layer != states.all[state].layer { return false }
+    if rule.from is .Some(from) { from.index == state } else { rule.to.index != state }
+}
+
+/// The first rule for which everything is so.
+priv fn next_rule(states: States, actor: Actor, layer: u64, told: u64) -> Option<u64> {
+    let now = current(actor, layer)
+    for i in 0..states.rules.len() {
+        if !is_for(states, states.rules.view_of()[i], now.state) { continue }
+        let is_all_so = true
+        for when in states.rules.view_of()[i].when {
+            if !is_so(states, actor, now, when, told) { is_all_so = false }
+        }
+        if is_all_so { return .Some(i) }
+    }
+    .None
+}
+
+priv fn is_so(states: States, actor: Actor, now: Shown, when: When, told: u64) -> bool {
+    match when {
+        .Above(number, limit) => actor.numbers[number.index] > limit
+        .Below(number, limit) => actor.numbers[number.index] < limit
+        .Is(flag) => actor.flags[flag.index]
+        .IsNot(flag) => !actor.flags[flag.index]
+        .Told(signal) => told & bit_of(signal) != 0
+        _ => until(states, actor.numbers, now, when) <= NO_TIME
+    }
+}
+
+/// Seconds until something is so that only takes time. All else does not come by waiting.
+priv fn until(states: States, numbers: [f32], now: Shown, when: When) -> f64 {
+    match when {
+        .Over => seconds_left(states, numbers, now)
+        .Ending(before) => seconds_left(states, numbers, now) - before.to_f64()
+        .After(seconds) => seconds.to_f64() - now.since
+        _ => std.f64.INFINITY
+    }
+}
+
+/// Seconds until the next moment at which a rule could begin to count.
+priv fn until_next(states: States, actor: Actor, layer: u64) -> f64 {
+    let now = current(actor, layer)
+    let soonest = std.f64.INFINITY
+    for i in 0..states.rules.len() {
+        if !is_for(states, states.rules.view_of()[i], now.state) { continue }
+        for when in states.rules.view_of()[i].when {
+            let seconds = until(states, actor.numbers, now, when)
+            if seconds > NO_TIME { soonest = std.num.min(soonest, seconds) }
+        }
+    }
+    soonest
+}
+
+/// Seconds until a state is over.
+priv fn seconds_left(states: States, numbers: [f32], now: Shown) -> f64 {
+    let state = states.all.view_of()[now.state]
+    if state.is_repeated { return std.f64.INFINITY }
+    if now.phase >= 1.0 { return 0.0 }
+    let long = stride_seconds(states, state, shares_in(state, numbers))
+    // A state without a movement, or with one that only holds still, has nothing to wait for.
+    if long == 0.0 { return 0.0 }
+    (1.0 - now.phase) * long / state.speed.to_f64()
+}
+
+/// Goes over to another state in `fade` seconds, from whatever is seen, also in the middle of a change.
+priv fn change(states: States, mut layer: ActingLayer, to: u64, fade: f32, keeps_step: bool) {
+    let last = layer.shown[layer.current]
+    let phase = if keeps_step && states.all[last.state].is_repeated { last.phase } else { 0.0 }
+    let is_soft = fade > 0.0
+    if is_soft && states.all[to].is_repeated && place_among(layer.shown, to) is .Some(at) {
+        // Whoever goes back to walking before all of it is gone goes on with the same steps.
+        layer.shown[at].since = 0.0
+        layer.current = at
+    } else {
+        if !is_soft { layer.shown.clear() }
+        if layer.shown.len() == MOST_AT_ONCE { drop_weakest_shown(mut layer.shown) }
+        layer.shown.push(Shown { state: to, weight: 0.0, since: 0.0, clock: 0.0, phase })
+        layer.current = layer.shown.len() - 1
+    }
+    layer.fade = fade.to_f64()
+    if layer.shown.len() == 1 { layer.shown[0].weight = 1.0 }
+}
+
+priv fn place_among(shown: [Shown], state: u64) -> Option<u64> {
+    shown.find_index({ one => one.state == state })
+}
+
+/// The others share what it had.
+priv fn drop_weakest_shown(mut shown: Vec<Shown>) {
+    let weakest: u64 = 0
+    for i in 1..shown.len() {
+        if shown[i].weight < shown[weakest].weight { weakest = i }
+    }
+    let left = 1.0 - shown[weakest].weight
+    for i in weakest + 1..shown.len() { shown[i - 1] = shown[i] }
+    shown.truncate(shown.len() - 1)
+    for i in 0..shown.len() { shown[i].weight /= left }
+}
+
+/// Lets time go by in which no rule counts. `before` is how much of this `advance` was over by then.
+priv fn go_by(states: States, mut actor: Actor, layer: u64, before: f64, seconds: f64) {
+    for i in 0..actor.layers[layer].shown.len() {
+        let from = actor.layers[layer].shown[i]
+        let passing = pass(states, actor.numbers, from, seconds)
+        actor.layers[layer].shown[i] = passing.to
+        // What is on its way out has nothing more to say.
+        if i == actor.layers[layer].current { tell_cues(states, mut actor, passing, actor.now + before) }
+    }
+    advance_change(mut actor.layers[layer], seconds)
+}
+
+/// The current one grows evenly from what it had to 1, and the others fade by as much.
+priv fn advance_change(mut layer: ActingLayer, seconds: f64) {
+    if layer.shown.len() == 1 { return }
+    if seconds >= layer.fade {
+        layer.shown[0] = layer.shown[layer.current]
+        layer.shown[0].weight = 1.0
+        layer.shown.truncate(1)
+        layer.current = 0
+        return
+    }
+    let part = (seconds / layer.fade).to_f32()
+    layer.fade -= seconds
+    for i in 0..layer.shown.len() {
+        let goal: f32 = if i == layer.current { 1.0 } else { 0.0 }
+        layer.shown[i].weight += (goal - layer.shown[i].weight) * part
+    }
+}
+
+/// Stands `pose` the way that all layers want it now, ready to be drawn.
+pub fn Actor.pose(mut actor: Actor, states: States, figure: Figure, mut pose: Pose) requires
+    states.fits(figure) && figure.fits(pose)
+{
+    figure.reset(mut pose)
+    for i in 0..actor.layers.len() {
+        let hidden = gather_moves(states, actor.layers[i].shown, actor.numbers, mut actor.moves)
+        if actor.moves.is_empty() { continue }
+        figure.blend(actor.moves, mut actor.spare, mut actor.mixed)
+        figure.mix(mut pose, actor.mixed, 1.0 - hidden, states.layers[i].mask)
+    }
+    figure.settle(mut pose)
+}
+
+/// Lists all movements of a layer with how much of each is seen. Returns how much of the layer shows
+/// nothing, and so lets through what is below it.
+priv fn gather_moves(states: States, shown: [Shown], numbers: [f32], mut moves: Vec<Move>) -> f32 {
+    moves.clear()
+    let hidden: f32 = 0.0
+    for one in shown {
+        let state = states.all.view_of()[one.state]
+        if state.shows.is_empty() {
+            hidden += one.weight
+            continue
+        }
+        let shares = shares_in(state, numbers)
+        for i in 0..state.shows.len() {
+            let weight = one.weight * shares.of[i]
+            if !(weight > 0.0) { continue }
+            let showing = state.shows.view_of()[i]
+            let seconds = moment_of(showing, one, states.lengths[showing.movement]).to_f32()
+            moves.push(Move { movement: showing.movement, seconds, weight, is_repeated: state.is_repeated })
+        }
+    }
+    hidden
+}
+
+/// How many seconds into its movement it is.
+priv fn moment_of(showing: Showing, shown: Shown, long: f64) -> f64 {
+    if showing.is_in_step { return phase_of(showing, shown) * long }
+    if long > 0.0 { shown.clock % long } else { 0.0 }
+}
+
+/// How far through its movement one is that goes in step.
+priv fn phase_of(showing: Showing, shown: Shown) -> f64 {
+    if showing.shift == 0.0 { shown.phase } else { within_one(shown.phase + showing.shift.to_f64()) }
+}

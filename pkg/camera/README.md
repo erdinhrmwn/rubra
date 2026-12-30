@@ -131,6 +131,38 @@ camera.follow(title, seconds)
 
 `stand` is for a camera on a wall, and says from where `fly` begins. A `follow` after either goes there softly. `drift` turns by itself, as behind the title of a game.
 
+### Shake the picture
+
+A `Shake` lies on top of any camera. It kicks the picture for a shot, shakes it for a blast by how near that is, and sways it with the steps. Draw with its `eye` in place of that of the camera.
+
+<!-- at hand: camera: rubra.camera.Camera, mut shake: rubra.camera.Shake, has_shot: bool, blasts: Vec<math.Vec3>, legs: rubra.character.Gait, seconds: f32, mut picture: rubra.draw.Picture -->
+```blood
+if has_shot { shake.kick(rubra.camera.Kick { up: 0.03, back: 0.03 }) }
+for place in blasts { shake.blast(camera, place, 1.0, 40.0) }
+shake.sway(legs.phase, legs.walking * 0.5 + legs.running)
+shake.advance(seconds)
+picture.eye = shake.eye(camera)
+```
+
+`Shake.new` makes one for each player. `rattle` shakes without a place, for a hard landing or a hit. `sway` is for a camera in somebody's head. All of it is the same at any frame rate, and stays
+within limits
+however much comes together. `strength` goes from 0 for nothing at all to 1: put it into the settings, as some people get sick from a picture that shakes.
+With `rubra.scene` set `picture.eye` after `Stage.draw`, which sets it too.
+
+### Aim while the picture is kicked
+
+The camera knows nothing of the shaking. So a shot still goes from `camera.place()` along `camera.forward()`, or from the weapon to what that ray hits. The middle of the picture is somewhere else for
+a moment,
+so draw the crosshair where the shot goes:
+
+<!-- at hand: camera: rubra.camera.Camera, shake: rubra.camera.Shake, wide: u64, high: u64 -->
+```blood
+let far_ahead = camera.place().add(camera.forward().scale(200.0))
+let crosshair = shake.eye(camera).dot_of(far_ahead, wide, high)
+```
+
+When a weapon should be hard to hold, turn the camera itself as well, with `camera.turn_by(0.0, 0.01)` for each shot. That stays until the player pulls it down again.
+
 ### Know what the pointer is on, and where the ears are
 
 <!-- at hand: camera: rubra.camera.Camera, input: rubra.input.Input, world: rubra.physics.World, wide: u64, high: u64, place: math.Vec3 -->
@@ -174,16 +206,11 @@ Set any of these at any time. Lengths are metres and angles radians.
 - It keeps 15 centimetres from a wall, and more with a very wide lens. A place that is closer to a wall than that shows the inside of the head sooner than it has to.
 - With `up` turned upside down, against `+y`, the picture turns around at one point. No planet is without one.
 - One that flies stops at a wall and does not slide along it.
+- Kicks turn the picture by no more than 7 degrees and move it by 6 centimetres, blasts by 2 degrees about each axis and 2 centimetres each way, and steps by 3 centimetres. Together that is less than
+  the 15
+  centimetres that the camera keeps from a wall.
 - It reads the right stick only of the gamepad that `look` is told, the first one without that.
 
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.physics`](../physics/README.md) for the walls, and [`rubra.draw`](../draw/README.md) for `Eye`. Of Blood's own packages: `math`.
-
-## What is missing
-
-Each name is a line of [PARITY.md](../../PARITY.md).
-
-| Stage | |
-|---:|---|
-| 6 | `game.camera-shake` |

@@ -148,6 +148,24 @@ pub fn Stage.hangs_on(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.c
 
 What a thing hangs on, if it does.
 
+## Stage.place_held
+
+```blood
+pub fn Stage.place_held(
+    stage: Stage,
+    entity: rubra.core.Entity,
+    held: rubra.model.Held,
+) -> Option<rubra.core.Placing>
+```
+
+Where something is in the world that hangs on a bone of a figure, as `draw` showed that figure last. Ask
+after `draw`, and draw it there. Nothing for a thing without a figure.
+
+```blood
+stage.draw(camera, mut picture)
+if stage.place_held(hero, sword) is .Some(placing) { picture.mesh(blade, placing) }
+```
+
 ## level_reader
 
 ```blood

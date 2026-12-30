@@ -132,8 +132,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `model.detail` 3: simpler meshes made without cracks, and changing between them without flicker
 - [x] `model.packed-meshes` 3: meshopt, reading and writing, with its three filters
 - [x] `model.packed-textures` 3: KTX2 with BC3, BC7 and ASTC, reading and writing, on the card or unpacked
-- [ ] `model.states` 6c: movements as states, with rules for when one gives way to another, how long that takes, and movements that are mixed by one or two values such as speed and way
-- [ ] `model.holding` 6c: things that hang on a bone, such as a weapon in a hand or a hat, with a place and turn of their own, and the other hand that reaches for them
+- [x] `model.states` 6c: movements as states, with rules for when one gives way to another, how long that takes, and movements that are mixed by one or two values such as speed and way
+- [x] `model.holding` 6c: things that hang on a bone, such as a weapon in a hand or a hat, with a place and turn of their own, and the other hand that reaches for them
 
 ## Drawing in 2D
 - [x] `draw2d.camera` 4: a camera with place, turn and size
@@ -230,7 +230,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.smooth` 2: things drawn between two steps, so that nothing trembles at any frame rate
 - [x] `game.camera` 2: a camera that follows softly, looks around with mouse and stick, and aims
 - [x] `game.camera-walls` 2: a camera that comes nearer when a wall is in the way
-- [ ] `game.camera-shake` 6c: kicks from shots that come back softly, shaking from blasts by distance, and swaying with the steps. The same at any frame rate, and players can turn it down or off
+- [x] `game.camera-shake` 6c: kicks from shots that come back softly, shaking from blasts by distance, and swaying with the steps. The same at any frame rate, and players can turn it down or off
 - [x] `game.gait` 3: standing, walking, running and falling mixed by the real speed, so that feet do not slide
 - [x] `game.actions` 2: actions such as "jump" in place of keys, which players can change, and what each is called on the device in use
 - [x] `game.levels` 6a: levels from files with kinds, paths, areas, points and data of the game, and messages that name the line

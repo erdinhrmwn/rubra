@@ -1,0 +1,343 @@
+namespace rubra.model
+
+/// A figure with a body, a leg and an arm. Each movement holds or moves all of them along x.
+priv fn mover(movements: [(f32, f32, f32)]) -> Figure {
+    let figure = body_with([])
+    for i in 0..movements.len() {
+        let (seconds, from, to) = movements[i]
+        let tracks: Vec<Track> = []
+        for node in 0..3 { tracks.push(along_x(node, .Straight, [0.0, seconds], [from, to])) }
+        figure.movements.push(Movement { name: "movement $i", seconds, tracks })
+    }
+    figure
+}
+
+/// Where a node is along x in the pose that an actor has now.
+priv fn seen_at(actor: Actor, states: States, figure: Figure, node: u64 = 0) -> f32 {
+    let pose = figure.rest()
+    let copy = actor.clone()
+    copy.pose(states, figure, mut pose)
+    pose.placings[node].position.x
+}
+
+priv fn near(a: f32, b: f32, room: f32 = 0.0001) -> bool { std.f32.abs(a - b) < room }
+
+/// Standing at 0, walking at 10 and shooting at 100 for half a second, with rules between them.
+priv struct Shooter {
+    figure: Figure
+    states: States
+    speed: NumberId
+    ducks: FlagId
+    shot: SignalId
+    standing: StateId
+    walking: StateId
+    shooting: StateId
+}
+
+priv fn shooter() -> Shooter {
+    let figure = mover([(1.0, 0.0, 0.0), (1.0, 10.0, 10.0), (0.5, 100.0, 100.0)])
+    let states = States.new(figure)
+    let (speed, ducks, shot) = (states.number(), states.flag(), states.signal())
+    let standing = states.add(State.of("standing", 0))
+    let walking = states.add(State.of("walking", 1))
+    let shooting = states.add(State.once("shooting", 2))
+    states.rule(Rule { to: shooting, when: [.Told(shot), .IsNot(ducks)], fade: 0.1 })
+    states.rule(Rule { from: .Some(shooting), to: standing, when: [.Over], fade: 0.2 })
+    states.rule(Rule { from: .Some(standing), to: walking, when: [.Above(speed, 1.0)], fade: 0.4 })
+    states.rule(Rule { from: .Some(walking), to: standing, when: [.Below(speed, 1.0)], fade: 0.4 })
+    Shooter { figure, states, speed, ducks, shot, standing, walking, shooting }
+}
+
+test "model.states: somebody stands, sets out, shoots once and stands again, each in the time asked for" {
+    let s = shooter()
+    let actor = Actor.new(s.states, s.figure)
+    assert actor.state() == .Some(s.standing) && seen_at(actor, s.states, s.figure) == 0.0
+    actor.set(s.speed, 2.0)
+    actor.advance(s.states, 0.1)
+    assert actor.state() == .Some(s.walking) && actor.is_changing()
+    // A quarter of 0.4 seconds, and so a quarter of the way.
+    assert near(seen_at(actor, s.states, s.figure), 2.5) && near(actor.share(s.standing), 0.75)
+    actor.advance(s.states, 0.3)
+    assert seen_at(actor, s.states, s.figure) == 10.0 && !actor.is_changing()
+
+    actor.tell(s.shot)
+    actor.set(s.speed, 0.0)
+    actor.advance(s.states, 0.1)
+    assert actor.state() == .Some(s.shooting) && seen_at(actor, s.states, s.figure) == 100.0
+    // The shot takes half a second, and after that it takes 0.2 to stand again.
+    actor.advance(s.states, 0.3)
+    assert actor.state() == .Some(s.shooting) && near(actor.phase(), 0.8)
+    actor.advance(s.states, 0.2)
+    assert actor.state() == .Some(s.standing) && near(actor.seconds(), 0.1)
+    assert near(seen_at(actor, s.states, s.figure), 50.0, 0.001)
+    actor.advance(s.states, 0.2)
+    assert seen_at(actor, s.states, s.figure) == 0.0
+    // It was told once, and is not heard twice.
+    actor.advance(s.states, 1.0)
+    assert actor.state() == .Some(s.standing)
+}
+
+test "model.states: rules count in their order, all of what they ask for, and an unheard shot is forgotten" {
+    let s = shooter()
+    let actor = Actor.new(s.states, s.figure)
+    // Both walking and shooting would do. Shooting was said first.
+    actor.set(s.speed, 2.0)
+    actor.tell(s.shot)
+    actor.advance(s.states, 0.01)
+    assert actor.state() == .Some(s.shooting)
+
+    let ducked = Actor.new(s.states, s.figure)
+    ducked.set_flag(s.ducks, true)
+    ducked.tell(s.shot)
+    ducked.advance(s.states, 0.01)
+    assert ducked.state() == .Some(s.standing)
+    ducked.set_flag(s.ducks, false)
+    ducked.advance(s.states, 0.01)
+    assert ducked.state() == .Some(s.standing)
+    // What is no number changes nothing.
+    ducked.set(s.speed, std.f32.NAN)
+    ducked.advance(s.states, 0.01)
+    assert ducked.state() == .Some(s.standing)
+    assert s.states.find("walking") == .Some(s.walking) && s.states.find("flying").is_none()
+    assert s.states.name(s.shooting) == "shooting"
+}
+
+test "model.states: a shot begins again when its own rule says so, and not by a rule for all" {
+    for has_own in [true, false] {
+        let s = shooter()
+        if has_own {
+            s.states.rule(Rule { from: .Some(s.shooting), to: s.shooting, when: [.Told(s.shot)], fade: 0.1 })
+        }
+        let actor = Actor.new(s.states, s.figure)
+        actor.tell(s.shot)
+        actor.advance(s.states, 0.3)
+        actor.tell(s.shot)
+        actor.advance(s.states, 0.1)
+        assert actor.state() == .Some(s.shooting)
+        assert near(actor.phase(), if has_own { 0.2 } else { 0.8 })
+        assert near(seen_at(actor, s.states, s.figure), 100.0, 0.001)
+    }
+}
+
+test "model.states: a change that another one interrupts goes on from where it is, and never jumps" {
+    let s = shooter()
+    let actor = Actor.new(s.states, s.figure)
+    let chance = rubra.core.Random.new(3)
+    let step: f32 = 0.004
+    let before: f32 = 0.0
+    let changed: u64 = 0
+    for _ in 0..5000 {
+        let state = actor.state()
+        if chance.below(12) == 0 { actor.set(s.speed, chance.between(0.0, 2.0)) }
+        if chance.below(40) == 0 { actor.tell(s.shot) }
+        actor.advance(s.states, step)
+        if actor.state() != state { changed += 1 }
+        let now = seen_at(actor, s.states, s.figure)
+        // From 0 to 100 in 0.1 seconds is the fastest that any rule asks for.
+        assert std.f32.abs(now - before) <= 100.0 * step / 0.1 + 0.01
+        before = now
+    }
+    // Several times a second, for 20 seconds.
+    assert changed > 80
+}
+
+test "model.states: going back in the middle of a change keeps the steps, and does not begin them anew" {
+    let figure = mover([(1.0, 0.0, 0.0), (1.0, 0.0, 1.0)])
+    let states = States.new(figure)
+    let speed = states.number(1.0)
+    let walking = states.add(State.of("walking", 1))
+    let standing = states.add(State.of("standing", 0))
+    states.rule(Rule { from: .Some(walking), to: standing, when: [.Below(speed, 0.5)], fade: 0.4 })
+    states.rule(Rule { from: .Some(standing), to: walking, when: [.Above(speed, 0.5)], fade: 0.4 })
+    let actor = Actor.new(states, figure)
+    actor.advance(states, 0.3)
+    actor.set(speed, 0.0)
+    actor.advance(states, 0.1)
+    assert near(actor.share(walking), 0.75)
+    actor.set(speed, 1.0)
+    actor.advance(states, 0.1)
+    // A quarter of what was missing, from three quarters on, and half way through the stride.
+    assert near(actor.share(walking), 0.8125) && near(actor.phase(), 0.5) && near(actor.seconds(), 0.1)
+}
+
+test "model.states: turning back in the middle of three changes leaves every bone turned as it was" {
+    // Turns about three ways across each other come out differently when they are mixed in another order.
+    let figure = body_with([])
+    for axis in [math.Vec3.X, math.Vec3.Y, math.Vec3.Z] {
+        let q = math.Quat.from_axis_angle(axis, 1.5)
+        let track = Track { node: 0, moved: .Rotation, times: [0.0], values: [q.x, q.y, q.z, q.w] }
+        figure.movements.push(Movement { seconds: 1.0, tracks: [move track] })
+    }
+    let states = States.new(figure)
+    let all = [ states.add(State.of("turn", i)) for i in 0..3 ]
+    let actor = Actor.new(states, figure)
+    let (before, after) = (figure.rest(), figure.rest())
+    for i in 0..40 {
+        actor.advance(states, 0.07)
+        actor.pose(states, figure, mut before)
+        // With no time in between nothing has moved.
+        actor.enter(states, all[i * 2 % 3], 0.5)
+        actor.pose(states, figure, mut after)
+        assert angle(after.placings[0].rotation, before.placings[0].rotation) < 0.001
+    }
+}
+
+/// Goes through the same second and a half at so many frames a second, and says what is seen at its end.
+priv fn play_at(frames_a_second: u64) -> (Option<StateId>, f32, f32, f32) {
+    let s = shooter()
+    let actor = Actor.new(s.states, s.figure)
+    let (seen, half_way) = (0.0f32, 0.0f32)
+    for frame in 0..frames_a_second * 3 / 2 {
+        // At 0 the shot, and at half a second the first step. All of these rates have a frame there.
+        if frame == 0 { actor.tell(s.shot) }
+        if frame * 2 == frames_a_second { actor.set(s.speed, 2.0) }
+        actor.advance(s.states, 1.0 / frames_a_second.to_f32())
+        // After 5 sixths of a second.
+        if (frame + 1) * 6 == frames_a_second * 5 { half_way = seen_at(actor, s.states, s.figure) }
+    }
+    seen = seen_at(actor, s.states, s.figure)
+    (actor.state(), actor.seconds(), seen, half_way)
+}
+
+test "model.states: 30, 60 and 144 frames a second come to the same pose, also in the middle of a change" {
+    let (state, seconds, seen, half_way) = play_at(30)
+    for rate in [6u64, 60, 144, 240] {
+        let (other_state, other_seconds, other_seen, other_half_way) = play_at(rate)
+        assert other_state == state && near(other_seconds, seconds, 0.00001)
+        assert near(other_seen, seen, 0.001) && near(other_half_way, half_way, 0.001)
+    }
+    // A third of a second into a change of 0.4, from the shot at 100 to walking at 10.
+    assert near(half_way, 100.0 / 6.0 + 10.0 * 5.0 / 6.0, 0.001)
+}
+
+test "model.states: a state ends within a frame, and what follows has gone on since then" {
+    let figure = mover([(0.25, 0.0, 0.0), (0.25, 1.0, 1.0), (1.0, 2.0, 2.0)])
+    let states = States.new(figure)
+    let first = states.add(State.once("crouch", 0))
+    let second = states.add(State.once("leap", 1))
+    let third = states.add(State.of("fly", 2))
+    states.rule(Rule { from: .Some(first), to: second, when: [.Over], fade: 0.0 })
+    states.rule(Rule { from: .Some(second), to: third, when: [.Ending(0.05)], fade: 0.0 })
+    let actor = Actor.new(states, figure)
+    actor.advance(states, 0.2)
+    assert actor.state() == .Some(first)
+    // Over after 0.25, and gone on from after 0.45.
+    actor.advance(states, 0.4)
+    assert actor.state() == .Some(third) && near(actor.seconds(), 0.15)
+    let slow = Actor.new(states, figure)
+    slow.speed = 0.5
+    slow.advance(states, 0.8)
+    assert slow.state() == .Some(second) && near(slow.seconds(), 0.15)
+    // Nothing happens while time stands still, but what the game sets still counts.
+    slow.speed = 0.0
+    slow.advance(states, 100.0)
+    assert near(slow.seconds(), 0.15)
+}
+
+test "model.states: rules that go round in a circle do not stop the game, and waiting is measured" {
+    let figure = mover([(1.0, 0.0, 0.0), (1.0, 1.0, 1.0)])
+    let states = States.new(figure)
+    let a = states.add(State.of("a", 0))
+    let b = states.add(State.of("b", 1))
+    states.rule(Rule { from: .Some(a), to: b })
+    states.rule(Rule { from: .Some(b), to: a })
+    let actor = Actor.new(states, figure)
+    actor.advance(states, 0.5)
+    assert near(actor.share(a) + actor.share(b), 1.0)
+
+    let waiting = States.new(figure)
+    let still = waiting.add(State.of("still", 0))
+    let bored = waiting.add(State.of("bored", 1))
+    waiting.rule(Rule { from: .Some(still), to: bored, when: [.After(5.0)], fade: 1.0 })
+    let sentry = Actor.new(waiting, figure)
+    sentry.advance(waiting, 4.9)
+    assert sentry.state() == .Some(still)
+    sentry.advance(waiting, 0.6)
+    assert sentry.state() == .Some(bored) && near(sentry.share(bored), 0.5)
+    sentry.enter(waiting, still)
+    assert sentry.state() == .Some(still) && sentry.share(still) == 1.0 && !sentry.is_changing()
+}
+
+/// An actor that reloads with its arm alone while it walks.
+priv fn reloader() -> (Figure, States, SignalId, StateId) {
+    let figure = mover([(1.0, 1.0, 1.0), (1.0, 5.0, 5.0)])
+    let states = States.new(figure)
+    let _ = states.add(State.of("walking", 0))
+    let reload = states.signal()
+    let arms = states.add_layer(figure.mask_below(2))
+    let free = states.add(State { name: "free", layer: arms })
+    let reloading = states.add(State { layer: arms, ..State.once("reloading", 1) })
+    states.rule(Rule { to: reloading, when: [.Told(reload)], fade: 0.2 })
+    states.rule(Rule { from: .Some(reloading), to: free, when: [.Ending(0.2)], fade: 0.2 })
+    (figure, states, reload, reloading)
+}
+
+test "model.states: the arms reload while the legs go on, and come back softly" {
+    let (figure, states, reload, reloading) = reloader()
+    let actor = Actor.new(states, figure)
+    actor.tell(reload)
+    actor.advance(states, 0.1)
+    // Half way in, the arm is half way from where the walk has it. The body and the leg never notice.
+    assert near(seen_at(actor, states, figure, 2), 3.0) && seen_at(actor, states, figure, 1) == 1.0
+    assert near(actor.share(reloading), 0.5) && actor.state(1) == .Some(reloading)
+    actor.advance(states, 0.4)
+    assert seen_at(actor, states, figure, 2) == 5.0 && seen_at(actor, states, figure, 0) == 1.0
+    actor.advance(states, 0.4)
+    assert near(seen_at(actor, states, figure, 2), 3.0, 0.001)
+    actor.advance(states, 0.4)
+    assert seen_at(actor, states, figure, 2) == 1.0 && actor.share(reloading) == 0.0
+}
+
+test "model.states: the same steps give the same pose to the last bit" {
+    let ends: Vec<f32> = []
+    for _ in 0..2 {
+        let s = shooter()
+        let actor = Actor.new(s.states, s.figure)
+        let chance = rubra.core.Random.new(9)
+        for _ in 0..500 {
+            actor.set(s.speed, chance.between(0.0, 2.0))
+            if chance.below(20) == 0 { actor.tell(s.shot) }
+            actor.advance(s.states, chance.between(0.001, 0.03))
+            ends.push(seen_at(actor, s.states, s.figure))
+        }
+    }
+    for i in 0..500 { assert ends[i] == ends[i + 500] }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn act_on(mut actor: Actor, states: States, figure: Figure, speed: NumberId, x: f32, mut pose: Pose) {
+    actor.set(speed, x)
+    actor.advance(states, 0.013)
+    actor.pose(states, figure, mut pose)
+}
+
+test "better.no-alloc: an actor that goes on, changes and tells cues asks for no memory" {
+    let bytes = provide { std.sys.Host } { test_file("arm.glb")? }
+    let figure = read(bytes)?.figure.clone()
+    for _ in 0..3 { figure.movements.push(figure.movements[0].clone()) }
+    let states = States.new(figure)
+    let (speed, step) = (states.number(), states.cue())
+    states.mark(1, 0.1, step)
+    let standing = states.add(State.of("standing", 0))
+    let going = states.add(State {
+        name: "going"
+        shows: [
+            Showing { movement: 1, at: math.Vec2.X }
+            Showing { movement: 2, at: math.Vec2.new(5.0, 0.0) }
+        ]
+        x: .Some(speed)
+    })
+    states.rule(Rule { from: .Some(standing), to: going, when: [.Above(speed, 0.5)] })
+    states.rule(Rule { from: .Some(going), to: standing, when: [.Below(speed, 0.5)] })
+    let arms = states.add_layer(figure.mask_below(1))
+    let _ = states.add(State { layer: arms, ..State.once("a wave with quite a long name", 3) })
+    let actor = Actor.new(states, figure)
+    let pose = figure.rest()
+    let heard: u64 = 0
+    for i in 0..600 {
+        let x = 2.5 + 3.0 * std.f32.sin(i.to_f32() * 0.02)
+        act_on(mut actor, states, figure, speed, x, mut pose)
+        heard += actor.cues().len()
+    }
+    assert heard > 2
+}

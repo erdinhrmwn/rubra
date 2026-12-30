@@ -1,0 +1,110 @@
+/// Time that goes by in a state, and what its movements tell on the way, such as a foot that comes down.
+namespace rubra.model
+
+/// Walking and running both bring the left foot down at about the same time. What they tell within this part
+/// of a stride of each other is one step and not two.
+priv const SAME_STEP: f64 = 0.1
+
+/// When a cue was told last, and by which movement.
+@derive(Copy)
+priv struct LastTold {
+    at: f64 = -1.0e9
+    movement: u64 = 0
+}
+
+/// A state before and after some time.
+priv struct Passing {
+    from: Shown
+    to: Shown
+    seconds: f64
+    /// How long its stride is, and how many of them it went, below 0 for backwards.
+    stride: f64
+    went: f64
+    shares: Shares
+}
+
+/// What becomes of a state in some time.
+priv fn pass(states: States, numbers: [f32], from: Shown, seconds: f64) -> Passing {
+    let state = states.all.view_of()[from.state]
+    let shares = shares_in(state, numbers)
+    let stride = stride_seconds(states, state, shares)
+    let played = seconds * state.speed.to_f64()
+    let went = if stride > 0.0 { played / stride } else { 0.0 }
+    let to = from
+    to.since += seconds
+    to.clock += played
+    if state.phase is .Some(number) {
+        to.phase = within_one(numbers[number.index].to_f64())
+        // The shorter way round.
+        went = within_one(to.phase - from.phase + 0.5) - 0.5
+    } else if state.is_repeated {
+        to.phase = within_one(from.phase + went)
+    } else {
+        went = std.num.min(went, 1.0 - from.phase)
+        to.phase = std.num.min(from.phase + went, 1.0)
+    }
+    Passing { from, to, seconds, stride, went, shares }
+}
+
+/// Tells the cues of all movements that are clearly seen.
+priv fn tell_cues(states: States, mut actor: Actor, passing: Passing, now: f64) {
+    if states.marks.is_empty() { return }
+    let state = states.all.view_of()[passing.from.state]
+    let strongest: f32 = 0.0
+    for share in passing.shares.of { strongest = std.num.max(strongest, share) }
+    for i in 0..state.shows.len() {
+        // The strongest always counts, so no step is lost while walking turns into running.
+        if passing.shares.of[i] <= 0.0 || passing.shares.of[i] < strongest / 2.0 { continue }
+        let showing = state.shows.view_of()[i]
+        for mark in states.marks {
+            if mark.movement != showing.movement { continue }
+            let .Some(after) = when_passed(states, state, showing, passing, mark) else { continue }
+            let apart = if state.is_repeated { SAME_STEP * passing.stride } else { 0.0 }
+            tell_once(mut actor, mark, now + after, apart)
+        }
+    }
+}
+
+priv fn tell_once(mut actor: Actor, mark: Mark, now: f64, apart: f64) {
+    let last = actor.last_told[mark.cue]
+    if last.movement != mark.movement && now - last.at < apart { return }
+    actor.last_told[mark.cue] = LastTold { at: now, movement: mark.movement }
+    actor.cues.push(CueId { index: mark.cue })
+}
+
+/// After how many seconds a movement comes past a mark, if it does. Each moment belongs to one frame only:
+/// what one ends with the next one begins with.
+priv fn when_passed(
+    states: States,
+    state: State,
+    showing: Showing,
+    passing: Passing,
+    mark: Mark,
+) -> Option<f64> {
+    let long = states.lengths[mark.movement]
+    if long == 0.0 { return .None }
+    let at = mark.seconds / long
+    if !state.is_repeated {
+        let (begin, end) = (passing.from.phase, passing.to.phase)
+        // At its very end it is told as well, as nothing comes after that.
+        let is_passed = begin <= at && (at < end || end == 1.0) && end > begin
+        return if is_passed { .Some((at - begin) / passing.went * passing.seconds) } else { .None }
+    }
+    if !showing.is_in_step {
+        let went = (passing.to.clock - passing.from.clock) / long
+        let begin = within_one(passing.from.clock / long)
+        return round_past(begin, within_one(passing.to.clock / long), went, within_one(at), passing.seconds)
+    }
+    let (begin, end) = (phase_of(showing, passing.from), phase_of(showing, passing.to))
+    round_past(begin, end, passing.went, within_one(at), passing.seconds)
+}
+
+/// The same on a round that has no end. A long frame may go round more than once, and tells it once.
+priv fn round_past(begin: f64, end: f64, went: f64, at: f64, seconds: f64) -> Option<f64> {
+    if went == 0.0 { return .None }
+    let (low, high) = if went > 0.0 { (begin, end) } else { (end, begin) }
+    let is_between = if low <= high { low <= at && at < high } else { at >= low || at < high }
+    if !is_between && std.f64.abs(went) < 1.0 { return .None }
+    let way = if went > 0.0 { within_one(at - begin) } else { within_one(begin - at) }
+    .Some(std.num.min(way / std.f64.abs(went), 1.0) * seconds)
+}

@@ -1,0 +1,118 @@
+/// Things that hang on a bone, such as a sword in a hand or a hat, and the other hand that reaches for them.
+namespace rubra.model
+
+/// Something that a figure carries, and where it hangs.
+@derive(Copy)
+pub struct Held {
+    /// The number of the bone, such as that of the right hand. See `Figure.find`.
+    pub node: u64
+    /// Where it is, how it is turned and how large it is, as seen from that bone. Lengths are those of the
+    /// model, also when the bones of a file are a hundred times smaller.
+    pub placing: rubra.core.Placing = rubra.core.Placing.SAME
+}
+
+/// Where a second hand takes hold of something.
+@derive(Copy)
+pub struct Grip {
+    /// The number of the node of that hand. The two bones above it are its arm.
+    pub hand: u64
+    /// The place on the thing, as seen from the thing.
+    pub at: math.Vec3 = math.Vec3.ZERO
+    /// How the hand is turned, as seen from the thing. Without it the hand goes along with its arm.
+    pub rotation: Option<math.Quat> = .None
+    /// The side to which the elbow points, as a place seen from the model. Without it that is where the
+    /// movement has it, which an arm that is held out straight does not say.
+    pub elbow: Option<math.Vec3> = .None
+}
+
+/// Where a thing is that a figure holds, for drawing it. `standing` is where the figure itself is, and
+/// without it the place is as seen from the model. The pose has to be settled.
+///
+///     picture.mesh(sword, hero.figure.place_held(pose, held, hero_placing))
+pub fn Figure.place_held(
+    figure: Figure,
+    pose: Pose,
+    held: Held,
+    standing: rubra.core.Placing = rubra.core.Placing.SAME,
+) -> rubra.core.Placing requires figure.fits(pose) && held.node < figure.nodes.len() {
+    let bone = rubra.core.Placing {
+        position: place_in_pose(pose, held.node)
+        rotation: turn_in_model(figure, pose, .Some(held.node))
+    }
+    placed_on(standing, placed_on(bone, held.placing))
+}
+
+/// Takes hold of something with a bone right where it is, so that nothing jumps when it is picked up. For a
+/// softer way let `Held.placing` go from there to where it belongs, with a `rubra.core.Tween`.
+///
+///     let held = hero.figure.hold(pose, hand, sword_placing, hero_placing)
+pub fn Figure.hold(
+    figure: Figure,
+    pose: Pose,
+    node: u64,
+    thing: rubra.core.Placing,
+    standing: rubra.core.Placing = rubra.core.Placing.SAME,
+) -> Held requires figure.fits(pose) && node < figure.nodes.len() {
+    let bone = figure.place_held(pose, Held { node }, standing)
+    let back = bone.rotation.conjugate()
+    let away = back.mul_vec3(thing.position.sub(bone.position))
+    Held {
+        node
+        placing: rubra.core.Placing {
+            position: away.div(bone.scale)
+            rotation: back.mul(thing.rotation).normalize_or_identity()
+            scale: thing.scale.div(bone.scale)
+        }
+    }
+}
+
+/// Bends an arm so that its hand is on something that another bone holds, and returns whether the arm is long
+/// enough. Call it after the pose was made and before it is drawn. `part` says how much of it is seen, from 0
+/// to 1, for a hand that lets go softly: with 0 the pose stays as it is.
+///
+///     let reload = rubra.model.Grip { hand: left_hand, at: math.Vec3.new(0.0, 0.0, 0.3) }
+///     let _ = hero.figure.grab(mut pose, rifle, reload, 1.0 - actor.share(reloading))
+pub fn Figure.grab(
+    figure: Figure,
+    mut pose: Pose,
+    held: Held,
+    grip: Grip,
+    part: f32 = 1.0,
+) -> bool requires figure.fits(pose) && held.node < figure.nodes.len() {
+    assert figure.has_above(grip.hand, 2)
+    let middle = figure.nodes[grip.hand].parent ?? grip.hand
+    let shoulder = figure.nodes[middle].parent ?? middle
+    // The thing would run away from an arm that it hangs on.
+    assert !figure.hangs_on(held.node, shoulder)
+
+    let arm = [shoulder, middle, grip.hand]
+    let before = [math.Quat.IDENTITY; 3]
+    for i in 0..3 { before[i] = pose.placings[arm[i]].rotation }
+    let thing = figure.place_held(pose, held)
+    let goal = thing.to_mat4().transform_point3(grip.at)
+    let has_reached = figure.reach(mut pose, grip.hand, goal, grip.elbow ?? place_in_pose(pose, middle))
+    if grip.rotation is .Some(rotation) {
+        let now = turn_in_model(figure, pose, .Some(grip.hand))
+        let turn = thing.rotation.mul(rotation).mul(now.conjugate())
+        turn_in_place(figure, mut pose, grip.hand, turn)
+    }
+    if part >= 1.0 { return has_reached }
+
+    // Turning the bones only a part of the way is soft from one end to the other, and keeps them as long.
+    let seen = if part > 0.0 { part } else { 0.0 }
+    for i in 0..3 {
+        let after = pose.placings[arm[i]].rotation
+        pose.placings[arm[i]].rotation = if seen > 0.0 { before[i].slerp(after, seen) } else { before[i] }
+    }
+    for i in shoulder..figure.nodes.len() { settle_node(figure, mut pose, i) }
+    has_reached
+}
+
+/// Where something is that is placed as seen from something else.
+priv fn placed_on(below: rubra.core.Placing, own: rubra.core.Placing) -> rubra.core.Placing {
+    rubra.core.Placing {
+        position: below.position.add(below.rotation.mul_vec3(own.position.mul(below.scale)))
+        rotation: below.rotation.mul(own.rotation).normalize_or_identity()
+        scale: own.scale.mul(below.scale)
+    }
+}

@@ -111,6 +111,132 @@ hero.figure.settle(mut pose)
 
 `settle` works out where everything is in the model. The player does it by itself. After changing `pose.placings` by hand it has to be called.
 
+### Let the rules choose the movement
+
+`States` says once what a kind of figure can be in the middle of, and when one state gives way to another. An `Actor` goes through it, one for each figure. The game only sets values: numbers, yes or
+no, and signals for what happens once.
+
+<!-- at hand: hero: rubra.model.Model, idle: u64, walk: u64, leap: u64, has_jumped: bool, metres_a_second: f32, seconds: f32, mut pose: rubra.model.Pose -->
+```blood
+let states = rubra.model.States.new(hero.figure)
+let (speed, jump) = (states.number(), states.signal())
+let standing = states.add(rubra.model.State.of("standing", idle))
+let walking = states.add(rubra.model.State.of("walking", walk))
+let leaping = states.add(rubra.model.State.once("leaping", leap))
+states.rule(rubra.model.Rule { to: leaping, when: [.Told(jump)], fade: 0.1 })
+states.rule(rubra.model.Rule { from: .Some(leaping), to: standing, when: [.Ending(0.2)] })
+states.rule(rubra.model.Rule { from: .Some(standing), to: walking, when: [.Above(speed, 0.2)] })
+states.rule(rubra.model.Rule { from: .Some(walking), to: standing, when: [.Below(speed, 0.1)] })
+let actor = rubra.model.Actor.new(states, hero.figure)
+
+// Once in every frame:
+actor.set(speed, metres_a_second)
+if has_jumped { actor.tell(jump) }
+actor.advance(states, seconds)
+actor.pose(states, hero.figure, mut pose)
+```
+
+- Say everything about the states before the first `Actor` is made. The first state that is added is the one it begins with. Of several rules that count at once the first one does. All that stands in
+  `when` has to be so.
+- `Above` and `Below` are for numbers, `Is` and `IsNot` for flags, and `Told` for signals. `Over`, `Ending` and `After` wait for time, and do so within a frame as well.
+- A rule can count while the last change still goes on. It goes on from what is seen then, and nothing jumps. Whoever turns back to a repeated state goes on with the same steps.
+- A signal is heard by the next `advance` and then forgotten, whether a rule used it or not.
+- A rule without `from` counts from every other state. For a shot that begins again while the last one is still seen, name the state in both `from` and `to`.
+
+### Mix by speed, or by speed ahead and aside
+
+A state can show several movements at once. Each `Showing` says for which value it is made. With one number they lie in a row, and with a second one in a field.
+
+<!-- at hand: mut states: rubra.model.States, idle: u64, walk: u64, run: u64, left: u64, right: u64 -->
+```blood
+let (aside, ahead) = (states.number(), states.number())
+let going = states.add(rubra.model.State {
+    name: "going"
+    shows: [
+        rubra.model.Showing { movement: idle, is_in_step: false },
+        rubra.model.Showing { movement: walk, at: math.Vec2.new(0.0, 1.5) },
+        rubra.model.Showing { movement: run, at: math.Vec2.new(0.0, 5.0) },
+        rubra.model.Showing { movement: left, at: math.Vec2.new(-1.5, 0.0) },
+        rubra.model.Showing { movement: right, at: math.Vec2.new(1.5, 0.0), shift: 0.5 },
+    ]
+    x: .Some(aside)
+    y: .Some(ahead)
+})
+```
+
+Movements of different length are kept in step: a stride takes as long as all of them in the mean, and each is as far through it as the others. For that each has to have one stride in it that begins
+with the
+same foot, and `shift` is for one that begins with the other. Standing has no steps, so it says `is_in_step: false`.
+
+With a movement right in the middle the others are mixed around it, so that walking ahead and to the side at once is no standing. Without one, as for aiming at four corners, the field is even.
+A value that jumps makes the mixture jump, so give one that changes softly. For feet that stay where they stand take both from [`rubra.character`](../character/README.md): `Gait.speed` as
+the value, and `Gait.phase` for `State.phase`.
+
+### Reload while running
+
+States on a layer of their own move a part of the body, and all others go on. A state that shows nothing lets through what is below.
+
+<!-- at hand: hero: rubra.model.Model, mut states: rubra.model.States, reload: u64, chest: u64 -->
+```blood
+let key = states.signal()
+let arms = states.add_layer(hero.figure.mask_below(chest))
+let free = states.add(rubra.model.State { name: "free", layer: arms })
+let reloading = states.add(rubra.model.State { layer: arms, ..rubra.model.State.once("reloading", reload) })
+states.rule(rubra.model.Rule { to: reloading, when: [.Told(key)] })
+states.rule(rubra.model.Rule { from: .Some(reloading), to: free, when: [.Ending(0.2)], fade: 0.2 })
+```
+
+### Hear the steps
+
+Marks on a movement tell a cue when it comes by them. Many movements can tell the same one.
+
+<!-- at hand: mut states: rubra.model.States, walk: u64, run: u64, actor: rubra.model.Actor -->
+```blood
+let foot_down = states.cue()
+for (movement, seconds) in [(walk, 0.0f32), (walk, 0.5), (run, 0.0), (run, 0.35)] {
+    states.mark(movement, seconds, foot_down)
+}
+
+// After each `advance`:
+for cue in actor.cues() {
+    if cue == foot_down { let _ = "Play the sound of a step here." }
+}
+```
+
+Each is told once, also when walking and running are mixed and both have a mark at about the same place of the stride.
+
+### Put something into a hand
+
+`Held` says on which bone a thing hangs, with a place and a turn of its own, and `place_held` where that is in the world.
+
+<!-- at hand: hero: rubra.model.Model, pose: rubra.model.Pose, hero_placing: rubra.core.Placing, sword_placing: rubra.core.Placing, hand: u64 -->
+```blood
+let sword = rubra.model.Held {
+    node: hand
+    placing: rubra.core.Placing { position: math.Vec3.new(0.0, 0.05, 0.1) }
+}
+let drawn_at = hero.figure.place_held(pose, sword, hero_placing)
+
+// Something that lies on the ground, picked up without a jump:
+let picked = hero.figure.hold(pose, hand, sword_placing, hero_placing)
+```
+
+The place is in metres of the model, also in files whose bones are a hundred times smaller. A figure that is drawn twice as large has a sword that is twice as large.
+
+### Hold it with both hands
+
+`grab` bends the other arm so that its hand is on the thing. Call it after the pose was made.
+
+<!-- at hand: hero: rubra.model.Model, mut pose: rubra.model.Pose, rifle: rubra.model.Held, left_hand: u64, actor: rubra.model.Actor, reloading: rubra.model.StateId -->
+```blood
+let barrel = rubra.model.Grip { hand: left_hand, at: math.Vec3.new(0.0, 0.0, 0.35) }
+let is_there = hero.figure.grab(mut pose, rifle, barrel, 1.0 - actor.share(reloading))
+```
+
+`Grip.rotation` turns the hand as the thing needs it, and `Grip.elbow` says to which side the elbow points. The last argument is how much of it is seen, so here the hand lets go softly while the rifle
+is
+loaded.
+
 ### Make a face smile
 
 Shapes that a mesh can change into are called morphs. Movements change them too.
@@ -216,6 +342,10 @@ Files are never trusted. What a file may ask for is in `Limits`, and each number
 - A corner hangs on 4 bones at most. Of 8 the strongest 4 are kept. `pack_bones` takes 64 bones for each mesh
   unless a game says otherwise. `rubra.draw` does not need it, and has no such limit.
 - Pictures in PNG and JPEG are handed on as they are in the file. `rubra.draw` reads them.
+- A state mixes 16 movements at most, and 8 states can fade into each other at once. With more the weakest is dropped. There can be 64 signals.
+- States change at the same moment at any frame rate. What a game sets counts from the next `advance` on, so a value that changes all the time still comes out a little differently with longer frames.
+- In a frame that takes longer than a whole movement each of its marks is told once. Movements that fade out tell nothing any more.
+- The thing that `grab` reaches for must not hang on the arm that reaches.
 - Reaching expects that what a figure hangs on has the same size along all axes. A chain has 128 joints at most.
 - Tangents that are missing are worked out from the triangles alone, and not with MikkTSpace. Bumps that were made for that can look slightly different at seams.
 - A face of an OBJ file that is bent inwards may have 64 corners. Curves are left out.
@@ -235,16 +365,8 @@ The middle of three runs of `rubra bench models` on 29 December 2026, on one thr
 | The same from BC7 | 5.3 ms |
 | The same from ASTC | 17.7 ms |
 
-Standing a figure, bending a mesh again and reaching ask for no memory. Reading files was not measured.
+Standing a figure, going through states, holding, bending a mesh again and reaching ask for no memory. Reading files and going through states were not measured.
 
 ## What it needs
 
 [`rubra.core`](../core/README.md) of Rubra, for `Placing`. Of Blood's own packages: `math`.
-
-## What is missing
-
-Each name is a line of [PARITY.md](../../PARITY.md).
-
-| Stage | |
-|---:|---|
-| 6 | `model.states`, `model.holding` |

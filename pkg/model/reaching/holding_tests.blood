@@ -1,0 +1,176 @@
+namespace rubra.model
+
+/// Somebody with a chest that has two arms of two bones each, 0.3 metres long, to the sides. All of it hangs
+/// on a root that is turned and `size` times as large, as in many files.
+priv fn two_arms(size: f32) -> Figure {
+    let root = rubra.core.Placing {
+        position: math.Vec3.new(0.0, 1.0, 0.0)
+        rotation: math.Quat.from_rotation_y(0.4)
+        scale: math.Vec3.splat(size)
+    }
+    let figure = Figure { nodes: [Node { name: "chest", rest: root }] }
+    for side in [1.0f32, -1.0] {
+        let shoulder = figure.nodes.len()
+        for bone in 0..3 {
+            let out = if bone == 0 { 0.2 } else { 0.3 } / size
+            let rest = rubra.core.Placing {
+                position: math.Vec3.new(out * side, 0.0, 0.0)
+                rotation: math.Quat.from_rotation_y(-0.5 * side)
+            }
+            let parent = if bone == 0 { 0 } else { shoulder + bone - 1 }
+            figure.nodes.push(Node { name: "$side $bone", parent: .Some(parent), rest })
+        }
+    }
+    figure
+}
+
+priv const LEFT: u64 = 3
+priv const RIGHT: u64 = 6
+
+priv fn angle(a: math.Quat, b: math.Quat) -> f32 {
+    2.0 * std.f32.acos(std.f32.clamp(std.f32.abs(a.dot(b)), 0.0, 1.0))
+}
+
+priv fn rifle() -> Held {
+    let placing = rubra.core.Placing {
+        position: math.Vec3.new(0.05, 0.02, 0.1)
+        rotation: math.Quat.from_rotation_x(0.3)
+        scale: math.Vec3.splat(2.0)
+    }
+    Held { node: RIGHT, placing }
+}
+
+test "model.holding: a thing goes along with its bone, as large as it is, whatever the file's units are" {
+    for size in [1.0f32, 0.01, 100.0] {
+        let figure = two_arms(size)
+        let pose = figure.rest()
+        let held = rifle()
+        for turn in [0.0f32, 0.7, -1.3] {
+            pose.placings[4].rotation = math.Quat.from_rotation_z(turn)
+            figure.settle(mut pose)
+            let there = figure.place_held(pose, held)
+            // As seen from the hand it is always at the same place and turned the same way.
+            let hand = turn_in_model(figure, pose, .Some(RIGHT))
+            let away = there.position.sub(place_in_pose(pose, RIGHT))
+            assert hand.conjugate().mul_vec3(away).distance(held.placing.position) < 0.00001
+            assert angle(hand.mul(held.placing.rotation), there.rotation) < 0.001
+            assert there.scale == math.Vec3.splat(2.0)
+        }
+    }
+}
+
+test "model.holding: whoever carries it takes it along through the world, and a giant has a giant's sword" {
+    let figure = two_arms(1.0)
+    let pose = figure.rest()
+    let standing = rubra.core.Placing {
+        position: math.Vec3.new(10.0, 0.0, -4.0)
+        rotation: math.Quat.from_rotation_y(2.0)
+        scale: math.Vec3.splat(3.0)
+    }
+    let in_model = figure.place_held(pose, rifle())
+    let in_world = figure.place_held(pose, rifle(), standing)
+    for corner in [math.Vec3.ZERO, math.Vec3.X, math.Vec3.new(0.2, -0.3, 0.9)] {
+        let expected = standing.to_mat4().mul(in_model.to_mat4()).transform_point3(corner)
+        assert in_world.to_mat4().transform_point3(corner).distance(expected) < 0.0001
+    }
+}
+
+test "model.holding: picking something up leaves it where it is, and then it goes along" {
+    let figure = two_arms(0.01)
+    let pose = figure.rest()
+    let standing = rubra.core.Placing { position: math.Vec3.new(3.0, 0.0, 1.0), scale: math.Vec3.splat(1.5) }
+    let on_ground = rubra.core.Placing {
+        position: math.Vec3.new(2.5, 0.4, 0.8)
+        rotation: math.Quat.from_axis_angle(math.Vec3.new(0.6, 0.0, 0.8), 1.9)
+        scale: math.Vec3.splat(0.7)
+    }
+    let held = figure.hold(pose, RIGHT, on_ground, standing)
+    let there = figure.place_held(pose, held, standing)
+    assert there.position.distance(on_ground.position) < 0.0001
+    assert angle(there.rotation, on_ground.rotation) < 0.001
+    assert there.scale.distance(on_ground.scale) < 0.0001
+    pose.placings[4].rotation = math.Quat.from_rotation_z(-1.0)
+    figure.settle(mut pose)
+    assert figure.place_held(pose, held, standing).position.distance(on_ground.position) > 0.2
+}
+
+test "model.holding: the other hand is on the grip, turned as asked, while the first one moves" {
+    let figure = two_arms(1.0)
+    let held = Held { node: RIGHT, placing: rubra.core.Placing.at(math.Vec3.new(0.0, 0.0, 0.05)) }
+    let turned = math.Quat.from_rotation_z(0.8)
+    let grip = Grip { hand: LEFT, at: math.Vec3.new(0.1, 0.0, 0.1), rotation: .Some(turned) }
+    for i in 0..20 {
+        let pose = figure.rest()
+        // The right arm goes to and fro in front of the chest.
+        let goal = math.Vec3.new(-0.05 + 0.01 * i.to_f32(), 1.1, 0.35)
+        assert figure.reach(mut pose, RIGHT, goal, math.Vec3.new(-0.3, 0.0, 0.0))
+        let before = figure.place_held(pose, held)
+        assert figure.grab(mut pose, held, grip)
+        let thing = figure.place_held(pose, held)
+        // The thing itself stays in the first hand.
+        assert thing.position.distance(before.position) < 0.00001
+        let wanted = thing.to_mat4().transform_point3(grip.at)
+        assert place_in_pose(pose, LEFT).distance(wanted) < 0.0001
+        assert angle(turn_in_model(figure, pose, .Some(LEFT)), thing.rotation.mul(turned)) < 0.002
+        // Both halves of the arm are as long as before.
+        assert std.f32.abs(place_in_pose(pose, 1).distance(place_in_pose(pose, 2)) - 0.3) < 0.0001
+        assert std.f32.abs(place_in_pose(pose, 2).distance(place_in_pose(pose, LEFT)) - 0.3) < 0.0001
+    }
+    let pose = figure.rest()
+    let far = Grip { hand: LEFT, at: math.Vec3.new(0.0, 0.0, 5.0) }
+    assert !figure.grab(mut pose, held, far)
+}
+
+test "model.holding: the elbow points to where it was, or to the side asked for" {
+    let figure = two_arms(1.0)
+    let held = Held { node: RIGHT }
+    for up in [1.0f32, -1.0] {
+        let pose = figure.rest()
+        let side = math.Vec3.new(0.2, 1.0 + up * 5.0, 0.0)
+        let goal = math.Vec3.new(0.0, 1.0, 0.3)
+        assert figure.reach(mut pose, RIGHT, goal, math.Vec3.new(-0.3, -3.0, 0.0))
+        assert figure.grab(mut pose, held, Grip { hand: LEFT, elbow: .Some(side) })
+        assert (place_in_pose(pose, 2).y - 1.0) * up > 0.05
+        // Asked again without a side it stays there.
+        let elbow = place_in_pose(pose, 2)
+        assert figure.grab(mut pose, held, Grip { hand: LEFT })
+        assert place_in_pose(pose, 2).distance(elbow) < 0.0001
+    }
+}
+
+test "model.holding: a hand lets go softly, from the grip to where the movement has it" {
+    let figure = two_arms(1.0)
+    let held = Held { node: RIGHT }
+    let grip = Grip { hand: LEFT, rotation: .Some(math.Quat.from_rotation_x(2.0)) }
+    let start = figure.rest()
+    let _ = figure.reach(mut start, RIGHT, math.Vec3.new(0.0, 1.1, 0.3), math.Vec3.new(-0.3, 0.0, 0.0))
+    let last = place_in_pose(start, LEFT)
+    let whole = start.clone()
+    assert figure.grab(mut whole, held, grip)
+    let way = last.distance(place_in_pose(whole, LEFT))
+    for step in 0..101 {
+        let pose = start.clone()
+        let _ = figure.grab(mut pose, held, grip, step.to_f32() / 100.0)
+        let now = place_in_pose(pose, LEFT)
+        // It goes on a bow, which is longer than the straight way but not three times as long.
+        assert now.distance(last) < way * 3.0 / 100.0
+        if step == 0 { assert now == last && pose.placings[LEFT].rotation == start.placings[LEFT].rotation }
+        if step == 100 { assert now.distance(place_in_pose(whole, LEFT)) < 0.00001 }
+        last = now
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hold_on(figure: Figure, mut pose: Pose, held: Held, grip: Grip, part: f32) -> rubra.core.Placing {
+    let _ = figure.grab(mut pose, held, grip, part)
+    figure.place_held(pose, held)
+}
+
+test "better.no-alloc: holding something with both hands asks for no memory" {
+    let figure = two_arms(1.0)
+    let pose = figure.rest()
+    let grip = Grip { hand: LEFT, rotation: .Some(math.Quat.IDENTITY) }
+    for part in [0.0f32, 0.5, 1.0] {
+        assert hold_on(figure, mut pose, rifle(), grip, part).position.is_finite()
+    }
+}

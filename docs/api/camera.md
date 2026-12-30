@@ -141,6 +141,119 @@ pub fn Camera.cut(mut camera: Camera)
 Shows the next frame as a new picture and not as a way there: the next `follow` arrives at once. For
 whoever goes through a gate, and for another scene.
 
+## Kick
+
+```blood
+@derive(Copy)
+pub struct Kick {
+    /// Up, which is a little more than a degree.
+    pub up: f32 = 0.02
+    /// To the left or to the right, no further than this. Chance chooses.
+    pub aside: f32 = 0.006
+    /// The same for leaning.
+    pub lean: f32 = 0.004
+    /// Metres back.
+    pub back: f32 = 0.02
+}
+```
+
+What one shot does to the picture. Angles are radians, and it is at its highest right after the shot.
+
+## Shake
+
+```blood
+pub struct Shake {
+    /// How much of it is seen, from 0 for nothing at all to 1. This is the one number for the settings of
+    /// the player: some get sick from a picture that shakes.
+    pub strength: f32 = 1.0
+}
+```
+
+Everything that shakes the picture of one player.
+
+## Shake.new
+
+```blood
+pub fn Shake.new(seed: u64 = 1) -> Shake
+```
+
+Nothing shakes yet. The same `seed` makes the same shaking again.
+
+```blood
+let shake = rubra.camera.Shake.new()
+shake.strength = settings.shaking
+// In each frame, after the camera is where it should be:
+if has_shot { shake.kick() }
+shake.advance(seconds)
+picture.eye = shake.eye(camera)
+```
+
+## Shake.kick
+
+```blood
+pub fn Shake.kick(mut shake: Shake, kick: Kick = Kick {})
+```
+
+Kicks the picture, as a shot does. It comes back by itself. Many in a row add up, each a little less than
+the one before, and never go further than 7 degrees.
+
+## Shake.rattle
+
+```blood
+pub fn Shake.rattle(mut shake: Shake, strength: f32)
+```
+
+Shakes the picture by `strength`, from 0 to 1, whatever the reason: a hard landing, a hit, an engine that
+starts. It fades by itself. Several at once never shake it more than the strongest possible one.
+
+## Shake.blast
+
+```blood
+pub fn Shake.blast(
+    mut shake: Shake,
+    camera: Camera,
+    place: math.Vec3,
+    strength: f32 = 1.0,
+    reach: f32 = 30.0,
+) requires reach > 0.0
+```
+
+Shakes the picture by a blast at `place`. Right there it is as strong as `strength`, half way to `reach`
+a quarter of that, and from `reach` metres on nothing.
+
+## Shake.sway
+
+```blood
+pub fn Shake.sway(mut shake: Shake, phase: f32, amount: f32)
+```
+
+Sways the picture with the steps, for a camera in the head of somebody. `phase` is how far through the
+stride they are, from 0 to 1, with the left foot below the body at 0. `amount` is how much of it is seen,
+from 0 for standing to 1. It stays like this, so say it in every frame.
+
+```blood
+let legs = walker.gait(body, steps.between())
+shake.sway(legs.phase, legs.walking * 0.5 + legs.running)
+```
+
+## Shake.advance
+
+```blood
+pub fn Shake.advance(mut shake: Shake, seconds: f32)
+```
+
+Lets `seconds` go by. The way is the same at any frame rate.
+
+## Shake.eye
+
+```blood
+pub fn Shake.eye(shake: Shake, camera: Camera) -> rubra.draw.Eye
+```
+
+What a picture is drawn with, in place of `camera.eye()`. The camera itself stays where it is, so ask that
+for where a shot goes: from `camera.place()` along `camera.forward()`. The middle of the picture is not
+quite there while it shakes. Draw the crosshair where `dot_of` of this eye has a point on that line.
+
 ## Camera.eye
 
 ```blood

@@ -1,0 +1,235 @@
+/// Movements as states: what a figure can be in the middle of, what each state shows, and the rules for when
+/// one gives way to another. It is said once, and any number of figures go through it, each with an `Actor`.
+namespace rubra.model
+
+/// How many movements one state may mix.
+pub const MOST_MIXED: u64 = 16
+/// Each signal is one bit of a number.
+priv const MOST_SIGNALS: u64 = 64
+
+/// A number that the game sets, such as how fast somebody goes.
+@derive(Copy, Eq, Show)
+pub struct NumberId { priv index: u64 }
+
+/// A yes or no that the game sets, such as whether somebody ducks.
+@derive(Copy, Eq, Show)
+pub struct FlagId { priv index: u64 }
+
+/// Something that happens once, such as a shot.
+@derive(Copy, Eq, Show)
+pub struct SignalId { priv index: u64 }
+
+/// Something that a movement tells the game, such as a foot that comes down.
+@derive(Copy, Eq, Show)
+pub struct CueId { priv index: u64 }
+
+/// A state of `States`.
+@derive(Copy, Eq, Show)
+pub struct StateId { priv index: u64 }
+
+/// A movement in a state, and for which values it is made.
+@derive(Copy)
+pub struct Showing {
+    /// Its number in `Figure.movements`.
+    pub movement: u64
+    /// The values of `State.x` and `State.y` at which this movement shows alone.
+    pub at: math.Vec2 = math.Vec2.ZERO
+    /// Whether it goes as far through its stride as the others, however long each takes. Leave that out for
+    /// standing, which has no steps.
+    pub is_in_step: bool = true
+    /// How far through its stride it is when the others begin theirs, from 0 to 1, for a movement that begins
+    /// with the other foot.
+    pub shift: f32 = 0.0
+}
+
+/// Something that a figure can be in the middle of.
+pub struct State {
+    pub name: str = ""
+    /// What it shows. With no movement at all the layers below are seen, or the figure at rest.
+    pub shows: Vec<Showing> = []
+    /// Which numbers choose between several movements: one for a row of them, or two for a field.
+    pub x: Option<NumberId> = .None
+    pub y: Option<NumberId> = .None
+    /// Whether it goes on and on, such as walking, or is over at the end, such as a shot.
+    pub is_repeated: bool = true
+    /// How fast its movements go. 1 is as fast as they were made.
+    pub speed: f32 = 1.0
+    /// A number that says how far through the stride it is, from 0 to 1, in place of the time that goes by.
+    /// `rubra.character.Gait.phase` is one, and with that no foot slides.
+    pub phase: Option<NumberId> = .None
+    /// The layer that it belongs to, see `States.add_layer`.
+    pub layer: u64 = 0
+}
+
+/// Something that has to be so for a rule.
+@derive(Copy)
+pub enum When {
+    /// A number is larger than this.
+    Above(NumberId, f32)
+    /// A number is smaller than this.
+    Below(NumberId, f32)
+    Is(FlagId)
+    IsNot(FlagId)
+    /// The game told this since the last `Actor.advance`.
+    Told(SignalId)
+    /// The state has come to its end. One that is repeated never does.
+    Over
+    /// No more than so many seconds are left to its end.
+    Ending(f32)
+    /// It has been in this state for so many seconds.
+    After(f32)
+}
+
+/// When one state gives way to another.
+pub struct Rule {
+    /// Only from this state, or without one from any other of the layer. A state gives way to itself only
+    /// when it is named here, and one that is over begins again that way.
+    pub from: Option<StateId> = .None
+    pub to: StateId
+    /// All of these have to be so. Without any the rule always counts.
+    pub when: Vec<When> = []
+    /// Seconds in which it goes over.
+    pub fade: f32 = 0.2
+    /// Whether the new state begins as far through its stride as the old one was, so that the same foot is
+    /// in front.
+    pub keeps_step: bool = false
+}
+
+/// When a movement tells which cue.
+@derive(Copy)
+priv struct Mark { movement: u64, seconds: f64, cue: u64 }
+
+priv struct PlannedLayer {
+    mask: Vec<f32>
+    /// The first state that was added to it.
+    first: Option<u64>
+}
+
+/// What a kind of figure can do: its states, and the rules between them.
+pub struct States {
+    /// How long each movement of the figure is.
+    priv lengths: Vec<f64>
+    /// What numbers and flags are before the game sets them.
+    priv numbers: Vec<f32>
+    priv flags: Vec<bool>
+    priv signal_count: u64
+    priv cue_count: u64
+    priv all: Vec<State>
+    priv rules: Vec<Rule>
+    priv marks: Vec<Mark>
+    priv layers: Vec<PlannedLayer>
+}
+
+/// One movement that goes on and on.
+pub fn State.of(name: str, movement: u64) -> State {
+    State { name: name.clone(), shows: [Showing { movement }] }
+}
+
+/// One movement that is over at its end.
+pub fn State.once(name: str, movement: u64) -> State {
+    State { is_repeated: false, ..State.of(name, movement) }
+}
+
+/// No states yet, for the movements of `figure`. There is one layer, number 0, for the whole body.
+///
+///     let states = rubra.model.States.new(hero.figure)
+///     let speed = states.number()
+///     let standing = states.add(rubra.model.State.of("standing", idle))
+///     let going = states.add(rubra.model.State.of("going", walk))
+///     states.rule(rubra.model.Rule { from: .Some(standing), to: going, when: [.Above(speed, 0.1)] })
+///     states.rule(rubra.model.Rule { from: .Some(going), to: standing, when: [.Below(speed, 0.1)] })
+pub fn States.new(figure: Figure) -> States {
+    let states = States {
+        lengths: [ std.num.max(movement.seconds, 0.0).to_f64() for movement in figure.movements ]
+        numbers: []
+        flags: []
+        signal_count: 0
+        cue_count: 0
+        all: []
+        rules: []
+        marks: []
+        layers: []
+    }
+    let _ = states.add_layer([])
+    states
+}
+
+/// Adds a number for rules and for mixing, and what it is before the game sets it.
+pub fn States.number(mut states: States, first: f32 = 0.0) -> NumberId {
+    states.numbers.push(first)
+    NumberId { index: states.numbers.len() - 1 }
+}
+
+/// Adds a yes or no, and what it is before the game sets it.
+pub fn States.flag(mut states: States, first: bool = false) -> FlagId {
+    states.flags.push(first)
+    FlagId { index: states.flags.len() - 1 }
+}
+
+/// Adds something that happens once. There can be 64 of them.
+pub fn States.signal(mut states: States) -> SignalId requires states.signal_count < MOST_SIGNALS {
+    states.signal_count += 1
+    SignalId { index: states.signal_count - 1 }
+}
+
+/// Adds something that movements can tell the game. `mark` says when they do.
+pub fn States.cue(mut states: States) -> CueId {
+    states.cue_count += 1
+    CueId { index: states.cue_count - 1 }
+}
+
+/// Lets a movement tell a cue so many seconds after its beginning, in every state that shows it. Cues can be
+/// told by many movements, and by one several times, such as once for each foot.
+pub fn States.mark(mut states: States, movement: u64, seconds: f32, cue: CueId) {
+    let at = seconds.to_f64()
+    assert at >= 0.0 && at <= states.lengths[movement]
+    states.marks.push(Mark { movement, seconds: at, cue: cue.index })
+}
+
+/// Adds a layer over all others and returns its number. It counts for each node as much as `mask` says, from
+/// 0 to 1, see `Figure.mask_below`. It goes through states of its own at the same time.
+pub fn States.add_layer(mut states: States, move mask: Vec<f32>) -> u64 {
+    states.layers.push(PlannedLayer { mask: move mask, first: .None })
+    states.layers.len() - 1
+}
+
+/// Adds a state. The first one of each layer is what it begins with.
+pub fn States.add(mut states: States, move state: State) -> StateId requires
+    state.layer < states.layers.len() && state.speed >= 0.0 && state.shows.len() <= MOST_MIXED
+{
+    check_showings(states, state)
+    let index = states.all.len()
+    let layer = state.layer
+    if states.layers[layer].first.is_none() { states.layers[layer].first = .Some(index) }
+    states.all.push(move state)
+    StateId { index }
+}
+
+/// Adds a rule. When several count at once, the one that was added first does.
+pub fn States.rule(mut states: States, move rule: Rule) requires rule.fade >= 0.0 {
+    let layer = states.all[rule.to.index].layer
+    if rule.from is .Some(from) { assert states.all[from.index].layer == layer }
+    states.rules.push(move rule)
+}
+
+/// The state with this name.
+pub fn States.find(states: States, name: str) -> Option<StateId> {
+    let .Some(index) = states.all.find_index({ state => state.name == name }) else { return .None }
+    .Some(StateId { index })
+}
+
+/// What a state was called when it was added, for a tool that shows it.
+pub fn States.name(states: States, state: StateId) -> str { states.all[state.index].name.clone() }
+
+/// Stops at once for a state that makes no sense, while the game is being written.
+priv fn check_showings(states: States, state: State) {
+    let showings = state.shows.view_of()
+    for i in 0..showings.len() {
+        assert showings[i].movement < states.lengths.len()
+        // Only what is repeated can begin elsewhere, stay out of step, or be led by a number.
+        let is_plain = showings[i].is_in_step && showings[i].shift == 0.0 && state.phase.is_none()
+        assert state.is_repeated || is_plain
+        // Two movements at the same place could not be told apart.
+        for j in 0..i { assert place_of_showing(state, i) != place_of_showing(state, j) }
+    }
+}
