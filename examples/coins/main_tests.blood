@@ -1,0 +1,392 @@
+namespace coins
+
+// Somebody plays with a made-up window. `rubra.macos` is only named in `main`, so all else runs here.
+
+priv fn open(mut window: rubra.headless.Window) -> Game needs { rubra.core.Files } {
+    start(mut window.picture, mut window.mixer)
+}
+
+/// One time round the loop of `main`, with the clipboard and the files of the made-up window.
+priv fn frame(mut game: Game, mut window: rubra.headless.Window) needs { rubra.core.Files } {
+    if !window.next_frame() { return }
+    play(mut game, window.input, mut window.mixer, window.seconds)
+    if window.input.was_pressed(.C) { window.clipboard = .Some(code_of(game)) }
+    if window.input.was_pressed(.V) { take(mut game, window.clipboard ?? "") }
+    for file in window.dropped() { take(mut game, std.text.from_utf8(file.read() ?? []) ?? "") }
+    if window.input.was_pressed(.L) { let _ = window.open_link(LINK) }
+    draw(mut game, mut window.picture, mut window.sheet)
+    window.show()
+}
+
+priv fn tap(
+    mut game: Game,
+    mut window: rubra.headless.Window,
+    key: rubra.input.Key,
+) needs { rubra.core.Files } {
+    window.input.press(key)
+    frame(mut game, mut window)
+    window.input.release(key)
+    frame(mut game, mut window)
+}
+
+priv fn feet(game: Game) -> math.Vec3 { game.stage.position(game.hero) ?? math.Vec3.ZERO }
+
+priv fn place_of(game: Game, coin: rubra.core.Entity) -> math.Vec3 {
+    game.stage.position(coin) ?? math.Vec3.ZERO
+}
+
+priv fn places(game: Game) -> Vec<math.Vec3> { [ place_of(game, coin) for coin in game.coins ] }
+
+/// The way along the ground to the nearest coin, and whether that lies on a stone.
+priv fn nearest(game: Game) -> (math.Vec3, bool) {
+    let way = vec(1000.0, 0.0, 0.0)
+    let is_high = false
+    for coin in game.coins {
+        let place = place_of(game, coin)
+        let other = place.sub(feet(game))
+        other.y = 0.0
+        if other.length() >= way.length() { continue }
+        way = other
+        is_high = place.y > 1.0
+    }
+    (way, is_high)
+}
+
+/// Runs to the nearest coin with the stick, and jumps before a stone or when something is in the way. Gives
+/// the seconds that it took for all of them, or nothing after two minutes.
+priv fn pick_all(
+    mut game: Game,
+    mut window: rubra.headless.Window,
+) -> Option<f32> needs { rubra.core.Files } {
+    window.input.set_pad(0, .Some("test"))
+    for i in 0u64..7_200 {
+        if game.coins.is_empty() { return .Some(game.time / 1000.0) }
+        let (way, is_high) = nearest(game)
+        let .Some(body) = game.stage.world.body(game.hero) else { return .None }
+        let speed = body.velocity.length()
+        let has_to = speed < 2.0 || is_high && way.length() < 2.6
+        let jumps = i > 30 && i % 20 == 0 && has_to
+        // Seen from the camera of the beginning, away is -z.
+        let stick = math.Vec2.new(way.x, -way.z).scale(1.0 / way.length())
+        let down: Vec<rubra.input.PadButton> = if jumps { [.South] } else { [] }
+        window.input.hold_pad(0, down, stick, math.Vec2.ZERO)
+        frame(mut game, mut window)
+    }
+    .None
+}
+
+/// Seconds of the game, until a time is up.
+priv fn wait(mut game: Game, mut window: rubra.headless.Window, seconds: f32) needs { rubra.core.Files } {
+    for _ in 0..(seconds * 60.0).to_u64() { frame(mut game, mut window) }
+}
+
+test "better.simple: somebody picks up all twelve coins on ten meadows, over stones and around trees" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        for number in 1u64..=10 {
+            assert game.meadow == number && game.coins.len() == COINS
+            let .Some(seconds) = pick_all(mut game, mut window) else { return assert false }
+            // The coins are 2 metres apart at least, and 34 at most. That is a run of 22 to 408 metres, at 6
+            // metres a second.
+            assert seconds > 22.0 / 6.0 && seconds < 408.0 / 6.0
+            assert game.says.contains("seconds!") && best_time(game) == game.time.to_u64()
+            window.input.hold_pad(0, [.North], math.Vec2.ZERO, math.Vec2.ZERO)
+            frame(mut game, mut window)
+            window.input.hold_pad(0, [], math.Vec2.ZERO, math.Vec2.ZERO)
+            frame(mut game, mut window)
+        }
+        assert game.best.len() == 10
+    }
+    files.close()
+}
+
+test "better.simple: twelve coins lie apart on the meadow, and one number always gives the same ones" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        let first = places(game)
+        for number in [2u64, 77, std.u64.MAX, 1] {
+            begin(mut game, number, 0)
+            let now = places(game)
+            assert now.len() == COINS && (now == first) == (number == 1)
+            for i in 0..now.len() {
+                assert std.f32.abs(now[i].x) < TO_HEDGE - 1.0 && std.f32.abs(now[i].z) < TO_HEDGE - 1.0
+                for j in 0..i { assert now[i].distance(now[j]) > 1.9 }
+            }
+        }
+    }
+    files.close()
+}
+
+test "better.simple: the clock begins with the first step, and ends with the last coin" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        wait(mut game, mut window, 2.0)
+        assert game.time == 0.0
+        window.input.press(.W)
+        frame(mut game, mut window)
+        window.input.release(.W)
+        wait(mut game, mut window, 1.0)
+        assert game.time > 950.0 && game.time < 1_100.0
+        let _ = pick_all(mut game, mut window)
+        let time = game.time
+        wait(mut game, mut window, 1.0)
+        assert game.time == time
+    }
+    files.close()
+}
+
+test "better.simple: walking, running, jumping, and a hedge that nobody gets over" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        for coin in game.coins { let _ = game.stage.take_away(coin) }
+        window.input.press(.W)
+        wait(mut game, mut window, 0.5)
+        let walked = feet(game).length()
+        window.input.press(.LeftShift)
+        wait(mut game, mut window, 0.5)
+        let ran = feet(game).length() - walked
+        assert walked > 1.2 && walked < 1.6 && ran > 2.5 && ran < 3.1
+        let highest: f32 = 0.0
+        for i in 0..900 {
+            if i % 50 == 0 { window.input.press(.Space) } else { window.input.release(.Space) }
+            frame(mut game, mut window)
+            highest = std.num.max(highest, feet(game).y)
+        }
+        assert highest > 1.0 && highest < 2.5
+        let end = feet(game)
+        assert std.f32.abs(end.x) < TO_HEDGE && std.f32.abs(end.z) < TO_HEDGE && end.length() > 5.0
+    }
+    files.close()
+}
+
+test "better.simple: dragging looks around, and W goes where one looks" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        let turn = game.camera.turn
+        window.input.move_mouse(math.Vec2.new(200.0, 0.0))
+        frame(mut game, mut window)
+        assert game.camera.turn == turn
+        window.input.click(.Left)
+        window.input.move_mouse(math.Vec2.new(-476.0, 0.0))
+        frame(mut game, mut window)
+        window.input.unclick(.Left)
+        // 476 points with 0.0033 radians each are a quarter turn to the left, which is -x here.
+        window.input.press(.W)
+        wait(mut game, mut window, 0.5)
+        assert feet(game).x < -1.0 && std.f32.abs(feet(game).z) < 0.2
+    }
+    files.close()
+}
+
+test "better.simple: R begins the same meadow anew, N goes to the next, also after the largest number" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        begin(mut game, std.u64.MAX, 9_000)
+        let coins = places(game)
+        window.input.press(.W)
+        wait(mut game, mut window, 1.0)
+        window.input.release(.W)
+        tap(mut game, mut window, .R)
+        assert game.meadow == std.u64.MAX && places(game) == coins && feet(game).length() < 0.01
+        assert game.to_beat == 9_000 && game.time == 0.0
+        tap(mut game, mut window, .N)
+        assert game.meadow == 0 && game.to_beat == 0 && game.coins.len() == COINS
+    }
+    files.close()
+}
+
+test "core.codes: a code gives a friend the same meadow, and the time to beat" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        begin(mut game, 4_711, 0)
+        let coins = places(game)
+        assert pick_all(mut game, mut window).is_some()
+        let time = best_time(game)
+        tap(mut game, mut window, .C)
+        let code = window.clipboard.clone() ?? ""
+        assert code.starts_with("coins-") && code.len() <= 40
+
+        // The friend has a computer of their own.
+        let theirs = rubra.headless.open("Coins")
+        let friend = open(mut theirs)
+        theirs.clipboard = .Some("  $code\n")
+        tap(mut friend, mut theirs, .V)
+        assert friend.meadow == 4_711 && friend.to_beat == time && places(friend) == coins
+
+        begin(mut friend, 1, 0)
+        theirs.drop_file("code.txt", std.bytes.of_str(code))
+        frame(mut friend, mut theirs)
+        assert friend.meadow == 4_711 && friend.to_beat == time
+    }
+    files.close()
+}
+
+test "core.codes: a code with any letter changed is refused with a sentence, and the game goes on" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        game.best.insert("1", 12_400)
+        let code = code_of(game)
+        begin(mut game, 7, 0)
+        window.input.press(.D)
+        wait(mut game, mut window, 0.5)
+        let (time, place) = (game.time, feet(game))
+        let signs = std.bytes.of_str("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        for i in 0..code.len() {
+            for sign in signs {
+                let letters = std.bytes.of_str(code)
+                if letters[i] == sign { continue }
+                letters[i] = sign
+                take(mut game, std.text.from_utf8(letters)?)
+                assert game.says.starts_with("That did not work: ")
+            }
+        }
+        assert game.meadow == 7 && game.time == time && feet(game) == place && game.to_beat == 0
+        take(mut game, code)
+        assert game.meadow == 1 && game.to_beat == 12_400
+    }
+    files.close()
+}
+
+test "core.codes: 10,000 texts that are no codes, and the game goes on after each" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        let code = code_of(game)
+        let coins = places(game)
+        let random = rubra.core.Random.new(12)
+        for i in 0u64..10_000 {
+            let text = ""
+            if i % 2 == 0 { text = "coins-" }
+            if i % 4 == 0 { text = code[0..6 + random.below(code.len() - 6)] }
+            for _ in 0..1 + random.below(60) { text.push(PIECES[random.below(PIECES.len)]) }
+            take(mut game, text)
+            assert game.says.starts_with("That did not work: ")
+            play(mut game, window.input, mut window.mixer, 1.0 / 60.0)
+        }
+        // Whole codes with something else in them.
+        let nothing: Vec<u64> = []
+        for sent in [nothing, [1u64].to_vec(), [1u64, 2, 3].to_vec()] {
+            take(mut game, rubra.saves.to_code("coins", rubra.saves.pack(sent, 1)))
+            assert game.says == "That code has something else in it"
+        }
+        take(mut game, rubra.saves.to_code("coins", rubra.saves.pack([1u64, 2].to_vec(), 2)))
+        assert game.says.contains("another version")
+        assert game.meadow == 1 && places(game) == coins && game.time == 0.0
+    }
+    files.close()
+}
+
+priv const PIECES: [str; 12] = ["a", "Z", "7", "-", "_", " ", "\n", "=", "é", "🪙", "coins-", "\u{0}"]
+
+test "game.saves: the best time of a meadow is there the next time, and a slower one does not replace it" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        for time in [20_000.0f32, 15_000.0, 18_000.0] {
+            game.time = time
+            finish(mut game)
+        }
+        let again = open(mut window)
+        assert best_time(again) == 15_000 && shown(best_time(again)) == "15.0"
+
+        // Half of the newest file: the one before it has the time of the first go.
+        files.put_kept("best", (files.kept("best") ?? [])[0..9])
+        let after_crash = open(mut window)
+        assert best_time(after_crash) == 20_000
+        files.put_kept("best.before", [1, 2, 3])
+        let after_all = open(mut window)
+        assert best_time(after_all) == 0 && after_all.says.starts_with("The best times are lost: ")
+
+        files.set_full(true)
+        finish(mut after_all)
+        assert after_all.says == "Not kept: there is no room left"
+    }
+    files.close()
+}
+
+test "game.saves: the times of a hundred meadows are remembered, and the first one gives way" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        for number in 1u64..=101 {
+            game.meadow = number
+            game.time = 10_000.0 + number.to_f32()
+            finish(mut game)
+        }
+        let again = open(mut window)
+        assert again.best.len() == 100 && best_time(again) == 0
+        for number in 2u64..=101 {
+            again.meadow = number
+            assert best_time(again) == 10_000 + number
+        }
+    }
+    files.close()
+}
+
+test "core.desktop: L opens the page of the game, and only for whoever pressed it" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins")
+        let game = open(mut window)
+        frame(mut game, mut window)
+        assert window.links.is_empty()
+        tap(mut game, mut window, .L)
+        assert window.links == [LINK].to_vec()
+    }
+    files.close()
+}
+
+test "better.simple: one sees a gnome with a red hat, golden coins that turn, and how far one is" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Coins", 320.0, 200.0)
+        window.picture.shadows.dots = 256
+        let game = open(mut window)
+        assert window.next_frame()
+        play(mut game, window.input, mut window.mixer, window.seconds)
+        draw(mut game, mut window.picture, mut window.sheet)
+        let shot = window.shoot()?
+        window.show()
+        let (red, golden) = count(shot)
+        assert red > 40 && golden > 40
+        // A fifth of a second later the coins have turned by half a radian.
+        wait(mut game, mut window, 0.2)
+        assert window.next_frame()
+        play(mut game, window.input, mut window.mixer, window.seconds)
+        draw(mut game, mut window.picture, mut window.sheet)
+        assert window.shoot()?.compare(shot, 8).dots > 40
+    }
+    files.close()
+}
+
+/// How many dots are as red as the hat, and how many as golden as a coin.
+priv fn count(shot: rubra.draw.Shot) -> (u64, u64) {
+    let (red, golden): (u64, u64) = (0, 0)
+    for y in 0u64..200 {
+        for x in 0u64..320 {
+            let dot = shot.at(x, y)
+            if dot.r > 150 && dot.g < 90 && dot.b < 100 { red += 1 }
+            if dot.r > 130 && dot.g > 100 && dot.b < 60 && dot.r > dot.g { golden += 1 }
+        }
+    }
+    (red, golden)
+}

@@ -22,7 +22,7 @@ rubra/
 │   │   └── examples/*   one small program for each thing it can do, where a page needs more than a few lines
 │   └── input/ physics/ draw/ game/ …   the others, each the same way
 │
-├── examples/*           whole programs: the smallest ones, one demo of all features, and games
+├── examples/            whole programs. `rubra play NAME` plays one that is built, such as `coins`
 ├── games/*              games of whoever uses this folder. Git ignores it
 ├── tools/               the one command, `rubra`
 ├── bench/               the rivals, and how far they are apart

@@ -15,7 +15,7 @@ Pages without a link are not written yet. They come with the stage behind them.
 | [Animals and monsters](creatures.md) | let a skeleton walk, and find a fox, a horse and a dragon | 3 |
 | [Making sounds](making-sounds.md) | have clicks, coins and a song of one's own | 5 |
 | [Voices](voices.md) | let somebody speak, with a mouth that moves | 5 |
-| A first game | make [Coins](../../examples/coins/README.md), from an empty file to the end | 6a |
+| [A first game](coins.md) | make a small [Coins](../../examples/coins/README.md), from an empty file to the end | 6a |
 | The stage | put bodies, looks and time together, and add things of one's own | 6a |
 | Somebody to play | let a figure run, jump and be followed by the camera | 6a |
 | Levels | move a crate without building the game again | 6a |

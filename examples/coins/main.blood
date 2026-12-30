@@ -1,0 +1,200 @@
+/// Coins: pick up all twelve as fast as you can, and send the meadow to a friend who tries to be faster.
+namespace coins
+
+priv const LINK: str = "https://github.com/erdinhrmwn/rubra/blob/main/examples/coins/README.md"
+priv const KEYS: str = "WASD walk  Shift run  Space jump  Drag look  R again  N next  C copy  V paste  L page"
+priv const COINS: u64 = 12
+priv const TO_HEDGE: f32 = 15.0
+priv const GRASS: rubra.core.Colour = rubra.core.Colour { r: 98, g: 158, b: 62 }
+priv const LEAVES: rubra.core.Colour = rubra.core.Colour.DARK_GREEN
+
+/// Everything that the game remembers from one frame to the next.
+priv struct Game {
+    stage: rubra.scene.Stage
+    camera: rubra.camera.Camera
+    cone: rubra.draw.MeshId
+    disc: rubra.draw.MeshId
+    gold: rubra.draw.MaterialId
+    ring: rubra.audio.Sound
+    hero: rubra.core.Entity = rubra.core.Entity { index: 0, generation: 0 }
+    coins: Vec<rubra.core.Entity> = []
+    meadow: u64 = 0
+    /// Milliseconds so far, those that came with a code or 0, and the best ones by the number of the meadow.
+    time: f32 = 0.0
+    to_beat: u64 = 0
+    best: std.Map<str, u64>
+    says: str = ""
+}
+
+pub fn main() -> u8 {
+    provide { rubra.macos.Host } {
+        let .Some(window) = rubra.macos.open("Coins") else { return 1 }
+        let game = start(mut window.picture, mut window.mixer)
+        while window.next_frame() {
+            play(mut game, window.input, mut window.mixer, window.seconds)
+            if window.input.was_pressed(.C) && rubra.macos.set_clipboard(code_of(game)) {
+                game.says = "The code is copied. Paste it into a chat."
+            }
+            if window.input.was_pressed(.V) { take(mut game, rubra.macos.clipboard() ?? "") }
+            for file in window.dropped() { take(mut game, std.text.from_utf8(file.read() ?? []) ?? "") }
+            if window.input.was_pressed(.L) { let _ = window.open_link(LINK) }
+            draw(mut game, mut window.picture, mut window.sheet)
+            window.show()
+        }
+        window.close()
+    }
+    0
+}
+
+priv fn start(mut view: rubra.draw.Picture, mut mixer: rubra.audio.Mixer) -> Game needs { rubra.core.Files } {
+    view.sky = .Coloured(rubra.draw.ColouredSky { ground: GRASS })
+    let game = Game {
+        stage: rubra.scene.Stage.new()
+        camera: rubra.camera.Camera.new()
+        cone: view.keep(rubra.draw.cone_mesh())
+        disc: view.keep(rubra.draw.cylinder_mesh())
+        gold: view.keep_material(rubra.model.Material { roughness: 0.3, glow: vec(0.5, 0.2, 0.0) })
+        ring: mixer.add(rubra.audio.Clip.made(.Coin))
+        best: std.Map.new()
+    }
+    game.camera.distance = 7.0
+    game.camera.tilt = -0.4
+    begin(mut game, 1, 0)
+    match move (try rubra.saves.load<std.Map<str, u64>>("best", 1)) {
+        .Ok(found) => game.best = found.value.clone()
+        .Err(why) => if why != .NoSave { game.says = "The best times are lost: ${why.text()}" }
+    }
+    game
+}
+
+/// Lays out the meadow with this number. The same number always gives the same one.
+priv fn begin(mut game: Game, meadow: u64, to_beat: u64) {
+    game.stage.clear()
+    game.coins = []
+    game.meadow = meadow
+    game.time = 0.0
+    game.to_beat = to_beat
+    game.says = "Pick up all twelve coins"
+    let coat = rubra.core.Placing { position: vec(0.0, 0.55, 0.0), scale: vec(0.85, 1.1, 0.85) }
+    let look = rubra.scene.Look { form: .Mesh(game.cone), colour: rubra.core.Colour.BLUE, placing: coat }
+    game.hero = game.stage.add_walker(math.Vec3.ZERO, rubra.character.Build {}, look)
+    add_block(mut game, vec(0.0, -2.0, 0.0), vec(400.0, 2.0, 400.0), GRASS)
+    for side in [-TO_HEDGE, TO_HEDGE] {
+        add_block(mut game, vec(0.0, 0.0, side), vec(TO_HEDGE * 2.0 + 1.0, 1.6, 1.0), LEAVES)
+        add_block(mut game, vec(side, 0.0, 0.0), vec(1.0, 1.6, TO_HEDGE * 2.0), LEAVES)
+    }
+    let random = rubra.core.Random.new(meadow)
+    // Seven rows of seven places, 4 metres apart, without that of the hero. Each third coin lies on a stone.
+    let places = [ vec((i % 7).to_f32(), 0.0, (i / 7).to_f32()).scale(4.0) for i in 0u64..49 if i != 24 ]
+    for i in 0..COINS + 14 {
+        let place = places.swap_remove(random.below(places.len())) ?? math.Vec3.ZERO
+        place = place.sub(vec(random.between(11.0, 13.0), 0.0, random.between(11.0, 13.0)))
+        if i >= COINS {
+            add_block(mut game, place, vec(0.3, 1.4, 0.3), rubra.core.Colour.new(120, 84, 56))
+            for up in [1.4f32, 2.0, 2.6] {
+                let placing = rubra.core.Placing { scale: vec(3.2 - up * 0.8, 1.2, 3.2 - up * 0.8) }
+                let look = rubra.scene.Look { form: .Mesh(game.cone), colour: LEAVES, placing }
+                let _ = game.stage.looks.insert(game.stage.add_place(place.add(vec(0.0, up, 0.0))), look)
+            }
+            continue
+        }
+        if i % 3 == 0 {
+            add_block(mut game, place, vec(1.6, 0.8, 1.6), rubra.core.Colour.LIGHT_GREY)
+            place.y = 0.8
+        }
+        game.coins.push(game.stage.add(rubra.physics.Body.area(.Ball(0.5), place.add(vec(0.0, 0.8, 0.0)))))
+    }
+}
+
+priv fn add_block(mut game: Game, place: math.Vec3, size: math.Vec3, colour: rubra.core.Colour) {
+    let body = rubra.physics.Body.fixed(.Box(size.scale(0.5)), place.add(vec(0.0, size.y / 2.0, 0.0)))
+    let _ = game.stage.add(body, rubra.scene.Look { colour })
+}
+priv fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn play(
+    mut game: Game,
+    input: rubra.input.Input,
+    mut mixer: rubra.audio.Mixer,
+    seconds: f32,
+) needs { rubra.core.Files } {
+    if is_pressed(input, .R, .West) { begin(mut game, game.meadow, game.to_beat) }
+    // The number may be that of a stranger, and the largest there is.
+    if is_pressed(input, .N, .North) { begin(mut game, std.u64.wrapping_add(game.meadow, 1), 0) }
+    if is_pressed(input, .Space, .South) { let _ = game.stage.jump(game.hero) }
+    if input.is_clicking(.Left) || input.is_on_pad { game.camera.look(input, seconds) }
+    let way = game.camera.along_ground(input.arrows())
+    let metres_a_second = if input.shift() || input.is_on_pad { 6.0f32 } else { 3.0 }
+    let _ = game.stage.steer(game.hero, way.scale(metres_a_second))
+    if (game.time > 0.0 || way.length() > 0.0) && !game.coins.is_empty() { game.time += seconds * 1000.0 }
+    game.stage.advance(seconds)
+    for i in 0..game.stage.entered.len() {
+        let coin = game.stage.entered[i].area
+        let _ = game.stage.take_away(coin)
+        game.coins.retain({ other => other != coin })
+        mixer.play(game.ring, rubra.audio.Play { speed: 1.5 - game.coins.len().to_f32() * 0.04 })
+        if game.coins.is_empty() { finish(mut game) }
+    }
+    game.camera.follow((game.stage.position(game.hero) ?? math.Vec3.ZERO).add(math.Vec3.Y), seconds)
+    game.camera.avoid_walls(game.stage.world)
+}
+
+priv fn is_pressed(input: rubra.input.Input, key: rubra.input.Key, button: rubra.input.PadButton) -> bool {
+    input.was_pressed(key) || input.pad(0) is .Some(pad) && pad.was_pressed(button)
+}
+
+/// Says how fast it was. When nobody was faster on this meadow it is remembered, for 100 meadows.
+priv fn finish(mut game: Game) needs { rubra.core.Files } {
+    let time = game.time.to_u64()
+    game.says = "${shown(time)} seconds! Copy the code with C, and send it to a friend"
+    if best_time(game) > 0 && best_time(game) <= time { return }
+    game.best.insert("${game.meadow}", time)
+    if game.best.len() > 100 { let _ = game.best.shift_remove(game.best.keys_view()[0].clone()) }
+    rubra.saves.save("best", game.best, 1) catch { problem => game.says = "Not kept: ${problem.why}" }
+}
+
+priv fn best_time(game: Game) -> u64 { game.best.lookup("${game.meadow}") ?? 0 }
+priv fn shown(time: u64) -> str { "${time / 1000}.${time % 1000 / 100}" }
+
+priv fn code_of(game: Game) -> str {
+    rubra.saves.to_code("coins", rubra.saves.pack<Vec<u64>>([game.meadow, best_time(game)], 1))
+}
+
+/// Goes to the meadow of a code. It comes from a stranger, and when it is none the game goes on as it was.
+priv fn take(mut game: Game, text: str) {
+    match try { rubra.saves.unpack<Vec<u64>>(rubra.saves.from_code("coins", text, 60)?, 1)? } {
+        .Ok(sent) if sent.len() == 2 => begin(mut game, sent[0], sent[1])
+        .Ok(_) => game.says = "That code has something else in it"
+        .Err(why) => game.says = "That did not work: ${why.text()}"
+    }
+}
+
+priv fn draw(mut game: Game, mut view: rubra.draw.Picture, mut sheet: rubra.draw2d.Sheet) {
+    game.stage.draw(game.camera, mut view)
+    let turn = math.Quat.from_rotation_y(sheet.seconds * 2.5).mul(math.Quat.from_rotation_x(1.57))
+    for coin in game.coins {
+        let at = game.stage.position(coin) ?? math.Vec3.ZERO
+        let placing = rubra.core.Placing { position: at, rotation: turn, scale: vec(0.7, 0.09, 0.7) }
+        let _ = view.mesh(game.disc, placing, rubra.core.Colour.GOLD, game.gold)
+    }
+    // The stage draws the blue coat of the hero. Here come a head, a white beard and a pointed hat.
+    let who = game.stage.placing(game.hero) ?? rubra.core.Placing.SAME
+    let hat = rubra.core.Placing { position: who.position.add(vec(0.0, 1.5, 0.0)), scale: vec(0.6, 0.7, 0.6) }
+    let _ = view.mesh(game.cone, hat, rubra.core.Colour.RED)
+    view.ball(who.position.add(vec(0.0, 1.06, 0.0)), 0.22, rubra.core.Colour.new(240, 190, 150))
+    view.ball(who.position.add(who.rotation.mul_vec3(vec(0.0, 0.93, 0.1))), 0.19, rubra.core.Colour.WHITE)
+    // The same chance in every frame gives the same flowers.
+    let random = rubra.core.Random.new(game.meadow)
+    for _ in 0..260 {
+        let at = vec(random.between(-TO_HEDGE, TO_HEDGE), 0.03, random.between(-TO_HEDGE, TO_HEDGE))
+        view.ball(at, 0.06, rubra.core.Colour.from_wheel(random.between(0.0, 360.0), 0.45, 1.0))
+    }
+    let white = rubra.core.Colour.WHITE
+    sheet.area(rubra.draw2d.Area.new(0.0, 0.0, sheet.wide, 56.0), rubra.core.Colour.BLACK.with_alpha(120))
+    sheet.label("Meadow ${game.meadow}: ${COINS - game.coins.len()} of $COINS", .UpperLeft, 26.0, white)
+    sheet.label(shown(game.time.to_u64()), .UpperRight, 26.0, white)
+    let goal = if game.to_beat > 0 { game.to_beat } else { best_time(game) }
+    if goal > 0 { sheet.label("${shown(goal)} seconds to beat", .Upper, 26.0, rubra.core.Colour.GOLD) }
+    sheet.label(game.says, .Lower, 24.0, white, 38.0)
+    sheet.label(KEYS, .Lower, 15.0, white)
+}
