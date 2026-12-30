@@ -15,7 +15,7 @@ A complete game engine for 2D and 3D, made of small packages in pure [Blood](htt
 
 ## Begin
 
-You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.27, and Apple's command line tools. In this folder, once:
+You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.28, and Apple's command line tools. In this folder, once:
 
 ```bash
 blood build tools.main -o rubra && ./rubra install
