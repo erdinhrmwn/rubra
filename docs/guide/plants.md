@@ -67,7 +67,7 @@ right numbers, and would get too dark.
 
 ## What comes later
 
-Leaves that move in the wind are there already, as a shader in [`rubra.draw`](../../pkg/draw/README.md). Land with hills comes in stage 8, and with it `draw.scatter`, which puts trees by height and slope. Grass over wide land is in stage 18.
+Leaves that move in the wind are there already, as a shader in [`rubra.draw`](../../pkg/draw/README.md). Land with hills comes in stage 8c, and with it `draw.scatter`, which puts trees by height and slope. Grass over wide land is in stage 18.
 
 ## Try this
 
