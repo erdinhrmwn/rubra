@@ -73,6 +73,7 @@ priv fn go(mut walker: Walker, mut world: rubra.physics.World, mut mover: Mover)
     if walker.since_squeeze < SLIPS_OUT {
         mover.body.velocity = towards(math.Vec3.ZERO, velocity, walker.build.run_speed)
     }
+    if walker.stair is .Some(stair) { end_lift(mut walker, mut mover, stair) }
     look_around(mut walker, world, mover)
     walker.is_squeezed = walker.is_under_ceiling && walker.ground.is_some()
     let outcome = match walker.way {
@@ -264,7 +265,7 @@ priv fn walk_on(mut walker: Walker, world: rubra.physics.World, mover: Mover) ->
     // Along the slope, neither into it nor off it.
     let climb = -ground.normal.dot(going) / ground.normal.dot(build.up)
     let rise = relative.dot(build.up)
-    if rise > std.num.max(climb, 0.0) + THROWN && !walker.is_on_stairs {
+    if rise > std.num.max(climb, 0.0) + THROWN && walker.stair.is_none() {
         walker.since_jump = 0.0
         return Outcome { velocity: mover.body.velocity, weightiness: 1.0 }
     }
@@ -273,10 +274,11 @@ priv fn walk_on(mut walker: Walker, world: rubra.physics.World, mover: Mover) ->
         let velocity = ground.velocity.add(going).add(build.up.scale(rise))
         return Outcome { velocity, weightiness: 1.0 }
     }
-    let stairs = stairs_ahead(world, walker, mover, going)
-    let upwards = if stairs > 0.0 {
+    if stairs_ahead(world, walker, mover, going) is .Some(next) { walker.stair = .Some(next) }
+    let upwards = if walker.stair is .Some(stair) {
         walker.is_on_stairs = true
-        stairs
+        let left = stair.top - walker.feet(mover.body).dot(build.up)
+        std.f32.clamp(left / seconds, 0.0, stair.speed)
     } else {
         // Down to where the soles belong, no faster than one walks down a stair.
         let most = std.num.max(going.length(), 1.0) + 1.0
@@ -307,6 +309,7 @@ priv fn jump_off(mut walker: Walker, mover: Mover) -> Outcome {
     walker.has_jumped = true
     walker.way = .Falling
     walker.ground = .None
+    walker.stair = .None
     // Along with what they stood on, as one jumps in a train.
     let aside = flat(mover.body.velocity, up)
     let upwards = std.num.max(ride.dot(up), 0.0) + walker.build.jump_speed
@@ -375,8 +378,21 @@ priv fn depth_in_water(walker: Walker, world: rubra.physics.World, mover: Mover)
     1.0 - surface.distance / walker.height
 }
 
-/// How fast somebody has to rise to get up the stair right ahead, in metres per second, or 0 if there is
-/// none.
+/// A stair lifts somebody to its top and no further. What is left of its speed there would throw them into
+/// the air, as when a lift brings an edge within reach. Whoever turns away is let down again.
+priv fn end_lift(mut walker: Walker, mut mover: Mover, stair: Stair) {
+    let up = walker.build.up
+    let (rising, ride) = (mover.body.velocity.dot(up), walker.ride.dot(up))
+    let left = stair.top - walker.feet(mover.body).dot(up)
+    let is_over = left <= CLOSE || left > walker.build.stair + CLOSE
+    let goes_on = !is_over && walker.wish.dot(stair.along) > 0.0
+    let needed = if goes_on { left / mover.seconds } else { 0.0 }
+    let most = std.f32.max(std.f32.max(needed, ride), 0.0)
+    if rising > most { mover.body.velocity = mover.body.velocity.add(up.scale(most - rising)) }
+    if !goes_on { walker.stair = .None }
+}
+
+/// The stair right ahead, if there is one.
 ///
 /// The body is tried a stair higher, moved ahead, and let down again: what it then stands on, higher than
 /// now, is the next step. It rises evenly on the way there, so that nothing jumps in the picture.
@@ -385,19 +401,19 @@ priv fn stairs_ahead(
     walker: Walker,
     mover: Mover,
     going: math.Vec3,
-) -> f32 {
+) -> Option<Stair> {
     let build = walker.build
     let speed = going.length()
-    if speed < LEAST_SPEED || build.stair < LEAST_STAIR { return 0.0 }
+    if speed < LEAST_SPEED || build.stair < LEAST_STAIR { return .None }
     let along = going.scale(1.0 / speed)
     let (body, search) = (mover.body, search_of(mover))
     let ahead = build.radius + speed * mover.seconds
     let raised = body.position.add(build.up.scale(LEAST_STAIR))
     let in_the_way = world.sweep(body.shape, raised, body.rotation, along, ahead, search)
-    let .Some(riser) = in_the_way else { return 0.0 }
+    let .Some(riser) = in_the_way else { return .None }
     // A slope is walked up without help, and a loose thing is pushed.
-    if riser.normal.dot(build.up) > std.f32.cos(build.steepest) { return 0.0 }
-    if world.body(riser.entity) is .Some(on) && on.kind is .Loose { return 0.0 }
+    if riser.normal.dot(build.up) > std.f32.cos(build.steepest) { return .None }
+    if world.body(riser.entity) is .Some(on) && on.kind is .Loose { return .None }
 
     let above = world.sweep(body.shape, body.position, body.rotation, build.up, build.stair, search)
     let room = if above is .Some(ceiling) { ceiling.distance } else { build.stair }
@@ -405,21 +421,22 @@ priv fn stairs_ahead(
     let over = riser.distance + build.radius / 2.0
     let high = body.position.add(build.up.scale(room))
     if world.sweep(body.shape, high, body.rotation, along, over, search) is .Some(wall) {
-        if wall.distance < riser.distance + LEAST_STAIR { return 0.0 }
+        if wall.distance < riser.distance + LEAST_STAIR { return .None }
         over = wall.distance
     }
     let there = high.add(along.scale(over))
     let below = world.sweep(body.shape, there, body.rotation, build.up.neg(), room, search)
-    let .Some(step) = below else { return 0.0 }
+    let .Some(step) = below else { return .None }
     let level = level_at(world, mover, build.up, step)
-    if level.dot(build.up) < std.f32.cos(build.steepest) { return 0.0 }
+    if level.dot(build.up) < std.f32.cos(build.steepest) { return .None }
     // What it would stand on has to be a stair, and not something higher that only the round sole gets over.
     let high_up = step.at.sub(walker.feet(body)).dot(build.up)
-    if high_up > build.stair + CLOSE { return 0.0 }
+    if high_up > build.stair + CLOSE { return .None }
     let rise = room - step.distance
-    if rise < LEAST_STAIR { return 0.0 }
+    if rise < LEAST_STAIR { return .None }
     let time = std.num.max(riser.distance / speed, mover.seconds * 2.0)
-    std.num.min(rise / time, MOST_CLIMB)
+    let rising = std.num.min(rise / time, MOST_CLIMB)
+    .Some(Stair { speed: rising, top: step.at.dot(build.up), along })
 }
 
 /// Ducks, or stands up when there is room. The soles stay where they are.
