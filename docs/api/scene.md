@@ -316,6 +316,20 @@ What a shot from `from` in `direction` meets first within `far` metres. Of those
 limbs that count, as they are shown right now, and not the body with which they walk. That is only looked
 at here, so limbs take no time while nobody shoots.
 
+## Stage.give_feet
+
+```blood
+pub fn Stage.give_feet(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Lets somebody who walks put their feet on the ground as it is, and not only as high as their middle: on
+slopes, on stairs, and with one foot on a kerb. The hips come down so that the lower foot gets there. The
+bones are found by their names, as in `give_limbs`. Returns whether they were.
+
+```blood
+let _ = stage.give_feet(hero)
+```
+
 ## FigureId
 
 ```blood

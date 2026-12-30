@@ -288,6 +288,16 @@ if stage.has_fallen(hero) { let _ = stage.rise(hero, 0.6) }
 - Limbs of somebody who fell are bodies of their own. `thing_of` says whose they are.
 - `give_own_limbs` takes any others, such as those of a horse.
 
+### Put feet on the ground
+
+<!-- at hand: mut stage: rubra.scene.Stage, hero: rubra.core.Entity -->
+```blood
+let _ = stage.give_feet(hero)
+```
+
+After that the feet of a figure stand on slopes, on stairs and on a kerb as those are, and its hips come down to the lower foot. In the air everything is as the movement has it. The bones are
+found by their names, as for `give_limbs`.
+
 ### Drive a car
 
 <!-- at hand: mut stage: rubra.scene.Stage, window: rubra.headless.Window -->

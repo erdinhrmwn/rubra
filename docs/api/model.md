@@ -1466,6 +1466,19 @@ pub fn Figure.look_at(
 Turns a node, such as a head, so that it looks at `goal`. `forward` is where it looks when it is not
 turned, as seen from itself. It turns no further than `most` radians away from where the movement has it.
 
+## Figure.turn_to
+
+```blood
+pub fn Figure.turn_to(
+    figure: Figure,
+    mut pose: Pose,
+    node: u64,
+    rotation: math.Quat,
+) requires figure.fits(pose) && node < figure.nodes.len()
+```
+
+Turns a node so that it is turned like this as seen from the model, such as a foot that lies on a slope.
+
 ## Figure.has_above
 
 ```blood

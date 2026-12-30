@@ -1,0 +1,183 @@
+/// Feet that stand on the ground as it is: on slopes, on stairs and on what lies about, with hips that come
+/// down to them.
+namespace rubra.scene
+
+/// A foot looks this far above and below the place of its thing for the ground, as parts of how long its leg
+/// is.
+priv const LOOKS_ABOVE: f32 = 0.55
+priv const LOOKS_BELOW: f32 = 0.55
+/// How fast feet and hips go to where the ground is, per second, so that nobody jerks at each stair.
+priv const FOLLOWS: f32 = 14.0
+/// How far a foot is lifted when it no longer lies along the ground, as a part of the leg.
+priv const LIFTED: f32 = 0.2
+/// The steepest that an ankle bends to the ground, in radians.
+priv const MOST_ANKLE: f32 = 0.7
+/// Feet that are off by less than this stay as the movement has them, in metres.
+priv const HARDLY_OFF: f32 = 0.0005
+
+/// A leg by the nodes of its figure.
+@derive(Copy)
+priv struct Leg {
+    thigh: u64
+    shin: u64
+    foot: u64
+    /// How long it is, as seen from the thing, and how high its ankle is above the sole.
+    long: f32
+    ankle: f32
+    /// How much higher the ground is below it than at the thing's place, and which way that looks, both on
+    /// their way.
+    rise: f32 = 0.0
+    normal: math.Vec3 = math.Vec3.Y
+}
+
+priv struct Feet {
+    hips: u64
+    legs: [Leg; 2]
+    /// How far the hips are moved up, and how much of all this is seen: nothing in the air.
+    lift: f32 = 0.0
+    share: f32 = 0.0
+}
+
+/// Lets somebody who walks put their feet on the ground as it is, and not only as high as their middle: on
+/// slopes, on stairs, and with one foot on a kerb. The hips come down so that the lower foot gets there. The
+/// bones are found by their names, as in `give_limbs`. Returns whether they were.
+///
+///     let _ = stage.give_feet(hero)
+pub fn Stage.give_feet(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    let .Some(moving) = stage.moving.get(entity) else { return false }
+    let own = rubra.core.Placing {}
+    if stage.looks.get(entity) is .Some(look) { own = look.placing }
+    let .Some(feet) = feet_of_figure(stage.figures[moving.figure].figure, own) else { return false }
+    stage.feet.insert(entity, feet)
+}
+
+priv fn feet_of_figure(figure: rubra.model.Figure, own: rubra.core.Placing) -> Option<Feet> {
+    let .Some(hips) = middle_bone(figure, ["hips", "pelvis", "hip"]) else { return .None }
+    let rest = figure.rest()
+    let legs: Vec<Leg> = []
+    for is_left in [true, false] {
+        let .Some(foot) = side_bone(figure, is_left, ["foot", "ankle"], ["toe"]) else { return .None }
+        let .Some(shin) = figure.nodes[foot].parent else { return .None }
+        let .Some(thigh) = figure.nodes[shin].parent else { return .None }
+        if !figure.hangs_on(thigh, hips) || thigh == hips { return .None }
+        let (a, b, c) = (
+            rest_place(rest, own, thigh),
+            rest_place(rest, own, shin),
+            rest_place(rest, own, foot),
+        )
+        let long = a.distance(b) + b.distance(c)
+        if !(long > 0.01) { return .None }
+        legs.push(Leg { thigh, shin, foot, long, ankle: c.y })
+    }
+    .Some(Feet { hips, legs: [legs[0], legs[1]] })
+}
+
+priv fn rest_place(rest: rubra.model.Pose, own: rubra.core.Placing, node: u64) -> math.Vec3 {
+    on_top(own, placing_in(rest.in_model[node])).position
+}
+
+/// Lets all feet feel for the ground below them, `seconds` after the last time.
+priv fn feel_with_feet(mut stage: Stage, seconds: f32) {
+    if seconds <= 0.0 { return }
+    let part = 1.0 - std.f32.exp(-FOLLOWS * seconds)
+    // A foot has to be over the next stair before it gets there.
+    let quickly = 1.0 - std.f32.exp(-FOLLOWS * 3.0 * seconds)
+    for row in 0..stage.feet.len() {
+        let entity = stage.feet.owner(row)
+        let is_on_ground = stage.is_standing(entity)
+        let goal: f32 = if is_on_ground { 1.0 } else { 0.0 }
+        stage.feet.rows[row].share += (goal - stage.feet.rows[row].share) * part
+        if !is_on_ground { continue }
+        strike_moves(mut stage, entity)
+        let .Some(standing) = stage.places.at(entity, stage.part) else { continue }
+        let .Some(outer) = placing_of_figure(stage, entity) else { continue }
+        let up = standing.rotation.mul_vec3(math.Vec3.Y)
+        let lowest = std.f32.INFINITY
+        for k in 0..2u64 {
+            let leg = stage.feet.rows[row].legs[k]
+            let foot = math.Vec3.ZERO
+            if stage.moving.get(entity) is .Some(moving) {
+                foot = on_top(outer, placing_in(moving.pose.in_model[leg.foot])).position
+            }
+            let (rise, normal) = ground_below(stage, entity, foot, standing.position, up, leg.long)
+            let now = stage.feet.rows[row].legs[k]
+            stage.feet.rows[row].legs[k] = Leg {
+                rise: now.rise + (rise - now.rise) * (if rise > now.rise { quickly } else { part })
+                normal: now.normal.lerp(normal, part).try_normalize() ?? up
+                ..now
+            }
+            lowest = std.num.min(lowest, rise)
+        }
+        // Down to the lower foot. Up only when both stand higher than the place of the whole.
+        stage.feet.rows[row].lift += (lowest - stage.feet.rows[row].lift) * part
+    }
+}
+
+/// How much higher than a place the ground is below a foot, and the way out of it. A foot over an edge finds
+/// none, and stays where the movement has it.
+priv fn ground_below(
+    stage: Stage,
+    entity: rubra.core.Entity,
+    foot: math.Vec3,
+    place: math.Vec3,
+    up: math.Vec3,
+    long: f32,
+) -> (f32, math.Vec3) {
+    let level = foot.sub(up.scale(foot.sub(place).dot(up)))
+    let search = rubra.physics.Search { layers: rubra.physics.STOPS_PLAYERS, skip: .Some(entity) }
+    let from = level.add(up.scale(long * LOOKS_ABOVE))
+    let hit = stage.world.raycast(from, up.neg(), long * (LOOKS_ABOVE + LOOKS_BELOW), search)
+    let .Some(met) = hit else { return (0.0, up) }
+    if met.is_inside { return (0.0, up) }
+    (met.at.sub(place).dot(up), met.normal)
+}
+
+/// Puts the feet of a posed figure on the ground.
+priv fn plant_feet(
+    figure: rubra.model.Figure,
+    feet: Feet,
+    outer: rubra.core.Placing,
+    up: math.Vec3,
+    place: math.Vec3,
+    mut pose: rubra.model.Pose,
+) {
+    let share = feet.share
+    if share < 0.01 { return }
+    let is_level = feet.legs[0].normal.dot(up) > 0.99999 && feet.legs[1].normal.dot(up) > 0.99999
+    let most = std.num.max(std.f32.abs(feet.legs[0].rise), std.f32.abs(feet.legs[1].rise))
+    if is_level && std.num.max(most, std.f32.abs(feet.lift)) < HARDLY_OFF { return }
+
+    // Where the movement has the feet, before the hips go down.
+    let were = [ on_top(outer, placing_in(pose.in_model[feet.legs[k].foot])) for k in 0..2 ]
+    let knees = [ on_top(outer, placing_in(pose.in_model[feet.legs[k].shin])).position for k in 0..2 ]
+    let above = rubra.core.Placing {}
+    if figure.nodes[feet.hips].parent is .Some(parent) { above = placing_in(pose.in_model[parent]) }
+    let lifted = within(on_top(outer, above), rubra.core.Placing.at(up.scale(feet.lift * share))).position
+    let nowhere = within(on_top(outer, above), rubra.core.Placing {}).position
+    pose.placings[feet.hips].position = pose.placings[feet.hips].position.add(lifted.sub(nowhere))
+    figure.settle(mut pose)
+
+    let ahead = outer.rotation.mul_vec3(math.Vec3.Z)
+    for k in 0..2u64 {
+        let leg = feet.legs[k]
+        let high = were[k].position.sub(place).dot(up) - leg.ankle
+        let goal = were[k].position.add(up.scale(leg.rise * share))
+        // The knee goes on to point where it did.
+        let towards = knees[k].add(ahead.scale(leg.long * 0.25)).add(up.scale(feet.lift * share))
+        let (to, side) = (seen_by(outer, goal), seen_by(outer, towards))
+        let _ = figure.reach(mut pose, leg.foot, to, side)
+        // Flat on the ground while it stands, and as the movement has it when it is lifted.
+        let lies = std.f32.clamp(1.0 - high / (leg.long * LIFTED), 0.0, 1.0) * share
+        let tilt = math.Quat.from_rotation_arc(up, leg.normal)
+        let angle = 2.0 * std.f32.acos(std.f32.clamp(std.f32.abs(tilt.w), 0.0, 1.0))
+        let part = if angle > MOST_ANKLE { lies * MOST_ANKLE / angle } else { lies }
+        let wanted = math.Quat.IDENTITY.slerp(tilt, part).mul(were[k].rotation)
+        let in_model = outer.rotation.conjugate().mul(wanted)
+        figure.turn_to(mut pose, leg.foot, in_model)
+    }
+}
+
+/// A place in the world as seen from a model.
+priv fn seen_by(outer: rubra.core.Placing, place: math.Vec3) -> math.Vec3 {
+    outer.rotation.conjugate().mul_vec3(place.sub(outer.position)).div(outer.scale)
+}

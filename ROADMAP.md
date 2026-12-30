@@ -109,7 +109,7 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 | 6c. Shooters, and tools for developers | things in the hand, kicks of the camera, the mouse without what the system adds, states for movements, replays, outlines, pause and single steps | in first person a weapon is held, shot and never goes through a wall, and a replay ends where the game did | open |
 | 7. Browser | `web` with WebGPU and WebGL, and a zip to give away | the same game there | 3 to 5 |
 | 8a. More physics | more shapes, hulls, compounds, meshes, uneven ground, joints, snapshots, threads | the tests that follow those of the rivals for joints, meshes and shapes pass, and four threads end at the same places as one | done |
-| 8b. What stands on it | ragdolls, shapes to hit for each limb, vehicles, cloth, feet on slopes | a car drives over uneven ground, and a figure falls down stairs and comes to rest | open |
+| 8b. What stands on it | ragdolls, shapes to hit for each limb, vehicles, cloth, feet on slopes | a car drives over uneven ground, and a figure falls down stairs and comes to rest | done |
 | 8c. Land, light, and work beside the game | land from heights with trees and stones, shadows of lamps, reflections, pictures that are let go of, files that are read beside the game, and one demo of everything | the car drives over the land that is drawn, and memory comes to rest while pictures come and go | open |
 | 9. Ways | `nav`, with the width of those who walk, and crowds | 200 people cross a square and nobody gets stuck | 2 to 4 |
 | 10. Linux and Windows | `vulkan`, `linux`, `windows`, without C, and packages to give away | the demo runs on real machines | 6 to 10 |
