@@ -139,3 +139,54 @@ pub fn Assets.text(mut assets: Assets, name: str) -> str needs { rubra.core.File
 ```
 
 A text, such as a level or a table. It is read each time, and is empty when it is missing.
+
+## Watch
+
+```blood
+pub struct Watch {
+}
+```
+
+Keeps an eye on files of the game.
+
+```blood
+let watch = rubra.game.Watch.new()
+watch.add("levels/harbour.toml")
+// In every frame:
+for file in watch.saved(window.seconds) { begin_anew(file) }
+```
+
+## Watch.new
+
+```blood
+pub fn Watch.new() -> Watch
+```
+
+Watches nothing yet.
+
+## Watch.add
+
+```blood
+pub fn Watch.add(mut watch: Watch, name: str) needs { rubra.core.Files }
+```
+
+Watches a file from now on. One that is not there yet is noticed when it comes.
+
+## Watch.clear
+
+```blood
+pub fn Watch.clear(mut watch: Watch)
+```
+
+Watches nothing any more, such as before the next level.
+
+## Watch.saved
+
+```blood
+pub fn Watch.saved(mut watch: Watch, seconds: f32) -> Vec<str> needs { rubra.core.Files }
+```
+
+The names of the files that were saved since the last call, each once. Call it in every frame with the
+time of the window, also while the game stands still. It looks four times a second, and asks for no memory
+as long as nothing was saved. A file that is gone is not told, as editors take one away for a moment while
+they save it.

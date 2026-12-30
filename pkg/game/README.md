@@ -71,6 +71,26 @@ for problem in assets.problems { std.sys.Stdio.eprintln("${problem.file}: ${prob
 What is missing or damaged does not end the game. A grey crate of one metre stands in for a model, checks for a picture, silence for a sound, and the font of `rubra.draw2d` for a font. A model may be a GLB, an OBJ, or a glTF
 with its numbers and pictures in files beside it.
 
+### Notice that a file was saved again
+
+So that a level that somebody works on in an editor for text is seen at once in the game that runs.
+
+<!-- at hand: mut watch: rubra.game.Watch, reader: rubra.core.LevelReader, seconds: f32; needs: rubra.core.Files, std.sys.Stdio -->
+```blood
+watch.add("levels/harbour.toml")
+// In every frame:
+for file in watch.saved(seconds) {
+    let level = reader.read(file) catch {
+        // The last good one goes on.
+        bad => {
+            std.sys.Stdio.eprintln(bad.text())
+            continue
+        }
+    }
+    dbg(level.things.len())
+}
+```
+
 ## How it is meant
 
 - **It knows no stage**, neither the one for 3D nor the flat one, so both kinds of games can have it.

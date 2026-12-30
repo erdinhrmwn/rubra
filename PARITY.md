@@ -234,7 +234,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.gait` 3: standing, walking, running and falling mixed by the real speed, so that feet do not slide
 - [x] `game.actions` 2: actions such as "jump" in place of keys, which players can change, and what each is called on the device in use
 - [ ] `game.levels` 6a: levels from files with kinds, paths, areas, points and data of the game, and messages that name the line
-- [ ] `game.reload` 6a: levels that begin anew as soon as their file is saved
+- [x] `game.reload` 6a: levels that begin anew as soon as their file is saved
 - [ ] `game.ids` 6b: every thing in a level file has an id that stays, so that what points to it still does after it was renamed or moved
 - [ ] `game.level-parts` 6b: a level in several files, one for each square of the land, with ids that are there only once in all of them
 - [ ] `game.prefabs` 6b: things made once and placed many times, each with changes of its own, also inside of one another. Changing the first one changes all

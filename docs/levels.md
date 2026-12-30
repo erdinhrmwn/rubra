@@ -121,6 +121,7 @@ Settled on 30 December 2026, before the first stage was built from a file. Whate
 | `lamp` | `strength` = 5, `reach` = 10, `colour` = `"white"`. `cone`, in degrees from edge to edge, makes it a spotlight that shines along `-z` of its thing | |
 | `walker` | `height` = 1.8, `radius` = 0.3, and `run_speed`, `jump_height` as in `rubra.character.Build` | |
 | `runner` | | `height`, `run_speed`, `jump_height` as in `rubra.physics2d.Build` |
+| `spin` | `[0, 60, 0]`: goes on turning by so many degrees each second around `x`, `y` and `z`, such as a turntable. Its body is `"driven"` then | `60`: one number, with the clock |
 | `path` | `stops`, one or more places. `speed` = 2, `wait` = 0. `repeats` = `"to_and_fro"`, `"again"` for a round, or `"once"` | The same |
 
 - `layer` of a `body` or an `area` is the name of a filter of the physics: `"world"`, `"player"`, `"others"`, `"prop"`, `"debris"`, `"shot"`, `"glass"`, `"grate"`, `"player_wall"`, `"others_wall"`, `"area"`, `"water"` or `"ladder"`.
