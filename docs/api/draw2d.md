@@ -1433,14 +1433,18 @@ pub fn Sheet.label(
     size: f32,
     colour: rubra.core.Colour,
     room: f32 = 12.0,
+    behind: rubra.core.Colour = rubra.core.Colour.BLANK,
     fonts: FontsId = PLAIN_FONTS,
 ) requires size > 0.0 && fonts.index.to_u64() < sheet.letters.sets.len()
 ```
 
 Writes a text at a place of the sheet, such as the upper right corner, `room` points away from its edges.
+Over a world that is bright in one place and dark in another, `behind` puts a plate with round corners
+below it.
 
 ```blood
-sheet.label("Lives $lives", .UpperRight, 24.0, rubra.core.Colour.WHITE)
+let plate = rubra.core.Colour.BLACK.fade(0.5)
+sheet.label("Lives $lives", .UpperRight, 24.0, rubra.core.Colour.WHITE, 12.0, plate)
 ```
 
 ## Sheet.size_of_text

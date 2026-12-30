@@ -1,6 +1,6 @@
 # Collect the Balls
 
-> **Not built yet.** It is the proof of stage 6a: when this game runs as this page says, whole games can be made with Rubra. Until then the page is the plan for it.
+Play it with `rubra play balls`.
 
 Somebody runs over a meadow, up stairs and over a pit, and picks up all balls before the time is over. Three levels, each harder than the one before.
 
@@ -33,8 +33,8 @@ The game exists already, made without Rubra. Here it is made anew, with the same
 | | Keys | Gamepad |
 |---|---|---|
 | Run | W A S D or arrows | left stick |
-| Jump | Space, or a click | lower button |
-| Look around | drag | right stick |
+| Jump | Space, or the right mouse button | lower button |
+| Look around | drag with the left mouse button | right stick |
 | Pause | Escape | Start |
 
 ## How it is divided
@@ -74,15 +74,15 @@ Each part stands for lines of [PARITY.md](../../PARITY.md). When the game needs 
 
 ## When it is done
 
-- [ ] A test plays each level to the end, beginning at once, after 1.3 and after 2.9 seconds, as lifts are elsewhere then. More than half of the time is left each time.
-- [ ] A test lets the time run out. After that nothing moves.
-- [ ] A test falls before and after a place of rest. Each fall costs 3 seconds, and ends where it should.
-- [ ] A test hears 5 to 7 feet in two seconds of running, and none in the air.
-- [ ] A test opens levels with a record, keeps the best, and makes sense of a record with nonsense in it.
-- [ ] A test takes `hero`, the balls or `seconds` out of a level, and reads the message.
+- [x] A test plays each level to the end, beginning at once, after 1.3 and after 2.9 seconds, as lifts are elsewhere then. More than half of the time is left each time.
+- [x] A test lets the time run out. After that nothing moves.
+- [x] A test falls before and after a place of rest. Each fall costs 3 seconds, and ends where it should.
+- [x] A test hears 5 to 7 feet in two seconds of running, and none in the air.
+- [x] A test opens levels with a record, keeps the best, and makes sense of a record with nonsense in it.
+- [x] A test takes `hero`, the balls or `seconds` out of a level, and reads the message.
 - [ ] Somebody plays all three levels by hand, once with keys and mouse and once with a gamepad.
 - [ ] 120 frames a second in 2560 by 1440 dots on the M5, in each level, and memory that comes to rest in ten minutes.
-- [ ] No memory is asked for in a frame in which nothing new happens.
+- [x] No memory is asked for in a frame in which nothing new happens.
 - [ ] The program stays under 3 MB, without models and levels.
 - [ ] The code is shorter than now. That is 554 lines without tests, levels and the page for browsers, counted with comments and empty lines.
 

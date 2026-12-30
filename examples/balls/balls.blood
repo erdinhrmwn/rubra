@@ -1,0 +1,366 @@
+/// Everything around the rules: levels one after the other, pages, sounds, and what is written over the
+/// picture. It knows no system, so that each of them needs only a few lines in main.blood.
+namespace balls
+
+@derive(Copy, Eq)
+pub enum Act { Forward, Back, Left, Right, Jump }
+
+/// Pages of this game among the ready ones.
+priv const LEVEL_PAGE: u64 = 1
+priv const END_PAGE: u64 = 2
+priv const PAGE_WIDE: f32 = 340.0
+
+/// The record is kept under this name. The version goes up when an old one would mean something else.
+priv const RECORD: str = "record"
+priv const RECORD_VERSION: u64 = 1
+
+/// From here on the clock is red and ticks.
+priv const LAST_SECONDS: f32 = 10.0
+/// For how many seconds something is written.
+priv const TITLE_SECONDS: f32 = 2.5
+priv const KEYS_SECONDS: f32 = 9.0
+priv const FALL_SECONDS: f32 = 1.2
+/// On a narrower window the clock goes into a corner.
+priv const NARROW: f32 = 600.0
+priv const EDGE: f32 = 14.0
+priv const GOLD: rubra.core.Colour = rubra.core.Colour { r: 242, g: 183, b: 5 }
+priv const ALARM: rubra.core.Colour = rubra.core.Colour { r: 229, g: 72, b: 77 }
+priv const WHITE: rubra.core.Colour = rubra.core.Colour.WHITE
+priv const PLATE: rubra.core.Colour = rubra.core.Colour { r: 22, g: 34, b: 52, a: 170 }
+priv const KEYS: str = "WASD or arrows run     Space jumps     Drag to look around"
+/// A bright day, with haze in place of ground below the islands.
+priv const SKY: rubra.draw.ColouredSky = rubra.draw.ColouredSky {
+    zenith: rubra.core.Colour { r: 88, g: 156, b: 232 }
+    horizon: rubra.core.Colour { r: 214, g: 234, b: 246 }
+    ground: rubra.core.Colour { r: 176, g: 206, b: 224 }
+}
+priv const SUNLIGHT: rubra.core.Colour = rubra.core.Colour { r: 255, g: 244, b: 220 }
+/// How loud the music is while the game goes on, and behind a menu.
+priv const MUSIC_LOUD: f32 = 0.5
+priv const MUSIC_QUIET: f32 = 0.2
+/// What the camera looks at, above the feet of the hero.
+priv const HEART: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+
+/// The whole game, but for its window.
+pub struct Game {
+    pub play: rubra.game.Play<Act>
+    pub round: Round
+    /// The place of the level in `LEVELS`.
+    pub level: u64
+    pub record: Record
+    pub camera: rubra.camera.Camera
+    /// Why a level that was saved while the game runs is not taken over.
+    pub problem: str
+    priv levels: Vec<rubra.core.Level>
+    priv watch: rubra.game.Watch
+    priv models: Models
+    priv sounds: Sounds
+    priv music: Option<rubra.audio.Voice>
+    priv chance: rubra.core.Random
+    /// Seconds since the round began, and since the last fall.
+    priv age: f32
+    priv since_fall: f32
+    /// Whether the round that is over was the best so far.
+    priv is_best: bool
+}
+
+@derive(Copy)
+priv struct Models {
+    hero: rubra.draw.ModelId
+    crate: rubra.draw.ModelId
+    /// Not there when the file is missing. Then a grey crate runs about.
+    figure: Option<rubra.scene.FigureId>
+}
+
+/// The game as it is when it opens. It fails when one of its levels cannot be played.
+pub fn Game.new(
+    mut picture: rubra.draw.Picture,
+    mut mixer: rubra.audio.Mixer,
+) -> Game needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    let reader = level_reader()
+    let levels: Vec<rubra.core.Level> = []
+    let watch = rubra.game.Watch.new()
+    for name in LEVELS {
+        let level = reader.read(file_of(name))?
+        // Each is built once, so that a mistake in the last one is told right away.
+        let _ = Round.new(level, { _ => .None })?
+        levels.push(level)
+        watch.add(file_of(name))
+    }
+    let stage = rubra.scene.Stage.new()
+    let models = load_models(mut picture, mut stage)
+    let round = begin_round(levels[0], models, move stage)?
+    let sounds = make_sounds(mut mixer)
+    let how = rubra.audio.Play { bus: .Music, volume: MUSIC_QUIET, loops: true, fade_in: 2.0, priority: 1 }
+    Game {
+        play: new_menus()
+        camera: rubra.scene.level_camera(levels[0])
+        round
+        level: 0
+        record: load_record()
+        problem: ""
+        levels
+        watch
+        models
+        music: mixer.start(sounds.music, how)
+        sounds
+        chance: rubra.core.Random.new(6)
+        age: 0.0
+        since_fall: FALL_SECONDS
+        is_best: false
+    }
+}
+
+priv fn file_of(level: str) -> str { "levels/$level.toml" }
+
+priv fn load_models(
+    mut picture: rubra.draw.Picture,
+    mut stage: rubra.scene.Stage,
+) -> Models needs { rubra.core.Files } {
+    let assets = rubra.game.Assets.new()
+    let figure: Option<rubra.scene.FigureId> = .None
+    if assets.read_model("models/hero.glb") is .Some(hero) {
+        let gaits = rubra.scene.Gaits.find(hero.figure)
+        // One movement is for the air, whether up or down.
+        gaits.jumping = hero.figure.movements.find_index({ one => one.name == "air" })
+        gaits.falling = gaits.jumping
+        figure = .Some(stage.keep_figure(move hero.figure, gaits))
+    }
+    Models {
+        hero: assets.model(mut picture, "models/hero.glb")
+        crate: assets.model(mut picture, "models/crate.glb")
+        figure
+    }
+}
+
+/// Builds a level on the stage of the round before, which has the figure of the hero.
+priv fn begin_round(
+    level: rubra.core.Level,
+    models: Models,
+    move stage: rubra.scene.Stage,
+) -> Round fails { rubra.core.BadLevel } {
+    let round = Round.new(level, { name =>
+        match name {
+            "hero" => .Some(models.hero)
+            "crate" => .Some(models.crate)
+            _ => .None
+        }
+    }, move stage)?
+    if models.figure is .Some(figure) { let _ = round.stage.give_figure(round.hero, figure) }
+    round
+}
+
+priv fn new_menus() -> rubra.game.Play<Act> needs { rubra.core.Files } {
+    let controls: rubra.input.Controls<Act> = rubra.input.Controls.new()
+    let keys: [(Act, rubra.input.Key, rubra.input.Key); 4] = [
+        (.Forward, .W, .Up), (.Back, .S, .Down), (.Left, .A, .Left), (.Right, .D, .Right)
+    ]
+    for (act, letter, arrow) in keys {
+        controls.bind(act, .Key(letter))
+        controls.bind(act, .Key(arrow))
+    }
+    for source in [rubra.input.Source.Key(.Space), .Click(.Right), .Button(.South)] {
+        controls.bind(.Jump, source)
+    }
+    let play = rubra.game.Play.new("Collect the Balls", move controls)
+    for (act, name) in [
+        (Act.Forward, "Forward"), (.Back, "Back"), (.Left, "Left"), (.Right, "Right"), (.Jump, "Jump")
+    ] {
+        play.name_act(act, name)
+    }
+    play.volumes = [.All, .Music, .Effects]
+    play.plays = .Own(LEVEL_PAGE)
+    play.add_entry(.Paused, "Levels", .To(.Own(LEVEL_PAGE)))
+    play
+}
+
+priv fn load_record() -> Record needs { rubra.core.Files } {
+    let loaded = try rubra.saves.load<Record>(RECORD, RECORD_VERSION)
+    if loaded is .Ok(found) { move found.value } else { Record {} }
+}
+
+/// Lets a frame pass. Returns whether the player wants to leave.
+pub fn Game.frame(
+    mut game: Game,
+    mut input: rubra.input.Input,
+    mut sheet: rubra.draw2d.Sheet,
+    mut mixer: rubra.audio.Mixer,
+    seconds: f32,
+) -> bool needs { rubra.core.Files } {
+    take_saved_levels(mut game, seconds)
+    let wish = game.play.begin(mut input, mut sheet, seconds)
+    let level = game.level
+    if wish == .Start { begin(mut game, level) }
+    if game.play.shows(LEVEL_PAGE) { choose_level(mut game, mut sheet) }
+    if game.play.shows(END_PAGE) { show_end(mut game, mut sheet) }
+
+    game.play.set_volumes(mut mixer)
+    if game.play.is_playing() { play_on(mut game, input, mut sheet, mut mixer) }
+    let volume = if game.play.is_playing() { MUSIC_LOUD } else { MUSIC_QUIET }
+    if game.music is .Some(voice) { let _ = mixer.edit(voice, { mut how => how.volume = volume }) }
+
+    let feet = game.round.stage.position(game.round.hero) ?? math.Vec3.ZERO
+    game.camera.follow(feet.add(HEART), seconds)
+    game.camera.avoid_walls(game.round.stage.world, .Some(game.round.hero))
+    wish == .Quit
+}
+
+/// Draws the world.
+pub fn Game.draw(mut game: Game, mut picture: rubra.draw.Picture) {
+    picture.sky = .Coloured(SKY)
+    picture.sun(math.Vec3.new(-0.5, -1.0, -0.35), SUNLIGHT)
+    game.round.stage.draw(game.camera, mut picture)
+}
+
+/// Begins a level anew.
+priv fn begin(mut game: Game, level: u64) {
+    let stage = std.mem.replace(mut game.round.stage, rubra.scene.Stage.new())
+    let begun = try begin_round(game.levels[level], game.models, move stage)
+    // All levels were built once when they were read, so none is refused here.
+    let .Ok(round) = begun else { return }
+    game.round = move round
+    game.level = level
+    game.camera = rubra.scene.level_camera(game.levels[level])
+    game.age = 0.0
+    game.since_fall = FALL_SECONDS
+    game.play.open(.Playing)
+}
+
+/// Takes over a level that was saved in an editor while the game runs. When it has a mistake, the one before
+/// goes on, and the mistake is written on the screen.
+priv fn take_saved_levels(mut game: Game, seconds: f32) needs { rubra.core.Files } {
+    for file in game.watch.saved(seconds) {
+        let .Some(i) = LEVELS.find_index({ name => file_of(name) == file }) else { continue }
+        game.problem = ""
+        let level = level_reader().read(file) catch {
+            bad => {
+                game.problem = bad.text()
+                continue
+            }
+        }
+        if (try Round.new(level, { _ => .None })) is .Err(bad) {
+            game.problem = bad.text()
+            continue
+        }
+        game.levels[i] = move level
+        if i == game.level && game.play.is_playing() { begin(mut game, i) }
+    }
+}
+
+/// What the player does while no menu is open, and what comes of it.
+priv fn play_on(
+    mut game: Game,
+    input: rubra.input.Input,
+    mut sheet: rubra.draw2d.Sheet,
+    mut mixer: rubra.audio.Mixer,
+) needs { rubra.core.Files } {
+    let seconds = game.play.seconds
+    // The mouse looks around only while it drags.
+    let usual = rubra.camera.Camera.new().mouse_speed
+    game.camera.mouse_speed = if input.is_clicking(.Left) { usual } else { 0.0 }
+    game.camera.look(input, seconds)
+    let way = game.play.way(input, .Left, .Right, .Forward, .Back)
+    game.round.run(game.camera.along_ground(way))
+    if game.play.pressed(input, .Jump) && game.round.jump() {
+        mixer.play(game.sounds.jump, rubra.audio.Play { volume: 0.25 })
+    }
+
+    let before = game.round.seconds_left
+    let news = game.round.advance(seconds)
+    game.age += seconds
+    game.since_fall = if news.fell { 0.0 } else { game.since_fall + seconds }
+    make_heard(mut game, news, before, mut mixer)
+    write_state(game, mut sheet)
+    if game.round.state != .Going { end_round(mut game, mut mixer) }
+}
+
+priv fn end_round(mut game: Game, mut mixer: rubra.audio.Mixer) needs { rubra.core.Files } {
+    let is_won = game.round.state == .Won
+    game.is_best = game.record.add(game.level, game.round)
+    if is_won && (try rubra.saves.save(RECORD, game.record, RECORD_VERSION)) is .Err(why) {
+        game.problem = "The record could not be kept: ${why.why}"
+    }
+    mixer.play(if is_won { game.sounds.won } else { game.sounds.lost })
+    game.play.open(.Own(END_PAGE))
+}
+
+priv fn make_heard(mut game: Game, news: News, before: f32, mut mixer: rubra.audio.Mixer) {
+    if news.picked > 0 {
+        // Each one a little higher than the one before.
+        let part = 1.0 - game.round.balls.len().to_f32() / game.round.all.to_f32()
+        mixer.play(game.sounds.ball, rubra.audio.Play { volume: 0.5, speed: 0.8 + 0.6 * part })
+    }
+    if news.fell { mixer.play(game.sounds.fall, rubra.audio.Play { volume: 0.6 }) }
+    if news.feet > 0 {
+        let speed = game.chance.between(0.85, 1.2)
+        mixer.play(game.sounds.foot, rubra.audio.Play { volume: 0.3, speed })
+    }
+    let is_new_second = std.f32.ceil(game.round.seconds_left) < std.f32.ceil(before)
+    if is_new_second && game.round.seconds_left < LAST_SECONDS { mixer.play(game.sounds.tick) }
+}
+
+/// Writes how it stands over the picture.
+priv fn write_state(game: Game, mut sheet: rubra.draw2d.Sheet) {
+    let (round, size): (view Round, f32) = (game.round, game.play.settings.text_size)
+    let is_late = round.seconds_left < LAST_SECONDS
+    let picked = round.all - round.balls.len()
+    sheet.label("$picked of ${round.all} balls", .UpperLeft, 24.0 * size, WHITE, EDGE, PLATE)
+
+    let whole = std.f32.ceil(round.seconds_left).to_u64()
+    let zero = if whole % 60 < 10 { "0" } else { "" }
+    let spot: rubra.draw2d.Spot = if sheet.wide < NARROW { .UpperRight } else { .Upper }
+    let colour = if is_late { ALARM } else { WHITE }
+    sheet.label("${whole / 60}:$zero${whole % 60}", spot, 34.0 * size, colour, EDGE, PLATE)
+    let bar = sheet.spot(.Upper, std.f32.min(260.0, sheet.wide - 2.0 * EDGE), 10.0, EDGE + 46.0 * size)
+    let part = round.seconds_left / round.task.seconds
+    sheet.bar(bar, part, rubra.draw2d.BarKind { colour: if is_late { ALARM } else { GOLD } })
+
+    let below = EDGE + 80.0 * size
+    if game.since_fall < FALL_SECONDS {
+        sheet.label("${FALL.to_u64()} seconds lost", .Upper, 28.0 * size, WHITE, below, PLATE)
+    } else if game.age < TITLE_SECONDS {
+        sheet.label(round.task.title, .Upper, 34.0 * size, WHITE, below, PLATE)
+    }
+    if !game.problem.is_empty() {
+        sheet.label(game.problem, .LowerLeft, 14.0, WHITE, EDGE, PLATE)
+    } else if game.age < KEYS_SECONDS {
+        sheet.label(KEYS, .Lower, 18.0 * size, WHITE, 3.0 * EDGE, PLATE)
+    }
+}
+
+/// The page with all levels. Each has to be won before the next one opens.
+priv fn choose_level(mut game: Game, mut sheet: rubra.draw2d.Sheet) {
+    game.play.ui.window("Choose a level", PAGE_WIDE)
+    for i in 0..LEVELS.len() {
+        let is_open = game.record.is_open(i)
+        let best = game.record.best_in(i)
+        let state = if !is_open { "locked" } else if best == 0 { "new" } else { "best $best" }
+        game.play.ui.is_off = !is_open
+        let title = game.levels[i].game<Task>().title
+        if game.play.ui.button("$title: $state", LEVELS[i]) { begin(mut game, i) }
+    }
+    game.play.ui.is_off = false
+    if game.play.ui.button("Back") { game.play.go_back() }
+    game.play.end_page(mut sheet)
+}
+
+/// The page that comes when a level is over.
+priv fn show_end(mut game: Game, mut sheet: rubra.draw2d.Sheet) {
+    let (level, is_won) = (game.level, game.round.state == .Won)
+    let is_last = level + 1 == LEVELS.len()
+    let title = if !is_won { "Time is up" } else if is_last { "All levels done!" } else { "Level done!" }
+    game.play.ui.window(title, PAGE_WIDE)
+    if is_won {
+        let left = game.round.seconds_left.to_u64()
+        game.play.ui.label("${game.round.all} balls and $left seconds left: ${game.round.points()} points")
+        let best = game.record.best_in(level)
+        game.play.ui.note(if game.is_best { "Your best so far!" } else { "Your best is $best" })
+    } else {
+        let picked = game.round.all - game.round.balls.len()
+        game.play.ui.label("$picked of ${game.round.all} balls")
+    }
+    if is_won && !is_last && game.play.ui.button("Next level") { begin(mut game, level + 1) }
+    if game.play.ui.button("Again") { begin(mut game, level) }
+    if game.play.ui.button("Levels") { game.play.open(.Own(LEVEL_PAGE)) }
+    game.play.end_page(mut sheet)
+}
