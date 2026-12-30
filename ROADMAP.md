@@ -69,7 +69,7 @@ complete, and "first" the stage that begins it.
 | [`rubra.metal`](pkg/metal/README.md) | the picture through Metal, shared by macOS and iOS | core, shader, draw, draw2d | 2 |
 | [`rubra.vulkan`](pkg/vulkan/README.md) | the picture through Vulkan, shared by Linux, Windows and Android | core, shader, draw, draw2d | 10 |
 | [`rubra.macos`](pkg/macos/README.md) | window, loudspeaker, gamepads and files on macOS | metal, input, audio | 2 |
-| [`rubra.web`](pkg/web/README.md) | the same in a browser | shader, draw, draw2d, input, audio | 7 |
+| [`rubra.web`](pkg/web/README.md) | the same in a browser | shader, model, draw, draw2d, input, audio | 7 |
 | [`rubra.linux`](pkg/linux/README.md) | the same on Linux | vulkan, input, audio | 10 |
 | [`rubra.windows`](pkg/windows/README.md) | the same on Windows | vulkan, input, audio | 10 |
 | [`rubra.ios`](pkg/ios/README.md) | the same on iPhone and iPad | metal, input, audio | 11 |

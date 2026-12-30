@@ -1,0 +1,160 @@
+/// Orders effects over the whole picture, pass after pass.
+namespace rubra.web
+
+/// How what a pass makes is put onto what is there.
+@derive(Copy, Eq, Hash)
+priv enum Laying {
+    /// In its place.
+    Over
+    Added
+    /// For masks: leaves only what both let through, or what the new one lets through and the old one does
+    /// not.
+    Both
+    OnlyNew
+}
+
+@derive(Copy, Eq, Hash)
+priv struct ChangeKey { kind: rubra.draw2d.PassKind, format: Format, samples: u64, laying: Laying }
+
+/// A pass that makes a picture out of others, before it is ordered.
+@derive(Copy)
+priv struct Change {
+    kind: rubra.draw2d.PassKind
+    source: u32
+    second: u32
+    depth: u32
+    numbers: [f32; 40]
+}
+
+/// Orders all effects before a stretch but for the very last pass, which it gives back: that one may go
+/// straight into the next picture. `turn` says which of the two pictures there is by then.
+priv fn order_effects(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    stretch: rubra.draw2d.Stretch,
+    around: Around,
+    mut turn: u64,
+    onto: Onto,
+) -> Change needs { Browser } fails { Problem } {
+    let bright = Form { is_bright: true, has_holes: onto.form.has_holes }
+    let source = around.behind
+    let made: Option<Change> = .None
+    // The pass before, which is only ordered once it is known that another one follows.
+    let into: (u32, bool) = (source, false)
+    for number in stretch.effects.0..stretch.effects.1 {
+        let kept: view rubra.draw2d.KeptEffect = sheet.kept_effects()[number]
+        let count = kept.effect.pass_count(sheet.sharpness)
+        for i in 0..count {
+            if made is .Some(before) {
+                order_change(mut card, before, into.0, bright, into.1)?
+                if i == 0 { source = into.0 }
+            }
+            let pass = kept.effect.pass(i, sheet.sharpness)
+            made = .Some(Change {
+                kind: pass.kind
+                source: if pass.reads == 0 { source } else { halving(mut card, pass.reads, onto) }
+                second: if pass.has_second { halving(mut card, 1, onto) } else { card.blank }
+                depth: around.depth
+                numbers: pass.numbers(sheet, around.below, kept.cut, onto.wide, onto.high)
+            })
+            if number + 1 == stretch.effects.1 && i + 1 == count { break }
+            if pass.writes == 0 {
+                turn = 1 - turn
+                into = (picture_in_turn(mut card, turn, bright, onto), false)
+            } else {
+                into = (halving(mut card, pass.writes, onto), pass.adds)
+            }
+        }
+    }
+    let .Some(last) = made else { fail Problem { why: "there is no effect to draw" } }
+    last
+}
+
+/// A smaller picture in between.
+priv fn halving(mut card: Card, number: u64, onto: Onto) -> u32 needs { Browser } {
+    let (wide, high) = rubra.draw2d.size_of_halving(onto.wide, onto.high, number)
+    paper_for(mut card, PaperKey { wide, high, format: .Bright, number: PICTURES_IN_TURN + number })
+}
+
+/// Orders one pass onto a picture that has one sample for each dot.
+priv fn order_change(
+    mut card: Card,
+    change: Change,
+    onto: u32,
+    form: Form,
+    adds: bool = false,
+) needs { Browser } fails { Problem } {
+    let laying: Laying = if adds { .Added } else { .Over }
+    let key = ChangeKey { kind: change.kind, format: format_of(form), samples: 1, laying }
+    let pipeline = change_pipeline(mut card, key)?
+    begin_change(mut card, onto, adds)
+    draw_change(mut card, change, pipeline)
+    Browser.end()
+}
+
+/// Draws one pass over all samples of a picture that is being drawn.
+priv fn cover_with(mut card: Card, change: Change, form: Form) needs { Browser } fails { Problem } {
+    let key = ChangeKey { kind: change.kind, format: format_of(form), samples: SAMPLES, laying: .Over }
+    draw_change(mut card, change, change_pipeline(mut card, key)?)
+}
+
+priv fn draw_change(mut card: Card, change: Change, pipeline: u64) needs { Browser } {
+    put_scrap(mut card, rubra.draw2d.PASS_AT, change.numbers)
+    put(mut card, rubra.draw2d.PASS_IMAGE_AT, change.source)
+    put(mut card, rubra.draw2d.SECOND_IMAGE_AT, change.second)
+    put(mut card, rubra.draw2d.PASS_DEPTH_AT, change.depth)
+    put(mut card, rubra.draw2d.PASS_SAMPLER_AT, card.samplers[EDGE_SAMPLER])
+    Browser.use_pipeline(card.ready[pipeline].number)
+    hand(mut card, pipeline)
+    Browser.draw_plain(3)
+}
+
+priv fn change_pipeline(mut card: Card, key: ChangeKey) -> u64 needs { Browser } fails { Problem } {
+    if card.changes.lookup(key) is .Some(known) { return known }
+    let as_new = ("one", "zero")
+    let mixed = match key.laying {
+        .Over => ""
+        .Added => blend(("one", "one"), as_new)
+        .Both => blend(("zero", "src"), as_new)
+        .OnlyNew => blend(("one-minus-dst", "zero"), as_new)
+    }
+    let made = full_pipeline(mut card, rubra.draw2d.pass_shader(key.kind), "an effect", Whole {
+        corners: "cover"
+        dots: "change"
+        colours: "{'format':'${name_of_format(key.format)}'$mixed}"
+        samples: key.samples
+        has_depths: key.samples > 1
+    })?
+    card.changes.insert(key, made)
+    made
+}
+
+/// How a pipeline works that needs no corners from a buffer and hides nothing.
+priv struct Whole { corners: str, dots: str, colours: str, samples: u64, has_depths: bool }
+
+/// Makes such a pipeline. `what` it is for is said when the shader has a mistake.
+priv fn full_pipeline(
+    mut card: Card,
+    source: str,
+    what: str,
+    how: Whole,
+) -> u64 needs { Browser } fails { Problem } {
+    let depth = "'depthStencil':{'format':'$DEPTH_FORMAT','depthWriteEnabled':false,'depthCompare':'always'},"
+    let parts = [
+        "'vertex':{'entryPoint':'${how.corners}'}"
+        "'fragment':{'entryPoint':'${how.dots}','targets':[${how.colours}]}"
+        "'primitive':{'topology':'triangle-list'}"
+        "${if how.has_depths { depth } else { "" }}'multisample':{'count':${how.samples}}"
+    ]
+    pipeline_with(mut card, source, what, std.text.join(parts.to_vec(), ","))?
+}
+
+/// The part of the new light and that of the old one, and the same for how solid it is.
+priv fn blend(
+    light: (str, str),
+    solid: (str, str),
+    way: str = "add",
+) -> str {
+    let one = "{'srcFactor':'${light.0}','dstFactor':'${light.1}','operation':'$way'}"
+    ",'blend':{'color':$one,'alpha':{'srcFactor':'${solid.0}','dstFactor':'${solid.1}'}}"
+}

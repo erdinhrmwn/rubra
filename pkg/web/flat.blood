@@ -1,0 +1,206 @@
+/// Orders what lies on a sheet, over everything else.
+namespace rubra.web
+
+/// Which pipeline for something flat. The shader is that of the game by its mark, or 0.
+@derive(Copy, Eq, Hash)
+priv struct FlatKey {
+    mixing: rubra.draw2d.Mixing
+    shader: u64
+    is_masked: bool
+    /// Whether it draws the shape of a mask.
+    is_shape: bool
+    form: Form
+}
+
+/// The dots that may be drawn on.
+@derive(Copy)
+priv struct Cut { x: u32, y: u32, wide: u32, high: u32 }
+
+/// Draws a part of a sheet in the pass that was begun.
+priv fn order_stretch(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    stretch: rubra.draw2d.Stretch,
+    around: Around,
+) needs { Browser } fails { Problem } {
+    if stretch.is_empty() { return () }
+    put_sheet(mut card, sheet, around)
+    for i in stretch.first..stretch.end {
+        if sheet.kept_orders()[i].more.shape.is_some() { continue }
+        order_flat(mut card, sheet, i, around)?
+    }
+}
+
+/// Puts everything in its place that is the same for all of a sheet.
+priv fn put_sheet(mut card: Card, sheet: rubra.draw2d.Sheet, around: Around) needs { Browser } {
+    put_scrap(mut card, rubra.draw2d.GLOBALS_AT, sheet.globals(around.wide, around.high))
+    put_room(mut card, rubra.draw2d.CORNERS_AT, card.rooms.corners)
+    Browser.use_triangles(card.rooms.triangles.buffer)
+}
+
+/// Draws one order. A part of a mask is only drawn onto that.
+priv fn order_flat(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    number: u64,
+    around: Around,
+) needs { Browser } fails { Problem } {
+    let one = sheet.kept_orders()[number]
+    let cut = cut_of(one.cut, around.wide, around.high)
+    if cut.wide == 0 || cut.high == 0 { return () }
+    cut_to(cut)
+    if one.more.shader.is_some() { put_order(mut card, sheet, one, around) }
+    if one.more.shown is .Some(shown) {
+        put(mut card, rubra.draw2d.MASK_AT, mask_paper(mut card, shown, around.wide, around.high))
+    }
+    let pipeline = flat_pipeline(mut card, sheet, one, around.form)?
+    let (texture, sampler) = flat_image(mut card, sheet, one.image)?
+    put(mut card, rubra.draw2d.IMAGE_AT, texture)
+    put(mut card, rubra.draw2d.SAMPLER_AT, sampler)
+    Browser.use_pipeline(card.ready[pipeline].number)
+    hand(mut card, pipeline)
+    Browser.draw(one.count.to_u32(), 1, one.first.to_u32(), 0)
+}
+
+/// Puts in its place what only the shader of a game asks for.
+priv fn put_order(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    one: rubra.draw2d.Order,
+    around: Around,
+) needs { Browser } {
+    let values = sheet.kept_values()[one.more.values..one.more.values + rubra.draw2d.NUMBERS_OF_VALUES]
+    put_scrap(mut card, rubra.draw2d.VALUES_AT, values)
+    let (inside, lens) = depth_in_image(card, sheet, one.image)
+    put_scrap(mut card, rubra.draw2d.ORDER_AT, one.more.numbers_for_shader(around.below.lens, lens))
+    put_room(mut card, rubra.draw2d.NUMBERS_AT, card.rooms.numbers)
+    put(mut card, rubra.draw2d.BEHIND_AT, around.behind)
+    put(mut card, rubra.draw2d.BEHIND_SAMPLER_AT, card.samplers[EDGE_SAMPLER])
+    put(mut card, rubra.draw2d.DEPTH_BELOW_AT, around.depth)
+    put(mut card, rubra.draw2d.DEPTH_IN_PICTURE_AT, inside)
+}
+
+/// The dots of an area that there are.
+priv fn cut_of(cut: Option<rubra.draw2d.Area>, wide: u64, high: u64) -> Cut {
+    let .Some(area) = cut else { return Cut { x: 0, y: 0, wide: wide.to_u32(), high: high.to_u32() } }
+    let left = std.f32.clamp(area.x, 0.0, wide.to_f32())
+    let top = std.f32.clamp(area.y, 0.0, high.to_f32())
+    let right = std.f32.clamp(area.x + area.wide, left, wide.to_f32())
+    let bottom = std.f32.clamp(area.y + area.high, top, high.to_f32())
+    let (across, down) = ((right - left).to_u32(), (bottom - top).to_u32())
+    Cut { x: left.to_u32(), y: top.to_u32(), wide: across, high: down }
+}
+
+priv fn cut_to(cut: Cut) needs { Browser } { Browser.cut_to(cut.x, cut.y, cut.wide, cut.high) }
+
+priv fn flat_pipeline(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    one: rubra.draw2d.Order,
+    form: Form,
+) -> u64 needs { Browser } fails { Problem } {
+    let is_shape = one.more.shape.is_some()
+    let key = FlatKey {
+        mixing: if is_shape { .Over } else { one.mixing }
+        shader: if one.more.shader is .Some(own) { sheet.kept_shaders()[own].mark } else { 0 }
+        is_masked: one.more.shown.is_some()
+        is_shape
+        form: if is_shape { Form {} } else { form }
+    }
+    if card.flat.lookup(key) is .Some(known) { return known }
+    let piece = if one.more.shader is .Some(own) { sheet.kept_shaders()[own].source.clone() } else { "" }
+    let format: Format = if is_shape { .OnePart } else { format_of(key.form) }
+    let has_holes = key.form.has_holes
+    let written: u64 = if has_holes { ALL_PARTS } else { ONLY_COLOURS }
+    let mixed = flat_mixing(key.mixing, has_holes)
+    let source = rubra.draw2d.sheet_shader(piece, key.is_masked, is_shape)
+    let made = full_pipeline(mut card, source, "a shader", Whole {
+        corners: "see"
+        dots: "paint"
+        colours: "{'format':'${name_of_format(format)}','writeMask':$written$mixed}"
+        samples: SAMPLES
+        has_depths: true
+    })?
+    card.flat.insert(key, made)
+    made
+}
+
+/// The light that comes out of the shader is made less by how solid it is already. Where nothing is to be
+/// seen through or taken away from, `Multiplied` and `Subtracted` leave it at that.
+priv fn flat_mixing(mixing: rubra.draw2d.Mixing, has_holes: bool) -> str {
+    let light = match mixing {
+        .Over | .Added | .Prepared => ("one", "one-minus-src-alpha")
+        .Multiplied => ("dst", "one-minus-src-alpha")
+        .Screened => ("one", "one-minus-src")
+        .Subtracted => (if has_holes { "dst-alpha" } else { "one" }, "one")
+    }
+    let keeps_holes = mixing == .Multiplied || mixing == .Subtracted
+    let solid = if keeps_holes { ("zero", "one") } else { ("one", "one-minus-src-alpha") }
+    blend(light, solid, if mixing == .Subtracted { "reverse-subtract" } else { "add" })
+}
+
+/// A picture on a sheet and the way to look into it, or a white dot.
+priv fn flat_image(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    id: Option<rubra.draw2d.ImageId>,
+) -> (u32, u32) needs { Browser } fails { Problem } {
+    let .Some(one) = id else { return (card.white, card.samplers[0]) }
+    let kept: view rubra.draw2d.KeptImage = sheet.kept_images()[one.number()]
+    let blocky: u64 = if kept.look.is_blocky { SAMPLERS_THAT_SMOOTH } else { 0 }
+    let sampler = card.samplers[flat_way(kept.look.right) * 3 + flat_way(kept.look.below) + blocky]
+    if kept.target is .Some(target) { return (shown_target(card, target)?.texture, sampler) }
+    (load_flat_image(mut card, kept)?, sampler)
+}
+
+/// The same numbers as in `way_number`.
+priv fn flat_way(beside: rubra.draw2d.Beside) -> u64 {
+    match beside {
+        .Again => 0
+        .Mirrored => 1
+        .Edge => 2
+    }
+}
+
+priv fn load_flat_image(
+    mut card: Card,
+    kept: rubra.draw2d.KeptImage,
+) -> u32 needs { Browser } fails { Problem } {
+    let is_for_eyes = !kept.look.is_numbers
+    let key = ImageKey { mark: kept.mark, is_for_eyes }
+    if card.images.lookup(key) is .Some(known) {
+        card.images.insert(key, LoadedImage { used: card.shots, ..known })
+        return known.texture
+    }
+    // Letters that were added since the last frame are written beside those that are there.
+    let before = ImageKey { mark: kept.mark_before, is_for_eyes }
+    if kept.only_grows && kept.changed is .Some(part) && card.images.remove(before) is .Some(known) {
+        write_part(known.texture, kept, part)
+        card.images.insert(key, LoadedImage { used: card.shots, ..known })
+        return known.texture
+    }
+    need_size(kept.wide, kept.high)?
+    let sizes = if kept.look.has_sizes { sizes_of(kept.wide, kept.high) } else { 1 }
+    let format = name_of_form(.Plain, is_for_eyes)
+    let use = TO_WRITE | TO_LOOK_INTO | TO_DRAW_ON
+    let texture = texture_with_sizes(format, (kept.wide, kept.high), sizes, use)
+    write_part(texture, kept, (0, 0, kept.wide, kept.high))
+    if sizes > 1 { Browser.make_sizes(texture) }
+    card.images.insert(key, LoadedImage { texture, used: card.shots })
+    texture
+}
+
+/// Writes the dots from the left and top to the right and bottom.
+priv fn write_part(
+    texture: u32,
+    kept: rubra.draw2d.KeptImage,
+    part: (u64, u64, u64, u64),
+) needs { Browser } {
+    let (left, top, right, bottom) = part
+    let row = kept.wide * BYTES_OF_DOT
+    let first = top * row + left * BYTES_OF_DOT
+    let last = (bottom - 1) * row + right * BYTES_OF_DOT
+    let (x, y) = (left.to_u32(), top.to_u32())
+    let (wide, high) = ((right - left).to_u32(), (bottom - top).to_u32())
+    Browser.draw_onto(texture, 0, x, y, wide, high, row.to_u32(), kept.dots[first..last])
+}

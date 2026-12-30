@@ -462,7 +462,12 @@ bumps.
 ## solid_shader
 
 ```blood
-pub fn solid_shader(pictures_used: PicturesUsed, piece: str = "", is_rich: bool = false) -> str
+pub fn solid_shader(
+    pictures_used: PicturesUsed,
+    piece: str = "",
+    is_rich: bool = false,
+    is_solid: bool = false,
+) -> str
 ```
 
 The shader for things: `see` and `paint`. `piece` is the shader of a game, or nothing. A mesh with bones,

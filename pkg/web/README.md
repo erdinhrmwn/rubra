@@ -35,8 +35,10 @@ pub fn main() -> u8 {
 
 ## What it can do
 
-`Window` has the names of [`rubra.macos.Window`](../macos/README.md): `open`, `next_frame`, `show`, `picture`, `seconds`, `wide`, `high`, `sharpness`, `clock`, `shoot`, `quit`, `stay`, `set_title`, `set_full_screen`, `is_full_screen` and `close`. `Host` brings what a game asks of its
-system: the console, the clock, and the files beside the game.
+`Window` has the names of [`rubra.macos.Window`](../macos/README.md): `open`, `next_frame`, `show`, `picture`, `seconds`, `wide`, `high`, `sharpness`, `clock`, `sheet`, `shoot`, `quit`, `stay`, `set_title`, `set_full_screen`, `is_full_screen` and `close`, and for pictures that a game draws into `target`, `paint_into`,
+`paint_sheet_into`, `paint_both_into`, `read_target`, `has_target` and `drop_target`. `Host` brings what a game asks of its system: the console, the clock, and the files beside the game.
+
+What is seen is all there: 3D pictures with their materials and shaders of the game, the sheet with text, masks and effects, and targets. It looks as on the Mac.
 
 ## How it works
 
@@ -46,6 +48,7 @@ system: the console, the clock, and the files beside the game.
 - **The command puts `rubra.web` in the place of `rubra.macos`** in a copy of the game, as both have the same names. What a browser cannot do has the same name too, and says so when it is asked.
 - **WebGPU comes first, and WebGL 2 is to come after it.** Shaders are written in WGSL, which is the language of WebGPU, so nothing has to be translated. WebGL 2 has another language and no lists for its shaders. It needs
   a second writer in `rubra.shader`, and figures and lamps have to read their numbers out of pictures.
+- **What WebGPU leaves out is drawn.** It makes no smaller sizes of a picture, and does not join the samples of depths. A small shader does each in a pass of its own.
 - **Files are there before `main`.** The page fetches everything beside the game and shows how far it is. So `game.assets` is the same as on the Mac. Loading beside the game comes with stage 8.
 - **What is saved** is to be kept in memory and written into the storage of the browser (IndexedDB) after the frame, so that a game does not wait for it.
 - **Sound is to be mixed on the page**, 70 milliseconds ahead, and played by the thread that browsers have for it. Memory shared between threads would be faster, but asks for settings that many hosts do not give.
@@ -70,14 +73,14 @@ system: the console, the clock, and the files beside the game.
 
 ## How it is tested
 
-`rubra web` draws the pictures by which the card of the Mac is judged on a page, once on the card and once on the CPU, and compares them dot by dot in a Chrome without a window. At most 4 dots of 12,288 may differ
-by more than 2 of 255. `rubra check` does it as well. Without Chrome it says that nobody has looked.
+`rubra web` runs the tests of [`rubra.metal`](../metal/README.md) in a Chrome without a window, with the card of the browser in the place of that of the Mac. They say what light, glass, letters, masks and effects have to
+look like, and compare most of it dot by dot with the CPU. 137 of its 142 tests run there and pass, with the same limits as on the Mac. The five others ask for something that only a Mac has. `rubra check` does it as well. Without Chrome it says that nobody has looked.
 
 Before that, on 30 December 2026 with Blood 0.0.26, 210 boxes that fall for 300 steps ended at the same places as on the Mac, to the last bit. So a replay from the Mac should end the same way in a browser.
 
 ## What it needs
 
-[`rubra.shader`](../shader/README.md), [`rubra.draw`](../draw/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.input`](../input/README.md), [`rubra.audio`](../audio/README.md). To build a page also `wasm-ld`, which `brew install lld` brings, or Rust, which brings it along.
+[`rubra.shader`](../shader/README.md), [`rubra.draw`](../draw/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.model`](../model/README.md), [`rubra.input`](../input/README.md), [`rubra.audio`](../audio/README.md). To build a page also `wasm-ld`, which `brew install lld` brings, or Rust, which brings it along.
 
 ## What is missing
 
@@ -87,4 +90,5 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 |---:|---|
 | 7 | `sys.web` |
 
-For now nothing is heard, no key arrives, nothing is saved, and neither the sheet nor pictures on things are drawn. "Collect the Balls" can be built and seen as it is, but not played.
+For now nothing is heard, no key arrives, and nothing is saved. "Collect the Balls" and "Breakout" can be built and seen as they are, but not played. A game that asks for the clipboard, for files that are dropped on it, or for a link
+cannot be built yet. All of it was looked at in Chrome, and not in Firefox or Safari.

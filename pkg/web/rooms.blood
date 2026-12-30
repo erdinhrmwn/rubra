@@ -1,0 +1,144 @@
+/// Where numbers lie on the card until a frame is drawn.
+namespace rubra.web
+
+/// Parts of a buffer that shaders are given one by one have to begin at such a place.
+priv const STEP_OF_PARTS: u64 = 256
+/// Room for a few numbers. A list may never be empty, so there always is some.
+priv const SMALLEST_ROOM: u64 = 256
+
+/// A buffer that is filled anew in each frame, and grows when it has to.
+@derive(Copy)
+priv struct Room { buffer: u32, size: u64, use: u64 }
+
+/// The numbers that all things of a frame share.
+@derive(Copy)
+priv struct Rooms {
+    globals: Room
+    lamps: Room
+    cells: Room
+    materials: Room
+    layers: Room
+    poses: Room
+    solids: Room
+    solid_poses: Room
+    see_through: Room
+    see_through_poses: Room
+    shadows: [Room; 2]
+    shadow_poses: [Room; 2]
+    loose_corners: Room
+    loose_triangles: Room
+    /// Of the sheet.
+    corners: Room
+    triangles: Room
+    numbers: Room
+}
+
+priv fn new_rooms() -> Rooms needs { Browser } {
+    Rooms {
+        globals: new_room(FOR_NUMBERS)
+        lamps: new_room(FOR_LISTS)
+        cells: new_room(FOR_LISTS)
+        materials: new_room(FOR_NUMBERS)
+        layers: new_room(FOR_NUMBERS)
+        poses: new_room(FOR_LISTS)
+        solids: new_room(FOR_CORNERS)
+        solid_poses: new_room(FOR_LISTS)
+        see_through: new_room(FOR_CORNERS)
+        see_through_poses: new_room(FOR_LISTS)
+        shadows: [new_room(FOR_CORNERS), new_room(FOR_CORNERS)]
+        shadow_poses: [new_room(FOR_LISTS), new_room(FOR_LISTS)]
+        loose_corners: new_room(FOR_CORNERS)
+        loose_triangles: new_room(FOR_TRIANGLES)
+        corners: new_room(FOR_LISTS)
+        triangles: new_room(FOR_TRIANGLES)
+        numbers: new_room(FOR_LISTS)
+    }
+}
+
+priv fn drop_rooms(rooms: Rooms) needs { Browser } {
+    let r = rooms
+    for one in [r.globals, r.lamps, r.cells, r.materials, r.layers, r.poses] { Browser.drop(one.buffer) }
+    for one in [r.solids, r.solid_poses, r.see_through, r.see_through_poses] { Browser.drop(one.buffer) }
+    for i in 0..rubra.draw.LAYERS_OF_SHADOWS {
+        for one in [r.shadows[i], r.shadow_poses[i]] { Browser.drop(one.buffer) }
+    }
+    for one in [r.loose_corners, r.loose_triangles] { Browser.drop(one.buffer) }
+    for one in [r.corners, r.triangles, r.numbers] { Browser.drop(one.buffer) }
+}
+
+priv fn new_buffer(size: u64, use: u64) -> u32 needs { Browser } {
+    make("{'make':'buffer','size':$size,'usage':$use}")
+}
+
+priv fn new_room(use: u64) -> Room needs { Browser } {
+    Room { buffer: new_buffer(SMALLEST_ROOM, use), size: SMALLEST_ROOM, use }
+}
+
+/// Makes a room so large that so many bytes fit, with some to spare for the next frames.
+priv fn widen(mut room: Room, size: u64) needs { Browser } {
+    if size <= room.size { return }
+    Browser.drop(room.buffer)
+    room.size = (size + size / 2 + STEP_OF_PARTS) / STEP_OF_PARTS * STEP_OF_PARTS
+    room.buffer = new_buffer(room.size, room.use)
+}
+
+priv fn fill(mut room: Room, numbers: [f32]) needs { Browser } {
+    widen(mut room, numbers.len() * BYTES_OF_FLOAT)
+    if !numbers.is_empty() { Browser.fill(room.buffer, numbers) }
+}
+
+priv fn fill_whole(mut room: Room, numbers: [u32]) needs { Browser } {
+    widen(mut room, numbers.len() * BYTES_OF_FLOAT)
+    if !numbers.is_empty() { Browser.fill_whole(room.buffer, numbers) }
+}
+
+priv fn fill_corners(mut room: Room, corners: [rubra.draw2d.CornerOnCard]) needs { Browser } {
+    widen(mut room, corners.len() * BYTES_OF_FLAT_CORNER)
+    if !corners.is_empty() { Browser.fill_corners(room.buffer, corners) }
+}
+
+/// Four registers of four numbers.
+priv const BYTES_OF_FLAT_CORNER: u64 = 64
+
+/// How many numbers a buffer for small parts has.
+priv const NUMBERS_OF_SCRAPS: u64 = 16384
+
+/// Numbers that only a single pass or order needs. They are gathered, and handed over before the orders are
+/// sent, as a browser has no other way to change a number between two orders.
+priv struct Scraps { buffers: Vec<u32>, turn: u64, numbers: Vec<f32> }
+
+/// Puts a few numbers onto the card, and says where they are.
+priv fn put_scrap(mut card: Card, place: u64, numbers: [f32]) needs { Browser } {
+    if card.scraps.numbers.len() + numbers.len() > NUMBERS_OF_SCRAPS {
+        fill_scraps(mut card)
+        card.scraps.turn += 1
+    }
+    if card.scraps.turn == card.scraps.buffers.len() {
+        card.scraps.buffers.push(new_buffer(NUMBERS_OF_SCRAPS * BYTES_OF_FLOAT, FOR_NUMBERS))
+    }
+    let from = card.scraps.numbers.len() * BYTES_OF_FLOAT
+    push_part(mut card.scraps.numbers, numbers)
+    put(mut card, place, card.scraps.buffers[card.scraps.turn], from, numbers.len() * BYTES_OF_FLOAT)
+}
+
+priv fn fill_scraps(mut card: Card) needs { Browser } {
+    if card.scraps.numbers.is_empty() { return }
+    Browser.fill(card.scraps.buffers[card.scraps.turn], card.scraps.numbers)
+    card.scraps.numbers.clear()
+}
+
+/// Adds numbers that a shader is given by themselves, from where the card lets them begin.
+priv fn push_part(mut all: Vec<f32>, numbers: [f32]) {
+    for one in numbers { all.push(one) }
+    let step = STEP_OF_PARTS / BYTES_OF_FLOAT
+    while all.len() % step != 0 { all.push(0.0) }
+}
+
+/// Sends everything that was ordered. Rooms may be filled anew after that.
+priv fn send(mut card: Card) needs { Browser } {
+    fill_scraps(mut card)
+    card.scraps.turn = 0
+    Browser.send()
+    for group in card.groups { Browser.drop(group) }
+    card.groups.clear()
+}

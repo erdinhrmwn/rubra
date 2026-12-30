@@ -75,6 +75,228 @@ pub bundle Host = { Browser, Console, PageClock, GameFiles }
 
 Everything that a game on a page needs of the browser. `main` provides it.
 
+## Card
+
+```blood
+pub struct Card {
+}
+```
+
+The graphics card of a browser, ready to draw. A window has one.
+
+## Card.shoot
+
+```blood
+pub fn Card.shoot(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot needs { Browser } fails { Problem }
+```
+
+Draws a single picture for itself, and returns its dots.
+
+## Card.shoot_both
+
+```blood
+pub fn Card.shoot_both(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot needs { Browser } fails { Problem }
+```
+
+Draws a single picture with a sheet over it.
+
+## Card.shoot_sheet
+
+```blood
+pub fn Card.shoot_sheet(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot needs { Browser } fails { Problem }
+```
+
+Draws a sheet alone on black.
+
+## Card.close
+
+```blood
+pub fn Card.close(move card: Card) needs { Browser }
+```
+
+Lets go of everything that is on the card. The page keeps the card itself.
+
+## Card.target
+
+```blood
+pub fn Card.target(
+    mut card: Card,
+    wide: u64,
+    high: u64,
+    kind: rubra.draw2d.TargetKind = rubra.draw2d.TargetKind {},
+) -> rubra.draw2d.Target needs { Browser } fails { Problem }
+```
+
+Makes a picture of so many dots to draw into. It is empty and seen through at first, and lasts until
+`drop_target`.
+
+## Card.has_target
+
+```blood
+pub fn Card.has_target(card: Card, target: rubra.draw2d.Target) -> bool
+```
+
+Whether a target is still there.
+
+## Card.drop_target
+
+```blood
+pub fn Card.drop_target(mut card: Card, target: rubra.draw2d.Target) -> bool needs { Browser }
+```
+
+Lets go of a target. A sheet that still shows it cannot be drawn. Returns whether it was there.
+
+## Card.paint_into
+
+```blood
+pub fn Card.paint_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+) needs { Browser } fails { Problem }
+```
+
+Draws a 3D picture into a target, in the place of what was there. Where nothing is it can be seen through
+when `picture.sky` is a plain colour that is not solid, such as `Colour.BLANK`.
+
+## Card.paint_sheet_into
+
+```blood
+pub fn Card.paint_sheet_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    sheet: rubra.draw2d.Sheet,
+) needs { Browser } fails { Problem }
+```
+
+Draws a sheet into a target, in the place of what was there. Where nothing is it can be seen through. The
+sheet may show the target itself, as it was before, to go on with that.
+
+## Card.paint_both_into
+
+```blood
+pub fn Card.paint_both_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+) needs { Browser } fails { Problem }
+```
+
+Draws a 3D picture into a target with a sheet over it, which may have effects.
+
+## Card.read_target
+
+```blood
+pub fn Card.read_target(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+) -> rubra.draw.Shot needs { Browser } fails { Problem }
+```
+
+What is in a target now, as a picture for a file or a test. Light beyond white becomes white.
+
+## Window.target
+
+```blood
+pub fn Window.target(
+    mut w: Window,
+    wide: u64,
+    high: u64,
+    kind: rubra.draw2d.TargetKind = rubra.draw2d.TargetKind {},
+) -> rubra.draw2d.Target needs { Host } fails { Problem }
+```
+
+Makes a picture of so many dots to draw into, such as a map or the screen of a television. It lasts until
+`drop_target`.
+
+```blood
+let map = window.target(200, 200)?
+window.paint_into(map, seen_from_above)?
+let on_sheet = window.sheet.keep_target(map)
+```
+
+## Window.paint_into
+
+```blood
+pub fn Window.paint_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+) needs { Host } fails { Problem }
+```
+
+Draws a 3D picture into a target at once, in the place of what was there. Where nothing is it can be seen
+through when `picture.sky` is a plain colour that is not solid.
+
+## Window.paint_sheet_into
+
+```blood
+pub fn Window.paint_sheet_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    sheet: rubra.draw2d.Sheet,
+) needs { Host } fails { Problem }
+```
+
+Draws a sheet into a target at once, in the place of what was there.
+
+## Window.paint_both_into
+
+```blood
+pub fn Window.paint_both_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+) needs { Host } fails { Problem }
+```
+
+Draws a 3D picture into a target at once, with a sheet over it.
+
+## Window.read_target
+
+```blood
+pub fn Window.read_target(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+) -> rubra.draw.Shot needs { Host } fails { Problem }
+```
+
+What is in a target now, as a picture for a file.
+
+## Window.has_target
+
+```blood
+pub fn Window.has_target(w: Window, target: rubra.draw2d.Target) -> bool
+```
+
+Whether a target is still there.
+
+## Window.drop_target
+
+```blood
+pub fn Window.drop_target(mut w: Window, target: rubra.draw2d.Target) -> bool needs { Host }
+```
+
+Lets go of a target, which no sheet may show any more. Returns whether it was there.
+
 ## Problem
 
 ```blood

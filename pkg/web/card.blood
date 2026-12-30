@@ -9,8 +9,6 @@ priv const BYTES_OF_DOT: u64 = 4
 priv const MOST_DOTS: u64 = 8192
 /// A mesh that was not drawn in so many pictures is taken off the card.
 priv const PICTURES_KEPT: u64 = 60
-/// Parts of a buffer that shaders are given one by one have to begin at such a place.
-priv const STEP_OF_PARTS: u64 = 256
 
 /// What a buffer is for, in the numbers of WebGPU. Each can be written to.
 priv const FOR_TRIANGLES: u64 = 16 | 8
@@ -23,9 +21,9 @@ priv const TO_WRITE: u64 = 2
 priv const TO_LOOK_INTO: u64 = 4
 priv const TO_DRAW_ON: u64 = 16
 
-priv const DEPTH_FORMAT: str = "depth32float"
-/// How the browser keeps the dots of this screen, whichever way that is.
-priv const SCREEN_FORMAT: str = "screen"
+/// Which parts of a dot are written: red, green and blue, and also how solid it is.
+priv const ONLY_COLOURS: u64 = 7
+priv const ALL_PARTS: u64 = 15
 
 /// A mesh on the card, and the number of the picture that it was last drawn in.
 @derive(Copy)
@@ -37,29 +35,6 @@ priv struct Loaded {
     used: u64
 }
 
-/// A buffer that is filled anew in each frame, and grows when it has to.
-@derive(Copy)
-priv struct Room { buffer: u32, size: u64, use: u64 }
-
-/// The numbers that all things of a frame share.
-@derive(Copy)
-priv struct Rooms {
-    globals: Room
-    lamps: Room
-    cells: Room
-    materials: Room
-    layers: Room
-    poses: Room
-    solids: Room
-    solid_poses: Room
-    see_through: Room
-    see_through_poses: Room
-    shadows: [Room; 2]
-    shadow_poses: [Room; 2]
-    loose_corners: Room
-    loose_triangles: Room
-}
-
 /// What a shader finds at a place: a thing on the card and which part of it. A size of 0 is all of it.
 @derive(Copy, Eq)
 priv struct Place { thing: u32, from: u32, size: u32 }
@@ -67,35 +42,47 @@ priv struct Place { thing: u32, from: u32, size: u32 }
 /// Places in the shaders of `rubra.draw` have numbers below this.
 priv const PLACES: u64 = 32
 
-/// The card, ready to draw.
-priv struct Card {
-    pipelines: Map<PipelineKey, u64>
-    ready: Vec<Pipeline>
+/// The graphics card of a browser, ready to draw. A window has one.
+pub struct Card {
+    /// By their places in `ready`.
+    priv pipelines: Map<PipelineKey, u64>
+    priv flat: Map<FlatKey, u64>
+    priv changes: Map<ChangeKey, u64>
+    priv ready: Vec<Pipeline>
     /// By what they say, as many pipelines want the same.
-    layouts: Map<str, u32>
-    rooms: Rooms
-    places: Vec<Place>
-    /// What was handed over last in this pass, and all groups of this frame.
-    handed: Vec<u32>
-    groups: Vec<u32>
-    /// Every way to look into a picture.
-    sampler: u32
-    shadow_sampler: u32
+    priv layouts: Map<str, u32>
+    priv rooms: Rooms
+    priv scraps: Scraps
+    priv places: Vec<Place>
+    /// What was handed over last in this pass, and all groups that were not sent yet.
+    priv handed: Vec<u32>
+    priv groups: Vec<u32>
+    /// By `sampler_number`.
+    priv samplers: Vec<u32>
+    priv sky_sampler: u32
+    priv shadow_sampler: u32
     /// A thing that leaves everything where it is.
-    as_it_is: u32
-    white: u32
-    no_depth: u32
-    shadows: u32
-    shadow_dots: u64
-    /// Samples and depths, as large as the page.
-    papers: Option<Papers>
-    frame: rubra.draw.Frame
-    meshes: Map<u64, Loaded>
-    shots: u64
+    priv as_it_is: u32
+    /// One white dot, for where there is no picture.
+    priv white: u32
+    /// The light and the depth of nothing at all.
+    priv blank: u32
+    priv no_depth: u32
+    priv shadows: u32
+    priv shadow_dots: u64
+    /// What pictures are drawn on before they are done.
+    priv papers: Map<PaperKey, LoadedImage>
+    /// By their numbers, and the number of the next one.
+    priv targets: Map<u64, LoadedTarget>
+    priv next_target: u64
+    priv images: Map<ImageKey, LoadedImage>
+    priv frame: rubra.draw.Frame
+    /// By the mark of a mesh, so that each is handed over only once.
+    priv meshes: Map<u64, Loaded>
+    priv shots: u64
+    /// The size of the last picture on the page.
+    priv size: (u64, u64)
 }
-
-@derive(Copy)
-priv struct Papers { wide: u64, high: u64, samples: u32, depths: u32 }
 
 /// A thing that leaves everything where it is.
 priv const AS_IT_IS: [f32; 16] = [
@@ -106,60 +93,51 @@ priv const AS_IT_IS: [f32; 16] = [
 ]
 
 priv fn open_card() -> Card needs { Browser } fails { Problem } {
-    let rooms = Rooms {
-        globals: new_room(FOR_NUMBERS)
-        lamps: new_room(FOR_LISTS)
-        cells: new_room(FOR_LISTS)
-        materials: new_room(FOR_NUMBERS)
-        layers: new_room(FOR_NUMBERS)
-        poses: new_room(FOR_LISTS)
-        solids: new_room(FOR_CORNERS)
-        solid_poses: new_room(FOR_LISTS)
-        see_through: new_room(FOR_CORNERS)
-        see_through_poses: new_room(FOR_LISTS)
-        shadows: [new_room(FOR_CORNERS), new_room(FOR_CORNERS)]
-        shadow_poses: [new_room(FOR_LISTS), new_room(FOR_LISTS)]
-        loose_corners: new_room(FOR_CORNERS)
-        loose_triangles: new_room(FOR_TRIANGLES)
-    }
-    let white = texture("rgba8unorm-srgb", (1, 1), TO_WRITE | TO_LOOK_INTO)
-    Browser.draw_onto(white, 0, 0, 0, 1, 1, BYTES_OF_DOT.to_u32(), [255u8, 255u8, 255u8, 255u8])
     let as_it_is = new_buffer(AS_IT_IS.len() * BYTES_OF_FLOAT, FOR_CORNERS)
     Browser.fill(as_it_is, AS_IT_IS)
     let card = Card {
         pipelines: Map.new()
+        flat: Map.new()
+        changes: Map.new()
         ready: []
         layouts: Map.new()
-        rooms
+        rooms: new_rooms()
+        scraps: Scraps { buffers: [], turn: 0, numbers: [] }
         places: Vec.filled(PLACES, Place { thing: 0, from: 0, size: 0 })
         handed: []
         groups: []
-        sampler: make("{'make':'sampler','addressModeU':'repeat','addressModeV':'repeat',$SMOOTH}")
-        shadow_sampler: make("{'make':'sampler','compare':'less-equal',$SMOOTH_DOTS}")
+        samplers: all_samplers()
+        sky_sampler: sampler_of("repeat", "clamp-to-edge", false)
+        shadow_sampler: sampler_for_shadows()
         as_it_is
-        white
+        white: dot_on_card(255)
+        blank: dot_on_card(0)
         // Nothing was ever drawn on it, so there is nothing anywhere.
         no_depth: texture(DEPTH_FORMAT, (1, 1), TO_DRAW_ON | TO_LOOK_INTO)
         shadows: shadow_layers(1)
         shadow_dots: 1
-        papers: .None
+        papers: Map.new()
+        targets: Map.new()
+        next_target: 1
+        images: Map.new()
         frame: rubra.draw.Frame.new()
         meshes: Map.new()
         shots: 0
+        size: (0, 0)
     }
     prepare(mut card)?
     card
 }
 
-priv const SMOOTH_DOTS: str = "'minFilter':'linear','magFilter':'linear'"
-priv const SMOOTH: str = "$SMOOTH_DOTS,'mipmapFilter':'linear','maxAnisotropy':8"
+/// A picture of one dot, which has the same amount of everything.
+priv fn dot_on_card(amount: u8) -> u32 needs { Browser } {
+    let made = texture("rgba8unorm", (1, 1), TO_WRITE | TO_LOOK_INTO)
+    Browser.draw_onto(made, 0, 0, 0, 1, 1, BYTES_OF_DOT.to_u32(), [amount; 4])
+    made
+}
 
 /// Makes what is described. Single quotes stand for double ones, which JSON wants.
 priv fn make(how: str) -> u32 needs { Browser } { Browser.make(std.bytes.of_str(how.replace("'", "\""))) }
-
-priv fn new_buffer(size: u64, use: u64) -> u32 needs { Browser } {
-    make("{'make':'buffer','size':$size,'usage':$use}")
-}
 
 priv fn texture(
     format: str,
@@ -169,7 +147,8 @@ priv fn texture(
     layers: u64 = 1,
 ) -> u32 needs { Browser } {
     let (wide, high) = size
-    make("{'make':'texture','format':'$format','size':[$wide,$high,$layers],'usage':$use,'sampleCount':$samples}")
+    let room = "'size':[$wide,$high,$layers],'sampleCount':$samples"
+    make("{'make':'texture','format':'$format',$room,'usage':$use}")
 }
 
 /// The layers of shadows, one behind the other.
@@ -177,30 +156,9 @@ priv fn shadow_layers(dots: u64) -> u32 needs { Browser } {
     texture(DEPTH_FORMAT, (dots, dots), TO_DRAW_ON | TO_LOOK_INTO, 1, rubra.draw.LAYERS_OF_SHADOWS)
 }
 
-/// Room for a few numbers. A list may never be empty, so there always is some.
-priv const SMALLEST_ROOM: u64 = 256
-
-priv fn new_room(use: u64) -> Room needs { Browser } {
-    Room { buffer: new_buffer(SMALLEST_ROOM, use), size: SMALLEST_ROOM, use }
-}
-
-/// Makes a room so large that `count` numbers fit, with some to spare for the next frames.
-priv fn widen(mut room: Room, count: u64) needs { Browser } {
-    let size = count * BYTES_OF_FLOAT
-    if size <= room.size { return }
-    Browser.drop(room.buffer)
-    room.size = (size + size / 2 + STEP_OF_PARTS) / STEP_OF_PARTS * STEP_OF_PARTS
-    room.buffer = new_buffer(room.size, room.use)
-}
-
-priv fn fill(mut room: Room, numbers: [f32]) needs { Browser } {
-    widen(mut room, numbers.len())
-    if !numbers.is_empty() { Browser.fill(room.buffer, numbers) }
-}
-
-priv fn fill_whole(mut room: Room, numbers: [u32]) needs { Browser } {
-    widen(mut room, numbers.len())
-    if !numbers.is_empty() { Browser.fill_whole(room.buffer, numbers) }
+priv fn need_size(wide: u64, high: u64) fails { Problem } {
+    if wide > 0 && high > 0 && wide <= MOST_DOTS && high <= MOST_DOTS { return () }
+    fail Problem { why: "a picture has 1 to $MOST_DOTS dots along each side, and not $wide by $high" }
 }
 
 priv fn put(mut card: Card, place: u64, thing: u32, from: u64 = 0, size: u64 = 0) {
@@ -265,59 +223,80 @@ priv fn drop_mesh(mesh: Loaded) needs { Browser } {
     for one in [corners, changes] { Browser.drop(one) }
 }
 
-/// Takes meshes off the card that were not drawn for a while, and lets go of the groups of this frame.
+/// Takes everything off the card that was not drawn for a while.
 priv fn forget_old(mut card: Card) needs { Browser } {
     let old = [ mark for mark in card.meshes.keys_view() if is_old(card.meshes.lookup(mark), card.shots) ]
     for mark in old {
         if card.meshes.remove(mark) is .Some(mesh) { drop_mesh(mesh) }
     }
-    for group in card.groups { Browser.drop(group) }
-    card.groups.clear()
+    let unused = [ key for key in card.images.keys_view() if is_unused(card.images.lookup(key), card.shots) ]
+    for key in unused {
+        if card.images.remove(key) is .Some(image) { Browser.drop(image.texture) }
+    }
+    forget_papers(mut card)
 }
 
 priv fn is_old(mesh: Option<Loaded>, shots: u64) -> bool {
     mesh is .Some(one) && one.used + PICTURES_KEPT < shots
 }
 
-/// What is drawn on before the samples are joined, as large as the page.
-priv fn papers_for(mut card: Card, wide: u64, high: u64) -> Papers needs { Browser } fails { Problem } {
-    if wide == 0 || high == 0 || wide > MOST_DOTS || high > MOST_DOTS {
-        fail Problem { why: "a picture has 1 to $MOST_DOTS dots along each side, and not $wide by $high" }
-    }
-    if card.papers is .Some(known) {
-        if known.wide == wide && known.high == high { return known }
-        for one in [known.samples, known.depths] { Browser.drop(one) }
-    }
-    let papers = Papers {
-        wide
-        high
-        samples: texture(SCREEN_FORMAT, (wide, high), TO_DRAW_ON, SAMPLES)
-        depths: texture(DEPTH_FORMAT, (wide, high), TO_DRAW_ON, SAMPLES)
-    }
-    card.papers = .Some(papers)
-    papers
-}
-
-/// Draws a picture onto the page.
+/// Draws a picture onto the page, with a sheet over it.
 priv fn show_picture(
     mut card: Card,
     picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
     wide: u64,
     high: u64,
 ) needs { Browser } fails { Problem } {
-    paint(mut card, picture, wide, high, 0)?
-    Browser.send()
+    need_size(wide, high)?
+    if card.size != (wide, high) {
+        forget_papers(mut card, true)
+        card.size = (wide, high)
+    }
+    order_all(mut card, .Some(picture), .Some(sheet), Onto { texture: 0, wide, high })?
 }
 
-/// Draws a picture for itself, and returns its dots.
-priv fn shoot_picture(
+/// Draws a single picture for itself, and returns its dots.
+pub fn Card.shoot(
     mut card: Card,
     picture: rubra.draw.Picture,
     wide: u64,
     high: u64,
 ) -> rubra.draw.Shot needs { Browser } fails { Problem } {
-    let onto = texture(SCREEN_FORMAT, (wide, high), TO_DRAW_ON | TO_READ_BACK)
-    let drawn = try paint(mut card, picture, wide, high, onto)
+    shoot_any(mut card, .Some(picture), .None, wide, high)?
+}
+
+/// Draws a single picture with a sheet over it.
+pub fn Card.shoot_both(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot needs { Browser } fails { Problem } {
+    shoot_any(mut card, .Some(picture), .Some(sheet), wide, high)?
+}
+
+/// Draws a sheet alone on black.
+pub fn Card.shoot_sheet(
+    mut card: Card,
+    sheet: rubra.draw2d.Sheet,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot needs { Browser } fails { Problem } {
+    shoot_any(mut card, .None, .Some(sheet), wide, high)?
+}
+
+priv fn shoot_any(
+    mut card: Card,
+    picture: Option<view rubra.draw.Picture>,
+    sheet: Option<view rubra.draw2d.Sheet>,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot needs { Browser } fails { Problem } {
+    need_size(wide, high)?
+    let onto = texture(name_of_format(Format.ForEyes), (wide, high), TO_DRAW_ON | TO_READ_BACK)
+    let drawn = try order_all(mut card, picture, sheet, Onto { texture: onto, wide, high })
     let dots: Vec<u8> = Vec.filled(wide * high * BYTES_OF_DOT, 0)
     if drawn.is_ok() { Browser.look(onto, mut dots) }
     Browser.drop(onto)
@@ -325,13 +304,25 @@ priv fn shoot_picture(
     rubra.draw.Shot { wide, high, dots }
 }
 
-/// Lets go of everything on the card that belongs to pictures. The page keeps the card itself.
-priv fn close_card(move card: Card) needs { Browser } {
+/// Lets go of everything that is on the card. The page keeps the card itself.
+pub fn Card.close(move card: Card) needs { Browser } {
     for mark in card.meshes.keys_view() {
         if card.meshes.lookup(mark) is .Some(mesh) { drop_mesh(mesh) }
     }
-    if card.papers is .Some(papers) {
-        for one in [papers.samples, papers.depths] { Browser.drop(one) }
+    for key in card.images.keys_view() {
+        if card.images.lookup(key) is .Some(image) { Browser.drop(image.texture) }
     }
-    Browser.drop(card.shadows)
+    for number in card.targets.keys_view() {
+        if card.targets.lookup(number) is .Some(target) { release_target(target) }
+    }
+    forget_papers(mut card, true)
+    drop_rooms(card.rooms)
+    for one in card.scraps.buffers { Browser.drop(one) }
+    for one in card.ready { Browser.drop(one.number) }
+    for text in card.layouts.keys_view() {
+        if card.layouts.lookup(text) is .Some(layout) { Browser.drop(layout) }
+    }
+    for one in card.samplers { Browser.drop(one) }
+    for one in [card.sky_sampler, card.shadow_sampler, card.as_it_is, card.shadows] { Browser.drop(one) }
+    for one in [card.white, card.blank, card.no_depth] { Browser.drop(one) }
 }

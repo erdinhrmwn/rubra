@@ -14,6 +14,7 @@ priv struct PipelineKey {
     purpose: Purpose
     /// Whether the mesh bends or has more to say at its corners.
     is_rich: bool
+    form: Form = Form {}
 }
 
 /// A pipeline on the card, what it wants to be handed, and at which places.
@@ -35,6 +36,7 @@ priv fn pipeline_of_material(
     material: rubra.draw.KeptMaterial,
     purpose: Purpose,
     is_rich: bool,
+    form: Form,
 ) -> u64 needs { Browser } fails { Problem } {
     let (shader, piece): (u64, str) = (0, "")
     if material.shader is .Some(id) {
@@ -49,6 +51,7 @@ priv fn pipeline_of_material(
     if purpose != .Shadows {
         key.pictures = material.pictures_used
         key.states = material.states
+        key.form = form
     }
     pipeline_for(mut card, piece, key)?
 }
@@ -63,25 +66,39 @@ priv fn pipeline_for(
     let source = match key.purpose {
         .Sky => rubra.draw.sky_shader()
         .Shadows => rubra.draw.shadow_shader(piece, key.is_rich)
-        .Things | .Loose => rubra.draw.solid_shader(key.pictures, piece, key.is_rich)
+        .Things | .Loose => rubra.draw.solid_shader(key.pictures, piece, key.is_rich, is_solid(key))
     }
+    let made = pipeline_with(mut card, source, "a shader", description_of(key))?
+    card.pipelines.insert(key, made)
+    made
+}
+
+/// Whether it has to be said of every dot that it is solid, whatever its shader says besides its colour.
+priv fn is_solid(key: PipelineKey) -> bool { key.form.has_holes && key.states.mixing == .Solid }
+
+/// Makes a pipeline of a shader in WGSL. `how` is everything about it but its shader and its layout. `what`
+/// it is for is said when the shader has a mistake.
+priv fn pipeline_with(
+    mut card: Card,
+    source: str,
+    what: str,
+    how: str,
+) -> u64 needs { Browser } fails { Problem } {
     let shader = rubra.shader.read(source) catch {
-        wrong => fail Problem { why: "line ${wrong.line} of a shader: ${wrong.why}" }
+        wrong => fail Problem { why: "line ${wrong.line} of $what: ${wrong.why}" }
     }
     let bindings = shader.bindings()
     let layout = layout_for(mut card, bindings)
     let code = Browser.make(std.bytes.of_str("{\"make\":\"shader\",\"code\":${std.json.encode(source)}}"))
-    let number = make(description_of(key, code, layout))
+    let number = make("{'make':'pipeline','shader':$code,'layout':$layout,$how}")
     // The card holds on to what it needs of it.
     Browser.drop(code)
     card.ready.push(Pipeline { number, layout, places: [ one.number for one in bindings ] })
-    let place = card.ready.len() - 1
-    card.pipelines.insert(key, place)
-    place
+    card.ready.len() - 1
 }
 
-/// Everything about a pipeline but its shader, in the words of WebGPU.
-priv fn description_of(key: PipelineKey, shader: u32, layout: u32) -> str {
+/// Everything about a pipeline for a 3D picture but its shader, in the words of WebGPU.
+priv fn description_of(key: PipelineKey) -> str {
     let states = key.states
     let (corners, dots) = match key.purpose {
         .Sky => ("see_sky", "paint_sky")
@@ -107,30 +124,35 @@ priv fn description_of(key: PipelineKey, shader: u32, layout: u32) -> str {
         .Both => "none"
     }
     let is_shadow = key.purpose == .Shadows
-    let colours = "{'format':'$SCREEN_FORMAT','writeMask':7${mixing_of(states.mixing)}}"
+    let has_holes = key.form.has_holes
+    let written: u64 = if has_holes { ALL_PARTS } else { ONLY_COLOURS }
+    let format = name_of_format(format_of(key.form))
+    let colours = "{'format':'$format','writeMask':$written${mixing_of(states.mixing, has_holes)}}"
     let painted = if is_shadow { "" } else { "'fragment':{'entryPoint':'$dots','targets':[$colours]}," }
     // What lies before the first layer still throws its shadow into it.
     let pressed = if is_shadow { ",'unclippedDepth':true" } else { "" }
     let depth = "{'format':'$DEPTH_FORMAT','depthWriteEnabled':$hides,'depthCompare':'$compare'}"
     let samples = if is_shadow { 1u64 } else { SAMPLES }
     let parts = [
-        "{'make':'pipeline','shader':$shader,'layout':$layout"
         "'vertex':{'entryPoint':'$corners','buffers':[$buffers]}"
         "$painted'primitive':{'topology':'triangle-list','cullMode':'$side'$pressed}"
         "'depthStencil':$depth"
-        "'multisample':{'count':$samples}}"
+        "'multisample':{'count':$samples}"
     ]
     std.text.join(parts.to_vec(), ",")
 }
 
-/// How new light goes together with what is there, as in `rubra.metal`.
-priv fn mixing_of(mixing: rubra.draw.Mixing) -> str {
-    let rest = match mixing {
-        .Solid => return ""
-        .SeeThrough => "one-minus-src-alpha"
-        .Added => "one"
+/// How new light goes together with what is there, and how solid that then is.
+priv fn mixing_of(mixing: rubra.draw.Mixing, has_holes: bool) -> str {
+    match mixing {
+        .Solid => ""
+        .SeeThrough => {
+            let solid = if has_holes { ("one", "one-minus-src-alpha") } else { ("one", "zero") }
+            blend(("src-alpha", "one-minus-src-alpha"), solid)
+        }
+        // Light that is added hides nothing.
+        .Added => blend(("src-alpha", "one"), if has_holes { ("zero", "one") } else { ("one", "zero") })
     }
-    ",'blend':{'color':{'srcFactor':'src-alpha','dstFactor':'$rest'},'alpha':{}}"
 }
 
 /// How corners and things lie in memory, in the order of the places in the shader. Loose corners have a

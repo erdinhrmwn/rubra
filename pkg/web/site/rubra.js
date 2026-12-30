@@ -72,10 +72,10 @@ function group(layout, at, count) {
     return keep(device.createBindGroup({ layout: things[layout], entries }));
 }
 
-/** Numbers of four bytes each. */
-function fill(buffer, at, count) {
-    device.queue.writeBuffer(things[buffer], 0, bytes(at, count * 4));
-}
+/** Writes `count` things of so many bytes each. */
+const fill = (each) => (buffer, at, count) => {
+    device.queue.writeBuffer(things[buffer], 0, bytes(at, count * each));
+};
 
 function drop(number) {
     things[number]?.destroy?.();
@@ -86,7 +86,7 @@ function drop(number) {
 /** The picture of the screen changes with each frame, and is number 0. */
 function viewed(number, how) {
     if (number === 0) return context.getCurrentTexture().createView({ format: screenFormat });
-    return things[number].createView(how);
+    return things[number].createView(how ?? { mipLevelCount: 1 });
 }
 
 function beginPass(at, count) {
@@ -104,6 +104,76 @@ function beginPass(at, count) {
 function send() {
     if (orders) device.queue.submit([orders.finish()]);
     orders = undefined;
+}
+
+/** Shaders of what a browser cannot do by itself, each over a whole picture. */
+const COVER = `
+@vertex fn cover(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+`;
+const HALVE = `${COVER}
+@group(0) @binding(0) var larger: texture_2d<f32>;
+@group(0) @binding(1) var between: sampler;
+@fragment fn paint(@builtin(position) dot: vec4f) -> @location(0) vec4f {
+    let size = max(vec2f(textureDimensions(larger)) / 2.0, vec2f(1.0));
+    return textureSampleLevel(larger, between, dot.xy / floor(size), 0.0);
+}
+`;
+const JOIN = `${COVER}
+@group(0) @binding(0) var samples: texture_depth_multisampled_2d;
+@fragment fn paint(@builtin(position) dot: vec4f) -> @builtin(frag_depth) f32 {
+    return textureLoad(samples, vec2i(dot.xy), 0);
+}
+`;
+
+/** Pipelines for these, by the format that they draw onto. */
+const covers = new Map();
+
+function coverFor(code, format) {
+    if (covers.has(format)) return covers.get(format);
+    const module = device.createShaderModule({ code });
+    const isDepth = format.startsWith("depth");
+    const made = device.createRenderPipeline({
+        layout: "auto",
+        vertex: { module },
+        fragment: { module, targets: isDepth ? [] : [{ format }] },
+        depthStencil: isDepth ? { format, depthWriteEnabled: true, depthCompare: "always" } : undefined,
+    });
+    covers.set(format, made);
+    return made;
+}
+
+function cover(encoder, pipeline, resources, onto) {
+    const entries = resources.map((resource, binding) => ({ binding, resource }));
+    const covering = encoder.beginRenderPass(onto);
+    covering.setPipeline(pipeline);
+    covering.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }));
+    covering.draw(3);
+    covering.end();
+}
+
+let between;
+
+/** Every smaller size of a texture is the one before it, looked at in the middle between its dots. */
+function makeSizes(number) {
+    const texture = things[number];
+    const encoder = device.createCommandEncoder();
+    const pipeline = coverFor(HALVE, texture.format);
+    between ??= device.createSampler({ minFilter: "linear", magFilter: "linear" });
+    const sized = (baseMipLevel) => texture.createView({ baseMipLevel, mipLevelCount: 1 });
+    for (let level = 1; level < texture.mipLevelCount; level++) {
+        const colours = { view: sized(level), loadOp: "clear", storeOp: "store" };
+        cover(encoder, pipeline, [sized(level - 1), between], { colorAttachments: [colours] });
+    }
+    device.queue.submit([encoder.finish()]);
+}
+
+function joinDepths(from, onto) {
+    const [samples, joined] = [things[from], things[onto]];
+    const depths = { view: joined.createView(), depthLoadOp: "clear", depthClearValue: 0, depthStoreOp: "store" };
+    const pass = { colorAttachments: [], depthStencilAttachment: depths };
+    cover(orders, coverFor(JOIN, joined.format), [samples.createView()], pass);
 }
 
 /** The dots of a texture, row after row, with red first. */
@@ -165,8 +235,12 @@ const game = {
     rubra_make: make,
     rubra_group: group,
     rubra_drop: drop,
-    rubra_fill: fill,
-    rubra_fill_whole: fill,
+    rubra_fill: fill(4),
+    rubra_fill_whole: fill(4),
+    rubra_fill_corners: fill(64),
+    rubra_has: (at, count) => Number(device.features.has(text(at, count))),
+    rubra_make_sizes: makeSizes,
+    rubra_join_depths: joinDepths,
     rubra_draw_onto(number, level, x, y, width, height, row, at, count) {
         const texture = things[number];
         const place = { texture, mipLevel: level, origin: { x, y } };
@@ -179,6 +253,7 @@ const game = {
     rubra_hand: (group) => pass.setBindGroup(0, things[group]),
     rubra_corners: (slot, buffer) => pass.setVertexBuffer(slot, things[buffer]),
     rubra_triangles: (buffer) => pass.setIndexBuffer(things[buffer], "uint32"),
+    rubra_cut: (x, y, wide, high) => pass.setScissorRect(x, y, wide, high),
     rubra_draw: (count, many, first, from) => pass.drawIndexed(count, many, first, 0, from),
     rubra_draw_plain: (count) => pass.draw(count),
 };

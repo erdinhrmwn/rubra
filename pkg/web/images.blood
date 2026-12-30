@@ -1,0 +1,181 @@
+/// Pictures on the card, and how shaders look into them.
+namespace rubra.web
+
+/// A picture that was not used in so many pictures is taken off the card.
+priv const PICTURES_KEPT_FOR_IMAGES: u64 = 3600
+/// Cards take pictures of blocks only when they are whole blocks wide and high.
+priv const SIDE_OF_BLOCK: u64 = 4
+/// So many samplers come before those that leave dots as squares.
+priv const SAMPLERS_THAT_SMOOTH: u64 = 9
+/// The one that goes on with the dots at the edge both ways.
+priv const EDGE_SAMPLER: u64 = 8
+
+/// How numbers of dots are kept.
+@derive(Copy, Eq, Hash)
+priv enum Format {
+    /// As the screen has them.
+    ForEyes
+    /// Light may go beyond white, which takes twice the room.
+    Bright
+    /// Only how much of a dot is let through.
+    OnePart
+    Depth
+}
+
+priv const DEPTH_FORMAT: str = "depth32float"
+
+/// The name that WebGPU has for it. "screen" is however the browser keeps the dots of this screen.
+priv fn name_of_format(format: Format) -> str {
+    match format {
+        .ForEyes => "screen"
+        .Bright => "rgba16float"
+        .OnePart => "r8unorm"
+        .Depth => DEPTH_FORMAT
+    }
+}
+
+/// Which picture, and whether its numbers are encoded for the eye, as those of colours are.
+@derive(Copy, Eq, Hash)
+priv struct ImageKey { mark: u64, is_for_eyes: bool }
+
+@derive(Copy)
+priv struct LoadedImage { texture: u32, used: u64 }
+
+/// Puts a picture on the card with all its smaller sizes, or finds it there.
+priv fn load_image(
+    mut card: Card,
+    kept: rubra.draw.KeptImage,
+    is_for_eyes: bool,
+) -> u32 needs { Browser } fails { Problem } {
+    let key = ImageKey { mark: kept.mark, is_for_eyes }
+    if card.images.lookup(key) is .Some(known) {
+        card.images.insert(key, LoadedImage { used: card.shots, ..known })
+        return known.texture
+    }
+    need_size(kept.wide, kept.high)?
+    let texture = if kept.needs_sizes() {
+        image_with_made_sizes(kept, is_for_eyes)
+    } else if takes(kept) {
+        image_as_it_is(kept.packed, is_for_eyes)
+    } else {
+        image_as_it_is(kept.unpacked(is_for_eyes), is_for_eyes)
+    }
+    card.images.insert(key, LoadedImage { texture, used: card.shots })
+    texture
+}
+
+/// Whether the card takes a picture without unpacking it.
+priv fn takes(kept: rubra.draw.KeptImage) -> bool needs { Browser } {
+    let feature = match kept.packed.form {
+        .Plain => return true
+        .Bc3 | .Bc7 => "texture-compression-bc"
+        .Astc => "texture-compression-astc"
+    }
+    kept.wide % SIDE_OF_BLOCK == 0
+        && kept.high % SIDE_OF_BLOCK == 0
+        && Browser.has(std.bytes.of_str(feature)) == 1
+}
+
+/// The name that WebGPU has for a form.
+priv fn name_of_form(form: rubra.model.PictureForm, is_for_eyes: bool) -> str {
+    let name = match form {
+        .Plain => "rgba8unorm"
+        .Bc3 => "bc3-rgba-unorm"
+        .Bc7 => "bc7-rgba-unorm"
+        .Astc => "astc-4x4-unorm"
+    }
+    if is_for_eyes { "$name-srgb" } else { name }
+}
+
+/// A picture with the sizes that it came with.
+priv fn image_as_it_is(packed: rubra.model.PackedPicture, is_for_eyes: bool) -> u32 needs { Browser } {
+    let first: view rubra.model.PictureLevel = packed.levels[0]
+    let size = (first.width.to_u64(), first.height.to_u64())
+    let format = name_of_form(packed.form, is_for_eyes)
+    let texture = texture_with_sizes(format, size, packed.levels.len(), TO_WRITE | TO_LOOK_INTO)
+    for i in 0..packed.levels.len() {
+        let one: view rubra.model.PictureLevel = packed.levels[i]
+        let (wide, high) = (one.width, one.height)
+        if packed.form.is_blocks() {
+            // The smallest sizes still are one whole block.
+            let side = SIDE_OF_BLOCK.to_u32()
+            wide = (wide + side - 1) / side * side
+            high = (high + side - 1) / side * side
+        }
+        let row = packed.form.row_bytes(one.width).to_u32()
+        Browser.draw_onto(texture, i.to_u32(), 0, 0, wide, high, row, one.bytes)
+    }
+    texture
+}
+
+/// A picture of plain dots, of which the card makes the smaller sizes.
+priv fn image_with_made_sizes(kept: rubra.draw.KeptImage, is_for_eyes: bool) -> u32 needs { Browser } {
+    let (wide, high) = (kept.wide.to_u32(), kept.high.to_u32())
+    let sizes = sizes_of(kept.wide, kept.high)
+    let format = name_of_form(.Plain, is_for_eyes)
+    let use = TO_WRITE | TO_LOOK_INTO | TO_DRAW_ON
+    let texture = texture_with_sizes(format, (kept.wide, kept.high), sizes, use)
+    let row = wide * BYTES_OF_DOT.to_u32()
+    Browser.draw_onto(texture, 0, 0, 0, wide, high, row, kept.packed.levels[0].bytes)
+    if sizes > 1 { Browser.make_sizes(texture) }
+    texture
+}
+
+priv fn texture_with_sizes(format: str, size: (u64, u64), sizes: u64, use: u64) -> u32 needs { Browser } {
+    let (wide, high) = size
+    make("{'make':'texture','format':'$format','size':[$wide,$high],'usage':$use,'mipLevelCount':$sizes}")
+}
+
+/// How often a picture can be halved until it is one dot, and the picture itself.
+priv fn sizes_of(wide: u64, high: u64) -> u64 {
+    let left = std.num.max(wide, high)
+    let sizes: u64 = 1
+    while left > 1 {
+        left /= 2
+        sizes += 1
+    }
+    sizes
+}
+
+/// The number of a sampler among those of a card.
+priv fn sampler_number(use: rubra.draw.ImageUse) -> u64 {
+    let blocky: u64 = if use.is_blocky { SAMPLERS_THAT_SMOOTH } else { 0 }
+    way_number(use.right) * 3 + way_number(use.below) + blocky
+}
+
+priv fn way_number(way: rubra.model.Beside) -> u64 {
+    match way {
+        .Again => 0
+        .Mirrored => 1
+        .Edge => 2
+    }
+}
+
+/// Every way to look into a picture of a material, by `sampler_number`.
+priv fn all_samplers() -> Vec<u32> needs { Browser } {
+    let ways = ["repeat", "mirror-repeat", "clamp-to-edge"]
+    let samplers: Vec<u32> = []
+    for is_blocky in [false, true] {
+        for right in ways {
+            for below in ways { samplers.push(sampler_of(right, below, is_blocky)) }
+        }
+    }
+    samplers
+}
+
+priv fn sampler_of(right: str, below: str, is_blocky: bool) -> u32 needs { Browser } {
+    let beside = "'addressModeU':'$right','addressModeV':'$below'"
+    // How often a picture is looked at that is seen from the side, so that it stays sharp.
+    let (larger, looks) = if is_blocky { ("nearest", 1u64) } else { ("linear", 8u64) }
+    let smooth = "'minFilter':'linear','mipmapFilter':'linear'"
+    make("{'make':'sampler',$beside,$smooth,'magFilter':'$larger','maxAnisotropy':$looks}")
+}
+
+/// Asks four dots of a shadow at once whether something is behind them, and mixes the answers.
+priv fn sampler_for_shadows() -> u32 needs { Browser } {
+    make("{'make':'sampler','compare':'less-equal','minFilter':'linear','magFilter':'linear'}")
+}
+
+priv fn is_unused(image: Option<LoadedImage>, shots: u64) -> bool {
+    image is .Some(one) && one.used + PICTURES_KEPT_FOR_IMAGES < shots
+}

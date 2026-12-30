@@ -1,0 +1,110 @@
+/// What is drawn on before a picture is done: samples with their depths, and pictures in between. They are
+/// kept from frame to frame.
+namespace rubra.web
+
+/// How light is kept in what is drawn on.
+@derive(Copy, Eq, Hash)
+priv struct Form {
+    /// Whether light may go beyond white.
+    is_bright: bool = false
+    /// Whether it is kept how solid each dot is, as in a target that is seen through.
+    has_holes: bool = false
+}
+
+priv fn format_of(form: Form) -> Format { if form.is_bright { .Bright } else { .ForEyes } }
+
+/// Which paper. Those that are alike have different numbers.
+@derive(Copy, Eq, Hash)
+priv struct PaperKey {
+    wide: u64
+    high: u64
+    format: Format
+    samples: u64 = 1
+    number: u64 = 0
+}
+
+/// Numbers of papers that hold depths: of solid things while the rest is drawn, and of the whole 3D picture.
+priv const DEPTH_OF_SOLIDS: u64 = 0
+priv const DEPTH_OF_ALL: u64 = 1
+/// Two pictures take turns: while one is looked into, the next one is made. Smaller ones come behind them.
+priv const PICTURES_IN_TURN: u64 = 2
+
+/// A paper, which is made when there is none like it yet.
+priv fn paper_for(mut card: Card, key: PaperKey) -> u32 needs { Browser } {
+    if card.papers.lookup(key) is .Some(known) {
+        card.papers.insert(key, LoadedImage { used: card.shots, ..known })
+        return known.texture
+    }
+    // Of samples only depths are looked into, when they are joined.
+    let use = if key.samples == 1 || key.format == .Depth { TO_DRAW_ON | TO_LOOK_INTO } else { TO_DRAW_ON }
+    let made = texture(name_of_format(key.format), (key.wide, key.high), use, key.samples)
+    card.papers.insert(key, LoadedImage { texture: made, used: card.shots })
+    made
+}
+
+/// Lets go of papers that were not used for a while, or of all of them. While a window is pulled larger none
+/// of the old ones fit any more, and there would soon be very many.
+priv fn forget_papers(mut card: Card, are_all_old: bool = false) needs { Browser } {
+    let old = [
+        key for key in card.papers.keys_view()
+        if are_all_old || is_paper_old(card.papers.lookup(key), card.shots)
+    ]
+    for key in old {
+        if card.papers.remove(key) is .Some(paper) { Browser.drop(paper.texture) }
+    }
+}
+
+priv fn is_paper_old(paper: Option<LoadedImage>, shots: u64) -> bool {
+    paper is .Some(one) && one.used + PICTURES_KEPT < shots
+}
+
+/// One pass over the whole picture: what is there before it, and what becomes of it.
+@derive(Copy)
+priv struct Pass {
+    samples: u32
+    depths: u32
+    /// The colour of an empty picture, or nothing to go on with what is there.
+    clear: Option<math.Vec4>
+    /// What the samples are joined onto, and whether another pass goes on with them.
+    joined: Option<u32>
+    is_kept: bool
+    /// The same for depths.
+    has_depths: bool = false
+    depth_joined: Option<u32> = .None
+    are_depths_kept: bool = false
+}
+
+/// Begins a pass, in which nothing was handed over yet. Whoever calls it ends it with `end_pass`.
+priv fn begin_pass(mut card: Card, pass: Pass) needs { Browser } {
+    let before = if pass.clear is .Some(c) {
+        "'loadOp':'clear','clearValue':[${c.x},${c.y},${c.z},${c.w}]"
+    } else {
+        "'loadOp':'load'"
+    }
+    let joined = if pass.joined is .Some(onto) { "'resolveTarget':$onto," } else { "" }
+    let after = if pass.is_kept { "store" } else { "discard" }
+    let colours = "{'view':${pass.samples},$joined$before,'storeOp':'$after'}"
+    let depth_before = if pass.has_depths { "load" } else { "clear" }
+    // Depths are joined by a pass of their own, which has to find them.
+    let depth_after = if pass.are_depths_kept || pass.depth_joined.is_some() { "store" } else { "discard" }
+    let how = "'depthLoadOp':'$depth_before','depthStoreOp':'$depth_after','depthClearValue':0"
+    let depths = "{'view':${pass.depths},$how}"
+    begin(mut card, "{'colorAttachments':[$colours],'depthStencilAttachment':$depths}")
+}
+
+priv fn end_pass(pass: Pass) needs { Browser } {
+    Browser.end()
+    if pass.depth_joined is .Some(onto) { Browser.join_depths(pass.depths, onto) }
+}
+
+/// Begins a pass that makes a picture with one sample for each dot out of others. What was on it only stays
+/// when something is added to that.
+priv fn begin_change(mut card: Card, onto: u32, adds: bool) needs { Browser } {
+    let before = if adds { "load" } else { "clear" }
+    begin(mut card, "{'colorAttachments':[{'view':$onto,'loadOp':'$before','storeOp':'store'}]}")
+}
+
+priv fn begin(mut card: Card, pass: str) needs { Browser } {
+    card.handed.clear()
+    Browser.begin(std.bytes.of_str(pass.replace("'", "\"")))
+}

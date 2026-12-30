@@ -1,0 +1,227 @@
+/// Pictures on the card that a game draws into.
+namespace rubra.web
+
+/// A target as it lies on the card.
+@derive(Copy)
+priv struct LoadedTarget {
+    texture: u32
+    depth: Option<u32>
+    /// What takes turns with these two when a target is shown while it is drawn into.
+    spare: Option<(u32, Option<u32>)>
+    /// How the 3D picture in it was seen.
+    below: rubra.draw2d.Below
+}
+
+/// Makes a picture of so many dots to draw into. It is empty and seen through at first, and lasts until
+/// `drop_target`.
+pub fn Card.target(
+    mut card: Card,
+    wide: u64,
+    high: u64,
+    kind: rubra.draw2d.TargetKind = rubra.draw2d.TargetKind {},
+) -> rubra.draw2d.Target needs { Browser } fails { Problem } {
+    need_size(wide, high)?
+    let target = rubra.draw2d.Target { wide, high, kind, number: card.next_target }
+    let (texture, depth) = target_textures(target)
+    let below = rubra.draw2d.Below {}
+    card.targets.insert(target.number, LoadedTarget { texture, depth, spare: .None, below })
+    card.next_target += 1
+    card.paint_sheet_into(target, rubra.draw2d.Sheet.new())?
+    target
+}
+
+priv fn target_textures(target: rubra.draw2d.Target) -> (u32, Option<u32>) needs { Browser } {
+    let format = format_of(Form { is_bright: target.kind.is_bright })
+    let sizes = if target.kind.has_sizes { sizes_of(target.wide, target.high) } else { 1 }
+    let size = (target.wide, target.high)
+    let made = texture_with_sizes(name_of_format(format), size, sizes, TO_DRAW_ON | TO_LOOK_INTO)
+    if !target.kind.has_depth { return (made, .None) }
+    (made, .Some(texture(DEPTH_FORMAT, size, TO_DRAW_ON | TO_LOOK_INTO)))
+}
+
+/// Whether a target is still there.
+pub fn Card.has_target(card: Card, target: rubra.draw2d.Target) -> bool {
+    card.targets.contains(target.number)
+}
+
+/// Lets go of a target. A sheet that still shows it cannot be drawn. Returns whether it was there.
+pub fn Card.drop_target(mut card: Card, target: rubra.draw2d.Target) -> bool needs { Browser } {
+    let .Some(loaded) = card.targets.remove(target.number) else { return false }
+    release_target(loaded)
+    true
+}
+
+priv fn release_target(loaded: LoadedTarget) needs { Browser } {
+    Browser.drop(loaded.texture)
+    if loaded.depth is .Some(depth) { Browser.drop(depth) }
+    if loaded.spare is .Some((texture, depth)) {
+        Browser.drop(texture)
+        if depth is .Some(other) { Browser.drop(other) }
+    }
+}
+
+/// Draws a 3D picture into a target, in the place of what was there. Where nothing is it can be seen through
+/// when `picture.sky` is a plain colour that is not solid, such as `Colour.BLANK`.
+pub fn Card.paint_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+) needs { Browser } fails { Problem } {
+    paint_target(mut card, target, .Some(picture), .None)?
+}
+
+/// Draws a sheet into a target, in the place of what was there. Where nothing is it can be seen through. The
+/// sheet may show the target itself, as it was before, to go on with that.
+pub fn Card.paint_sheet_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    sheet: rubra.draw2d.Sheet,
+) needs { Browser } fails { Problem } {
+    paint_target(mut card, target, .None, .Some(sheet))?
+}
+
+/// Draws a 3D picture into a target with a sheet over it, which may have effects.
+pub fn Card.paint_both_into(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+) needs { Browser } fails { Problem } {
+    paint_target(mut card, target, .Some(picture), .Some(sheet))?
+}
+
+priv fn paint_target(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+    picture: Option<view rubra.draw.Picture>,
+    sheet: Option<view rubra.draw2d.Sheet>,
+) needs { Browser } fails { Problem } {
+    let loaded = shown_target(card, target)?
+    let shows_itself = sheet is .Some(flat) && flat.shows(target)
+    let (texture, depth) = (loaded.texture, loaded.depth)
+    if shows_itself {
+        let spare = loaded.spare ?? target_textures(target)
+        // Kept at once, so that nothing is lost when drawing fails.
+        loaded.spare = .Some(spare)
+        card.targets.insert(target.number, loaded)
+        texture = spare.0
+        depth = spare.1
+    }
+    order_all(mut card, picture, sheet, Onto {
+        texture
+        wide: target.wide
+        high: target.high
+        form: Form { is_bright: target.kind.is_bright, has_holes: true }
+        depth
+    })?
+    if target.kind.has_sizes && sizes_of(target.wide, target.high) > 1 { Browser.make_sizes(texture) }
+    if shows_itself {
+        loaded.spare = .Some((loaded.texture, loaded.depth))
+        loaded.texture = texture
+        loaded.depth = depth
+    }
+    if picture.is_some() { loaded.below = rubra.draw2d.Below.of(card.frame.globals) }
+    card.targets.insert(target.number, loaded)
+}
+
+/// What is in a target now, as a picture for a file or a test. Light beyond white becomes white.
+pub fn Card.read_target(
+    mut card: Card,
+    target: rubra.draw2d.Target,
+) -> rubra.draw.Shot needs { Browser } fails { Problem } {
+    let source = shown_target(card, target)?.texture
+    let (wide, high) = (target.wide, target.high)
+    let onto = texture(name_of_format(Format.ForEyes), (wide, high), TO_DRAW_ON | TO_READ_BACK)
+    let pass = rubra.draw2d.Effect.Nothing.pass(0, 1.0)
+    let numbers = pass.numbers(rubra.draw2d.Sheet.new(), rubra.draw2d.Below {}, .None, wide, high)
+    let change = Change { kind: .Same, source, second: card.blank, depth: card.no_depth, numbers }
+    let drawn = try order_change(mut card, change, onto, Form {})
+    send(mut card)
+    let dots: Vec<u8> = Vec.filled(wide * high * BYTES_OF_DOT, 0)
+    if drawn.is_ok() { Browser.look(onto, mut dots) }
+    Browser.drop(onto)
+    drawn?
+    rubra.draw2d.divide(mut dots)
+    rubra.draw.Shot { wide, high, dots }
+}
+
+/// A target that a sheet shows or that is drawn into.
+priv fn shown_target(card: Card, target: rubra.draw2d.Target) -> LoadedTarget fails { Problem } {
+    let .Some(loaded) = card.targets.lookup(target.number) else {
+        fail Problem { why: "a target of ${target.wide} by ${target.high} dots is not there any more" }
+    }
+    loaded
+}
+
+/// How far away everything in the picture of an order is, and the lens for that.
+priv fn depth_in_image(
+    card: Card,
+    sheet: rubra.draw2d.Sheet,
+    id: Option<rubra.draw2d.ImageId>,
+) -> (u32, [f32; 4]) {
+    let nowhere = (card.no_depth, rubra.draw2d.Below {}.lens)
+    let .Some(one) = id else { return nowhere }
+    let .Some(target) = sheet.kept_images()[one.number()].target else { return nowhere }
+    let .Some(loaded) = card.targets.lookup(target.number) else { return nowhere }
+    (loaded.depth ?? card.no_depth, loaded.below.lens)
+}
+
+/// Makes a picture of so many dots to draw into, such as a map or the screen of a television. It lasts until
+/// `drop_target`.
+///
+///     let map = window.target(200, 200)?
+///     window.paint_into(map, seen_from_above)?
+///     let on_sheet = window.sheet.keep_target(map)
+pub fn Window.target(
+    mut w: Window,
+    wide: u64,
+    high: u64,
+    kind: rubra.draw2d.TargetKind = rubra.draw2d.TargetKind {},
+) -> rubra.draw2d.Target needs { Host } fails { Problem } {
+    w.card.target(wide, high, kind)?
+}
+
+/// Draws a 3D picture into a target at once, in the place of what was there. Where nothing is it can be seen
+/// through when `picture.sky` is a plain colour that is not solid.
+pub fn Window.paint_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+) needs { Host } fails { Problem } {
+    w.card.paint_into(target, picture)?
+}
+
+/// Draws a sheet into a target at once, in the place of what was there.
+pub fn Window.paint_sheet_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    sheet: rubra.draw2d.Sheet,
+) needs { Host } fails { Problem } {
+    w.card.paint_sheet_into(target, sheet)?
+}
+
+/// Draws a 3D picture into a target at once, with a sheet over it.
+pub fn Window.paint_both_into(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+    picture: rubra.draw.Picture,
+    sheet: rubra.draw2d.Sheet,
+) needs { Host } fails { Problem } {
+    w.card.paint_both_into(target, picture, sheet)?
+}
+
+/// What is in a target now, as a picture for a file.
+pub fn Window.read_target(
+    mut w: Window,
+    target: rubra.draw2d.Target,
+) -> rubra.draw.Shot needs { Host } fails { Problem } {
+    w.card.read_target(target)?
+}
+
+/// Whether a target is still there.
+pub fn Window.has_target(w: Window, target: rubra.draw2d.Target) -> bool { w.card.has_target(target) }
+
+/// Lets go of a target, which no sheet may show any more. Returns whether it was there.
+pub fn Window.drop_target(mut w: Window, target: rubra.draw2d.Target) -> bool needs { Host } {
+    w.card.drop_target(target)
+}
