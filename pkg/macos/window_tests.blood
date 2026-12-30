@@ -32,6 +32,17 @@ priv extern service Making {
         clicks: i64,
         pressure: f32,
     ) -> Option<rubra.metal.Obj>
+    fn moved(
+        source: Option<rubra.metal.Obj>,
+        type: u32,
+        move place: Point,
+        button: u32,
+    ) -> Option<rubra.metal.Obj> = "CGEventCreateMouseEvent"
+    fn set_whole(event: rubra.metal.Obj, field: u32, value: i64) = "CGEventSetIntegerValueField"
+    fn set_number(event: rubra.metal.Obj, field: u32, value: f64) = "CGEventSetDoubleValueField"
+    fn drop_event(event: rubra.metal.Obj) = "CFRelease"
+    @objc("eventWithCGEvent:")
+    fn from_inner(c: rubra.metal.Obj, event: rubra.metal.Obj) -> Option<rubra.metal.Obj>
     @objc("windowShouldClose:") fn ask_to_close(view: rubra.metal.Obj, window: rubra.metal.Obj) -> bool
     @objc("keyDown:") fn key_down(view: rubra.metal.Obj, event: rubra.metal.Obj)
     @objc("insertText:replacementRange:")
@@ -65,6 +76,60 @@ priv fn key_event(
 priv fn mouse_event(w: Window, type: u64, x: f64, y: f64) -> rubra.metal.Obj needs { Cocoa, Making } {
     let (place, number) = (Point { x, y }, Making.number(w.window))
     Making.mouse(Making.event_class(), type, place, 0, 0.0, number, .None, 0, 1, 1.0) ?? w.window
+}
+
+/// A mouse that went by `way` on the desk, which macOS made `usual`. It is told to nobody but the test.
+priv fn move_event(type: u64, usual: (i64, i64), way: (f64, f64)) -> rubra.metal.Obj needs { Cocoa, Making } {
+    let place = Point { x: 50.0, y: 50.0 }
+    let .Some(inner) = Making.moved(.None, type.to_u32(), place, 0) else { return string("") }
+    // The way in points lies in fields 4 and 5.
+    Making.set_whole(inner, 4, usual.0)
+    Making.set_whole(inner, 5, usual.1)
+    Making.set_number(inner, RAW_WAY_X, way.0)
+    Making.set_number(inner, RAW_WAY_Y, way.1)
+    let made = Making.from_inner(Making.event_class(), inner) ?? string("")
+    Making.drop_event(inner)
+    made
+}
+
+test "core.raw-mouse: a game that asks gets the way of the mouse itself, but only while it is held" {
+    provide { Host, Making } {
+        let pool = Cocoa.begin_pool()
+        defer Cocoa.end_pool(pool)
+        let (usual, raw) = (math.Vec2.new(30.0, -12.0), math.Vec2.new(8.0, -3.0))
+        for type in [MOVED, LEFT_DRAGGED, RIGHT_DRAGGED, OTHER_DRAGGED] {
+            for wants_raw_mouse in [false, true] {
+                for mode in [rubra.input.PointerMode.Shown, .Hidden, .Held] {
+                    let input = rubra.input.Input.new()
+                    input.pointer_mode = mode
+                    input.wants_raw_mouse = wants_raw_mouse
+                    take_in(mut input, move_event(type, (30, -12), (8.0, -3.0)), 200.0)
+                    assert input.mouse_way == (if wants_raw_mouse && mode == .Held { raw } else { usual })
+                }
+            }
+        }
+    }
+}
+
+test "core.raw-mouse: many small moves add up, and a device that does not tell its way still turns" {
+    provide { Host, Making } {
+        let pool = Cocoa.begin_pool()
+        defer Cocoa.end_pool(pool)
+        let input = rubra.input.Input.new()
+        assert !input.wants_raw_mouse
+        input.pointer_mode = .Held
+        input.wants_raw_mouse = true
+        for _ in 0..3 { take_in(mut input, move_event(MOVED, (2, 0), (1.0, 0.0)), 200.0) }
+        // Straight to the side has no way down, and that is no reason to take the usual one.
+        assert input.mouse_way == math.Vec2.new(3.0, 0.0)
+        input.begin()
+        assert input.wants_raw_mouse && input.mouse_way == math.Vec2.ZERO
+        take_in(mut input, move_event(MOVED, (5, -7), (0.0, 0.0)), 200.0)
+        assert input.mouse_way == math.Vec2.new(5.0, -7.0)
+        // An event of a window has no field for it at all.
+        take_in(mut input, key_event(KEY_DOWN, 13, "w"), 200.0)
+        assert input.was_pressed(.W)
+    }
 }
 
 test "core.keys: each key of a Mac is another one" {

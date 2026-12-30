@@ -1700,6 +1700,22 @@ pub fn Actor.set(mut actor: Actor, number: NumberId, value: f32)
 Sets a number, and it stays that until it is set again. What is no number is left out. A number that jumps
 makes a mixture jump, so give one that changes softly, such as `Gait.speed` or a `rubra.core.Spring`.
 
+## Actor.number
+
+```blood
+pub fn Actor.number(actor: Actor, number: NumberId) -> f32
+```
+
+What a number was set to last, such as how fast somebody goes whose steps should sound louder then.
+
+## Actor.flag
+
+```blood
+pub fn Actor.flag(actor: Actor, flag: FlagId) -> bool
+```
+
+What a yes or no was set to last.
+
 ## Actor.set_flag
 
 ```blood

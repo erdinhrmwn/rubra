@@ -193,7 +193,7 @@ Set any of these at any time. Lengths are metres and angles radians.
 | `shoulder` | 0 | To the right, or to the left below 0 |
 | `lens` | 60 degrees | With `.Flat` there is no perspective, and the wheel changes how much is seen |
 | `lag`, `lag_up` | 0.08, 0.12 | Seconds after which two thirds of the way are made up for |
-| `mouse_speed`, `stick_speed`, `wheel_speed` | 0.0033, 2.5, 0.01 | Radians for a point, radians a second, and the part of the distance for a point |
+| `mouse_speed`, `stick_speed`, `wheel_speed` | 0.0033, 2.5, 0.01 | Radians for a point, or for a step of the mouse with `wants_raw_mouse`, radians a second, and the part of the distance for a point |
 | `is_inverted` | no | Pulling back looks up |
 | `drift` | 0 | Radians a second by itself |
 | `is_aiming`, `aim` | no | See above |

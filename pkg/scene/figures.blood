@@ -44,12 +44,15 @@ pub fn Gaits.find(figure: rubra.model.Figure) -> Gaits {
 priv struct KeptFigure {
     figure: rubra.model.Figure
     gaits: Gaits
+    /// With `keep_acting` these choose the movements, and not the gaits.
+    states: rubra.model.States
+    senses: Option<Senses>
     /// Room to work in, for all who have this figure.
     spare: rubra.model.Pose
 }
 
 /// How a figure of one thing moves.
-priv struct Actor {
+priv struct MovingFigure {
     figure: u64
     pose: rubra.model.Pose
     player: rubra.model.Player
@@ -58,6 +61,9 @@ priv struct Actor {
     is_playing: bool
     cover: f32
     fade: f32
+    /// Whether `pose` is that of the time that is shown.
+    is_posed: bool
+    legs: LegsBefore
 }
 
 /// Keeps the figure of a model, so that things with that model can move.
@@ -73,19 +79,35 @@ pub fn Stage.keep_figure(
     gaits: Gaits = Gaits {},
 ) -> FigureId {
     let spare = figure.rest()
-    stage.figures.push(KeptFigure { figure: move figure, gaits, spare })
+    let states = rubra.model.States.new(figure)
+    stage.figures.push(KeptFigure { figure: move figure, gaits, states, senses: .None, spare })
     FigureId { index: (stage.figures.len() - 1).to_u32() }
 }
 
 /// Lets a thing move whose look is the model that this figure is from. Who walks is shown walking, running or
-/// falling by itself, and everyone else standing. Returns whether the thing is there.
+/// falling by itself, and everyone else standing. One from `keep_acting` begins with its first state. Returns
+/// whether the thing is there.
 pub fn Stage.give_figure(mut stage: Stage, entity: rubra.core.Entity, id: FigureId) -> bool {
     if stage.placing(entity).is_none() { return false }
     let at = id.index.to_u64()
     let pose = stage.figures[at].figure.rest()
     let player = rubra.model.Player.new(stage.figures[at].figure)
-    let actor = Actor { figure: at, pose, player, is_playing: false, cover: 0.0, fade: 0.0 }
-    stage.actors.insert(entity, move actor)
+    let moving = MovingFigure {
+        figure: at
+        pose
+        player
+        is_playing: false
+        cover: 0.0
+        fade: 0.0
+        is_posed: false
+        legs: LegsBefore {}
+    }
+    let _ = stage.actors.remove(entity)
+    if stage.figures[at].senses.is_some() {
+        let actor = rubra.model.Actor.new(stage.figures[at].states, stage.figures[at].figure)
+        let _ = stage.actors.insert(entity, move actor)
+    }
+    stage.moving.insert(entity, move moving)
 }
 
 /// Plays a movement of its figure over whatever a thing does, such as waving, and comes in within `fade`
@@ -97,69 +119,92 @@ pub fn Stage.play(
     fade: f32 = 0.2,
     is_repeated: bool = true,
 ) -> bool {
-    stage.actors.edit(entity, { mut actor =>
+    stage.moving.edit(entity, { mut moving =>
         // Nothing to go over from while nothing of the last one is seen.
-        let from_last = if actor.cover > 0.0 { fade } else { 0.0 }
+        let from_last = if moving.cover > 0.0 { fade } else { 0.0 }
         // One that has ended begins again.
-        if !actor.is_playing && actor.player.playing() == .Some(movement) { actor.player.stop() }
-        actor.player.play(movement, from_last, is_repeated)
-        actor.is_playing = true
-        actor.fade = fade
+        if !moving.is_playing && moving.player.playing() == .Some(movement) { moving.player.stop() }
+        moving.player.play(movement, from_last, is_repeated)
+        moving.is_playing = true
+        moving.fade = fade
+        moving.is_posed = false
     })
 }
 
 /// Ends the movement of `play` within `fade` seconds. Returns whether the thing has a figure.
 pub fn Stage.stop(mut stage: Stage, entity: rubra.core.Entity, fade: f32 = 0.2) -> bool {
-    stage.actors.edit(entity, { mut actor =>
-        actor.is_playing = false
-        actor.fade = fade
+    stage.moving.edit(entity, { mut moving =>
+        moving.is_playing = false
+        moving.fade = fade
+        moving.is_posed = false
     })
 }
 
 /// Whether a movement of `play` still goes on.
 pub fn Stage.is_playing(stage: Stage, entity: rubra.core.Entity) -> bool {
-    let .Some(actor) = stage.actors.get(entity) else { return false }
-    actor.is_playing
+    let .Some(moving) = stage.moving.get(entity) else { return false }
+    moving.is_playing
 }
 
 /// Lets time go by for everything that is played.
 priv fn play_on(mut stage: Stage, seconds: f32) {
-    for row in 0..stage.actors.len() {
-        let at = stage.actors.rows[row].figure
-        stage.actors.rows[row].player.advance(seconds)
-        if stage.actors.rows[row].player.is_over(stage.figures[at].figure) {
-            stage.actors.rows[row].is_playing = false
+    for row in 0..stage.moving.len() {
+        let at = stage.moving.rows[row].figure
+        stage.moving.rows[row].player.advance(seconds)
+        if stage.moving.rows[row].player.is_over(stage.figures[at].figure) {
+            stage.moving.rows[row].is_playing = false
         }
-        let change = seconds / std.f32.max(stage.actors.rows[row].fade, seconds)
-        let way = if stage.actors.rows[row].is_playing { change } else { -change }
-        stage.actors.rows[row].cover = std.f32.clamp(stage.actors.rows[row].cover + way, 0.0, 1.0)
+        let change = seconds / std.f32.max(stage.moving.rows[row].fade, seconds)
+        let way = if stage.moving.rows[row].is_playing { change } else { -change }
+        stage.moving.rows[row].cover = std.f32.clamp(stage.moving.rows[row].cover + way, 0.0, 1.0)
     }
 }
 
 /// Puts the figure of a thing into the pose that it has right now, and returns whether it has one.
 priv fn strike_pose(mut stage: Stage, entity: rubra.core.Entity) -> bool {
-    let .Some(row) = stage.actors.row(entity) else { return false }
+    let .Some(row) = stage.moving.row(entity) else { return false }
+    if stage.moving.rows[row].is_posed { return true }
+    stage.moving.rows[row].is_posed = true
+    let at = stage.moving.rows[row].figure
+    if stage.actors.row(entity) is .Some(acting) {
+        stage.actors.rows[acting].pose(
+            stage.figures[at].states,
+            stage.figures[at].figure,
+            mut stage.moving.rows[row].pose,
+        )
+        cover_pose(mut stage.figures[at], mut stage.moving.rows[row])
+        return true
+    }
+
     let legs = rubra.character.Gait {}
     if stage.walkers.get(entity) is .Some(walker) && stage.world.body(entity) is .Some(body) {
         legs = walker.gait(body, stage.part)
     }
     // Between two steps like everything else, and exact also after hours.
-    let taken = std.num.max(stage.steps.taken, 1) - 1
-    let seconds = (taken.to_f64() + stage.part.to_f64()) * stage.steps.step.to_f64()
-
-    let at = stage.actors.rows[row].figure
+    let seconds = steps_shown(stage) * stage.steps.step.to_f64()
     let moves = moves_of(stage.figures[at].figure, stage.figures[at].gaits, legs, seconds)
-    pose_with(mut stage.figures[at], mut stage.actors.rows[row], moves[0..WAYS])
+    pose_with(mut stage.figures[at], mut stage.moving.rows[row], moves[0..WAYS])
     true
 }
 
-priv fn pose_with(mut kept: KeptFigure, mut actor: Actor, moves: [rubra.model.Move]) {
-    kept.figure.blend(moves, mut kept.spare, mut actor.pose)
-    if actor.cover > 0.0 {
-        actor.player.pose(kept.figure, mut kept.spare)
-        kept.figure.mix(mut actor.pose, kept.spare, actor.cover)
-    }
-    kept.figure.settle(mut actor.pose)
+/// How many steps are behind what is shown, which is between the last two of them.
+priv fn steps_shown(stage: Stage) -> f64 {
+    let whole = std.num.max(stage.steps.taken, 1) - 1
+    whole.to_f64() + stage.part.to_f64()
+}
+
+priv fn pose_with(mut kept: KeptFigure, mut moving: MovingFigure, moves: [rubra.model.Move]) {
+    kept.figure.blend(moves, mut kept.spare, mut moving.pose)
+    if moving.cover == 0.0 { kept.figure.settle(mut moving.pose) }
+    cover_pose(mut kept, mut moving)
+}
+
+/// Lays the movement of `play` over a pose.
+priv fn cover_pose(mut kept: KeptFigure, mut moving: MovingFigure) {
+    if moving.cover == 0.0 { return }
+    moving.player.pose(kept.figure, mut kept.spare)
+    kept.figure.mix(mut moving.pose, kept.spare, moving.cover)
+    kept.figure.settle(mut moving.pose)
 }
 
 /// How much of each movement a figure shows.

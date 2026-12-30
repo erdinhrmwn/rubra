@@ -373,6 +373,9 @@ pub struct Input {
     /// What the pointer looks like and does. The game sets these.
     pub pointer: Pointer
     pub pointer_mode: PointerMode
+    /// Whether `mouse_way` is what the mouse itself tells while the pointer is held, without what the system
+    /// adds for fast moves. The game sets it.
+    pub wants_raw_mouse: bool
     /// Whether the player writes, so that keys become letters. The game sets it while a field for text is
     /// open.
     pub is_writing: bool

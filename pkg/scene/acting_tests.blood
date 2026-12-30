@@ -1,0 +1,340 @@
+namespace rubra.scene
+
+/// Numbers of the nodes and movements of `runner_figure`.
+priv const LEFT_FOOT: u64 = 1
+priv const ARM: u64 = 3
+priv const IDLE: u64 = 0
+priv const WALK: u64 = 1
+priv const RUN: u64 = 2
+priv const FLY: u64 = 3
+priv const SHOOT: u64 = 4
+
+/// A node that is at these places along z, at these parts of the movement.
+priv fn along_z(node: u64, seconds: f32, times: [f32], places: [f32]) -> rubra.model.Track {
+    let values: Vec<f32> = []
+    for z in places {
+        for number in [0.0f32, 0.0, z] { values.push(number) }
+    }
+    let moments = [ time * seconds for time in times ]
+    rubra.model.Track { node, moved: .Position, times: moments, values }
+}
+
+/// Feet that go back below the body by a stride in each round as long as they are on the ground, which is
+/// half of the time for each of them. The left one is right below the body at the beginning.
+priv fn striding(seconds: f32, stride: f32) -> rubra.model.Movement {
+    let (times, quarter) = ([0.0f32, 0.25, 0.75, 1.0], stride / 4.0)
+    let tracks = [
+        along_z(LEFT_FOOT, seconds, times, [0.0, -quarter, quarter, 0.0])
+        along_z(2, seconds, times, [0.0, quarter, -quarter, 0.0])
+    ].to_vec()
+    rubra.model.Movement { seconds, tracks }
+}
+
+priv fn holding(node: u64, seconds: f32, z: f32) -> rubra.model.Movement {
+    rubra.model.Movement { seconds, tracks: [along_z(node, seconds, [0.0], [z])].to_vec() }
+}
+
+/// A body with two feet and an arm, that can stand, walk, run, fly and shoot.
+priv fn runner_figure() -> rubra.model.Figure {
+    let build = rubra.character.Build {}
+    let nodes = [rubra.model.Node { name: "body" }].to_vec()
+    for name in ["left foot", "right foot", "arm"] {
+        nodes.push(rubra.model.Node { name: name.clone(), parent: .Some(0) })
+    }
+    let movements = [
+        holding(LEFT_FOOT, 2.0, 0.0)
+        striding(1.0, build.walk_stride)
+        striding(0.7, build.run_stride)
+        holding(0, 1.0, 50.0)
+        holding(ARM, 0.4, 7.0)
+    ].to_vec()
+    rubra.model.Figure { nodes: move nodes, movements: move movements }
+}
+
+/// Somebody on a stage who shows what they do, and shoots with the arm alone.
+priv struct Runner {
+    stage: Stage
+    hero: rubra.core.Entity
+    legs: Senses
+    foot_down: rubra.model.CueId
+    shot: rubra.model.SignalId
+    going: rubra.model.StateId
+    flying: rubra.model.StateId
+    shooting: rubra.model.StateId
+}
+
+priv fn new_runner() -> Runner {
+    let figure = runner_figure()
+    let build = rubra.character.Build {}
+    let states = rubra.model.States.new(figure)
+    let legs = Senses.new(mut states)
+    let (foot_down, shot) = (states.cue(), states.signal())
+    for movement in [WALK, RUN] {
+        let half = figure.movements[movement].seconds / 2.0
+        states.mark(movement, 0.0, foot_down)
+        states.mark(movement, half, foot_down)
+    }
+    let going = states.add(rubra.model.State {
+        name: "going"
+        shows: [
+            rubra.model.Showing { movement: IDLE, is_in_step: false }
+            rubra.model.Showing { movement: WALK, at: math.Vec2.new(build.walk_speed, 0.0) }
+            rubra.model.Showing { movement: RUN, at: math.Vec2.new(build.run_speed, 0.0) }
+        ]
+        x: .Some(legs.speed)
+        phase: .Some(legs.phase)
+    })
+    let flying = states.add(rubra.model.State.of("flying", FLY))
+    states.rule(rubra.model.Rule { to: flying, when: [.Told(legs.jumped)], fade: 0.1 })
+    states.rule(rubra.model.Rule { from: .Some(flying), to: going, when: [.Told(legs.landed)], fade: 0.15 })
+    let arms = states.add_layer(figure.mask_below(ARM))
+    let free = states.add(rubra.model.State { name: "free", layer: arms })
+    let shooting = states.add(rubra.model.State { layer: arms, ..rubra.model.State.once("shooting", SHOOT) })
+    states.rule(rubra.model.Rule { to: shooting, when: [.Told(shot)], fade: 0.1 })
+    states.rule(rubra.model.Rule { from: .Some(shooting), to: free, when: [.Ending(0.1)], fade: 0.1 })
+
+    let stage = yard()
+    let hero = stage.add_walker(math.Vec3.ZERO)
+    let id = stage.keep_acting(move figure, move states, legs)
+    assert stage.give_figure(hero, id)
+    step_for(mut stage, 60)
+    Runner { stage, hero, legs, foot_down, shot, going, flying, shooting }
+}
+
+priv fn state_of(r: Runner, layer: u64 = 0) -> Option<rubra.model.StateId> {
+    let .Some(actor) = r.stage.actors.get(r.hero) else { return .None }
+    actor.state(layer)
+}
+
+/// Where a node of the figure is in the world, as it would be drawn now.
+priv fn node_at(mut r: Runner, node: u64) -> math.Vec3 {
+    assert strike_pose(mut r.stage, r.hero)
+    let there = r.stage.place_held(r.hero, rubra.model.Held { node })
+    if there is .Some(placing) { placing.position } else { math.Vec3.splat(rubra.physics.FAR) }
+}
+
+/// What a number of its states is.
+priv fn number_of(r: Runner, id: rubra.model.NumberId) -> f32 {
+    let .Some(actor) = r.stage.actors.get(r.hero) else { return std.f32.NAN }
+    actor.number(id)
+}
+
+priv const RUN_SPEED: f32 = 4.6
+
+test "game.stage: whoever sets out, runs, turns, jumps, lands and shoots shows each of them" {
+    let r = new_runner()
+    assert state_of(r) == .Some(r.going) && node_at(mut r, LEFT_FOOT).length() < 0.001
+    let _ = r.stage.steer(r.hero, vec(0.0, 0.0, RUN_SPEED))
+    step_for(mut r.stage, 60)
+    assert std.f32.abs(number_of(r, r.legs.speed) - RUN_SPEED) < 0.05
+    let _ = r.stage.steer(r.hero, vec(RUN_SPEED, 0.0, 0.0))
+    step_for(mut r.stage, 60)
+    // The eyes turn to where it goes, so that is ahead again.
+    assert state_of(r) == .Some(r.going) && std.f32.abs(number_of(r, r.legs.ahead) - RUN_SPEED) < 0.1
+    assert std.f32.abs(number_of(r, r.legs.aside)) < 0.1
+
+    assert r.stage.jump(r.hero) && r.stage.tell(r.hero, r.shot)
+    step_for(mut r.stage, 8)
+    assert state_of(r) == .Some(r.flying) && state_of(r, 1) == .Some(r.shooting)
+    // The flight lifts the whole body to 50, and the shot only the arm, 7 further.
+    let (body, arm) = (node_at(mut r, 0), node_at(mut r, ARM))
+    assert std.f32.abs(arm.distance(body) - 7.0) < 0.01
+    let steps: u64 = 0
+    while state_of(r) == .Some(r.flying) && steps < 120 {
+        r.stage.step()
+        steps += 1
+    }
+    // Up with 5 metres a second and down again takes about a second.
+    assert steps > 40 && steps < 65 && r.stage.is_standing(r.hero)
+    assert state_of(r) == .Some(r.going) && state_of(r, 1) != .Some(r.shooting)
+}
+
+test "game.stage: feet stay where they stand while somebody speeds up, between two steps as well" {
+    let r = new_runner()
+    let (before, last_ahead, stood, slid) = (node_at(mut r, LEFT_FOOT), 0.0f32, 0u64, 0.0f32)
+    for frame in 0..600 {
+        // From standing to running and back to walking, in 4 seconds.
+        let speed = std.f32.clamp(frame.to_f32() / 80.0, 0.0, RUN_SPEED)
+        let _ = r.stage.steer(r.hero, vec(0.0, 0.0, if frame < 450 { speed } else { 1.45 }))
+        r.stage.advance(1.0 / 144.0)
+        let phase = number_of(r, r.legs.phase)
+        let foot = node_at(mut r, LEFT_FOOT)
+        // The left foot is down in the last and the first quarter of each stride.
+        let is_down = phase > 0.76 || phase < 0.24
+        if is_down && (last_ahead > 0.76 || last_ahead < 0.24) {
+            slid = std.num.max(slid, foot.distance(before))
+            stood += 1
+        }
+        before = foot
+        last_ahead = phase
+    }
+    // In one of these frames somebody who runs comes 3 centimetres further.
+    assert stood > 200 && slid < 0.003
+}
+
+/// What somebody shows who walks along `wish` for a second while looking along +z.
+priv fn looking_ahead(wish: math.Vec3) -> Runner {
+    let r = new_runner()
+    let _ = r.stage.walkers.edit(r.hero, { mut walker =>
+        walker.look(0.0)
+        walker.steer(wish)
+    })
+    step_for(mut r.stage, 60)
+    r
+}
+
+test "game.stage: states are told which way somebody goes who looks elsewhere" {
+    // Whoever looks along +z has -x on their right.
+    for (wish, aside, ahead) in [
+        (vec(-1.4, 0.0, 0.0), 1.4f32, 0.0f32),
+        (vec(1.4, 0.0, 0.0), -1.4, 0.0),
+        (vec(0.0, 0.0, 1.4), 0.0, 1.4),
+        (vec(0.0, 0.0, -1.4), 0.0, -1.4),
+        (vec(-1.0, 0.0, -1.0), 1.0, -1.0),
+    ] {
+        let r = looking_ahead(wish)
+        assert std.f32.abs(number_of(r, r.legs.aside) - aside) < 0.05
+        assert std.f32.abs(number_of(r, r.legs.ahead) - ahead) < 0.05
+        // The stride runs ahead whichever way they go, and the phase backwards for whoever goes back.
+        let (phase, stride) = (number_of(r, r.legs.phase), number_of(r, r.legs.stride))
+        r.stage.step()
+        let went = nearest_way_round(phase, number_of(r, r.legs.phase))
+        let strode = nearest_way_round(stride, number_of(r, r.legs.stride))
+        assert strode > 0.005 && std.f32.abs(std.f32.abs(went) - strode) < 0.0001
+        assert (went < 0.0) == (ahead < -0.5)
+    }
+}
+
+test "game.stage: on a deck that goes to the side whoever walks ahead is told as walking ahead" {
+    let r = new_runner()
+    let deck = r.stage.add(rubra.physics.Body.driven(.Box(vec(3.0, 0.1, 3.0)), vec(0.0, 3.0, 0.0)))
+    let _ = r.stage.give_path(deck, [vec(40.0, 0.0, 0.0)].to_vec(), rubra.physics.Travel { speed: 2.0 })
+    assert r.stage.put(r.hero, vec(0.0, 3.1, -1.5))
+    let _ = r.stage.walkers.edit(r.hero, { mut walker =>
+        walker.look(0.0)
+        walker.steer(vec(0.0, 0.0, 1.4))
+    })
+    step_for(mut r.stage, 100)
+    assert place(r.stage, r.hero).x > 2.0 && place(r.stage, r.hero).y > 3.0
+    assert std.f32.abs(number_of(r, r.legs.ahead) - 1.4) < 0.1
+    assert std.f32.abs(number_of(r, r.legs.aside)) < 0.1
+}
+
+test "game.stage: whoever sits on a cart goes nowhere by themselves" {
+    let r = new_runner()
+    let _ = r.stage.steer(r.hero, vec(0.0, 0.0, RUN_SPEED))
+    step_for(mut r.stage, 60)
+    let cart = r.stage.add_place(place(r.stage, r.hero))
+    let _ = r.stage.give_body(cart, rubra.physics.Body.driven(.Box(vec(0.5, 0.1, 0.5)), math.Vec3.ZERO))
+    assert r.stage.hang(r.hero, cart, vec(0.0, 0.1, 0.0))
+    step_for(mut r.stage, 2)
+    assert number_of(r, r.legs.speed) == 0.0
+}
+
+/// Goes through the same 3 seconds at so many frames a second, and says how many steps were told, how often
+/// the state changed, and for how many seconds the shot was seen. A game can also go through the steps by
+/// itself.
+priv fn played_at(frames_a_second: u64, goes_by_steps: bool = false) -> (u64, u64, f32) {
+    let r = new_runner()
+    let (steps, changes, shot) = (0u64, 0u64, 0u64)
+    let _ = r.stage.steer(r.hero, vec(0.0, 0.0, RUN_SPEED))
+    for frame in 0..frames_a_second * 3 {
+        if frame == frames_a_second { let _ = r.stage.jump(r.hero) }
+        if frame * 2 == frames_a_second * 5 { let _ = r.stage.tell(r.hero, r.shot) }
+        let before = state_of(r)
+        if goes_by_steps {
+            r.stage.begin_frame(1.0 / frames_a_second.to_f32())
+            while r.stage.next_step() {}
+        } else {
+            r.stage.advance(1.0 / frames_a_second.to_f32())
+        }
+        if state_of(r) != before { changes += 1 }
+        if state_of(r, 1) == .Some(r.shooting) { shot += 1 }
+        if r.stage.has_told(r.hero, r.foot_down) { steps += 1 }
+        assert !r.stage.has_told(r.hero, r.foot_down) || state_of(r) == .Some(r.going)
+        // Nothing goes on while a picture is only drawn once more, and nothing is told twice.
+        r.stage.advance(0.0)
+        assert !r.stage.has_told(r.hero, r.foot_down)
+    }
+    (steps, changes, shot.to_f32() / frames_a_second.to_f32())
+}
+
+test "game.stage: steps are heard and states change the same way at 30, 60 and 144 frames a second" {
+    let (steps, changes, _) = played_at(60)
+    // Two seconds on the ground with 1.4 strides of two steps each, one jump, and back again.
+    assert steps >= 4 && steps <= 7 && changes == 2
+    for (rate, goes_by_steps) in [(30u64, false), (60, false), (144, false), (60, true), (144, true)] {
+        let (other_steps, other_changes, shot) = played_at(rate, goes_by_steps)
+        assert other_changes == changes && other_steps + 1 >= steps && other_steps <= steps + 1
+        // The shot takes 0.4 seconds, and gives way 0.1 before its end. A frame more or less is rounding.
+        assert std.f32.abs(shot - 0.3) <= 1.1 / rate.to_f32()
+    }
+}
+
+test "game.stage: a hand reaches for something after the advance, and lets go with the next one" {
+    let r = new_runner()
+    let thing = vec(1.0, 2.0, 3.0)
+    let .Some(goal) = r.stage.seen_from(r.hero, thing) else { assert false; return }
+    assert r.stage.edit_pose(r.hero, { figure, mut pose =>
+        pose.placings[ARM].position = goal
+        figure.settle(mut pose)
+    })
+    assert node_at(mut r, ARM).distance(thing) < 0.0001
+    // Drawing the same moment twice keeps it.
+    let picture = rubra.draw.Picture.new()
+    r.stage.draw(camera_ahead(), mut picture)
+    r.stage.draw(camera_ahead(), mut picture)
+    assert node_at(mut r, ARM).distance(thing) < 0.0001
+    r.stage.advance(1.0 / 144.0)
+    assert node_at(mut r, ARM).length() < 0.001
+    let crate = r.stage.add(crate_at(vec(5.0, 1.0, 0.0)))
+    assert !r.stage.edit_pose(crate, { _, mut _pose => () }) && !r.stage.tell(crate, r.shot)
+}
+
+test "game.stage: a hand reaches with a figure that only has gaits, as large as it is drawn" {
+    let stage = yard()
+    let hero = add_puppet(mut stage)
+    let _ = stage.looks.edit(hero, { mut look => look.placing.scale = math.Vec3.splat(2.0) })
+    step_for(mut stage, 30)
+    let thing = vec(1.0, 2.0, 3.0)
+    let goal = stage.seen_from(hero, thing) ?? math.Vec3.ZERO
+    assert goal.distance(vec(0.5, 1.0, 1.5)) < 0.01
+    assert stage.edit_pose(hero, { figure, mut pose =>
+        pose.placings[1].position = goal
+        figure.settle(mut pose)
+    })
+    let there = stage.place_held(hero, rubra.model.Held { node: 1 })
+    assert (there ?? rubra.core.Placing.SAME).position.distance(thing) < 0.0001
+}
+
+test "game.stage: a movement that is played covers the states, and gives them back" {
+    let r = new_runner()
+    assert r.stage.play(r.hero, FLY, 0.0, false)
+    step_for(mut r.stage, 2)
+    assert std.f32.abs(node_at(mut r, 0).z - 50.0) < 0.01
+    step_for(mut r.stage, 70)
+    assert !r.stage.is_playing(r.hero) && std.f32.abs(node_at(mut r, 0).z) < 0.01
+    // Whoever is taken away leaves no actor behind.
+    let _ = r.stage.take_away(r.hero)
+    assert r.stage.actors.len() == 0 && r.stage.moving.len() == 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn act_as_before(mut r: Runner) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..60 {
+        let _ = r.stage.steer(r.hero, vec(0.0, 0.0, if i < 30 { 4.0 } else { 1.0 }))
+        if i == 10 { let _ = r.stage.tell(r.hero, r.shot) }
+        r.stage.advance(1.0 / 90.0)
+        let _ = r.stage.edit_pose(r.hero, { _, mut pose => pose.placings[0].position.y += 0.1 })
+        sum += if r.stage.has_told(r.hero, r.foot_down) { 1.0 } else { 0.0 }
+    }
+    sum
+}
+
+test "game.stage: an actor on the stage that goes on, changes and shoots asks for no memory" {
+    let r = new_runner()
+    let _ = r.stage.steer(r.hero, vec(0.0, 0.0, 3.0))
+    for _ in 0..60 { r.stage.advance(1.0 / 90.0) }
+    assert act_as_before(mut r) > 0.0
+}

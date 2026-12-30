@@ -158,6 +158,72 @@ if stage.place_held(hero, sword) is .Some(at) { picture.mesh(blade, at) }
 Whoever walks is then shown standing, walking, running, jumping, falling, climbing and swimming by what they really do. `Gaits.find` looks for the movements by their names, and a game can write their numbers itself. `play` shows
 another movement over that, such as waving, for things that do not walk as well.
 
+### Choose the movements by rules of the game
+
+With [`States`](../model/README.md) a game says itself what a figure shows. `Senses.new` adds what the stage tells about whoever walks, and `keep_acting` takes the place of `keep_figure`. The rest is as with `Gaits`: `give_figure` gives the
+figure to somebody, and `play` shows a movement over it.
+
+<!-- at hand: mut stage: rubra.scene.Stage, mut model: rubra.model.Model, hero: rubra.core.Entity, idle: u64, walk: u64, run: u64, leap: u64, shoot: u64, chest: u64 -->
+```blood
+let states = rubra.model.States.new(model.figure)
+let legs = rubra.scene.Senses.new(mut states)
+let going = states.add(rubra.model.State {
+    name: "going"
+    shows: [
+        rubra.model.Showing { movement: idle, is_in_step: false },
+        rubra.model.Showing { movement: walk, at: math.Vec2.new(1.45, 0.0) },
+        rubra.model.Showing { movement: run, at: math.Vec2.new(4.6, 0.0) },
+    ]
+    x: .Some(legs.speed)
+    phase: .Some(legs.phase)
+})
+let leaping = states.add(rubra.model.State.of("leaping", leap))
+states.rule(rubra.model.Rule { to: leaping, when: [.Told(legs.jumped)], fade: 0.1 })
+states.rule(rubra.model.Rule { from: .Some(leaping), to: going, when: [.IsNot(legs.is_in_air)] })
+
+// What only the game knows, here a shot with the arms:
+let shot = states.signal()
+let arms = states.add_layer(model.figure.mask_below(chest))
+let free = states.add(rubra.model.State { name: "free", layer: arms })
+let shooting = states.add(rubra.model.State { layer: arms, ..rubra.model.State.once("shooting", shoot) })
+states.rule(rubra.model.Rule { to: shooting, when: [.Told(shot)], fade: 0.1 })
+states.rule(rubra.model.Rule { from: .Some(shooting), to: free, when: [.Ending(0.1)], fade: 0.1 })
+
+let figure = std.mem.replace(mut model.figure, rubra.model.Figure { nodes: [] })
+let id = stage.keep_acting(move figure, move states, legs)
+let _ = stage.give_figure(hero, id)
+```
+
+- The speeds in `at` are `walk_speed` and `run_speed` of their `Build`. With `legs.phase` no foot slides, when the movements fit as [`rubra.character`](../character/README.md) says.
+- `legs.aside` and `legs.ahead` are for a field, for whoever looks elsewhere than they go. Take `legs.stride` as the phase of a figure that has movements of its own for walking back and to the side.
+- Whoever sits on something that they hang on is told as standing. A thing that never walked is told nothing, and the game can set the same numbers for it.
+
+In each frame the game tells its signals before `advance`, and asks afterwards which cues came. `actors` has the rest, such as numbers of the game's own and the state somebody is in:
+
+<!-- at hand: mut stage: rubra.scene.Stage, hero: rubra.core.Entity, shot: rubra.model.SignalId, foot_down: rubra.model.CueId, anger: rubra.model.NumberId, has_shot: bool, seconds: f32, mut mixer: rubra.audio.Mixer, step: rubra.audio.Sound -->
+```blood
+if has_shot { let _ = stage.tell(hero, shot) }
+let _ = stage.actors.edit(hero, { mut actor => actor.set(anger, 0.7) })
+stage.advance(seconds)
+if stage.has_told(hero, foot_down) { mixer.play(step) }
+```
+
+### Reach for something, or look at it
+
+`edit_pose` changes how a figure stands, between `advance` and `draw`. It counts until the next `advance`, and works with `Gaits` as well. Places are as seen from the model, and `seen_from` makes one of a place in the world.
+
+<!-- at hand: mut stage: rubra.scene.Stage, hero: rubra.core.Entity, head: u64, rifle: rubra.model.Held, grip: rubra.model.Grip, coin: math.Vec3 -->
+```blood
+if stage.seen_from(hero, coin) is .Some(place) {
+    let _ = stage.edit_pose(hero, { figure, mut pose =>
+        figure.look_at(mut pose, head, place, math.Vec3.Z, 1.2)
+        let _ = figure.grab(mut pose, rifle, grip)
+    })
+}
+```
+
+After changing `pose.placings` by hand call `figure.settle(mut pose)`. The two above do that themselves.
+
 ### Hang things on others
 
 A thing that hangs goes along and turns with the other one, over any number of them. When that one is taken away it goes along, and is in `gone` as well.
@@ -256,7 +322,8 @@ A stage needs no window. A test calls `step`, or `advance` with any time, and lo
 - Draw a stage into the same picture each time. A new picture works as well, but one that has other meshes in it already may show those in place of balls and boxes.
 - Each new `Stage` that is drawn keeps up to three small meshes in the picture. `clear` uses those that are there.
 - A capsule is drawn of three parts, so one that is seen through shows its inner ends.
-- Whoever goes to the side while looking ahead is shown walking ahead, as the stage does not turn hips.
+- Whoever goes to the side while looking ahead is shown walking ahead with `Gaits`, as the stage does not turn hips. States can show another movement for that.
+- States hear once in a frame what somebody does. Of a hop that is shorter than that nothing is told.
 - Saving a stage and going back to it is not there. That comes with `physics.snapshots` in stage 8.
 
 ## How fast it is

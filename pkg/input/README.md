@@ -68,6 +68,18 @@ if input.was_clicked(.Left) { input.pointer = .Cross }
 
 `Held` hides the pointer and keeps it in place, so that the way never ends. `mouse_place` counts from the upper left in points.
 
+For fast moves the system adds something to the way, as the player has set it for the desktop. A game that asks gets the way as the mouse tells it:
+
+<!-- at hand: mut input: rubra.input.Input, mut camera: rubra.camera.Camera, dots_per_inch: f32, inches_around: f32 -->
+```blood
+input.wants_raw_mouse = true
+camera.mouse_speed = std.f32.TAU / (dots_per_inch * inches_around)
+```
+
+`mouse_way` then counts in steps of the mouse and not in points. One with 800 dots for an inch tells 800 steps for each inch, whatever is set for the desktop. So `mouse_speed` of [`rubra.camera`](../camera/README.md) is
+radians for a step then. Its usual 0.0033 turns once around in 1,900 steps, or 2.4 inches with that mouse. Put the number into the settings, as every mouse is another one. This only counts while the pointer is
+`Held`, and a device that does not tell its own way goes on as usual.
+
 ### Shake a gamepad
 
 <!-- at hand: mut input: rubra.input.Input -->
@@ -133,4 +145,4 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 6 | `core.replays`, `core.raw-mouse` |
+| 6 | `core.replays` |

@@ -19,7 +19,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `core.rectangles` 1: rectangles in whole and broken numbers: inside, overlap, common part
 - [x] `core.keys` 2: 82 keys: down, pressed, released, repeated; shift, control, alt and command; shortcuts; the same by hand for tests
 - [x] `core.mouse` 2: place, way, wheel, 5 buttons, 11 pointers, hiding and locking
-- [ ] `core.raw-mouse` 6c: the way of the mouse as the mouse tells it, without what the system adds for fast moves, for a game that asks for it
+- [x] `core.raw-mouse` 6c: the way of the mouse as the mouse tells it, without what the system adds for fast moves, for a game that asks for it
 - [x] `core.gamepads` 2: 4 gamepads with names, buttons, sticks, dead zone and rumble
 - [x] `core.touch` 2: 10 fingers with numbers of their own
 - [x] `core.gestures` 2: tap, double tap, hold, drag, swipes in four directions, pinch with size and angle

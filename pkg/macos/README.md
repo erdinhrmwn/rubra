@@ -145,6 +145,8 @@ within a second after it. So a level cannot open pages by itself. `rubra.core.is
 **Files:** 512 MB at most for each, read or kept. A Mac finds `Crate.glb` also as `crate.glb`, and other systems do not. Whoever has a link among the folders in `RUBRA_GAME` cannot list what is behind it. **Dropped files:** 1024 may wait. A drop that would be more is refused as a whole. Text and pictures out of other programs
 cannot be dropped, only files and folders, and `read` refuses folders.
 
+`wants_raw_mouse` of [`rubra.input`](../input/README.md) reads what macOS tells beside the usual way since 10.15. It was tested with events that a program made, and not with a mouse.
+
 One window for each game. Sound is mixed on a thread of macOS, 21 milliseconds ahead, whatever the game does meanwhile. It follows the player to other loudspeakers, and one that stopped is opened again within half a second. Without any the game goes on in silence, and looks for one every two seconds. A window that nobody sees draws nothing and rests. Gamepads are read, but shaking one was never tried on a real
 one. It was tried on macOS 27 with an M5 alone.
 

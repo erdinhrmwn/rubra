@@ -1,0 +1,242 @@
+/// Figures that go through states of the game's own, see `rubra.model.States`. What somebody does who walks
+/// is told to their states by itself, and the game tells the rest.
+namespace rubra.scene
+
+/// Seconds in which most of a change of direction is over, as in `rubra.character.Gait`.
+priv const TURNS: f32 = 0.1
+/// Slower than this, in metres per second, nobody goes in any direction that can be seen.
+priv const SLOW: f32 = 0.1
+
+/// What the states of a figure are told about somebody who walks, for rules and for mixing. All of it changes
+/// softly, but for `rise`, the flags and the signals.
+@derive(Copy)
+pub struct Senses {
+    /// Metres per second over whatever carries them.
+    pub speed: rubra.model.NumberId
+    /// The same to the right of where they look and ahead, below 0 for to the left and back.
+    pub aside: rubra.model.NumberId
+    pub ahead: rubra.model.NumberId
+    /// For `State.phase`: how far through the stride they are, so that no foot slides. It runs backwards for
+    /// whoever walks backwards, for figures whose only walking is ahead.
+    pub phase: rubra.model.NumberId
+    /// The same, but it runs ahead whichever way they go, for figures with movements of their own for walking
+    /// back and to the side.
+    pub stride: rubra.model.NumberId
+    /// How fast they go up, in metres per second, below 0 for down.
+    pub rise: rubra.model.NumberId
+    pub is_in_air: rubra.model.FlagId
+    pub is_ducking: rubra.model.FlagId
+    pub is_climbing: rubra.model.FlagId
+    pub is_swimming: rubra.model.FlagId
+    /// They left the ground on their way up, and they came down on it.
+    pub jumped: rubra.model.SignalId
+    pub landed: rubra.model.SignalId
+}
+
+/// What has to be known of the last frame.
+@derive(Copy)
+priv struct LegsBefore {
+    /// The way they go as seen by them, softly: 1 long, or shorter while it changes.
+    way: math.Vec2 = math.Vec2.ZERO
+    phase: f32 = 0.0
+    stride: f32 = 0.0
+    is_in_air: bool = false
+}
+
+/// What somebody does right now who walks.
+@derive(Copy)
+priv struct Felt {
+    legs: LegsBefore
+    speed: f32 = 0.0
+    rise: f32 = 0.0
+    is_ducking: bool = false
+    is_climbing: bool = false
+    is_swimming: bool = false
+    has_jumped: bool = false
+    has_landed: bool = false
+}
+
+/// Adds everything to `states` that a stage can tell them about somebody who walks. Use it in rules and in
+/// states, and pass it on to `keep_acting`.
+///
+///     let states = rubra.model.States.new(model.figure)
+///     let legs = rubra.scene.Senses.new(mut states)
+///     let going = states.add(rubra.model.State { shows, x: .Some(legs.speed), phase: .Some(legs.phase) })
+pub fn Senses.new(mut states: rubra.model.States) -> Senses {
+    Senses {
+        speed: states.number()
+        aside: states.number()
+        ahead: states.number()
+        phase: states.number()
+        stride: states.number()
+        rise: states.number()
+        is_in_air: states.flag()
+        is_ducking: states.flag()
+        is_climbing: states.flag()
+        is_swimming: states.flag()
+        jumped: states.signal()
+        landed: states.signal()
+    }
+}
+
+/// Keeps the figure of a model like `keep_figure`, but lets states choose what it shows. Give it to things
+/// with `give_figure`. Each then has an actor of its own in `actors`.
+///
+///     let figure = stage.keep_acting(move model.figure, move states, legs)
+///     let _ = stage.give_figure(hero, figure)
+pub fn Stage.keep_acting(
+    mut stage: Stage,
+    move figure: rubra.model.Figure,
+    move states: rubra.model.States,
+    senses: Senses,
+) -> FigureId requires states.fits(figure) {
+    let id = stage.keep_figure(move figure)
+    let at = id.index.to_u64()
+    stage.figures[at].states = move states
+    stage.figures[at].senses = .Some(senses)
+    id
+}
+
+/// Tells the states of a figure that something has happened, such as a shot. They hear it in the next
+/// `advance`. Returns whether the thing has a figure with states.
+pub fn Stage.tell(mut stage: Stage, entity: rubra.core.Entity, signal: rubra.model.SignalId) -> bool {
+    stage.actors.edit(entity, { mut actor => actor.tell(signal) })
+}
+
+/// Whether a movement of a figure told this in the last `advance`, such as a foot that came down. With
+/// `next_step` it is known once that has said that no step is left.
+///
+///     if stage.has_told(hero, foot_down) { mixer.play(step) }
+pub fn Stage.has_told(stage: Stage, entity: rubra.core.Entity, cue: rubra.model.CueId) -> bool {
+    let .Some(row) = stage.actors.row(entity) else { return false }
+    stage.actors.rows[row].cues().find_index({ told => told == cue }).is_some()
+}
+
+/// Changes how a figure stands before it is drawn, such as a hand that reaches or a head that looks at
+/// something. Do it after `advance`. It counts until the next one, and leaves the movements alone. All places
+/// in there are as seen from the model, see `seen_from`. Works with every figure, also with one that only has
+/// `Gaits`. Returns whether the thing has a figure.
+///
+///     let _ = stage.edit_pose(hero, { figure, mut pose => figure.grab(mut pose, rifle, grip) })
+pub fn Stage.edit_pose(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    change: (rubra.model.Figure, mut rubra.model.Pose) -> (),
+) -> bool {
+    if !strike_pose(mut stage, entity) { return false }
+    let .Some(row) = stage.moving.row(entity) else { return false }
+    let at = stage.moving.rows[row].figure
+    change(stage.figures[at].figure, mut stage.moving.rows[row].pose)
+    true
+}
+
+/// A place in the world as seen from the model of a thing, for `edit_pose`. Nothing when it is not there.
+pub fn Stage.seen_from(stage: Stage, entity: rubra.core.Entity, place: math.Vec3) -> Option<math.Vec3> {
+    let .Some(standing) = placing_of_figure(stage, entity) else { return .None }
+    let away = standing.rotation.conjugate().mul_vec3(place.sub(standing.position))
+    .Some(away.div(standing.scale))
+}
+
+/// Lets all figures go on to what is shown now, by as much as that is later than the last time.
+priv fn act(mut stage: Stage) {
+    let now = steps_shown(stage)
+    let seconds = (std.num.max(now - stage.acted, 0.0) * stage.steps.step.to_f64()).to_f32()
+    stage.acted = now
+    for row in 0..stage.moving.len() {
+        stage.moving.rows[row].is_posed = false
+        let entity = stage.moving.owner(row)
+        let .Some(acting) = stage.actors.row(entity) else { continue }
+        let at = stage.moving.rows[row].figure
+        if stage.figures[at].senses is .Some(senses) {
+            if feel(stage, entity, stage.moving.rows[row].legs, seconds) is .Some(felt) {
+                stage.moving.rows[row].legs = felt.legs
+                tell_senses(mut stage.actors.rows[acting], senses, felt)
+            }
+        }
+        stage.actors.rows[acting].advance(stage.figures[at].states, seconds)
+    }
+}
+
+/// What the legs of a thing do, `seconds` after the last time. Nothing for one that has never walked, so that
+/// a game can tell the same to the states of a boat or a robot by itself.
+priv fn feel(
+    stage: Stage,
+    entity: rubra.core.Entity,
+    before: LegsBefore,
+    seconds: f32,
+) -> Option<Felt> {
+    // Whoever sits in a cart goes nowhere by themselves.
+    if stage.seated.has(entity) { return .Some(Felt { legs: LegsBefore { is_in_air: false, ..before } }) }
+    let .Some(walker) = stage.walkers.get(entity) else { return .None }
+    let .Some(body) = stage.world.body(entity) else { return .None }
+
+    let gait = walker.gait(body, stage.part)
+    let carried = if walker.ground() is .Some(ground) { ground.velocity } else { math.Vec3.ZERO }
+    let velocity = body.velocity.sub(carried)
+    let rise = velocity.dot(walker.build.up)
+    let is_climbing = walker.way() is .Climbing
+    let is_swimming = walker.way() is .Swimming
+    let is_in_air = !walker.is_standing() && !is_climbing && !is_swimming
+
+    let legs = LegsBefore { phase: gait.phase, is_in_air, ..before }
+    if gait.speed < SLOW {
+        // Nobody sees the feet of the walking now, so the left one can be the left one again.
+        legs.stride = gait.phase
+    } else {
+        let went = nearest_way_round(before.phase, gait.phase)
+        legs.stride = within_one(before.stride + (if gait.is_backwards { -went } else { went }))
+    }
+    // In the air nobody can walk another way, and what carried them is not known any more.
+    if !is_in_air { legs.way = way_after(walker, before.way, velocity, gait.speed, seconds) }
+    .Some(Felt {
+        legs
+        speed: gait.speed
+        rise
+        is_ducking: walker.height() < walker.build.height
+        is_climbing
+        is_swimming
+        has_jumped: is_in_air && !before.is_in_air && rise > 0.0
+        has_landed: before.is_in_air && walker.is_standing()
+    })
+}
+
+/// Which way somebody goes as they see it, to the right and ahead.
+priv fn way_after(
+    walker: rubra.character.Walker,
+    before: math.Vec2,
+    velocity: math.Vec3,
+    speed: f32,
+    seconds: f32,
+) -> math.Vec2 {
+    let seen = turned_to(walker.build, walker.facing()).conjugate().mul_vec3(velocity)
+    // Whoever looks along +z has +x on their left.
+    let along = math.Vec2 { x: -seen.x, y: seen.z }
+    if along.length() < SLOW { return before }
+    let wanted = along.normalize_or_zero()
+    let kept = if speed < SLOW { 0.0 } else { std.f32.exp(-seconds / TURNS) }
+    wanted.add(before.sub(wanted).scale(kept))
+}
+
+priv fn tell_senses(mut actor: rubra.model.Actor, senses: Senses, felt: Felt) {
+    actor.set(senses.speed, felt.speed)
+    actor.set(senses.aside, felt.legs.way.x * felt.speed)
+    actor.set(senses.ahead, felt.legs.way.y * felt.speed)
+    actor.set(senses.phase, felt.legs.phase)
+    actor.set(senses.stride, felt.legs.stride)
+    actor.set(senses.rise, felt.rise)
+    actor.set_flag(senses.is_in_air, felt.legs.is_in_air)
+    actor.set_flag(senses.is_ducking, felt.is_ducking)
+    actor.set_flag(senses.is_climbing, felt.is_climbing)
+    actor.set_flag(senses.is_swimming, felt.is_swimming)
+    if felt.has_jumped { actor.tell(senses.jumped) }
+    if felt.has_landed { actor.tell(senses.landed) }
+}
+
+/// From one place in a stride to another the shorter way round, below 0 for back.
+priv fn nearest_way_round(from: f32, to: f32) -> f32 { within_one(to - from + 0.5) - 0.5 }
+
+/// The same place in a stride, from 0 up to but without 1.
+priv fn within_one(phase: f32) -> f32 {
+    let within = phase - std.f32.floor(phase)
+    if within < 1.0 { within } else { 0.0 }
+}
