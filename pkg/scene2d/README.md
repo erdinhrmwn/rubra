@@ -1,6 +1,6 @@
 # rubra.scene2d
 
-Puts a flat game on one stage: bodies, looks, maps of tiles, somebody who runs, things that hang on others, and time.
+Puts a flat game on one stage: bodies, looks, maps of tiles, somebody who runs, things that hang on others, and time, by hand or from a level.
 
 **When to leave it out:** A puzzle or a card game, where nothing falls. That needs only [`rubra.draw2d`](../draw2d/README.md). A game in 3D takes [`rubra.scene`](../scene/README.md).
 
@@ -150,6 +150,63 @@ if stage.tile_at(ground, blast) is .Some((x, y)) && x >= 0 && y >= 0 {
 }
 ```
 
+### Build it from a level
+
+A flat level is a file that says what is there, as [docs/levels.md](../../docs/levels.md#flat-levels) tells. `know` names all components of Rubra to the reader: `body`, `area`, `look`, `runner`, `path` and `spin`. A game names its own beside them.
+
+```blood
+@derive(std.Json)
+priv struct Coin { worth: u32 = 5 }
+
+priv struct Yard {
+    stage: rubra.scene2d.Stage
+    hero: rubra.core.Entity
+    coins: rubra.core.Store<Coin>
+}
+
+priv fn read_yard(file: str) -> Yard needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    let reader = rubra.scene2d.level_reader()
+    reader.component<Coin>("coin")
+    let level = reader.read(file)?
+
+    let stage = rubra.scene2d.Stage.new()
+    let built = stage.build(level)?
+    let .Some(hero) = built.find(level, "hero") else {
+        fail rubra.core.BadLevel.new([level.mistake("thing.hero", "a yard needs a hero")])
+    }
+    let coins: rubra.core.Store<Coin> = rubra.core.Store.new()
+    for i in 0..level.things.len() {
+        let .Some(coin) = level.component<Coin>(level.things[i], "coin") else { continue }
+        let _ = coins.insert(built.entities[i], move coin)
+    }
+    Yard { stage: move stage, hero, coins: move coins }
+}
+```
+
+`built.entities` has the entity of each thing by its number in the level. `find`, `from_prefab` and `with_tag` ask for some of them, and `built.camera` looks at where the level begins. A level with a mistake is refused with all of
+them and their lines, and the stage stays as it was. To begin anew, call `clear` and build again: the same steps then end in the same places.
+
+Without pictures boxes stand in, which is all that a test needs. A game hands over those that the level names, once:
+
+<!-- at hand: mut stage: rubra.scene2d.Stage, level: rubra.core.Level, mut assets: rubra.game.Assets, mut sheet: rubra.draw2d.Sheet, hero: rubra.scene2d.FigureId; needs: rubra.core.Files -->
+```blood
+let art = rubra.scene2d.Art.new()
+for name in art.wants(level) {
+    let image = assets.picture(mut sheet, "pictures/$name")
+    art.give(level, mut sheet, name, image)
+}
+// What the level calls `figure = "hero"`, from `keep_figure`.
+art.give_figure("hero", hero)
+stage.clear()
+let built = stage.build(level, art) catch { rubra.core.BadLevel { .. } => return }
+```
+
+Keep `art` beside the stage. For the next level `wants` names only what is new.
+
+- The first map lies in layer 0, the second in layer 1 and so on. A thing lies in front of the map in its own layer, so with a `layer` of 1 it is seen between the second and the third.
+- A thing that has a `body` and an `area` has both. The area is somebody of its own on the stage, and `stage.thing_of(visit.area)` is the thing that it belongs to. It can be asked for any visit.
+- Areas notice who runs, and loose things, which have the layer `"prop"` when a level says none.
+
 ### Send a lift
 
 It goes on by itself and takes along who stands on it. Coins, clouds and whole maps can be sent too.
@@ -158,7 +215,10 @@ It goes on by itself and takes along who stands on it. Coins, clouds and whole m
 ```blood
 let how = rubra.physics2d.Travel { speed: 2.0, wait: 1.0, repeats: .ToAndFro }
 let _ = stage.send(lift, [math.Vec2.new(8.0, -6.0), math.Vec2.new(8.0, 0.0)], how)
+let _ = stage.spin(lamp, 0.5)
 ```
+
+`spin` lets something go on turning, by so many radians in a second, also while it is on a way.
 
 ### Hang things on others
 
@@ -216,6 +276,8 @@ a lift.
 - Tiles are square. Slopes are a body with corners, or a chain of lines.
 - All of a map is one body, so each step in which something solid in it changes makes its whole ground anew. Dig in maps of some ten thousand tiles, and not in larger ones.
 - A map has at most 4,294,967,295 tiles, and a stage 65,535 kinds of them. Without a picture a tile has one colour.
+- A level has at most 32,000 kinds of tiles, and nothing in it is larger, faster or further away than 100,000 metres.
+- Of a picture for tiles at most 32,768 small ones are used. One that does not fit any more once its parts lie apart is used as it is, and then an edge may be seen between two tiles.
 - Somebody who runs does nothing by themselves while they hang on something. What hangs on them does not change sides when they look the other way.
 - What a game changes with `stage.world.edit` is drawn on its way there. `put` sets it there at once.
 - `advance` takes at most 8 steps in a frame, and leaves out the rest of a longer pause. `stage.steps.most` changes that.

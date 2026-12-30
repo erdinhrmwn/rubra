@@ -1,0 +1,295 @@
+/// Whether what a level says can be built, before anything of it is.
+namespace rubra.scene2d
+
+/// Larger or further away than this, or faster, nothing on a stage can be, in metres.
+priv const FURTHEST: f32 = 1.0e5
+priv const LIGHTEST: f32 = 0.001
+priv const HEAVIEST: f32 = 1.0e6
+priv const LEAST_HEIGHT: f32 = 0.2
+/// So many mistakes are enough. Each takes as long as reading the whole file once more.
+priv const ENOUGH: u64 = 40
+/// Kinds of tiles that a stage has at most, and small pictures that all maps of a level may keep for them.
+priv const MOST_KINDS: u64 = 32_000
+priv const MOST_LAID: u64 = 64_000_000
+
+priv const KINDS: [str; 4] = ["fixed", "loose", "driven", "platform"]
+priv const REPEATS: [str; 3] = ["to_and_fro", "again", "once"]
+/// In the order of `rubra.physics2d.Material`.
+priv const MATERIALS: [str; 12] = [
+    "plain", "concrete", "metal", "wood", "dirt", "grass", "glass", "flesh", "water", "ice", "leaves"
+    "rubber"
+]
+priv const LAYERS: [str; 13] = [
+    "world", "player", "others", "prop", "debris", "shot", "glass", "grate", "player_wall"
+    "others_wall", "area", "water", "ladder"
+]
+/// What each of these layers meets.
+priv const FILTERS: [rubra.physics2d.Filter; 13] = [
+    rubra.physics2d.Filter.WORLD
+    rubra.physics2d.Filter.PLAYER
+    rubra.physics2d.Filter.OTHERS
+    rubra.physics2d.Filter.PROP
+    rubra.physics2d.Filter.DEBRIS
+    rubra.physics2d.Filter.SHOT
+    rubra.physics2d.Filter.GLASS
+    rubra.physics2d.Filter.GRATE
+    rubra.physics2d.Filter.PLAYER_WALL
+    rubra.physics2d.Filter.OTHERS_WALL
+    rubra.physics2d.Filter.AREA
+    rubra.physics2d.Filter.WATER
+    rubra.physics2d.Filter.LADDER
+]
+
+/// What a thing will be made of.
+priv struct Plan {
+    body: Option<rubra.physics2d.Body> = .None
+    area: Option<rubra.physics2d.Body> = .None
+    runner: Option<rubra.physics2d.Build> = .None
+    look: Option<Look> = .None
+    way: Option<Route> = .None
+    /// Radians in a second.
+    spin: f32 = 0.0
+}
+
+/// The stops of a way as seen from its thing, and how it goes there.
+priv struct Route { stops: Vec<math.Vec2>, how: rubra.physics2d.Travel }
+
+/// What was found wrong so far.
+priv struct Judge {
+    wrong: Vec<rubra.core.Mistake> = []
+    notes: Vec<rubra.core.Mistake> = []
+    /// Mistakes of prefabs that marks have put there, each of which counts once.
+    seen: std.BTreeMap<str, bool>
+    tries: u64 = 0
+}
+
+priv fn tell(mut judge: Judge, level: rubra.core.Level, thing: rubra.core.Thing, value: str, why: str) {
+    if judge.tries >= ENOUGH { return }
+    if level.prefab(thing) is .Some(prefab) && thing.id.contains("/") {
+        let key = "$prefab $value $why"
+        if judge.seen.contains(key) { return }
+        judge.seen.insert(key, true)
+    }
+    judge.tries += 1
+    let mistake = level.mistake_in(thing, value, why)
+    if !judge.wrong.contains(mistake) { judge.wrong.push(move mistake) }
+}
+
+priv fn tell_at(mut judge: Judge, level: rubra.core.Level, path: str, why: str) {
+    if judge.tries >= ENOUGH { return }
+    judge.tries += 1
+    judge.wrong.push(level.mistake(path, why))
+}
+
+/// Whether a number is one that a place, a size or a speed can have.
+priv fn is_near_enough(number: f32) -> bool { std.f32.abs(number) <= FURTHEST }
+
+priv fn is_near_place(place: math.Vec2) -> bool { is_near_enough(place.x) && is_near_enough(place.y) }
+
+/// The number of a word among those that make sense, or nothing after it was told.
+priv fn word_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    value: str,
+    word: str,
+    words: [str],
+) -> Option<u64> {
+    for i in 0..words.len {
+        if words[i] == word { return .Some(i) }
+    }
+    tell(mut judge, level, thing, value, not_among(value, word, words))
+    .None
+}
+
+priv fn not_among(value: str, word: str, words: [str]) -> str {
+    let all = [ "\"$one\"" for one in words ]
+    "\"$value\" has to be one of ${std.text.join(all, ", ")}, and this is \"$word\""
+}
+
+priv fn material_of(number: u64) -> rubra.physics2d.Material {
+    rubra.physics2d.Material { number: number.to_u16() }
+}
+
+priv fn filter_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    value: str,
+    word: str,
+) -> Option<rubra.physics2d.Filter> {
+    let .Some(i) = word_of(mut judge, level, thing, value, word, LAYERS) else { return .None }
+    .Some(FILTERS[i])
+}
+
+/// The shape that a component says, or nothing when it says none or one that cannot be, which is told.
+priv fn shape_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    name: str,
+    said: ShapeSaid,
+) -> Option<rubra.physics2d.Shape> {
+    let (value, shape): (str, Option<rubra.physics2d.Shape>) = if said.box is .Some(whole) {
+        ("box", .Some(.Box(whole.vec.scale(0.5))))
+    } else if said.ball is .Some(radius) {
+        ("ball", .Some(.Ball(radius)))
+    } else if said.capsule is .Some(size) {
+        ("capsule", .Some(capsule_of(size.vec)))
+    } else if said.corners is .Some(corners) {
+        ("corners", polygon_of(corners))
+    } else {
+        return .None
+    }
+    if shape is .Some(sound) && sound.is_solid() && sound.reach() <= FURTHEST { return .Some(move sound) }
+    let why = match value {
+        "corners" => "\"$name.corners\" has to go around 3 to 8 corners, without a dent and not in one line"
+        "capsule" => "\"$name.capsule\" has to be its whole height and its radius, and at least twice as high"
+        _ => "\"$name.$value\" has to be more than 0 metres, and no more than ${FURTHEST.to_u64()}"
+    }
+    tell(mut judge, level, thing, "$name.$value", why)
+    .None
+}
+
+/// A capsule by its whole height. One that is as high as it is wide is a ball.
+priv fn capsule_of(size: math.Vec2) -> rubra.physics2d.Shape {
+    let half = size.x / 2.0 - size.y
+    if half == 0.0 { .Ball(size.y) } else { .Capsule { half, radius: size.y } }
+}
+
+/// Nothing when a corner would be lost, as the shape would be another one than was meant.
+priv fn polygon_of(corners: Vec<rubra.core.Pair>) -> Option<rubra.physics2d.Shape> {
+    if corners.len() > rubra.physics2d.MOST_CORNERS { return .None }
+    let points = [ corner.vec for corner in corners ]
+    let .Some(polygon) = rubra.physics2d.Polygon.around(points) else { return .None }
+    if polygon.len() < points.len() { .None } else { .Some(.Polygon(polygon)) }
+}
+
+priv fn body_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    said: BodySaid,
+    surfaces: rubra.physics2d.Surfaces,
+) -> Option<rubra.physics2d.Body> {
+    let kind = word_of(mut judge, level, thing, "body.kind", said.kind, KINDS)
+    let number = word_of(mut judge, level, thing, "body.material", said.material, MATERIALS)
+    let filter: Option<rubra.physics2d.Filter> = .None
+    if said.layer is .Some(word) {
+        filter = filter_of(mut judge, level, thing, "body.layer", word)
+        if said.kind == "platform" {
+            let why = "a platform has a layer of its own, and can have no \"body.layer\""
+            tell(mut judge, level, thing, "body.layer", why)
+        }
+    }
+    let material = material_of(number ?? 0)
+    let surface = surfaces.of(material)
+    let density = said.density ?? surface.density
+    if !(density >= LIGHTEST && density <= HEAVIEST) {
+        let why = "\"body.density\" has to be from $LIGHTEST to ${HEAVIEST.to_u64()} kilograms"
+        tell(mut judge, level, thing, "body.density", why)
+        return .None
+    }
+    if is_shapeless(said.shape) { tell(mut judge, level, thing, "body", needs_shape("body")) }
+    let .Some(sound) = shape_of(mut judge, level, thing, "body", said.shape) else { return .None }
+    let word = KINDS[kind ?? 0]
+    let body = if word == "loose" {
+        rubra.physics2d.Body.loose(move sound, math.Vec2.ZERO, density)
+    } else {
+        rubra.physics2d.Body.fixed(move sound, math.Vec2.ZERO)
+    }
+    if word == "driven" { body.kind = .Driven }
+    if word == "platform" { body.filter = rubra.physics2d.Filter.PLATFORM }
+    // Areas would not notice a crate otherwise.
+    if word == "loose" { body.filter = rubra.physics2d.Filter.PROP }
+    if filter is .Some(own) { body.filter = own }
+    body.material = material
+    body.friction = surface.friction
+    body.bounce = surface.bounce
+    .Some(body)
+}
+
+priv fn is_shapeless(said: ShapeSaid) -> bool {
+    said.box.is_none() && said.ball.is_none() && said.capsule.is_none() && said.corners.is_none()
+}
+
+priv fn needs_shape(name: str) -> str {
+    "\"$name\" needs a shape: \"box\", \"ball\", \"capsule\" or \"corners\""
+}
+
+priv fn area_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    said: AreaSaid,
+) -> Option<rubra.physics2d.Body> {
+    let filter = filter_of(mut judge, level, thing, "area.layer", said.layer)
+    if is_shapeless(said.shape) { tell(mut judge, level, thing, "area", needs_shape("area")) }
+    let .Some(sound) = shape_of(mut judge, level, thing, "area", said.shape) else { return .None }
+    if said.layer == "water" { return .Some(rubra.physics2d.Body.water(move sound, math.Vec2.ZERO)) }
+    let area = rubra.physics2d.Body.area(move sound, math.Vec2.ZERO)
+    .Some(rubra.physics2d.Body { filter: filter ?? rubra.physics2d.Filter.AREA, ..area })
+}
+
+/// Somebody who is as wide for their height as usual.
+priv fn build_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    said: RunnerSaid,
+) -> Option<rubra.physics2d.Build> {
+    let before = judge.tries
+    let usual = rubra.physics2d.Build {}
+    let height = said.height ?? usual.height
+    let run_speed = said.run_speed ?? usual.run_speed
+    let jump_height = said.jump_height ?? usual.jump_height
+    if !(height >= LEAST_HEIGHT && height <= FURTHEST) {
+        let why = "\"runner.height\" has to be at least $LEAST_HEIGHT metres"
+        tell(mut judge, level, thing, "runner.height", why)
+    }
+    for (name, number) in [("run_speed", run_speed), ("jump_height", jump_height)] {
+        if number >= 0.0 && number <= FURTHEST { continue }
+        tell(mut judge, level, thing, "runner.$name", "\"runner.$name\" cannot be $number")
+    }
+    if judge.tries > before { return .None }
+    let part = height / usual.height
+    .Some(rubra.physics2d.Build {
+        height
+        ducked_height: usual.ducked_height * part
+        wide: usual.wide * part
+        round: usual.round * part
+        run_speed
+        jump_height
+        ..usual
+    })
+}
+
+priv fn way_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    said: PathSaid,
+) -> Option<Route> {
+    let before = judge.tries
+    let repeats = word_of(mut judge, level, thing, "path.repeats", said.repeats, REPEATS)
+    if said.stops.is_empty() {
+        tell(mut judge, level, thing, "path.stops", "\"path.stops\" needs one place or more to go to")
+    }
+    if !said.stops.all({ stop => is_near_place(stop.vec) }) {
+        tell(mut judge, level, thing, "path.stops", "\"path.stops\" has one that is too far away")
+    }
+    if !(said.speed > 0.0 && said.speed <= FURTHEST) {
+        tell(mut judge, level, thing, "path.speed", "\"path.speed\" has to be more than 0")
+    }
+    if !(said.wait >= 0.0) {
+        tell(mut judge, level, thing, "path.wait", "\"path.wait\" cannot be less than 0")
+    }
+    if judge.tries > before { return .None }
+    let repeat: rubra.core.Repeat = match repeats ?? 0 {
+        0 => .ToAndFro
+        1 => .Again
+        _ => .Once
+    }
+    let how = rubra.physics2d.Travel { speed: said.speed, wait: said.wait, repeats: repeat }
+    .Some(Route { stops: [ stop.vec for stop in said.stops ], how })
+}

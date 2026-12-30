@@ -1,4 +1,4 @@
-/// Lifts, and whatever else is sent from stop to stop.
+/// Lifts and turntables, and whatever else is sent from stop to stop or goes on turning.
 namespace rubra.scene2d
 
 /// Sends something from where it is to these stops, one after the other, whatever is in its way. It takes
@@ -15,55 +15,77 @@ pub fn Stage.send(
     stops: [math.Vec2],
     how: rubra.physics2d.Travel = rubra.physics2d.Travel {},
 ) -> bool requires how.speed > 0.0 && how.wait >= 0.0 {
-    if stops.is_empty() || !stage.has(entity) { return false }
-    let _ = stage.halt(entity)
-    let is_solid = false
-    if stage.world.body(entity) is .Some(body) {
-        if body.kind is .Loose { return false }
-        is_solid = true
-    }
-    if is_solid && !stage.holds.has(entity) {
-        let _ = stage.world.edit(entity, { mut body => body.kind = .Driven })
-        return stage.world.send(entity, stops.to_vec(), how)
-    }
-
-    let .Some(from) = start_of(stage, entity) else { return false }
-    let rail = stage.entities.spawn()
-    stage.world.add(rail, rail_at(from))
-    let _ = stage.rails.insert(entity, rail)
-    stage.world.send(rail, stops.to_vec(), how)
+    if stops.is_empty() { return false }
+    let .Some(mover) = take_mover(mut stage, entity) else { return false }
+    stage.world.send(mover, stops.to_vec(), how)
 }
 
-/// Lets something stop right where it is on its way. Returns whether it was on one.
+/// Lets something stop right where it is on its way. It goes on turning if it does. Returns whether it was on
+/// a way.
 pub fn Stage.halt(mut stage: Stage, entity: rubra.core.Entity) -> bool {
-    if stage.rails.has(entity) {
-        drop_rail(mut stage, entity)
-        return true
-    }
-    stage.world.halt(entity)
+    stage.world.halt(mover_of(stage, entity))
 }
 
 /// Whether something is still on its way to some stop.
 pub fn Stage.travels(stage: Stage, entity: rubra.core.Entity) -> bool {
-    let .Some(rail) = stage.rails.get(entity) else { return stage.world.travels(entity) }
-    stage.world.travels(rail.to_owned())
+    stage.world.travels(mover_of(stage, entity))
 }
 
-/// Where the way of something begins that needs a rail.
-priv fn start_of(stage: Stage, entity: rubra.core.Entity) -> Option<math.Vec2> {
-    if !stage.holds.has(entity) { return stage.position(entity) }
+/// Lets something go on turning by `speed`, in radians for each second and with the clock, and takes along
+/// who stands on it. It can be on a way at the same time, and 0 stops it. What is loose cannot, as it
+/// turns by itself. Returns whether it does.
+///
+///     let _ = stage.spin(mill, 0.5)
+pub fn Stage.spin(mut stage: Stage, entity: rubra.core.Entity, speed: f32) -> bool {
+    let .Some(mover) = take_mover(mut stage, entity) else { return false }
+    stage.world.edit(mover, { mut body => body.spin = speed })
+}
+
+/// The body by which something is moved: its own, or one on a rail when it has none or hangs.
+priv fn mover_of(stage: Stage, entity: rubra.core.Entity) -> rubra.core.Entity {
+    if stage.rails.get(entity) is .Some(rail) { rail.to_owned() } else { entity }
+}
+
+/// The same for somebody who is to move from now on, and nobody when that is loose or gone.
+priv fn take_mover(mut stage: Stage, entity: rubra.core.Entity) -> Option<rubra.core.Entity> {
+    if stage.rails.get(entity) is .Some(rail) { return .Some(rail.to_owned()) }
+    if stage.world.body(entity) is .Some(body) && !stage.holds.has(entity) {
+        if body.kind is .Loose { return .None }
+        let _ = stage.world.edit(entity, { mut own => own.kind = .Driven })
+        return .Some(entity)
+    }
+    let .Some(from) = own_place(stage, entity) else { return .None }
+    let rail = stage.entities.spawn()
+    stage.world.add(rail, rail_at(from))
+    let _ = stage.rails.insert(entity, rail)
+    .Some(rail)
+}
+
+/// Where something is, as seen from what it hangs on if it does.
+priv fn own_place(stage: Stage, entity: rubra.core.Entity) -> Option<Place> {
+    if !stage.holds.has(entity) { return stage.place(entity) }
     let .Some(placing) = stage.tree.placing(entity) else { return .None }
-    .Some(math.Vec2.new(placing.position.x, placing.position.y))
+    .Some(place_seen(placing.position, placing.rotation))
 }
 
 /// A body on no layer, so that nothing meets it and nobody finds it. The world moves it, and what has no body
 /// of its own follows.
-priv fn rail_at(place: math.Vec2) -> rubra.physics2d.Body {
-    let filter = rubra.physics2d.Filter { layers: 0, meets: 0 }
-    rubra.physics2d.Body { filter, is_ghost: true, ..rubra.physics2d.Body.driven(.Ball(1.0), place) }
+priv fn rail_at(place: Place) -> rubra.physics2d.Body {
+    rubra.physics2d.Body {
+        filter: rubra.physics2d.Filter { layers: 0, meets: 0 }
+        is_ghost: true
+        angle: place.turn
+        ..rubra.physics2d.Body.driven(.Ball(1.0), place.at)
+    }
 }
 
 priv fn is_rail(body: rubra.physics2d.Body) -> bool { body.is_ghost && body.filter.layers == 0 }
+
+/// Ends every way and every turning that the stage has begun.
+priv fn stop_moving(mut stage: Stage, entity: rubra.core.Entity) {
+    drop_rail(mut stage, entity)
+    let _ = stage.world.halt(entity)
+}
 
 priv fn drop_rail(mut stage: Stage, entity: rubra.core.Entity) {
     let .Some(kept) = stage.rails.get(entity) else { return }
@@ -77,11 +99,11 @@ priv fn drop_rail(mut stage: Stage, entity: rubra.core.Entity) {
 priv fn follow_rails(mut stage: Stage) {
     for i in 0..stage.rails.len() {
         let entity = stage.rails.owner(i)
-        let .Some(at) = stage.position(stage.rails.rows[i]) else { continue }
+        let .Some(place) = stage.place(stage.rails.rows[i]) else { continue }
         if stage.holds.has(entity) {
-            let _ = stage.tree.edit(entity, { mut own => own.position = at.extend(0.0) })
-        } else if stage.places.at(entity, 1.0) is .Some(before) {
-            let _ = stage.places.put(entity, Place { at, ..before })
+            let _ = stage.tree.edit(entity, { mut own => own = placing_of(place) })
+        } else {
+            let _ = stage.places.put(entity, place)
         }
     }
 }

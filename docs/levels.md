@@ -3,7 +3,7 @@
 How a level is written down. Stage 6a reads the first half of this, 6b the rest, the editor of stage 15 writes it, and stage 18 loads it in squares. It is settled as a whole before the
 first of them, because every level that was made would have to change with it. Whole sizes, degrees and things that stand still were agreed on 29 December 2026.
 
-**Built so far** is the reading of what [6a](#which-stage-does-what) has, in [`rubra.core`](../pkg/core/README.md), and all components in 3D, in [`rubra.scene`](../pkg/scene/README.md). What was tried before that is [at the end](#what-was-tried).
+**Built so far** is what [6a](#which-stage-does-what) has: the reading in [`rubra.core`](../pkg/core/README.md), stages in 3D out of it in [`rubra.scene`](../pkg/scene/README.md), and flat ones in [`rubra.scene2d`](../pkg/scene2d/README.md). The harbour and the yard below were built and played by tests. What was tried before that is [at the end](#what-was-tried).
 
 ## What it has to do
 
@@ -114,7 +114,7 @@ Settled on 30 December 2026, before the first stage was built from a file. Whate
 | | In 3D, by `rubra.scene` | Flat, by `rubra.scene2d` |
 |---|---|---|
 | `body` | One shape: `box = [1, 1, 1]`, `ball = 0.5` or `capsule = [1.8, 0.3]`, which is its whole height and its radius | `box = [1, 1]`, `ball`, `capsule`, or `corners = [[0, 0], [2, 0], [2, -1]]` |
-| | `kind` = `"fixed"`, `"loose"` or `"driven"`. `material` = `"wood"`. `density`, in kilograms for each cubic metre, = that of the material. `layer` = what its kind usually has | The same, and `kind` can be `"platform"`. `density` counts for each square metre |
+| | `kind` = `"fixed"`, `"loose"` or `"driven"`. `material` = `"wood"`. `density`, in kilograms for each cubic metre, = that of the material. `layer` = `"world"`, and `"prop"` for what is loose | The same, and `kind` can be `"platform"`. `density` counts for each square metre |
 | `area` | One shape as above. `layer` as above | The same |
 | `look` | One of `model = "crate"`, `box`, `ball`, `capsule`, or none for the shape of the body | One of `picture = "crate.png"`, `picture = { from = "yard", number = 3 }`, `figure = "hero"`, `box`, `ball`, `capsule`, `corners`, or none |
 | | `colour` = `"light_grey"`, and `"white"` for a model. `metal` = 0, `roughness` = 0.8, `glow` = 0, all from 0 to 1 but `glow`, which may be more. `size` = 1, for a model that is too large or too small. `hidden` = false | `colour`, `hidden`. `size = [1, 1]` in metres for a picture, or that of the body. `layer` = 0, a higher one lies in front. `mirrored` = false |
@@ -124,6 +124,7 @@ Settled on 30 December 2026, before the first stage was built from a file. Whate
 | `spin` | `[0, 60, 0]`: goes on turning by so many degrees each second around `x`, `y` and `z`, such as a turntable. Its body is `"driven"` then | `60`: one number, with the clock |
 | `path` | `stops`, one or more places. `speed` = 2, `wait` = 0. `repeats` = `"to_and_fro"`, `"again"` for a round, or `"once"` | The same |
 
+- Map number 0 lies in layer 0, the next one in layer 1, and so on. A thing lies in front of the map in its own `layer`.
 - `layer` of a `body` or an `area` is the name of a filter of the physics: `"world"`, `"player"`, `"others"`, `"prop"`, `"debris"`, `"shot"`, `"glass"`, `"grate"`, `"player_wall"`, `"others_wall"`, `"area"`, `"water"` or `"ladder"`.
 - **The place of the thing is the first stop** of its `path`, and the others count from there.
 - A thing with a `body` and an `area` has both. The area goes along with it.

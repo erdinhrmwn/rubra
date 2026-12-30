@@ -1,0 +1,198 @@
+/// A stage out of a level.
+namespace rubra.scene2d
+
+/// What a level became on a stage.
+pub struct Built {
+    /// Who each thing is, by its number in `Level.things`.
+    pub entities: Vec<rubra.core.Entity>
+    /// The same for `Level.maps`.
+    pub maps: Vec<rubra.core.Entity>
+    /// Looks at where the level says that it is seen from at first, or at 0.
+    pub camera: rubra.draw2d.Camera
+    /// What did not stop it, and may still not be meant, such as a number that a picture does not have.
+    pub notes: Vec<rubra.core.Mistake>
+}
+
+/// Puts everything of a level on the stage, beside what is there already. Call `clear` before when it is to
+/// begin anew. The same level can be built as often as wanted, and then all goes the same way again.
+///
+///     let built = stage.build(level, art)?
+///     for i in 0..level.things.len() {
+///         if level.component<Coin>(level.things[i], "coin") is .Some(coin) {
+///             let _ = coins.insert(built.entities[i], coin)
+///         }
+///     }
+///
+/// Map number 0 lies in layer 0, the next one in layer 1 and so on, and a thing lies in front of the map in
+/// its own layer. Without `art` plain boxes and squares stand in for all pictures. A level with mistakes is
+/// refused, and the stage stays as it is.
+pub fn Stage.build(
+    mut stage: Stage,
+    level: rubra.core.Level,
+    art: Art = Art.new(),
+) -> Built fails { rubra.core.BadLevel } requires level.is_flat {
+    let judge = Judge { seen: std.BTreeMap.new() }
+    judge_maps(mut judge, level, stage.tile_kinds.len())
+    let view = level.view<ViewSaid>()
+    if view is .Some(said) && !(is_near_place(said.at.vec) && said.high > 0.0 && said.high <= FURTHEST) {
+        tell_at(mut judge, level, "view", "\"view\" needs a place that is near enough, and \"high\" above 0")
+    }
+    let plans = [ plan_of(mut judge, level, thing, stage.world.surfaces, art) for thing in level.things ]
+    if !judge.wrong.is_empty() { fail rubra.core.BadLevel.new(move judge.wrong) }
+
+    let ids = add_tiles(mut stage, mut judge, level, art)
+    let maps = [ add_level_map(mut stage, level.maps[i], i, ids) for i in 0..level.maps.len() ]
+    let things = add_things(mut stage, level, plans)
+    let camera = rubra.draw2d.Camera.new()
+    if view is .Some(said) {
+        camera = rubra.draw2d.Camera.new(said.at.vec)
+        stage.scale = .High(said.high)
+    }
+    Built { entities: things, maps, camera, notes: move judge.notes }
+}
+
+/// The thing of the level with this id.
+///
+///     let .Some(ferry) = built.find(level, "ferry") else { return }
+pub fn Built.find(built: Built, level: rubra.core.Level, id: str) -> Option<rubra.core.Entity> {
+    let .Some(i) = level.find(id) else { return .None }
+    .Some(built.entities[i])
+}
+
+/// All things that are made from this prefab, in the order of the level.
+pub fn Built.from_prefab(built: Built, level: rubra.core.Level, name: str) -> Vec<rubra.core.Entity> {
+    [ built.entities[i] for i in level.from_prefab(name) ]
+}
+
+/// All things with this tag, in the order of the level.
+pub fn Built.with_tag(built: Built, level: rubra.core.Level, tag: str) -> Vec<rubra.core.Entity> {
+    [ built.entities[i] for i in level.with_tag(tag) ]
+}
+
+/// The thing that an area belongs to. In a level a thing with a body can have an area as well, and that is
+/// somebody of its own on the stage. For everybody else it is themselves, so this can always be asked.
+///
+///     for visit in stage.entered {
+///         if coins.get(stage.thing_of(visit.area)) is .Some(coin) { score += coin.worth }
+///     }
+pub fn Stage.thing_of(stage: Stage, area: rubra.core.Entity) -> rubra.core.Entity {
+    if stage.owners.get(area) is .Some(thing) { thing.to_owned() } else { area }
+}
+
+/// Reads all components of Rubra that a thing has, and finds what does not go together.
+priv fn plan_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    surfaces: rubra.physics2d.Surfaces,
+    art: Art,
+) -> Plan {
+    let plan = Plan {}
+    if !is_near_place(math.Vec2.new(thing.at.x, thing.at.y)) {
+        let why = "\"at\" is more than ${FURTHEST.to_u64()} metres from the middle"
+        tell(mut judge, level, thing, "at", why)
+    }
+    let body = level.component<BodySaid>(thing, "body")
+    let runner = level.component<RunnerSaid>(thing, "runner")
+    let path = level.component<PathSaid>(thing, "path")
+    let spin = level.component<f32>(thing, "spin")
+    if runner.is_some() && body.is_some() {
+        tell(mut judge, level, thing, "body", "who runs has a body already, so there can be no \"body\"")
+    }
+    let is_loose = if body is .Some(said) { said.kind == "loose" } else { false }
+    if runner.is_some() || is_loose {
+        let who = if runner.is_some() { "who runs" } else { "what is loose" }
+        let why = "$who goes and turns by itself, and can have no"
+        if path.is_some() { tell(mut judge, level, thing, "path", "$why \"path\"") }
+        if spin.is_some() { tell(mut judge, level, thing, "spin", "$why \"spin\"") }
+    }
+    if spin is .Some(degrees) {
+        if !is_near_enough(degrees) { tell(mut judge, level, thing, "spin", "\"spin\" cannot be $degrees") }
+        plan.spin = degrees * rubra.core.RADIANS_PER_DEGREE
+    }
+    if body is .Some(said) { plan.body = body_of(mut judge, level, thing, said, surfaces) }
+    if level.component<AreaSaid>(thing, "area") is .Some(said) {
+        plan.area = area_of(mut judge, level, thing, said)
+    }
+    if runner is .Some(said) { plan.runner = build_of(mut judge, level, thing, said) }
+    if path is .Some(said) { plan.way = way_of(mut judge, level, thing, said) }
+    if level.component<LookSaid>(thing, "look") is .Some(said) {
+        // A body that is wrong is told already, and not that there is nothing to see.
+        let is_sound = plan.body.is_some() == body.is_some() && plan.runner.is_some() == runner.is_some()
+        if is_sound { plan.look = look_of(mut judge, level, thing, said, plan, art) }
+    } else if body.is_some() || runner.is_some() {
+        plan.look = .Some(Look { colour: rubra.core.Colour.LIGHT_GREY })
+    }
+    plan
+}
+
+priv fn add_level_map(
+    mut stage: Stage,
+    from: rubra.core.LevelMap,
+    number: u64,
+    ids: Vec<TileId>,
+) -> rubra.core.Entity {
+    let map = Map.new(from.wide, from.high, from.tile)
+    for y in 0..from.high {
+        for x in 0..from.wide {
+            if from.tile_at(x, y) is .Some(tile) { map.set(x, y, ids[tile]) }
+        }
+    }
+    map.layer = number.to_i32()
+    stage.add_map(move map, from.at)
+}
+
+/// Puts all things there, first each by itself, and then on one another and on their way.
+priv fn add_things(mut stage: Stage, level: rubra.core.Level, plans: Vec<Plan>) -> Vec<rubra.core.Entity> {
+    let things: Vec<rubra.core.Entity> = []
+    let hung: Vec<rubra.core.Entity> = []
+    for i in 0..plans.len() {
+        let thing: view rubra.core.Thing = level.things[i]
+        let plan: view Plan = plans[i]
+        let entity = stage.add_place(math.Vec2.new(thing.at.x, thing.at.y), thing.turn.z)
+        if plan.body is .Some(body) { stage.give_body(entity, body) }
+        if plan.runner is .Some(build) { stage.give_runner(entity, build) }
+        if plan.look is .Some(look) { let _ = stage.looks.insert(entity, look.clone()) }
+        if plan.area is .Some(area) {
+            if plan.body.is_none() && plan.runner.is_none() {
+                stage.give_body(entity, area)
+            } else {
+                hung.push(add_own_area(mut stage, entity, area))
+            }
+        }
+        things.push(entity)
+    }
+    for i in 0..plans.len() {
+        let thing: view rubra.core.Thing = level.things[i]
+        let .Some(on) = thing.on else { continue }
+        let place = Place { at: math.Vec2.new(thing.at.x, thing.at.y), turn: thing.turn.z }
+        if attach(mut stage, things[i], things[on], place) { hung.push(things[i]) }
+    }
+    for one in hung { set_solidity(mut stage, one) }
+    carry(mut stage, .All)
+    for i in 0..plans.len() { set_off(mut stage, things[i], plans[i]) }
+    things
+}
+
+/// An area for a thing that has a body as well, which goes along with it.
+priv fn add_own_area(
+    mut stage: Stage,
+    thing: rubra.core.Entity,
+    area: rubra.physics2d.Body,
+) -> rubra.core.Entity {
+    let entity = stage.add_place(stage.position(thing) ?? math.Vec2.ZERO)
+    stage.give_body(entity, area)
+    let _ = stage.owners.insert(entity, thing)
+    let _ = attach(mut stage, entity, thing, Place {})
+    entity
+}
+
+/// Lets a thing go on its way and turn. Where it is, is the first stop.
+priv fn set_off(mut stage: Stage, entity: rubra.core.Entity, plan: Plan) {
+    if plan.spin != 0.0 { let _ = stage.spin(entity, plan.spin) }
+    let .Some(way) = plan.way else { return }
+    let .Some(home) = own_place(stage, entity) else { return }
+    let stops = [home.at].to_vec()
+    for stop in way.stops { stops.push(home.at.add(stop)) }
+    let _ = stage.send(entity, stops, way.how)
+}

@@ -1,0 +1,208 @@
+/// How the things and tiles of a level look, with the pictures that the game has handed over.
+namespace rubra.scene2d
+
+/// What stands in for a tile whose picture nobody has handed over.
+priv const STAND_IN: rubra.core.Colour = rubra.core.Colour.GREY
+
+priv fn look_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    said: LookSaid,
+    plan: Plan,
+    art: Art,
+) -> Option<Look> {
+    // Light that leaves a picture as it is. A shape would dazzle with it.
+    let has_picture = !is_without_art(art) && (said.picture.is_some() || said.figure.is_some())
+    let usual = if has_picture { rubra.core.Colour.WHITE } else { rubra.core.Colour.LIGHT_GREY }
+    let look = Look {
+        colour: said.colour ?? usual
+        layer: said.layer
+        is_mirrored: said.mirrored
+        is_hidden: said.hidden
+    }
+    let size = size_of(said, plan)
+    if !(size.x > 0.0 && size.y > 0.0 && is_near_place(size)) {
+        tell(mut judge, level, thing, "look.size", "\"look.size\" has to be more than 0 metres wide and high")
+        return .None
+    }
+    if said.figure is .Some(name) {
+        look.shows = shown_figure(mut judge, level, thing, name, size, art)
+    } else if said.picture is .Some(picture) {
+        look.shows = shown_picture(mut judge, level, thing, picture, size, art)
+    } else if shape_of(mut judge, level, thing, "look", said.shape) is .Some(shape) {
+        look.shows = .Shape(move shape)
+    } else if is_shapeless(said.shape) && plan.body.is_none() && plan.runner.is_none() {
+        let why = "\"look\" shows the shape of a body, and this thing has none. Give it a shape or a picture"
+        tell(mut judge, level, thing, "look", why)
+    }
+    .Some(look)
+}
+
+/// How large a picture is seen: as said, or as large as the body.
+priv fn size_of(said: LookSaid, plan: Plan) -> math.Vec2 {
+    if said.size is .Some(size) { return size.vec }
+    if plan.runner is .Some(build) { return math.Vec2.new(build.wide, build.height) }
+    let .Some(body) = plan.body else { return math.Vec2.ONE }
+    let around = body.bounds()
+    math.Vec2.new(around.width, around.height)
+}
+
+priv fn shown_figure(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    name: str,
+    size: math.Vec2,
+    art: Art,
+) -> Shows {
+    if art.figures.get_cloned(name) is .Some(id) { return .Figure(id) }
+    if !is_without_art(art) {
+        let known = art.figures.keys_cloned()
+        let why = if known.is_empty() {
+            "this game has no figures, and this asks for \"$name\""
+        } else {
+            not_among("look.figure", name, known)
+        }
+        tell(mut judge, level, thing, "look.figure", why)
+    }
+    .Shape(.Box(size.scale(0.5)))
+}
+
+priv fn shown_picture(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    thing: rubra.core.Thing,
+    said: PictureSaid,
+    size: math.Vec2,
+    art: Art,
+) -> Shows {
+    let stand_in = Shows.Shape(.Box(size.scale(0.5)))
+    match said {
+        .File(file) => {
+            let .Some(image) = art.pictures.get_cloned(file.name) else { return stand_in }
+            .Picture(Picture { image, size })
+        }
+        .Part(part) => {
+            let .Some(i) = level.sheets.find_index({ sheet => sheet.name == part.from }) else {
+                let names = [ sheet.name.clone() for sheet in level.sheets ]
+                let why = not_among("look.picture.from", part.from, names)
+                tell(mut judge, level, thing, "look.picture.from", why)
+                return stand_in
+            }
+            let .Some(parts) = parts_of(art, level.sheets[i]) else { return stand_in }
+            let number = part.number.to_u64()
+            if number < parts.areas.len() {
+                let area = parts.areas[number]
+                return .Picture(Picture { image: parts.image, size, part: .Some(area) })
+            }
+            note_number(mut judge, level, level.sheets[i], parts.areas.len(), part.number)
+            stand_in
+        }
+    }
+}
+
+/// A number beyond the end is no mistake, as the picture may be missing and another one stand in for it.
+priv fn note_number(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    sheet: rubra.core.TileSheet,
+    count: u64,
+    number: u32,
+) {
+    if judge.notes.len() >= ENOUGH { return }
+    let why = "\"${sheet.picture}\" has $count small pictures from 0 on, and number $number is asked for"
+    judge.notes.push(level.mistake("tiles.${sheet.name}", why))
+}
+
+/// Finds what is wrong with the tiles and maps of a level.
+priv fn judge_maps(mut judge: Judge, level: rubra.core.Level, known_kinds: u64) {
+    if level.tiles.len() + known_kinds > MOST_KINDS {
+        tell_at(mut judge, level, "tile", "a stage has no more than $MOST_KINDS kinds of tiles")
+    }
+    for tile in level.tiles {
+        if tile.material.is_empty() || MATERIALS.any({ one => one == tile.material }) { continue }
+        let value = "tile.${tile.name}.material"
+        tell_at(mut judge, level, value, not_among(value, tile.material, MATERIALS))
+    }
+    let count: u64 = 0
+    for map in level.maps {
+        count += map.wide * map.high
+        let end = map.at.add(math.Vec2.new(map.wide.to_f32(), map.high.to_f32()).scale(map.tile))
+        if is_near_place(map.at) && is_near_place(end) { continue }
+        let why = "this map reaches further than ${FURTHEST.to_u64()} metres from the middle"
+        tell_at(mut judge, level, "map.${map.name}", why)
+    }
+    if count * level.sheets.len() > MOST_LAID {
+        tell_at(mut judge, level, "tiles", "these are too many pictures for maps with $count tiles")
+    }
+}
+
+/// Several small pictures that a tile shows in turn: which number it has in which set.
+priv struct Moving { set: u64, number: u16, numbers: Vec<u16>, seconds: f32 }
+
+/// Tells the stage about the tiles of a level, and returns by which ids it knows them now.
+priv fn add_tiles(mut stage: Stage, mut judge: Judge, level: rubra.core.Level, art: Art) -> Vec<TileId> {
+    let first = stage.tile_sets.len()
+    // The small pictures of each sheet, and behind them one more for each tile that moves.
+    let parts: Vec<rubra.draw2d.Parts> = []
+    let set_at: Vec<Option<u64>> = []
+    for sheet in level.sheets {
+        let cut = parts_of(art, sheet)
+        set_at.push(if cut.is_some() { .Some(parts.len()) } else { .None })
+        if cut is .Some(own) { parts.push(rubra.draw2d.Parts { image: own.image, areas: own.areas.clone() }) }
+    }
+    let counts = [ own.areas.len() for own in parts ]
+    let moving: Vec<Moving> = []
+    let kinds: Vec<TileKind> = []
+    for tile in level.tiles {
+        let kind = plain_kind(tile)
+        let sheet = tile.sheet ?? 0
+        let set: Option<u64> = if tile.sheet.is_some() { set_at[sheet] } else { .None }
+        if set is .Some(at) {
+            let highest: u32 = 0
+            for number in tile.numbers { highest = std.num.max(highest, number) }
+            if highest.to_u64() >= counts[at] {
+                note_number(mut judge, level, level.sheets[sheet], counts[at], highest)
+            } else {
+                let number = shown_number(mut parts[at], at, tile, mut moving)
+                let from = TileSetId { index: (first + at).to_u32() }
+                kind.picture = .Some(TilePicture { from, tile: rubra.draw2d.Tile { number } })
+            }
+        }
+        kinds.push(kind)
+    }
+    for own in move parts { stage.tile_sets.push(rubra.draw2d.TileSet.new(move own)) }
+    for one in moving { stage.tile_sets[first + one.set].animate(one.number, one.numbers, one.seconds) }
+    [ stage.add_tile(kind) for kind in kinds ]
+}
+
+/// The number of the picture of a tile. One that moves gets a number of its own, as others may show one of
+/// its pictures and stand still.
+priv fn shown_number(
+    mut parts: rubra.draw2d.Parts,
+    set: u64,
+    tile: rubra.core.LevelTile,
+    mut moving: Vec<Moving>,
+) -> u16 {
+    if tile.numbers.len() == 1 { return tile.numbers[0].to_u16() }
+    let number = parts.areas.len().to_u16()
+    let area = parts.areas[tile.numbers[0].to_u64()]
+    parts.areas.push(area)
+    let numbers = [ one.to_u16() for one in tile.numbers ]
+    moving.push(Moving { set, number, numbers, seconds: tile.seconds })
+    number
+}
+
+/// A tile without its picture. One that has none at all cannot be seen.
+priv fn plain_kind(tile: rubra.core.LevelTile) -> TileKind {
+    TileKind {
+        colour: if tile.sheet.is_some() { STAND_IN } else { rubra.core.Colour.BLANK }
+        solid: match tile.solid {
+            .No => Solid.Open
+            .Full => Solid.Full
+            .Platform => Solid.Platform
+        }
+        material: material_of(MATERIALS.to_vec().find_index({ one => one == tile.material }) ?? 0)
+    }
+}

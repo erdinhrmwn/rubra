@@ -151,6 +151,166 @@ pub fn Stage.hangs_on(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.c
 
 What something hangs on, if it does.
 
+## Art
+
+```blood
+pub struct Art {
+}
+```
+
+Pictures and figures by the names that levels have for them. Keep it beside the stage: what is in it stays
+for the next level, and for the same one again.
+
+```blood
+for name in art.wants(level) {
+    let image = assets.picture(mut sheet, "pictures/$name")
+    art.give(level, mut sheet, name, image)
+}
+let built = stage.build(level, art)?
+
+```
+Without any art a level can be built as well, such as in a test. Then boxes stand in for its pictures.
+
+## Art.new
+
+```blood
+pub fn Art.new() -> Art
+```
+
+Nothing is in it yet.
+
+## Art.wants
+
+```blood
+pub fn Art.wants(art: Art, level: rubra.core.Level) -> Vec<str>
+```
+
+The files of all pictures that a level names and that are not in here yet.
+
+## Art.give
+
+```blood
+pub fn Art.give(
+    mut art: Art,
+    level: rubra.core.Level,
+    mut sheet: rubra.draw2d.Sheet,
+    name: str,
+    image: rubra.draw2d.ImageId,
+)
+```
+
+Hands over a picture that was wanted. The small ones that the level has in it are cut apart, so that none
+is seen at the edge of another.
+
+## Art.give_figure
+
+```blood
+pub fn Art.give_figure(mut art: Art, name: str, figure: FigureId)
+```
+
+Hands over a figure that levels may name, from `Stage.keep_figure`.
+
+## Built
+
+```blood
+pub struct Built {
+    /// Who each thing is, by its number in `Level.things`.
+    pub entities: Vec<rubra.core.Entity>
+    /// The same for `Level.maps`.
+    pub maps: Vec<rubra.core.Entity>
+    /// Looks at where the level says that it is seen from at first, or at 0.
+    pub camera: rubra.draw2d.Camera
+    /// What did not stop it, and may still not be meant, such as a number that a picture does not have.
+    pub notes: Vec<rubra.core.Mistake>
+}
+```
+
+What a level became on a stage.
+
+## Stage.build
+
+```blood
+pub fn Stage.build(
+    mut stage: Stage,
+    level: rubra.core.Level,
+    art: Art = Art.new(),
+) -> Built fails { rubra.core.BadLevel } requires level.is_flat
+```
+
+Puts everything of a level on the stage, beside what is there already. Call `clear` before when it is to
+begin anew. The same level can be built as often as wanted, and then all goes the same way again.
+
+```blood
+let built = stage.build(level, art)?
+for i in 0..level.things.len() {
+    if level.component<Coin>(level.things[i], "coin") is .Some(coin) {
+        let _ = coins.insert(built.entities[i], coin)
+    }
+}
+
+```
+Map number 0 lies in layer 0, the next one in layer 1 and so on, and a thing lies in front of the map in
+its own layer. Without `art` plain boxes and squares stand in for all pictures. A level with mistakes is
+refused, and the stage stays as it is.
+
+## Built.find
+
+```blood
+pub fn Built.find(built: Built, level: rubra.core.Level, id: str) -> Option<rubra.core.Entity>
+```
+
+The thing of the level with this id.
+
+```blood
+let .Some(ferry) = built.find(level, "ferry") else { return }
+```
+
+## Built.from_prefab
+
+```blood
+pub fn Built.from_prefab(built: Built, level: rubra.core.Level, name: str) -> Vec<rubra.core.Entity>
+```
+
+All things that are made from this prefab, in the order of the level.
+
+## Built.with_tag
+
+```blood
+pub fn Built.with_tag(built: Built, level: rubra.core.Level, tag: str) -> Vec<rubra.core.Entity>
+```
+
+All things with this tag, in the order of the level.
+
+## Stage.thing_of
+
+```blood
+pub fn Stage.thing_of(stage: Stage, area: rubra.core.Entity) -> rubra.core.Entity
+```
+
+The thing that an area belongs to. In a level a thing with a body can have an area as well, and that is
+somebody of its own on the stage. For everybody else it is themselves, so this can always be asked.
+
+```blood
+for visit in stage.entered {
+    if coins.get(stage.thing_of(visit.area)) is .Some(coin) { score += coin.worth }
+}
+```
+
+## level_reader
+
+```blood
+pub fn level_reader() -> rubra.core.LevelReader
+```
+
+A reader for flat levels that knows all components of Rubra: `body`, `area`, `look`, `runner`, `path` and
+`spin`, and the `view`. Name those of the game to it as well, and then read.
+
+```blood
+let reader = rubra.scene2d.level_reader()
+reader.component<Coin>("coin")
+let level = reader.read("levels/yard.toml")?
+```
+
 ## Shows
 
 ```blood
@@ -540,9 +700,9 @@ pub fn Stage.put(
 ) -> bool
 ```
 
-Puts something somewhere else at once, where it is at rest. It does not slide there. What hangs on it
-comes along, and what hangs on something is put to a place as seen from that. Returns whether it is on the
-stage.
+Puts something somewhere else at once, where it is at rest. It does not slide there. What was sent
+somewhere or goes on turning does so from there. What hangs on it comes along, and what hangs on something
+is put to a place as seen from that. Returns whether it is on the stage.
 
 ## Stage.stand
 
@@ -629,6 +789,15 @@ pub fn Stage.new() -> Stage
 ```
 
 An empty stage, where things fall as on Earth. Put some ground there first, or they fall for ever.
+
+## Stage.clear
+
+```blood
+pub fn Stage.clear(mut stage: Stage)
+```
+
+Takes everything off the stage, as when a level begins anew. The figures that were kept and the scale
+stay, and all else is as after `Stage.new`, also gravity and the kinds of tiles. `gone` names nobody.
 
 ## Stage.add
 
@@ -836,7 +1005,8 @@ Returns whether it is on its way.
 pub fn Stage.halt(mut stage: Stage, entity: rubra.core.Entity) -> bool
 ```
 
-Lets something stop right where it is on its way. Returns whether it was on one.
+Lets something stop right where it is on its way. It goes on turning if it does. Returns whether it was on
+a way.
 
 ## Stage.travels
 
@@ -845,3 +1015,17 @@ pub fn Stage.travels(stage: Stage, entity: rubra.core.Entity) -> bool
 ```
 
 Whether something is still on its way to some stop.
+
+## Stage.spin
+
+```blood
+pub fn Stage.spin(mut stage: Stage, entity: rubra.core.Entity, speed: f32) -> bool
+```
+
+Lets something go on turning by `speed`, in radians for each second and with the clock, and takes along
+who stands on it. It can be on a way at the same time, and 0 stops it. What is loose cannot, as it
+turns by itself. Returns whether it does.
+
+```blood
+let _ = stage.spin(mill, 0.5)
+```

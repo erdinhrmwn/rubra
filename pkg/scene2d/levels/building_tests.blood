@@ -1,0 +1,289 @@
+/// Levels that become a stage and are played.
+namespace rubra.scene2d
+
+@derive(Copy, std.Json)
+priv struct TestCoin { worth: u32 = 5 }
+
+priv fn test_reader() -> rubra.core.LevelReader {
+    let reader = level_reader()
+    reader.component<TestCoin>("coin")
+    reader
+}
+
+/// Reads a flat level that has `text` from the third line on.
+priv fn flat_level(text: str) -> rubra.core.Level fails { rubra.core.BadLevel } {
+    test_reader().read_text("a.toml", std.bytes.of_str("rubra = 1\nflat = true\n$text"))?
+}
+
+/// The yard of the format page, with somebody who runs in it.
+priv fn yard(text: str) -> rubra.core.Level fails { rubra.core.BadLevel } {
+    let hero = "\n[thing.hero]\nrunner = {}\nat = [1, 4]\n[view]\nat = [12, 2]\nhigh = 8\n"
+    let bytes = std.bytes.of_str("$text$hero")
+    test_reader().read_text("levels/yard.toml", bytes)?
+}
+
+/// What a play of the yard came to.
+@derive(Copy, Eq)
+priv struct Played { coins: u64, falls: u64, sum: u64, seconds: f64 }
+
+/// Goes to the right and falls into the gap once. Then over it, up onto the planks, and down through them.
+priv fn play_yard(mut stage: Stage, level: rubra.core.Level) -> Played fails { rubra.core.BadLevel } {
+    let built = stage.build(level)?
+    let hero = built.find(level, "hero") ?? NOBODY
+    let coins = built.from_prefab(level, "coin")
+    let played = Played { coins: 0, falls: 0, sum: 0, seconds: 0.0 }
+    for _ in 0..900 {
+        let feet = stage.feet(hero) ?? math.Vec2.ZERO
+        let is_done = played.coins >= 2 && feet.x > 20.4
+        let jumps = played.falls > 0 && (feet.x > 11.4 && feet.x < 11.9 || feet.x > 15.5 && feet.x < 16.5)
+        let _ = stage.runners.edit(hero) { mut runner =>
+            runner.steer(if is_done { (20.5 - feet.x) * 6.0 } else { 6.0 })
+            if jumps && runner.is_standing() { runner.jump() }
+            if is_done { runner.drop() }
+        }
+        stage.step()
+        for visit in stage.entered {
+            if visit.guest != hero || !coins.contains(visit.area) { continue }
+            played.coins += 1
+            played.seconds = stage.seconds
+            let _ = stage.take_away(visit.area)
+        }
+        if feet.y > 7.0 {
+            played.falls += 1
+            let _ = stage.stand(hero, vec(1.0, 4.0))
+        }
+    }
+    played.sum = stage.world.sum()
+    played
+}
+
+test "game.flat-stage: the yard of the format page is built whole and played, and again after a clear" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/core/testdata/yard.toml")? }
+    let level = yard(text)?
+    let stage = Stage.new()
+    let first = play_yard(mut stage, level)?
+    // The one below the first planks on the way, and the two one above the other at the end.
+    assert first.coins == 3 && first.falls == 1
+    assert stage.scale == .High(8.0) && stage.maps.len() == 1
+    stage.clear()
+    assert stage.entities.len() == 0 && stage.world.len() == 0 && stage.seconds == 0.0
+    assert play_yard(mut stage, level)? == first
+    assert play_yard(mut Stage.new(), level)? == first
+}
+
+test "game.flat-stage: things are found by id, prefab and tag, and their areas know whose they are" {
+    let level = flat_level(
+        """
+        [prefab.door]
+        body = { box = [1, 2] }
+        tags = ["wood", "way"]
+        [thing.first]
+        is = "door"
+        area = { box = [3, 2] }
+        [thing.second]
+        is = "door"
+        at = [9, 0]
+        coin = {}
+        [thing.exit]
+        at = [4, 1]
+        area = { ball = 1 }
+        tags = ["way"]
+        """,
+    )?
+    let stage = Stage.new()
+    let built = stage.build(level)?
+    let first = built.find(level, "first").get()?
+    let exit = built.find(level, "exit").get()?
+    assert built.find(level, "third").is_none() && built.entities.len() == 3
+    assert built.from_prefab(level, "door") == [first, built.entities[1]].to_vec()
+    assert built.with_tag(level, "way") == built.entities && built.with_tag(level, "wood").len() == 2
+    assert level.component<TestCoin>(level.things[1], "coin").is_some()
+
+    // A crate comes to the door from one side, and to the exit from above.
+    let prop = rubra.physics2d.Body {
+        filter: rubra.physics2d.Filter.PROP
+        weightiness: 0.0
+        ..rubra.physics2d.Body.loose(.Ball(0.1), vec(-3.0, 0.0), 500.0)
+    }
+    let guest = stage.add(rubra.physics2d.Body { velocity: vec(3.0, 0.0), ..prop.clone() })
+    let other = stage.add(rubra.physics2d.Body { position: vec(4.0, -2.0), velocity: vec(0.0, 3.0), ..prop })
+    let met: Vec<rubra.core.Entity> = []
+    for _ in 0..60 {
+        stage.step()
+        for visit in stage.entered { met.push(stage.thing_of(visit.area)) }
+    }
+    assert met.len() == 2 && met.contains(first) && met.contains(exit)
+    // The door itself is as solid as before, and half a metre wide to each side.
+    assert where_is(stage, guest).x < -0.55 && stage.has(other)
+    assert stage.take_away(first)
+    stage.step()
+    assert stage.gone.len() == 2
+}
+
+test "game.flat-stage: a body is what the level says, in whole sizes, with the weight of its material" {
+    let level = flat_level(
+        """
+        [thing.plain]
+        body = { box = [4, 0.5] }
+        turn = 90
+        at = [2, 3]
+        [thing.crate]
+        body = { box = [2, 1], kind = "loose", material = "wood", layer = "prop" }
+        [thing.stone]
+        body = { ball = 0.5, kind = "loose", density = 100 }
+        at = [20, 0]
+        [thing.pill]
+        body = { capsule = [2, 0.4], kind = "driven" }
+        at = [40, 0]
+        [thing.ramp]
+        body = { corners = [[0, 0], [2, 0], [2, -1]], material = "ice" }
+        at = [60, 0]
+        [thing.shelf]
+        body = { box = [2, 0.2], kind = "platform" }
+        at = [80, 0]
+        [thing.pond]
+        area = { box = [4, 2], layer = "water" }
+        at = [100, 0]
+        """,
+    )?
+    let stage = Stage.new()
+    let built = stage.build(level)?
+    let bodies = [ body_of_thing(stage, built, i) for i in 0..7 ]
+    let plain: view rubra.physics2d.Body = bodies[0]
+    assert plain.kind is .Fixed && plain.position == vec(2.0, 3.0)
+    assert std.f32.abs(plain.angle - std.f32.HALF_PI) < 1e-5
+    assert plain.shape is .Box(flat) && flat == vec(2.0, 0.25)
+    // 2 square metres of wood with 650 kilograms each.
+    let crate: view rubra.physics2d.Body = bodies[1]
+    assert crate.kind is .Loose && std.f32.abs(crate.mass - 1300.0) < 0.1
+    assert crate.filter == rubra.physics2d.Filter.PROP && crate.material == rubra.physics2d.Material.WOOD
+    let wood = stage.world.surfaces.of(rubra.physics2d.Material.WOOD)
+    assert crate.friction == wood.friction && crate.bounce == wood.bounce
+    assert std.f32.abs(bodies[2].mass - 25.0 * std.f32.PI) < 0.1
+    let .Capsule { half, radius } = bodies[3].shape else { assert false; return }
+    assert bodies[3].kind is .Driven && std.f32.abs(half - 0.6) < 1e-6 && radius == 0.4
+    assert bodies[4].bounds() == rubra.core.Rect.new(60.0, -1.0, 2.0, 1.0)
+    let ice = stage.world.surfaces.of(rubra.physics2d.Material.ICE)
+    assert bodies[4].material == rubra.physics2d.Material.ICE && bodies[4].friction == ice.friction
+    assert bodies[5].filter == rubra.physics2d.Filter.PLATFORM
+    assert stage.world.contents(vec(100.0, 0.5)) & rubra.physics2d.WATER != 0
+}
+
+priv const NOBODY: rubra.core.Entity = rubra.core.Entity { index: 0, generation: 99 }
+
+/// A copy of the body of a thing. One that nobody can mistake for it stands in for none.
+priv fn body_of_thing(stage: Stage, built: Built, i: u64) -> rubra.physics2d.Body {
+    if stage.world.body(built.entities[i]) is .Some(body) { return body.to_owned() }
+    rubra.physics2d.Body.fixed(.Ball(77.0), math.Vec2.ZERO)
+}
+
+test "game.flat-stage: ferries go to and fro, mills turn, and what hangs on them goes its own way there" {
+    let level = flat_level(
+        """
+        [thing.coin]
+        on = "ferry"
+        at = [0, -1]
+        area = { ball = 0.3 }
+        path = { stops = [[0, -1]], speed = 1 }
+        [thing.ferry]
+        at = [10, 0]
+        body = { box = [4, 0.2] }
+        path = { stops = [[4, 0]], speed = 2, wait = 0.5 }
+        [thing.mill]
+        body = { box = [2, 0.2] }
+        spin = 90
+        at = [-9, 0]
+        [thing.star]
+        at = [0, 9]
+        spin = -90
+        path = { stops = [[1, 0], [1, 1]], speed = 1, repeats = "again" }
+        [thing.guard]
+        runner = { height = 3.5, run_speed = 2, jump_height = 1 }
+        at = [10, -0.1]
+        [thing.rail]
+        on = "ferry"
+        at = [1.9, -0.6]
+        body = { box = [0.1, 1] }
+        [thing.load]
+        on = "ferry"
+        at = [0, 1]
+        body = { ball = 0.5, kind = "loose" }
+        """,
+    )?
+    let stage = Stage.new()
+    let built = stage.build(level)?
+    let (coin, ferry, mill) = (built.entities[0], built.entities[1], built.entities[2])
+    let (star, guard) = (built.entities[3], built.entities[4])
+    assert stage.hangs_on(coin) == .Some(ferry) && is_near(where_is(stage, coin), vec(10.0, -1.0))
+    // Nobody gets through a rail on a ferry, and a load that hangs below it is only seen.
+    assert is_solid(stage, built.entities[5]) && !is_solid(stage, built.entities[6])
+    steps(mut stage, 60)
+    assert is_near(where_is(stage, built.entities[6]), vec(11.0, 1.0))
+    // Half a second of waiting at the first stop, and then a metre.
+    assert is_near(where_is(stage, ferry), vec(11.0, 0.0)) && is_near(where_is(stage, coin), vec(11.0, -2.0))
+    assert std.f32.abs(where_turned(stage, mill) - std.f32.HALF_PI) < 0.001
+    assert std.f32.abs(where_turned(stage, star) + std.f32.HALF_PI) < 0.001
+    assert is_near(where_is(stage, star), vec(1.0, 9.0))
+    let build = (stage.runners.get(guard).get()?).build
+    assert build.height == 3.5 && build.run_speed == 2.0 && build.jump_height == 1.0
+    // Twice as high as usual, so twice as wide.
+    assert std.f32.abs(build.wide - 1.2) < 1e-5
+    assert (stage.feet(guard) ?? math.Vec2.ZERO).distance(vec(11.0, -0.1)) < 0.05
+    steps(mut stage, 210)
+    // 4.5 seconds: there after 2.5, on the way back since 3.
+    assert is_near(where_is(stage, ferry), vec(11.0, 0.0))
+}
+
+/// A way that goes through all tiles for each of them would take 1,600 million.
+@budget(max_steps: 150_000_000)
+priv fn build_within(mut stage: Stage, level: rubra.core.Level) -> u64 {
+    match try stage.build(level) {
+        .Ok(built) => built.maps.len()
+        .Err(_) => 0
+    }
+}
+
+test "game.flat-stage: a map of 400 by 100 tiles with hills and caves is built in few steps" {
+    let rows = ""
+    for y in 0..100u64 {
+        for x in 0..400u64 {
+            let ground = 40 + (if x % 40 < 20 { x % 40 } else { 40 - x % 40 })
+            let is_cave = y > ground + 3 && x % 16 < 6 && y % 12 < 4
+            rows.push(if y >= ground && !is_cave { "#" } else { "." })
+        }
+        rows.push("\n")
+    }
+    let rock = "[tile.rock]\nmark = \"#\"\nsolid = \"full\"\n"
+    let level = flat_level("$rock[map.a]\ntile = 1\nrows = '''\n$rows'''\n")?
+    let stage = Stage.new()
+    assert build_within(mut stage, level) == 1
+    let .Some(hit) = stage.world.raycast(vec(0.5, -5.0), math.Vec2.Y) else { assert false; return }
+    assert std.f32.abs(hit.at.y - 40.0) < 1e-4
+}
+
+test "game.levels: an area notices a loose crate that has no layer of its own" {
+    let level = level_reader().read_text("levels/crate.toml", std.bytes.of_str("""
+rubra = 1
+flat = true
+
+[thing.floor]
+at = [0, 1]
+body = { box = [10, 1] }
+
+[thing.crate]
+at = [0, -2]
+body = { box = [1, 1], kind = "loose" }
+
+[thing.plate]
+at = [0, 0]
+area = { box = [2, 1] }
+"""))?
+    let stage = Stage.new()
+    let built = stage.build(level)?
+    let met: Vec<rubra.core.Entity> = []
+    for _ in 0..90 {
+        stage.step()
+        for visit in stage.entered { met.push(visit.guest) }
+    }
+    assert met == [built.find(level, "crate") ?? built.entities[0]].to_vec()
+}
