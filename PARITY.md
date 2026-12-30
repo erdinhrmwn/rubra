@@ -62,14 +62,14 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `physics.characters` 1: slopes, steps up and down, jumping late or a little early, growing and ducking, pushing, moving and turning ground, ladders, ice, swimming with lift and
       drag
 - [x] `physics.characters-anywhere` 8a: the same on terrain and on walls of any kind
-- [ ] `physics.joints` 8a: distance, spring, ball, hinge, fixed, slider, swing and twist, all six ways; limits, motors, driven to a goal, breaking with an event, forces to read, 1,024 or more
+- [x] `physics.joints` 8a: distance, spring, ball, hinge, fixed, slider, swing and twist, all six ways; limits, motors, driven to a goal, breaking with an event, forces to read, 1,024 or more
 - [ ] `physics.ragdolls` 8b: a body of ten limbs or of one's own, following a movement, falling, hit at one limb, and back to a pose
 - [ ] `physics.hit-shapes` 8b: a shape for each limb that goes along with the bones, so that a shot knows head, body, arm and leg. They push nobody, and take no time while nobody shoots
 - [ ] `physics.cloth` 8b: cloth and rope with wind, folds, pins, also pinned to bodies, against shapes, terrain and the world
 - [ ] `physics.snapshots` 8a: the whole world as bytes, going back to it, and a sum to compare two worlds
 - [ ] `physics.threads` 8a: groups solved on several threads with the same outcome. **Better:** also inside one large pile
 - [x] `physics.debug` 6c: outlines of bodies and contacts
-- [ ] `physics.debug-joints` 8a: outlines of joints
+- [x] `physics.debug-joints` 8a: outlines of joints
 - [ ] `physics.vehicles` 8b: cars and others on wheels, with springs, motor, brakes, steering and tyres that slip
 
 ## Physics in 2D

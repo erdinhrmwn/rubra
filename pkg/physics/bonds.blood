@@ -1,0 +1,172 @@
+/// What a world keeps about a joint, and how joints and bodies come and go together.
+namespace rubra.physics
+
+/// What a joint pushed with in each small step, so that it goes on with that. What holds two places in one,
+/// or keeps something from going aside, comes first, then what keeps it from turning, and then what goes one
+/// way only: the spring, the motor, and what holds at the least and at the most that it may do.
+priv const HOLDS: u64 = 0
+priv const TURNS: u64 = 3
+priv const SPRINGS: u64 = 6
+priv const DRIVES: u64 = 7
+priv const LEAST: u64 = 8
+priv const MOST: u64 = 9
+priv const PUSHES: u64 = 16
+
+/// A joint in the world.
+@derive(Copy)
+priv struct Bond {
+    is_there: bool
+    owner: rubra.core.Entity
+    joint: Joint
+    /// The slots of both bodies.
+    a: u32
+    b: u32
+    /// Where it holds each, as that body sees it, and its three ways in each. At rest both lie the same.
+    on_a: math.Vec3
+    on_b: math.Vec3
+    frame_a: math.Quat
+    frame_b: math.Quat
+    long: f32
+    pushes: [f32; 16]
+    load: Load
+}
+
+priv const NOBODY: rubra.core.Entity = rubra.core.Entity { index: NONE, generation: NONE }
+priv const NO_JOINT: Joint = Joint { kind: .Apart, one: NOBODY, other: NOBODY }
+priv const NO_LOAD: Load = Load {
+    force: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    twist: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+priv const NO_BOND: Bond = Bond {
+    is_there: false
+    owner: NOBODY
+    joint: NO_JOINT
+    a: 0
+    b: 0
+    on_a: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    on_b: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    frame_a: math.Quat.IDENTITY
+    frame_b: math.Quat.IDENTITY
+    long: 0.0
+    pushes: [0.0; 16]
+    load: NO_LOAD
+}
+
+/// The place in the world of a point as a body sees it.
+@inline(always)
+priv fn placed(pose: Pose, point: math.Vec3) -> math.Vec3 { pose.position.add(outward(pose, point)) }
+
+/// Works out all that a joint leaves open from how its two bodies are now.
+priv fn bond_of(world: World, owner: rubra.core.Entity, joint: Joint, a: u64, b: u64) -> Bond {
+    let (one, two): (view State, view State) = (world.states[a], world.states[b])
+    let whole = joint
+    let on_one = joint.on_one ?? inward(one.pose, joint.at.sub(one.pose.position))
+    let on_other = joint.on_other ?? inward(two.pose, joint.other_at.sub(two.pose.position))
+    let apart = placed(two.pose, on_other).distance(placed(one.pose, on_one))
+    let turn = joint.turn ?? world.bodies[a].rotation.conjugate().mul(world.bodies[b].rotation)
+    turn = turn.normalize_or_identity()
+    let frame_a = frame_of(joint.along, joint.across)
+    let is_hold = joint.kind is .Hold
+    whole.on_one = .Some(on_one)
+    whole.on_other = .Some(on_other)
+    whole.long = .Some(joint.long ?? apart)
+    whole.turn = .Some(turn)
+    Bond {
+        is_there: true
+        owner
+        joint: whole
+        a: a.to_u32()
+        b: b.to_u32()
+        on_a: if is_hold { joint.place } else { on_one }
+        on_b: if is_hold { math.Vec3.ZERO } else { on_other }
+        frame_a
+        frame_b: turn.conjugate().mul(frame_a)
+        long: joint.long ?? apart
+        ..NO_BOND
+    }
+}
+
+/// How something is turned whose `x` goes along one direction, and whose `y` as nearly as it can along the
+/// other.
+priv fn frame_of(along: math.Vec3, across: Option<math.Vec3>) -> math.Quat {
+    let x = along.normalize_or_zero()
+    let wanted = across ?? some_across(x)
+    let y = wanted.sub(x.scale(wanted.dot(x))).try_normalize() ?? some_across(x)
+    // First `x` to where it goes, and then around it.
+    let first = math.Quat.from_rotation_arc(math.Vec3.X, x)
+    let now = first.mul_vec3(math.Vec3.Y)
+    let angle = std.f32.atan2(quick_cross(now, y).dot(x), now.dot(y))
+    math.Quat.from_axis_angle(x, angle).mul(first).normalize_or_identity()
+}
+
+priv fn bond_in(world: World, entity: rubra.core.Entity) -> Option<u64> {
+    let index = entity.index.to_u64()
+    if index >= world.bond_at.len() || world.bond_at[index] == NONE { return .None }
+    let at = world.bond_at[index].to_u64()
+    if world.bonds[at].owner == entity { .Some(at) } else { .None }
+}
+
+priv fn take_bond(mut world: World, at: u64) {
+    let bond = world.bonds[at]
+    let (a, b) = (bond.a.to_u64(), bond.b.to_u64())
+    world.bond_at[bond.owner.index.to_u64()] = NONE
+    world.bonds[at] = NO_BOND
+    world.free_bonds.push(at.to_u32())
+    look_at_pair(mut world, a, b)
+    wake_joined(mut world, a, b)
+}
+
+/// Takes out all joints of a body that is about to go.
+priv fn take_bonds_of(mut world: World, slot: u64) {
+    for i in 0..world.bonds.len() {
+        let (is_there, a, b) = (world.bonds[i].is_there, world.bonds[i].a, world.bonds[i].b)
+        if is_there && (a.to_u64() == slot || b.to_u64() == slot) { take_bond(mut world, i) }
+    }
+}
+
+priv fn wake_joined(mut world: World, a: u64, b: u64) {
+    if world.states[a].is_loose { wake(mut world, a) }
+    if world.states[b].is_loose { wake(mut world, b) }
+}
+
+/// Lets it be found out anew who is near these two, as they may meet now or no longer do.
+priv fn look_at_pair(mut world: World, a: u64, b: u64) {
+    world.is_apart_old = true
+    for slot in [a, b] {
+        if world.states[slot].is_there { mark_changed(mut world, slot) }
+    }
+}
+
+/// Lists all pairs that go through each other as a joint says so, in order.
+priv fn know_apart(mut world: World) {
+    if !world.is_apart_old { return }
+    world.is_apart_old = false
+    world.apart_pairs.clear()
+    for i in 0..world.bonds.len() {
+        let bond: view Bond = world.bonds[i]
+        if bond.is_there && !bond.joint.do_meet { world.apart_pairs.push(key_of(bond.a, bond.b)) }
+    }
+    world.apart_pairs.sort_unstable()
+}
+
+/// Whether a joint lets two bodies go through each other.
+priv fn are_apart(world: World, a: u64, b: u64) -> bool {
+    if world.apart_pairs.is_empty() { return false }
+    let wanted = key_of(a.to_u32(), b.to_u32())
+    let (low, high): (u64, u64) = (0, world.apart_pairs.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if world.apart_pairs[middle] < wanted { low = middle + 1 } else { high = middle }
+    }
+    low < world.apart_pairs.len() && world.apart_pairs[low] == wanted
+}
+
+/// Wakes who sleeps while somebody moves that it is joined to.
+priv fn poke_joined(mut world: World) {
+    for i in 0..world.bonds.len() {
+        let bond: view Bond = world.bonds[i]
+        if !bond.is_there || bond.joint.kind is .Apart { continue }
+        let (a, b) = (bond.a.to_u64(), bond.b.to_u64())
+        if world.moves[a] != world.moves[b] { poke(mut world, a, b) }
+    }
+}

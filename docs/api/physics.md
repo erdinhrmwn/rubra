@@ -1009,6 +1009,377 @@ pub fn Hull.holds(hull: Hull, point: math.Vec3) -> bool
 
 Whether a point is inside, or on a side.
 
+## JointKind
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum JointKind {
+    /// Two places stay equally far apart.
+    Rod
+    /// The same, but it gives way and swings back.
+    Spring
+    /// Two places come no further apart than it is long.
+    Rope
+    /// The two turn around one place in any way, such as a trailer behind a car.
+    Ball
+    /// They turn around a line, such as a door.
+    Hinge
+    /// One goes along a line of the other and does not turn, such as a drawer.
+    Slider
+    /// They are as one.
+    Weld
+    /// One leans away from a line of the other by so much and turns around itself by so much, such as an arm
+    /// in its shoulder.
+    Shoulder
+    /// Each of the six ways to move and to turn has limits of its own.
+    Free
+    /// One is held or driven to a place and a turn beside the other, no harder than it is told.
+    Hold
+    /// They go through each other, and that is all.
+    Apart
+}
+```
+
+What a joint lets the two do.
+
+## Play
+
+```blood
+@derive(Copy, Eq)
+pub struct Play { pub least: f32 = 0.0, pub most: f32 = 0.0 }
+```
+
+What a way to move or to turn allows: nothing, some, or everything.
+
+## Play.NONE
+
+```blood
+pub const Play.NONE: Play = Play {}
+```
+
+It stays where it is.
+
+## Play.ANY
+
+```blood
+pub const Play.ANY: Play = Play { least: std.f32.NEG_INFINITY, most: std.f32.INFINITY }
+```
+
+Nothing holds it.
+
+## Play.within
+
+```blood
+pub fn Play.within(most: f32) -> Play requires most >= 0.0
+```
+
+By so much to either side.
+
+## Joint
+
+```blood
+@derive(Copy)
+pub struct Joint {
+    pub kind: JointKind
+    pub one: rubra.core.Entity
+    pub other: rubra.core.Entity
+    /// Where it holds the first and the second, in the world at the moment in which it is put in.
+    pub at: math.Vec3 = math.Vec3.ZERO
+    pub other_at: math.Vec3 = math.Vec3.ZERO
+    /// The same as the bodies see it. When these are given the two above do not count.
+    pub on_one: Option<math.Vec3> = .None
+    pub on_other: Option<math.Vec3> = .None
+    /// The line that a hinge turns around, a slider goes along, and a shoulder leans away from, as the first
+    /// body sees it. For a free one it is the first of its three ways.
+    pub along: math.Vec3 = math.Vec3.Y
+    /// The second of them, for a free one and a shoulder. Any that is across the first, if it is not given.
+    pub across: Option<math.Vec3> = .None
+    /// How long a rod, a spring or a rope is. As long as at the beginning, if it is not given.
+    pub long: Option<f32> = .None
+    /// How the second one is turned as seen from the first when all angles are 0. As at the beginning, if it
+    /// is not given.
+    pub turn: Option<math.Quat> = .None
+    /// The least and the most that it may do: how far a hinge turns, up to half a turn to either side, how
+    /// long a spring or a rod gets, how far a slider goes along, and how far a shoulder turns around itself.
+    pub least: f32 = std.f32.NEG_INFINITY
+    pub most: f32 = std.f32.INFINITY
+    /// How far a shoulder leans, around the second way and around the third, in radians.
+    pub leans: math.Vec2 = math.Vec2 { x: 3.1415927, y: 3.1415927 }
+    /// What a free one lets the two do: along each of its ways in metres, and around each in radians.
+    pub moves: [Play; 3] = [Play { least: 0.0, most: 0.0 }; 3]
+    pub turns: [Play; 3] = [Play { least: 0.0, most: 0.0 }; 3]
+    /// How fast a motor turns a hinge or drives a slider, and how strong it is: in newton metres, or in
+    /// newtons for a slider. Without strength there is none.
+    pub motor_speed: f32 = 0.0
+    pub motor_strength: f32 = 0.0
+    /// How often it swings in a second when it gives way, and how much of that is lost: at 1 it only just
+    /// does not swing over. For a spring that is its spring, for a hinge and a slider one that drives them to
+    /// `goal`, and for a shoulder one that drives it back to rest. All others give way with it, and with 0 to
+    /// nothing.
+    pub hertz: f32 = 0.0
+    pub damping: f32 = 1.0
+    /// Where the spring of a hinge or a slider wants it, in radians or metres.
+    pub goal: f32 = 0.0
+    /// Where a hold wants the second body, as the first one sees it. How it wants it turned is `turn`.
+    pub place: math.Vec3 = math.Vec3.ZERO
+    /// The most that a hold and the springs of the others pull with, in newtons, and turn with, in newton
+    /// metres.
+    pub strength: f32 = std.f32.INFINITY
+    pub twist: f32 = std.f32.INFINITY
+    /// It breaks when it has to hold more than this, in newtons and in newton metres. See `World.broken`.
+    pub breaks_at: f32 = std.f32.INFINITY
+    pub twists_off_at: f32 = std.f32.INFINITY
+    /// Whether the two still touch each other.
+    pub do_meet: bool = false
+}
+```
+
+What holds two bodies. Make one with `hinge`, `rope` and so on, and change what should be different:
+
+```blood
+Joint { breaks_at: 5000.0, ..rubra.physics.Joint.hinge(wall, door, place, math.Vec3.Y) }
+```
+
+## Load
+
+```blood
+@derive(Copy)
+pub struct Load { pub force: math.Vec3, pub twist: math.Vec3 }
+```
+
+What a joint has to hold: the force on its second body in newtons, and how it is twisted in newton metres.
+
+## Break
+
+```blood
+@derive(Copy)
+pub struct Break {
+    pub joint: rubra.core.Entity
+    pub one: rubra.core.Entity
+    pub other: rubra.core.Entity
+    pub load: Load
+}
+```
+
+A joint that broke, and what was too much for it.
+
+## Joint.rod
+
+```blood
+pub fn Joint.rod(
+    one: rubra.core.Entity,
+    at: math.Vec3,
+    other: rubra.core.Entity,
+    other_at: math.Vec3,
+) -> Joint
+```
+
+Keeps two places on two bodies as far apart as they are.
+
+## Joint.spring
+
+```blood
+pub fn Joint.spring(
+    one: rubra.core.Entity,
+    at: math.Vec3,
+    other: rubra.core.Entity,
+    other_at: math.Vec3,
+    hertz: f32,
+    damping: f32 = 0.1,
+) -> Joint requires hertz > 0.0 && damping >= 0.0
+```
+
+A spring between two places that swings `hertz` times in a second with what hangs on it.
+
+## Joint.rope
+
+```blood
+pub fn Joint.rope(
+    one: rubra.core.Entity,
+    at: math.Vec3,
+    other: rubra.core.Entity,
+    other_at: math.Vec3,
+    long: Option<f32> = .None,
+) -> Joint
+```
+
+A rope between two places, which is `long` or as long as they are apart.
+
+## Joint.ball
+
+```blood
+pub fn Joint.ball(one: rubra.core.Entity, other: rubra.core.Entity, at: math.Vec3) -> Joint
+```
+
+Lets two bodies turn around a place in every way.
+
+## Joint.hinge
+
+```blood
+pub fn Joint.hinge(
+    one: rubra.core.Entity,
+    other: rubra.core.Entity,
+    at: math.Vec3,
+    along: math.Vec3,
+) -> Joint
+```
+
+Lets two bodies turn around a line through a place. `along` is that line as the first one sees it.
+
+## Joint.slider
+
+```blood
+pub fn Joint.slider(
+    one: rubra.core.Entity,
+    other: rubra.core.Entity,
+    at: math.Vec3,
+    along: math.Vec3,
+) -> Joint
+```
+
+Lets the second body go `along` a line of the first one, through its place.
+
+## Joint.weld
+
+```blood
+pub fn Joint.weld(one: rubra.core.Entity, other: rubra.core.Entity, at: math.Vec3) -> Joint
+```
+
+Makes two bodies one, until it breaks.
+
+## Joint.shoulder
+
+```blood
+pub fn Joint.shoulder(
+    one: rubra.core.Entity,
+    other: rubra.core.Entity,
+    at: math.Vec3,
+    along: math.Vec3,
+    leans: f32,
+    turns: f32,
+) -> Joint requires leans >= 0.0 && turns >= 0.0
+```
+
+Lets the second body lean away from the line `along` by `leans` to every side, and turn around itself by
+`turns` each way. All angles count from how the two are now.
+
+## Joint.free
+
+```blood
+pub fn Joint.free(
+    one: rubra.core.Entity,
+    other: rubra.core.Entity,
+    at: math.Vec3,
+    moves: [Play; 3],
+    turns: [Play; 3],
+) -> Joint
+```
+
+Lets two bodies do what `moves` and `turns` say, along and around three ways: `along`, `across`, and what
+is across both.
+
+## Joint.hold
+
+```blood
+pub fn Joint.hold(
+    one: rubra.core.Entity,
+    other: rubra.core.Entity,
+    place: math.Vec3,
+    strength: f32,
+    twist: f32,
+) -> Joint requires strength >= 0.0 && twist >= 0.0
+```
+
+Holds or drives the second body to `place` beside the first one, with no more than `strength` newtons and
+`twist` newton metres. Change `place` and `turn` with `World.edit_joint` to move it about.
+
+## Joint.apart
+
+```blood
+pub fn Joint.apart(one: rubra.core.Entity, other: rubra.core.Entity) -> Joint
+```
+
+Lets two bodies go through each other.
+
+## Joint.is_sound
+
+```blood
+pub fn Joint.is_sound(joint: Joint) -> bool
+```
+
+Whether all about a joint can be worked with.
+
+## World.join
+
+```blood
+pub fn World.join(mut world: World, entity: rubra.core.Entity, joint: Joint) -> bool
+```
+
+Puts a joint into the world that belongs to `entity`, in place of the one that it had. Returns whether
+both of its bodies are there.
+
+```blood
+world.join(pin, rubra.physics.Joint.hinge(wall, door, place, math.Vec3.Y))
+```
+
+## World.unjoin
+
+```blood
+pub fn World.unjoin(mut world: World, entity: rubra.core.Entity) -> bool
+```
+
+Takes a joint out, and wakes what it held. Returns whether there was one.
+
+## World.joint
+
+```blood
+pub fn World.joint(world: World, entity: rubra.core.Entity) -> Option<view Joint>
+```
+
+The joint of `entity`, to read. Where it holds, how long it is and so on is filled in.
+
+## World.each_joint
+
+```blood
+pub fn World.each_joint(world: World, visit: (rubra.core.Entity, Joint) -> ())
+```
+
+Shows all joints.
+
+## World.edit_joint
+
+```blood
+pub fn World.edit_joint(
+    mut world: World,
+    entity: rubra.core.Entity,
+    change: (mut Joint) -> (),
+) -> bool
+```
+
+Changes a joint, such as the speed of its motor, and wakes its bodies. Which bodies it holds cannot be
+changed. Returns whether there is one.
+
+```blood
+world.edit_joint(axle, { mut j => j.motor_speed = 20.0 })
+```
+
+## World.load
+
+```blood
+pub fn World.load(world: World, entity: rubra.core.Entity) -> Option<Load>
+```
+
+What a joint had to hold in the last step.
+
+## World.joint_at
+
+```blood
+pub fn World.joint_at(world: World, entity: rubra.core.Entity) -> Option<f32>
+```
+
+How far a joint is from rest now: the angle of a hinge or of how far a shoulder is turned around itself,
+how far a slider went along, or how long a rod, a spring or a rope is. 0 for all others.
+
 ## Line
 
 ```blood
@@ -1031,6 +1402,9 @@ pub struct Looks {
     pub areas: bool = true
     /// Where things touch, and which way they push.
     pub contacts: bool = true
+    /// Lines from the middle of a body to where a joint holds it, and from there to the other one, with the
+    /// line that a hinge, a slider or a shoulder goes by.
+    pub joints: bool = true
     /// The upright box around each body, in which others are looked for.
     pub rooms: bool = false
     /// How fast each body is, as the way that it goes in a tenth of a second.
@@ -1041,6 +1415,7 @@ pub struct Looks {
     pub asleep: rubra.core.Colour = rubra.core.Colour { r: 140, g: 140, b: 140, a: 255 }
     pub area: rubra.core.Colour = rubra.core.Colour { r: 200, g: 120, b: 220, a: 255 }
     pub contact: rubra.core.Colour = rubra.core.Colour { r: 240, g: 80, b: 80, a: 255 }
+    pub joint: rubra.core.Colour = rubra.core.Colour { r: 240, g: 240, b: 240, a: 255 }
     pub room: rubra.core.Colour = rubra.core.Colour { r: 80, g: 80, b: 110, a: 255 }
 }
 ```
@@ -1604,6 +1979,8 @@ pub struct World {
     /// Who was taken out before the last step, as its place or its speed was no number any more. One such
     /// body would soon spoil all others.
     pub lost: Vec<rubra.core.Entity>
+    /// Which joints broke in the last step.
+    pub broken: Vec<Break>
 
     // Bodies by slot. Slots never change, and the first belongs to nobody: it fills the empty places of a
     // batch.

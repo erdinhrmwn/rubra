@@ -176,6 +176,50 @@ let far = world.sweep(.Ball(0.3), from, math.Quat.IDENTITY, along, 10.0)
 `raycast_all` and `sweep_all` give everything on the way, `in_box` and `in_shape` who is there, `sweep` how far a shape gets, and `nearest_to` how far it is from the nearest thing. They
 see bodies where they are after the last step.
 
+### Join things
+
+A `Joint` holds two bodies, and belongs to an entity of its own. It takes things as they are when it is put in, and what it holds goes through each other unless `do_meet` is set.
+
+| Joint | What it lets the two do |
+|---|---|
+| `ball`, `hinge`, `slider`, `weld` | Turn around a place, turn around a line, go along a line, or nothing. |
+| `rod`, `spring`, `rope` | Stay as far apart as they are, swing back to it, or come no further apart. |
+| `shoulder` | Lean away from a line by so much, and turn around itself by so much. |
+| `free` | Whatever `moves` and `turns` say about each of the six ways: nothing, some, or everything. |
+| `hold` | Be carried to a place and a turn, no harder than it is told. |
+| `apart` | Go through each other, and nothing else. |
+
+<!-- at hand: mut world: rubra.physics.World, wall: rubra.core.Entity, door: rubra.core.Entity, hinge: rubra.core.Entity, lamp: rubra.core.Entity, cord: rubra.core.Entity -->
+```blood
+let turning = rubra.physics.Joint.hinge(wall, door, math.Vec3.new(2.0, 1.0, 0.0), math.Vec3.Y)
+let _ = world.join(hinge, rubra.physics.Joint { least: 0.0, most: 1.6, ..turning })
+
+// A lamp on a cord of 2 m, which tears when more than 300 newtons pull at it.
+let (above, below) = (math.Vec3.new(0.0, 5.0, 0.0), math.Vec3.new(0.0, 3.5, 0.0))
+let hanging = rubra.physics.Joint.rope(wall, above, lamp, below, .Some(2.0))
+let _ = world.join(cord, rubra.physics.Joint { breaks_at: 300.0, ..hanging })
+
+world.step(1.0 / 60.0)
+let is_dark = world.broken.any({ broken => broken.joint == cord })
+```
+
+`breaks_at` counts newtons and `twists_off_at` newton metres. `World.load` tells how much a joint holds right now, and `World.joint_at` how far it is turned, along or apart. It is gone with
+either of its bodies, or with `unjoin`.
+
+### Let a motor turn them, or a spring
+
+A hinge and a slider have a motor as soon as it has some strength. It is as fast as it is told, as long as it is strong enough, and without a speed it is a brake.
+
+<!-- at hand: mut world: rubra.physics.World, mill: rubra.core.Entity, sails: rubra.core.Entity, axle: rubra.core.Entity, wind: f32 -->
+```blood
+let turning = rubra.physics.Joint.hinge(mill, sails, math.Vec3.new(0.0, 8.0, 1.0), math.Vec3.Z)
+let _ = world.join(axle, rubra.physics.Joint { motor_strength: 400.0, ..turning })
+let _ = world.edit_joint(axle, { mut j => j.motor_speed = wind * 0.3 })
+```
+
+With `hertz` they have a spring that drives them to `goal`, a shoulder one that brings it back to rest, and what holds firmly otherwise gives way. It swings so often in a second whatever
+hangs on it. `damping` says how much of that is lost: at 0 it swings on and on, and at 1 it comes back without swinging over.
+
 ### Send a lift
 
 <!-- at hand: mut world: rubra.physics.World, lift: rubra.core.Entity, low: math.Vec3, high: math.Vec3 -->
@@ -201,7 +245,7 @@ goes along with its head.
 world.outlines({ line => picture.line(line.from, line.to, line.colour) })
 ```
 
-Joints get theirs in stage 8a, when there are any. `Looks` says what is shown. `Looks { speeds: true }` adds how fast everything is.
+A joint shows where it holds both, and the line that it turns around or goes along. `Looks` says what is shown. `Looks { speeds: true }` adds how fast everything is.
 
 ## Limits
 
@@ -210,6 +254,10 @@ Joints get theirs in stage 8a, when there are any. `Looks` says what is shown. `
 - Where the rim of a cylinder meets another edge, they touch up to about a centimetre too early.
 - Contacts are a little soft, as those of the rivals are: a tower of 20 boxes sinks by 11 cm in all, and one of 40 by 43 cm.
 - Small things at 200 m/s that roll and hit each other may be knocked into a floor of a few centimetres: 12 of 5,800 balls were, in a test with 200 at a time.
+- Joints push one after the other and give way a little: a chain of 30 links gets 3% longer under its own weight, 4% with ten times the weight of a link at its end, and 15% with a hundred
+  times. Heavier links or fewer of them hold better.
+- What whirls at 30 m/s one metre from its hinge is 3 cm further out than it should be, and loses half of its speed in ten seconds.
+- A hinge knows its angle only within half a turn, so its limits lie there as well. A shoulder leans by at least 0.01 radians.
 - Ground has one side, the one from which its triangles go against the clock. Whoever is behind it falls on. It cannot fall itself, nor be part of a compound.
 - Of something fast only the middle is kept from going through the ground within a step. The rest of it is pushed out in the next one.
 - What spins freely keeps its spin, and not its turning. A long thing in space does not tumble as a real one does.
@@ -253,6 +301,6 @@ shows it again.
 
 | Stage | |
 |---:|---|
-| 8a | `physics.joints`, `physics.snapshots`, `physics.threads`, `physics.debug-joints` |
+| 8a | `physics.snapshots`, `physics.threads` |
 | 8b | `physics.ragdolls`, `physics.cloth`, `physics.vehicles`, `physics.hit-shapes` |
 | 8c | `physics.terrain` |
