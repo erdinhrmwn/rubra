@@ -517,8 +517,8 @@ levels/harbour/x1_z0.toml:8: the id "quay" is also in level.toml:14
 | Things of a level, once all prefabs are placed | 200,000 |
 | Prefabs in one another | 8 |
 | Tiles of a level, all maps together | 4,000,000 |
-| `shapes` in one body, as proposed | 16 |
-| `corners` of one shape in 3D, as proposed | 64 |
+| `shapes` in one body | 16 |
+| `corners` of one shape in 3D | 64 |
 
 The third one is counted while they are placed: eight prefabs with ten parts each, one in the other, would be 100 million things from a file of a few lines.
 
@@ -591,7 +591,7 @@ On 30 December 2026 with Blood 0.0.28, in a copy of this repository, for more sh
 - An `area` of two balls noticed who came into the second one, and a box that was turned within `shapes` lay as it should.
 - 15 mistakes were told with their line. For one within `shapes` it is the line where the list begins, and the sentence says which one of them it is.
 
-Not tried of more shapes: `shapes` in a flat level, and whether 16 is the right limit.
+`shapes` in flat levels were built and tested later, with 8a. Not tried: whether 16 is the right limit.
 
 Not tried of the rules: `leave`, `make`, `put`, `set`, `level`, changing one rule of a prefab, flat levels, and what a game adds itself.
 
