@@ -107,6 +107,28 @@ Colours are `"#F2B705"` or one of the names in `rubra.core`, and materials and l
 
 A `body` that says no `kind` is `"fixed"`. Most things of a level stand still, and one that was forgotten stays where it can be seen in place of falling out of the world.
 
+### The components of Rubra
+
+Settled on 30 December 2026, before the first stage was built from a file. Whatever is not said has the value behind the `=`.
+
+| | In 3D, by `rubra.scene` | Flat, by `rubra.scene2d` |
+|---|---|---|
+| `body` | One shape: `box = [1, 1, 1]`, `ball = 0.5` or `capsule = [1.8, 0.3]`, which is its whole height and its radius | `box = [1, 1]`, `ball`, `capsule`, or `corners = [[0, 0], [2, 0], [2, -1]]` |
+| | `kind` = `"fixed"`, `"loose"` or `"driven"`. `material` = `"wood"`. `density`, in kilograms for each cubic metre, = that of the material. `layer` = what its kind usually has | The same, and `kind` can be `"platform"`. `density` counts for each square metre |
+| `area` | One shape as above. `layer` as above | The same |
+| `look` | One of `model = "crate"`, `box`, `ball`, `capsule`, or none for the shape of the body | One of `picture = "crate.png"`, `picture = { from = "yard", number = 3 }`, `figure = "hero"`, `box`, `ball`, `capsule`, `corners`, or none |
+| | `colour` = `"light_grey"`, and `"white"` for a model. `metal` = 0, `roughness` = 0.8, `glow` = 0, all from 0 to 1 but `glow`, which may be more. `size` = 1, for a model that is too large or too small. `hidden` = false | `colour`, `hidden`. `size = [1, 1]` in metres for a picture, or that of the body. `layer` = 0, a higher one lies in front. `mirrored` = false |
+| `lamp` | `strength` = 5, `reach` = 10, `colour` = `"white"`. `cone`, in degrees from edge to edge, makes it a spotlight that shines along `-z` of its thing | |
+| `walker` | `height` = 1.8, `radius` = 0.3, and `run_speed`, `jump_height` as in `rubra.character.Build` | |
+| `runner` | | `height`, `run_speed`, `jump_height` as in `rubra.physics2d.Build` |
+| `path` | `stops`, one or more places. `speed` = 2, `wait` = 0. `repeats` = `"to_and_fro"`, `"again"` for a round, or `"once"` | The same |
+
+- `layer` of a `body` or an `area` is the name of a filter of the physics: `"world"`, `"player"`, `"others"`, `"prop"`, `"debris"`, `"shot"`, `"glass"`, `"grate"`, `"player_wall"`, `"others_wall"`, `"area"`, `"water"` or `"ladder"`.
+- **The place of the thing is the first stop** of its `path`, and the others count from there.
+- A thing with a `body` and an `area` has both. The area goes along with it.
+- **Names of models, figures and pictures are handed to the game**, which says what they are. Usually it asks `rubra.game.Assets` for a file, such as `models/crate.glb` for `"crate"`.
+- `view` has `at`, `tilt` and `turn` in degrees, and `distance`, for `rubra.camera`. In a flat level it has `at` and `high`, the metres from the upper edge to the lower one.
+
 ## Ids
 
 An id is the name of the table, so there is no place where it could be missing.
