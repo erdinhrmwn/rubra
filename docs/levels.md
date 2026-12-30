@@ -3,7 +3,7 @@
 How a level is written down. Stage 6a reads the first half of this, 6b the rest, the editor of stage 15 writes it, and stage 18 loads it in squares. It is settled as a whole before the
 first of them, because every level that was made would have to change with it. Whole sizes, degrees and things that stand still were agreed on 29 December 2026.
 
-**Built so far** is what [6a and 6b](#which-stage-does-what) have: the reading of all of it in [`rubra.core`](../pkg/core/README.md), stages in 3D out of it in [`rubra.scene`](../pkg/scene/README.md), and flat ones in [`rubra.scene2d`](../pkg/scene2d/README.md). The harbour and the yard below were built and played by tests. [More shapes](#more-shapes) are proposed for stage 8a and [rules](#rules) for stage 15, and nothing reads either yet. What was tried before that is [at the end](#what-was-tried).
+**Built so far** is what [6a and 6b](#which-stage-does-what) have: the reading of all of it in [`rubra.core`](../pkg/core/README.md), stages in 3D out of it in [`rubra.scene`](../pkg/scene/README.md), and flat ones in [`rubra.scene2d`](../pkg/scene2d/README.md). The harbour and the yard below were built and played by tests. [More shapes](#more-shapes) came with 8a. [Rules](#rules) are proposed for stage 15, and nothing reads them yet. What was tried before that is [at the end](#what-was-tried).
 
 ## What it has to do
 
@@ -135,7 +135,7 @@ Settled on 30 December 2026, before the first stage was built from a file. Whate
 
 ### More shapes
 
-Proposed on 30 December 2026 for stage 8a, as `rubra.physics` has them now. Nothing reads them yet. They can stand wherever a shape can: in `body`, `area` and `look`.
+They can stand wherever a shape can: in `body`, `area` and `look`. The lines below are built and played by a test.
 
 | | In 3D | Flat |
 |---|---|---|

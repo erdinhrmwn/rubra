@@ -335,7 +335,7 @@ A stage needs no window. A test calls `step`, or `advance` with any time, and lo
 - A capsule is drawn of three parts, so one that is seen through shows its inner ends.
 - Whoever goes to the side while looking ahead is shown walking ahead with `Gaits`, as the stage does not turn hips. States can show another movement for that.
 - States hear once in a frame what somebody does. Of a hop that is shorter than that nothing is told.
-- Saving a stage and going back to it is not there. That comes with `physics.snapshots` in stage 8a.
+- `stage.world` can go back to where it was, with `snapshot` and `restore`. Looks, lamps, figures and whoever walks are not part of that.
 
 ## How fast it is
 
@@ -352,6 +352,5 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 8a | `game.level-shapes` |
 | 15 | `game.rules` |
 | 18 | `game.streaming`, `game.far-people` |

@@ -1,0 +1,95 @@
+/// Cans, ramps, stones and hammers out of the file of a level.
+namespace rubra.scene
+
+/// The lines of docs/levels.md under "More shapes", as they stand there.
+priv fn shapes_of_the_page() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let page = std.sys.Fs.read_text("docs/levels.md")?
+    let from = page.find_from("### More shapes", 0) catch { std.NotFound {} => 0 }
+    let begin = page.find_from("```toml\n", from) catch { std.NotFound {} => 0 }
+    let end = page.find_from("\n```\n", begin) catch { std.NotFound {} => 0 }
+    page[begin + 8..end].clone()
+}
+
+test "game.level-shapes: the shapes of the format page are built, fall, and lie as they should" {
+    let text = provide { std.sys.Host } { shapes_of_the_page()? }
+    let floor = """
+
+        [thing.floor]
+        at = [0, -0.5, 0]
+        body = { box = [40, 1, 40] }
+        [thing.drum]
+        is = "barrel"
+        at = [5, 0.45, 0]
+        """
+    let level = read_test("$text$floor")?
+    let stage = Stage.new()
+    let built = build_test(mut stage, level)?
+    let drum = body_of_thing(stage, built.find(level, "drum").get()?)
+    // 300 kilograms in each cubic metre of a can that is 0.9 high.
+    assert drum.shape == .Cylinder { half: 0.45, radius: 0.3 } && drum.kind is .Loose
+    assert std.f32.abs(drum.mass - 300.0 * std.f32.PI * 0.09 * 0.9) < 0.01
+    let mallet = body_of_thing(stage, built.find(level, "mallet").get()?)
+    let .Compound(parts) = mallet.shape else { return assert false }
+    let (wood, metal) = (650.0f32, 7800.0f32)
+    assert parts.len() == 2 && parts[1].position == vec(0.0, 0.4, 0.0) && parts[0].material.is_none()
+    assert parts[1].material == .Some(rubra.physics.Material.METAL)
+    let weight = std.f32.PI * 0.0009 * 0.8 * wood + 0.3 * 0.16 * 0.16 * metal
+    assert std.f32.abs(mallet.mass - weight) < 0.01 * weight
+    let stone = body_of_thing(stage, built.find(level, "stone").get()?)
+    let .Hull(hull) = stone.shape else { return assert false }
+    assert hull.len() == 7
+
+    // It would stand on its handle if nobody touched it.
+    let _ = stage.world.push_at(built.find(level, "mallet").get()?, vec(20.0, 0.0, 0.0), vec(-5.0, 0.9, 0.0))
+    for _ in 0..300 { stage.step() }
+    // The can stands, the head of the mallet is on the ground, and the stone lies on its flat side.
+    assert is_near(place(stage, built.find(level, "drum").get()?), vec(5.0, 0.45, 0.0), 0.01)
+    let fallen = body_of_thing(stage, built.find(level, "mallet").get()?)
+    assert fallen.to_world(vec(0.0, 0.4, 0.0)).y < 0.2
+    assert is_near(place(stage, built.find(level, "stone").get()?), vec(-3.0, 0.3, 0.0), 0.02)
+    // The ramp is turned round and rises towards z.
+    assert stage.world.raycast(vec(0.0, 9.0, 1.0), math.Vec3.NEG_Y) is .Some(high) && high.at.y > 0.8
+    assert stage.world.raycast(vec(0.0, 9.0, -1.0), math.Vec3.NEG_Y) is .Some(low) && low.at.y < 0.2
+}
+
+test "game.level-shapes: areas and looks have them as well, and pieces are turned as things are" {
+    let level = read_test(
+        """
+        [thing.zone]
+        area.shapes = [{ box = [2, 1, 1] }, { ball = 0.5, at = [0, 3, 0] }]
+        [thing.sign]
+        look.colour = "red"
+        look.shapes = [{ box = [1, 1, 0.1] }, { cylinder = [2, 0.05], at = [0, -1.5, 0] }]
+        [thing.arm]
+        body.shapes = [{ box = [4, 0.2, 0.2], at = [0, 0, 1], turn = [0, 90, 0], density = 100 }]
+        """,
+    )?
+    let stage = Stage.new()
+    let built = build_test(mut stage, level)?
+    let zone = body_of_thing(stage, built.find(level, "zone").get()?)
+    assert zone.is_area && zone.shape is .Compound(both) && both.len() == 2
+    let sign = built.find(level, "sign").get()?
+    assert stage.looks.get(sign) is .Some(look) && look.form is .Shape(shape) && shape is .Compound(_)
+    // Turned by a quarter around y, what was along x lies along z.
+    let arm = body_of_thing(stage, built.find(level, "arm").get()?)
+    let around = arm.shape.bounds(math.Vec3.ZERO, math.Quat.IDENTITY)
+    assert is_near(around.min, vec(-0.1, -0.1, -1.0), 0.001) && is_near(around.max, vec(0.1, 0.1, 3.0), 0.001)
+}
+
+test "game.level-shapes: a shape that cannot be is told with its line, and so is a piece that has none" {
+    assert is_told("body = { cylinder = [1, 0] }", 4, "its whole height and then its radius")
+    assert is_told("body = { wedge = [1, 0, 1] }", 4, "none can be below a millimetre")
+    assert is_told("body = { corners = [[0, 0, 0], [1, 0, 0], [0, 0, 1], [1, 0, 1]] }", 4, "one plane")
+    assert is_told("body = { corners = [[0, 0, 0], [1, 0]] }", 4, "three numbers")
+    assert is_told("body = { shapes = [] }", 4, "from 1 to 16 shapes")
+    assert is_told("body = { shapes = [{ ball = 1 }, { at = [0, 1, 0] }] }", 4, "number 2 of \"body.shapes\"")
+    assert is_told("body = { shapes = [{ ball = 1, box = [1, 1, 1] }] }", 4, "number 1 of \"body.shapes\"")
+    assert is_told("body = { shapes = [{ ball = 1, density = 0 }] }", 4, "has to be above 0")
+    assert is_told("body = { shapes = [{ ball = 1, material = \"wod\" }] }", 4, "\"wood\"")
+    assert is_told("body = { shapes = [{ ball = 1, kind = \"loose\" }] }", 4, "kind")
+    assert is_told("area = { shapes = [{ ball = 1, material = \"wood\" }] }", 4, "only in a \"body\"")
+    assert is_told("look = { shapes = [{ ball = 1, density = 9 }] }", 4, "only in a \"body\"")
+    assert is_told("body = { ball = 1, shapes = [{ ball = 1 }] }", 4, "only have one shape")
+    let many = std.text.join([ "{ ball = 1 }" for _ in 0..17 ], ", ")
+    assert is_told("body = { shapes = [$many] }", 4, "from 1 to 16 shapes")
+}
