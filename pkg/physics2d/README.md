@@ -417,14 +417,14 @@ again. The delta is how much longer the rival takes; below 10% it is close to a 
 
 | Scene | Rubra | Rapier 0.36.1, in 2D | Delta |
 |---|---:|---:|---:|
-| Pyramid of 210 boxes | 0.029 | 0.044 | +51% |
-| Pyramid of 5,050 boxes | 0.966 | 1.260, falls | +31% |
-| Wall of 900 boxes | 0.071 | 0.131 | +84% |
-| Tower of 20 boxes | 0.002 | 0.003 | +108% |
-| Tower of 40 boxes | 0.003 | 0.005, falls | +77% |
-| 2,000 boxes, balls, capsules and hexagons in a pit | 0.505 | 0.492 | -3% |
-| Net of 900 balls on 1,740 hinges | 0.102 | 0.129 | +26% |
-| A ray at the things in the pit, in nanoseconds | 228 | 310 | +36% |
+| Pyramid of 210 boxes | 0.026 | 0.044 | +70% |
+| Pyramid of 5,050 boxes | 0.809 | 1.257, falls | +56% |
+| Wall of 900 boxes | 0.061 | 0.130 | +112% |
+| Tower of 20 boxes | 0.001 | 0.003 | +128% |
+| Tower of 40 boxes | 0.003 | 0.005, falls | +95% |
+| 2,000 boxes, balls, capsules and hexagons in a pit | 0.442 | 0.489 | +11% |
+| Net of 900 balls on 1,740 hinges | 0.103 | 0.128 | +25% |
+| A ray at the things in the pit, in nanoseconds | 224 | 305 | +35% |
 
 What was not compared: runners, and many threads, which Rubra does not use yet.
 

@@ -2,21 +2,23 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stages 0 to 5 are built, and one line of stage 1 is open again: `better.fast`, until the pit of 2,000 things in 2D takes less time than in the rival. It is a draw now.
+**Now:** stages 0 to 6 are built. Whole games can be made for a Mac, played, and given to others.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; pictures with `rubra.shader`, `rubra.draw` and
   `rubra.metal`, and the same ones on the CPU with `rubra.headless`; models with `rubra.model`, whose figures bend on the card and walk without sliding feet; flat pictures, text and effects with `rubra.draw2d`, and flat physics with joints and runners
   with `rubra.physics2d`; sound and music with `rubra.audio`, mixed on a thread of its own; `rubra.input`, `rubra.camera`,
-  and a window, sound and files on a Mac with `rubra.macos`. `rubra new` and `rubra play` begin and play a game.
+  and a window, sound and files on a Mac with `rubra.macos`. Games come together with `rubra.scene` and `rubra.scene2d`, levels from files, menus and widgets with `rubra.ui`, saves with `rubra.saves`, and
+  settings, models by their name and tools for developers with `rubra.game`. `rubra new`, `rubra play` and `rubra share` begin, play and give away a game.
+- **To play:** [Collect the Balls](examples/balls/README.md), [Coins](examples/coins/README.md), [Breakout](examples/breakout/README.md) and the [Shooting range](examples/range/README.md).
 - **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The hall in
-  `bench/` with 100 figures that bones bend takes 2.46 ms for a picture, and 4.26 ms in the rival at its fastest. Flat physics is faster in six of seven scenes and a draw in the pit, and 20,000 sprites with 200 texts are a draw with the rival at its fastest,
+  `bench/` with 100 figures that bones bend takes 2.46 ms for a picture, and 4.26 ms in the rival at its fastest. Flat physics is faster in all seven scenes, in the pit by little, and 20,000 sprites with 200 texts are a draw with the rival at its fastest,
   which draws them without smooth edges. The numbers are on the pages of the packages.
-- **Next:** stage 6a, games.
+- **Next:** stage 7, the browser.
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
-| 1. It stands | 0, 1 | The towers and pyramids of `bench` stay up, in less time than in the fastest rival there, on one thread | done but for `better.fast` |
-| 2. A game on the Mac | 2 to 6a | The game "Collect the Balls", in few lines | begun |
+| 1. It stands | 0, 1 | The towers and pyramids of `bench` stay up, in less time than in the fastest rival there, on one thread | done |
+| 2. A game on the Mac | 2 to 6a | The game "Collect the Balls", in few lines | done |
 | 3. The same game in a browser | 7 | It plays there without a change to the game | not begun |
 | 4. All that a game needs | 6b, 6c, 8, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 18 | not begun |
 | 5. For everyone to see | 12 | The website, with games that run in it. It can come right after milestone 3 | not begun |
@@ -30,17 +32,16 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 ## Stages
 
 - [x] 0. Foundation: 29 December 2026, `2818f18`
-- [ ] 1. Core and physics: 29 December 2026, `f633372`. Open again since 30 December 2026: `better.fast` counts for flat physics as well, where one scene of seven is a draw.
-  Not tested: more than one thread, which comes in stage 8
+- [x] 1. Core and physics: 29 December 2026, `f633372`, and flat physics as fast on 30 December 2026, `c713d85`. Not tested: more than one thread, which comes in stage 8
 - [x] 2. Shader and picture: 29 December 2026, `6747256`. Not tested: shaking a real gamepad, a display with more colours than usual by an instrument, fingers on a real
   screen, and any card but that of an M5
 - [x] 3. Models: 29 December 2026, `d35ef4c`. Not tested: cards that lack BC or ASTC, how long reading files takes, and feet in curves
 - [x] 4. 2D: 30 December 2026, the commit after `799f1bd`. Not tested: runners beside a rival, writing of India, letters in colours, any card but that of an M5, joints in a world that counts in dots, and
   steps of changing length with joints
 - [x] 5. Sound: 30 December 2026, the commit after `4225a92`. Not tested: how late a sound is with a microphone, and loudspeakers without a wire
-- [ ] 6a. Games
-- [ ] 6b. What an editor builds on
-- [ ] 6c. Shooters, and tools for developers
+- [x] 6a. Games: 30 December 2026, `c713d85`. Not tested: the examples by hand with a gamepad, files dropped onto a window, links, and a shared game on another Mac
+- [x] 6b. What an editor builds on: 30 December 2026, `c713d85`. Not tested: files that Tiled itself saved, the list of words of the system beside a box for text, and a screen with a notch
+- [x] 6c. Shooters, and tools for developers: 30 December 2026, `c713d85`. Not tested: the raw way of a real mouse, and how kicks and shaking feel
 - [ ] 7. Browser
 - [ ] 8. More physics
 - [ ] 9. Ways

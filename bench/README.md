@@ -87,16 +87,16 @@ half a centimetre apart, and what comes down by closing these gaps does not coun
 
 | Scene | Rubra | Rapier 0.36.1, in 2D | Delta |
 |---|---:|---:|---:|
-| Pyramid of 210 boxes | 0.029 | 0.044 | +51% |
-| Pyramid of 5,050 boxes | 0.966 | 1.260, falls | +31% |
-| Wall of 900 boxes | 0.071 | 0.131 | +84% |
-| Tower of 20 boxes | 0.002 | 0.003 | +108% |
-| Tower of 40 boxes | 0.003 | 0.005, falls | +77% |
-| 2,000 boxes, balls, capsules and hexagons in a pit | 0.505 | 0.492 | -3% |
-| Net of 900 balls on 1,740 hinges | 0.102 | 0.129 | +26% |
-| A ray at the things in the pit, in nanoseconds | 228 | 310 | +36% |
+| Pyramid of 210 boxes | 0.026 | 0.044 | +70% |
+| Pyramid of 5,050 boxes | 0.809 | 1.257, falls | +56% |
+| Wall of 900 boxes | 0.061 | 0.130 | +112% |
+| Tower of 20 boxes | 0.001 | 0.003 | +128% |
+| Tower of 40 boxes | 0.003 | 0.005, falls | +95% |
+| 2,000 boxes, balls, capsules and hexagons in a pit | 0.442 | 0.489 | +11% |
+| Net of 900 balls on 1,740 hinges | 0.103 | 0.128 | +25% |
+| A ray at the things in the pit, in nanoseconds | 224 | 305 | +35% |
 
-Milliseconds for a step, each the middle of three runs on 30 December 2026 on a MacBook with an M5. In the pit it is a draw. All 20,000 rays hit the same in both, and are as long together.
+Milliseconds for a step, each the middle of three runs on 30 December 2026 on a MacBook with an M5. In the pit it is won by little, with 10 or 11% in each of the runs. All 20,000 rays hit the same in both, and are as long together.
 
 **Flat pictures** are of the scene in `flat.blood`, which was written before Rubra had letters: 20,000 sprites that go around and turn, each with a colour of its own and one of 16 frames of one sheet, and
 200 texts whose numbers change in each frame, in 2560 by 1440 dots. Both engines read the same scene, the same picture and the same font, which is the one that comes with Bevy. Bevy has an
