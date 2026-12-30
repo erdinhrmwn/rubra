@@ -56,7 +56,7 @@ scene and the demos are the games that `rubra.web` builds. It can lie on any hos
 
 ## When
 
-Stage 12, after the browser (stage 7), as a site whose demos do not run would say little. The pages of the packages, the guide and the list of functions grow before that, so by then most of its
+Stage 12, after the review and the work on speed (stage 19), so that it shows numbers that stay. The browser (stage 7) is there already, as a site whose demos do not run would say little. The pages of the packages, the guide and the list of functions grow before that, so by then most of its
 words exist.
 
 Not decided yet, and for the user to say: the address, the host, and whether the site may be public before the first release.

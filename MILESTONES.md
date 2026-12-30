@@ -18,7 +18,7 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **On that stand** ragdolls that fall and get up, shots that know the limb they met, cars, cloth and rope, and feet on slopes and stairs.
 - **Land and light:** land from heights or a picture with trees and stones on it, lamps that throw shadows, and mirrors that show what stands around them.
 - **Beside the game** a helper loads models, pictures and sounds, and what is dropped is gone from memory and from the card.
-- **Next:** stage 9, ways. Stage 12 or 13 can come first as well.
+- **Next:** stage 9, ways. Then 14, 16, 18, 19 and 12, in this order. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
@@ -26,9 +26,9 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 | 2. A game on the Mac | 2 to 6a | The game "Collect the Balls", in few lines | done |
 | 3. The same game in a browser | 7 | It plays there without a change to the game | done |
 | 4. All that a game needs | 6b, 6c, 8a to 8c, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 18 | not begun |
-| 5. For everyone to see | 12 | The website, with games that run in it. It can come right after milestone 3 | not begun |
+| 5. For everyone to see | 12 | The website, with games that run in it. It comes after milestone 10 | not begun |
 | 6. Other systems | 10, 11 | The demo runs on real Linux and Windows machines, and on real phones | not begun |
-| 7. Made by sight, and given away | 13 to 15 | A level made in the editor, in an `.app` that opens on another Mac. Stage 13 can come right after milestone 2, and 14 and 15 after milestone 3 | not begun |
+| 7. Made by sight, and given away | 13 to 15 | A level made in the editor, in an `.app` that opens on another Mac. Stage 14 comes first, for the large world | not begun |
 | 8. Flat games for phones | 16, 17 | A flat game with figures that bend, on a real phone, with something to buy in it | not begun |
 | 9. A large world | 18 | An island of 2 by 2 km that is crossed without a loading screen | not begun |
 | 10. Faster than its rivals | 19 | Every scene that `bench` prints, after a review of the whole code | not begun |
@@ -56,17 +56,23 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 - [x] 8c. Land, light, and work beside the game: 31 December 2026, the commit after `1d7237a`. Not tested: the tour by hand and by ear, land of more than 385 by 385 heights in a game that runs, Safari and Firefox, and mirrors, lamps
   and land beside a rival. Known to be slow: a lamp with shadows draws everything around it once more, and one that shines everywhere six times; changing land hands all of its heights to the physics again; and a browser, which has one thread,
   holds up a frame while it unpacks what was asked for
+
+Next, in this order:
+
 - [ ] 9. Ways
-- [ ] 10. Linux and Windows
-- [ ] 11. Phones
-- [ ] 12. Website
-- [ ] 13. Giving away
 - [ ] 14. Assets
-- [ ] 15. Editor
 - [ ] 16. Flat figures and light
-- [ ] 17. Services of phones
 - [ ] 18. Large worlds
 - [ ] 19. Review and speed
+- [ ] 12. Website
+
+When Erdin says so:
+
+- [ ] 10. Linux and Windows
+- [ ] 11. Phones
+- [ ] 13. Giving away
+- [ ] 15. Editor
+- [ ] 17. Services of phones
 
 A stage is ticked when its "done when" in the roadmap was measured, all its lines in PARITY.md are ticked, the pages of its packages are complete, `check` passes, and it is committed. Next to it goes the date, the commit, what
 could not be tested, and what is known to be slow.

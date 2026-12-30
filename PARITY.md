@@ -290,7 +290,7 @@ What neither of the two engines had. It lies in `tools/`.
 - [ ] `tool.editor-files` 15: levels are saved to the same files that are written by hand, in the same order, so that Git shows only what was changed
 - [ ] `tool.app` 15: Rubra as a program for the Mac: begin with a game that is ready, change its levels and rules with the editor, play it, and give it away as an `.app` or a page. It needs no Blood, no
       compiler and no terminal, as a player that was built before reads the files of the game
-- [ ] `tool.editor-land` 18: brushes for land, for what it is made of, and for trees, stones and grass
+- [ ] `tool.editor-land` 15: brushes for land, for what it is made of, and for trees, stones and grass
 
 ## How well it works
 

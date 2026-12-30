@@ -91,7 +91,7 @@ A package cannot hand on another one, as a trial with Blood 0.0.26 showed. So a 
 A stage is done when what stands under "done when" was measured, **every line of [PARITY.md](PARITY.md) with its number is ticked, and
 the pages of its packages say how to use what was built**. What stands in PARITY.md beyond this table counts too.
 
-From stage 8a on, features come first and speed comes last. How fast Rubra is beside its rivals is measured and worked on in stage 19, once all that can be built on this Mac is there, and
+From stage 8a on, features come first and speed comes last. How fast Rubra is beside its rivals is measured and worked on in stage 19, once stages 9, 14, 16 and 18 are there, and
 holds up no stage before it. That something is right is still tested in its own stage.
 
 Hours are of work by Claude, without the time for trying things by hand. They are guesses, and are corrected after each stage.
@@ -114,19 +114,23 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 | 9. Ways | `nav`, with the width of those who walk, and crowds | 200 people cross a square and nobody gets stuck | 2 to 4 |
 | 10. Linux and Windows | `vulkan`, `linux`, `windows`, without C, and packages to give away | the demo runs on real machines | 6 to 10 |
 | 11. Phones | `ios`, `android`, and packages for their stores | the demo runs on real phones | open |
-| 12. Website | `site`, made by the one command from what the repository says, see [docs/website.md](docs/website.md). Can come right after stage 7 | the first page plays on a desk and a phone, all pages work with the keyboard, and no word is kept in two places | 5 to 8 |
+| 12. Website | `site`, made by the one command from what the repository says, see [docs/website.md](docs/website.md) | the first page plays on a desk and a phone, all pages work with the keyboard, and no word is kept in two places | 5 to 8 |
 | 13. Giving away | an `.app` for the Mac, signed and checked by Apple, and notes for when a game stops at once | "Collect the Balls" is downloaded on another Mac and opens without a warning, and one that is made to stop leaves a note there | open |
 | 14. Assets | pictures, models and sounds that are made ready by themselves, packed for each system | a changed picture is in the game after the next build, and nothing else was made anew | open |
-| 15. Editor | a program in `tools/` made with `ui` and `scene`: the level, its things, prefabs, undo, and the files that are also written by hand. Then rules to choose from in `scene` and `scene2d`, and all of it as one program for those who do not write Blood | a level of "Collect the Balls" is made without opening its file, and saving it again without a change leaves the file as it was. And somebody who has never seen Blood makes a small game of collecting on a Mac without Blood, and gives it to a friend who plays it | open |
+| 15. Editor | a program in `tools/` made with `ui` and `scene`: the level, its things, prefabs, brushes for land, undo, and the files that are also written by hand. Then rules to choose from in `scene` and `scene2d`, and all of it as one program for those who do not write Blood | a level of "Collect the Balls" is made without opening its file, and saving it again without a change leaves the file as it was. And somebody who has never seen Blood makes a small game of collecting on a Mac without Blood, and gives it to a friend who plays it | open |
 | 16. Flat figures and light | bones and lamps in `draw2d` | a flat figure walks and turns without gaps, and lamps throw shadows | open |
 | 17. Services of phones | buying, adverts and notices in `ios` and `android` | each of the three works on a real iPhone and a real Android phone, with the test accounts of the stores | open |
-| 18. Large worlds | squares of land that come and go, in `scene`, `draw`, `nav` and `saves`: far things in groups, what is hidden left out, far shadows, grass, weather, people far away, brushes for land in the editor | an island of 2 by 2 km is crossed without a loading screen, no frame takes longer than 16 milliseconds, and memory comes to rest | open |
+| 18. Large worlds | squares of land that come and go, in `scene`, `draw`, `nav` and `saves`: far things in groups, what is hidden left out, far shadows, grass, weather, people far away | an island of 2 by 2 km is crossed without a loading screen, no frame takes longer than 16 milliseconds, and memory comes to rest | open |
 | 19. Review and speed | the whole code read again for mistakes, for what is there twice and for what nobody needs. Then every part measured beside its rivals and made faster, the slowest first | every finding of the review is mended or written down with its reason, `measure` passes, and Rubra is faster than its rivals in every scene of `bench` on one thread, with new scenes for joints, meshes and shapes, and for flat figures under lamps. How fast all are on four threads is shown beside it | open |
 
 In all about 65 to 105 hours for stages 0 to 12, without phones and without what was added on 29 December 2026. After stage 6a whole games can be made on a Mac, and after stage 7 also for a
 browser.
 
-The numbers are names, and not always the order. Stages 7, 8 and 13 can come right after 6a, and 14 right after 7. Then come 15, which needs 6b, and for its program also 7 and 13, and 16, and 17 needs 11. Stage 18 needs 8, 9, 14 and 15, and begins only when a small game is finished. Stage 19 comes after all that can be built on this Mac. It does not wait for 10, 11, 13 and 17, which need other machines, phones or paid accounts, nor for the program of stage 15, which needs 13. What those add is measured beside its rivals when it is built. Ids that stay, prefabs and `game.properties` are in
+The numbers are names, and not the order. **From 31 December 2026 on it is 9, 14, 16, 18, 19 and then 12**, as settled with Erdin. These can be built on this Mac with what is there. The others come when Erdin says so: 10, 11, 13 and 17 need other
+machines, phones or paid accounts, 17 needs 11 as well, and 15 needs 6b, and for its program also 7 and 13.
+
+Stage 18 needs 8, 9 and 14. It does not wait for the editor, so the brushes for land are in stage 15. Stage 19 reviews and measures all that is there by then. What comes after it, such as the website and the editor, is reviewed in its own stage, and
+measured beside its rivals where it has any. Ids that stay, prefabs and `game.properties` are in
 stage 6b and not with the editor, as the files of levels would have to change again otherwise. So is `game.level-parts`, which only stage 18 needs. For the same reason [docs/levels.md](docs/levels.md) settles how all four are
 written before 6a begins, and 6a refuses with a clear message what only 6b can read. Blood cannot tell types apart while a program runs, so the editor only knows what
 `game.properties` says.
@@ -146,7 +150,7 @@ and that player reads levels, rules and files. So a game with Blood of its own s
 | An `.app` without a warning needs a paid account at Apple, and the stores need accounts as well | certain | Erdin decides before stages 11 and 13 |
 | Buying and adverts on phones may only be offered to Swift, Java or closed libraries, which the first rule refuses | likely | a small trial before stage 17, and then Erdin decides on an exception or leaves them out |
 | It is open which files flat figures with bones come from, as common formats have licences of their own | certain | look at the formats and their licences before stage 16 |
-| The editor grows without end | likely | it has its five lines of stage 15 in PARITY.md, `tool.app` around them, the one for land in stage 18, and no more |
+| The editor grows without end | likely | it has its six lines of stage 15 in PARITY.md, `tool.app` around them, and no more |
 | Rules to choose from become a language of their own | likely | the list stays short: one thing that happens, and what is done then. No boxes with lines between them, no loops and no sums. Whoever needs more writes it in Blood, and it is on the list from then on |
 | A large world is empty, as filling it takes far longer than drawing it | likely | the island is small and plain, and no larger world is promised |
 | The list of features grows faster than it is worked off | somewhat | PARITY.md is closed until the first game that is made with Rubra is finished. It grew four times, on 29 December 2026, and what was added comes after the stages that were there, where that is possible |
