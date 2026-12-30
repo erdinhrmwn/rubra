@@ -1,0 +1,88 @@
+/// What grows with the number of bodies and tiles, and not faster. Steps of the program are counted and not
+/// seconds, so that a busy computer changes nothing.
+namespace rubra.physics2d
+
+/// A map in which every second tile stands by chance, so that nearly all of their sides are outlines.
+priv fn noisy_map(wide: u64, high: u64) -> Tiles {
+    let dice = rubra.core.Random.new(3)
+    let tiles = Tiles.new(wide, high, 1.0)
+    for y in 0..high {
+        for x in 0..wide {
+            if dice.below(2) == 0 { tiles.set(x, y, .Full(Material.PLAIN)) }
+        }
+    }
+    tiles
+}
+
+/// 522 million with the outlines, where sorting the same part over and over took 1,210.
+@budget(max_steps: 650_000_000)
+priv fn add_map(mut world: World, one: rubra.core.Entity, tiles: Tiles) {
+    let .Some(shape) = tiles.shape() else { return }
+    world.add(one, Body.fixed(shape, math.Vec2.ZERO))
+    world.step(1.0 / 60.0)
+}
+
+test "physics2d.trees: a noisy map of 20,000 tiles costs what its size says, and each tile is hit" {
+    let world = World.new()
+    let all = rubra.core.Entities.new()
+    let ground = all.spawn()
+    let tiles = noisy_map(200, 100)
+    add_map(mut world, ground, tiles)
+    for x in 0..200 {
+        // Down each column to the first tile that stands.
+        let first: u64 = 0
+        while tiles.at(x, first) == .Empty && first < 100 { first += 1 }
+        let above = math.Vec2.new(x.to_f32() + 0.5, -1.0)
+        let .Some(hit) = world.raycast(above, math.Vec2.Y) else { assert first == 100; continue }
+        assert hit.entity == ground && std.f32.abs(hit.distance - 1.0 - first.to_f32()) < 0.001
+    }
+}
+
+/// 9 million, where looking through all trips for each took 100 for each time that they are sent.
+@budget(max_steps: 12_000_000)
+priv fn send_all(mut world: World, lifts: Vec<rubra.core.Entity>, high: f32) {
+    for lift in lifts { assert world.send(lift, [vec(0.0, high)].to_vec()) }
+}
+
+test "physics2d.bodies: thousands are sent for what their number says, also in a snapshot" {
+    let world = World.new()
+    let all = rubra.core.Entities.new()
+    let lifts = [ all.spawn() for _ in 0..2000 ]
+    for i in 0..2000 {
+        let at = vec((i * 373 % 1009).to_f32() * 3.0, (i * 617 % 1013).to_f32() * 3.0)
+        world.add(lifts[i], Body.driven(.Ball(0.5), at))
+    }
+    for high in [9.0f32, -9.0, 5.0] { send_all(mut world, lifts, high) }
+    assert world.halt(lifts[7]) && !world.travels(lifts[7]) && world.travels(lifts[6])
+    // Those that were ended since the last step do not come along into the bytes.
+    let bytes = world.snapshot()
+    let again = World.new()
+    again.restore(bytes)?
+    assert again.trips.len() == 1999 && again.travels(lifts[6]) && !again.travels(lifts[7])
+    for _ in 0..5 {
+        world.step(1.0 / 60.0)
+        again.step(1.0 / 60.0)
+    }
+    assert world.trips.len() == 1999 && world.sum() == again.sum()
+}
+
+test "physics2d.characters: somebody runs on when a lift was stopped right before their step" {
+    let world = World.new()
+    let all = rubra.core.Entities.new()
+    let (ground, lift, me) = (all.spawn(), all.spawn(), all.spawn())
+    world.add(ground, Body.fixed(.Box(vec(50.0, 1.0)), vec(0.0, 1.0)))
+    world.add(lift, Body.driven(.Box(vec(1.0, 0.1)), vec(-9.0, -3.0)))
+    let runners: rubra.core.Store<Runner> = rubra.core.Store.new()
+    let build = Build {}
+    world.add(me, build.body_at(math.Vec2.ZERO))
+    let _ = runners.insert(me, Runner.new(build))
+    let _ = runners.edit(me, { mut runner => runner.steer(1.0) })
+    assert world.send(lift, [vec(9.0, -3.0)].to_vec()) && world.halt(lift)
+    for _ in 0..30 {
+        run(mut runners, mut world, 1.0 / 60.0)
+        world.step(1.0 / 60.0)
+    }
+    let .Some(body) = world.body(me) else { assert false; return }
+    let .Some(stopped) = world.body(lift) else { assert false; return }
+    assert body.position.x > 0.3 && stopped.position == vec(-9.0, -3.0)
+}

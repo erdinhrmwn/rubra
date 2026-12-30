@@ -1,0 +1,424 @@
+namespace rubra.input
+
+/// Somebody who does everything at once that a device can do, by chance.
+priv struct Wild { dice: rubra.core.Random, input: Input }
+
+priv fn wild(seed: u64) -> Wild { Wild { dice: rubra.core.Random.new(seed), input: Input.new() } }
+
+priv fn some_way(mut dice: rubra.core.Random, far: f32) -> math.Vec2 {
+    math.Vec2 { x: dice.between(-far, far), y: dice.between(-far, far) }
+}
+
+priv fn some_key(mut dice: rubra.core.Random) -> Key { ALL_KEYS[dice.below(KEYS)] }
+
+/// Fills the input for the next frame, as a window would, and returns its seconds.
+priv fn Wild.next(mut w: Wild) -> f32 {
+    w.input.begin()
+    if w.dice.below(3) == 0 { return 1.0 / 120.0 }
+    if w.dice.below(4) == 0 { w.use_keys() }
+    if w.dice.below(3) == 0 { w.use_mouse() }
+    if w.dice.below(5) == 0 { w.use_pads() }
+    if w.dice.below(4) == 0 { w.use_fingers() }
+    if w.dice.below(20) == 0 { w.write() }
+    if w.dice.below(400) == 0 { w.input.let_go_all() }
+    w.dice.between(0.004, 0.04)
+}
+
+priv fn Wild.use_keys(mut w: Wild) {
+    for _ in 0..w.dice.below(5) {
+        let key = some_key(mut w.dice)
+        // Down and up again within a frame, and up and down again, are possible as well.
+        for _ in 0..w.dice.below(4) {
+            if w.dice.below(2) == 0 { w.input.press(key) } else { w.input.release(key) }
+        }
+    }
+}
+
+priv fn Wild.use_mouse(mut w: Wild) {
+    let buttons: [MouseButton; 5] = [.Left, .Right, .Middle, .Back, .Forward]
+    let button = buttons[w.dice.below(5)]
+    match w.dice.below(6) {
+        0 => w.input.click(button)
+        1 => w.input.unclick(button)
+        2 => {
+            w.input.click(button)
+            w.input.unclick(button)
+        }
+        // Held in place, by whole points, and by parts of them.
+        3 => w.input.move_mouse(math.Vec2 { x: w.dice.below(9).to_f32() - 4.0, y: -0.0 })
+        4 => {
+            let place = math.Vec2 { x: w.dice.below(2000).to_f32(), y: w.dice.below(4000).to_f32() / 4.0 }
+            w.input.move_mouse(place.sub(w.input.mouse), .Some(place))
+        }
+        _ => {
+            w.input.move_mouse(some_way(mut w.dice, 30.0), .Some(some_way(mut w.dice, 900.0)))
+            w.input.scroll(some_way(mut w.dice, 5.0))
+        }
+    }
+}
+
+priv fn Wild.use_pads(mut w: Wild) {
+    let number = w.dice.below(PADS)
+    let names = ["Pad", "A gamepad with a name of more than 23 bytes", "手柄"]
+    match w.dice.below(12) {
+        0 => w.input.set_pad(number, .None)
+        1 => w.input.set_pad(number, .Some(names[w.dice.below(3)].clone()))
+        2 => {
+            // Out and in again within a frame, and something else in its place.
+            w.input.set_pad(number, .None)
+            w.input.set_pad(number, .Some(names[w.dice.below(3)].clone()))
+        }
+        _ => {}
+    }
+    let held: Vec<PadButton> = []
+    for button in ALL_PAD_BUTTONS {
+        if w.dice.below(4) == 0 { held.push(button) }
+    }
+    let (left, right) = (some_way(mut w.dice, 1.0), some_way(mut w.dice, 0.2))
+    let pull = w.dice.fraction()
+    w.input.hold_pad(number, held, left, right, pull, w.dice.fraction())
+    if w.dice.below(3) == 0 { w.input.hold_pad(number, [], left, right, pull) }
+}
+
+priv fn Wild.use_fingers(mut w: Wild) {
+    for _ in 0..w.dice.below(8) {
+        let number = w.dice.below(12) * 0x1_0000_0001
+        let place = some_way(mut w.dice, 900.0)
+        if w.dice.below(5) == 0 { w.input.lift(number) } else { w.input.touch(number, place) }
+    }
+}
+
+priv fn Wild.write(mut w: Wild) {
+    let words = ["a", "Grüße", "日本語", "👍", ""]
+    w.input.type_text(words[w.dice.below(5)])
+    let word = words[w.dice.below(5)]
+    w.input.compose(word, w.dice.below(10))
+}
+
+/// Whether two inputs are the same to the last bit in all that a player did.
+priv fn are_alike(a: Input, b: Input) -> bool {
+    let is_place = are_same(a.mouse, b.mouse) && are_same(a.mouse_way, b.mouse_way)
+    let is_mouse = is_place && are_same(a.wheel, b.wheel)
+    let is_text = a.text == b.text && is_composing_same(a.composing, b.composing)
+    let are_keys = a.down == b.down && a.pressed == b.pressed && a.released == b.released
+    let is_held = a.repeated == b.repeated && clicks_of(a) == clicks_of(b)
+        && a.is_on_pad == b.is_on_pad && a.was_left == b.was_left
+    let is_left = a.taken == b.taken && a.clicks_taken == b.clicks_taken
+    if !is_mouse || !is_text || !are_keys || !is_held || !is_left { return false }
+    let are_fingers = have_same_fingers(a.fingers, b.fingers)
+    if !are_fingers || !have_same_fingers(a.fingers_left, b.fingers_left) { return false }
+    for i in 0..PADS {
+        if !are_pads_alike(a.pad(i), b.pad(i)) { return false }
+    }
+    true
+}
+
+priv fn are_pads_alike(a: Option<Pad>, b: Option<Pad>) -> bool {
+    let .Some(one) = a else { return b.is_none() }
+    let .Some(other) = b else { return false }
+    let are_buttons = one.down == other.down && one.pressed == other.pressed && one.released == other.released
+    let are_held = are_same(one.left_held, other.left_held) && are_same(one.right_held, other.right_held)
+    let are_sticks = are_same(one.left, other.left) && are_same(one.right, other.right) && are_held
+    let are_triggers = is_same(one.left_trigger, other.left_trigger)
+        && is_same(one.right_trigger, other.right_trigger)
+    one.name == other.name && are_buttons && are_sticks && are_triggers && one.taken == other.taken
+}
+
+priv fn wild_recording(seed: u64, frames: u64) -> Vec<u8> {
+    let w = wild(seed)
+    let recorder = Recorder.new(seed)
+    for _ in 0..frames {
+        let seconds = w.next()
+        let _ = recorder.record(w.input, seconds)
+    }
+    recorder.finish()
+}
+
+test "core.replays: all that a player can do on four gamepads, ten fingers, keys and mouse is there again" {
+    let bytes = wild_recording(7, 20_000)
+    let replay = Replay.read(bytes)?
+    assert replay.seed == 7 && replay.frames() == 20_000
+    // The same player once more, to compare with.
+    let w = wild(7)
+    let input = Input.new()
+    let (theirs, own) = (Gestures.new(), Gestures.new())
+    let (most_fingers, most_pads, texts): (u64, u64, u64) = (0, 0, 0)
+    while replay.next(mut input) is .Some(seconds) {
+        let wanted = w.next()
+        assert is_same(seconds, wanted) && are_alike(w.input, input)
+        assert are_same(w.input.arrows(), input.arrows())
+        assert theirs.watch(w.input, wanted) == own.watch(input, seconds)
+        most_fingers = std.num.max(most_fingers, input.fingers().len())
+        let pads: u64 = 0
+        for i in 0..PADS {
+            if input.pad(i).is_some() { pads += 1 }
+        }
+        most_pads = std.num.max(most_pads, pads)
+        if !input.text.is_empty() { texts += 1 }
+        // Whatever a window or a game does with the input meanwhile is not in the way of the next frame.
+        input.take_all()
+        input.press(.Q)
+        input.touch(99, math.Vec2.ZERO)
+    }
+    assert replay.is_over() && replay.played() == 20_000
+    assert most_fingers == FINGERS && most_pads == PADS && texts > 100
+}
+
+test "core.replays: what a menu took is there for the menu again" {
+    let input = Input.new()
+    input.set_pad(0, .Some("Pad"))
+    input.press(.Enter)
+    input.click(.Left)
+    input.touch(3, math.Vec2.ONE)
+    input.hold_pad(0, [.South], math.Vec2.X, math.Vec2.Y)
+    let recorder = Recorder.new()
+    assert recorder.record(input, 0.01)
+    // Also when the menu looks first by mistake: keys, buttons, sticks and fingers are only covered.
+    input.take_key(.Enter)
+    input.take_click(.Left)
+    input.take_finger(3)
+    input.take_button(0, .South)
+    input.take_stick(0)
+    assert recorder.record(input, 0.01)
+
+    let replay = Replay.read(recorder.finish())?
+    let again = Input.new()
+    for _ in 0..2 {
+        assert replay.next(mut again).is_some()
+        let pad = again.pad(0).get()?
+        assert again.was_pressed(.Enter) && again.was_clicked(.Left) && again.fingers().len() == 1
+        assert pad.was_pressed(.South) && pad.left == math.Vec2.X
+    }
+}
+
+test "core.replays: what the game sets in an input stays while it is played" {
+    let recorder = Recorder.new()
+    let _ = recorder.record(Input.new(), 0.01)
+    let replay = Replay.read(recorder.finish())?
+    let input = Input.new()
+    input.is_writing = true
+    input.pointer = .Cross
+    input.pointer_mode = .Held
+    input.rumble(1, Rumble { left: 0.5, seconds: 1.0 })
+    let _ = replay.next(mut input)
+    assert input.is_writing && input.pointer == .Cross && input.pointer_mode == .Held
+    assert input.take_rumbles()[1].is_some()
+}
+
+test "core.replays: a recording begins again, and a recorder goes on after it gave its bytes" {
+    let recorder = Recorder.new(std.u64.MAX)
+    let input = Input.new()
+    input.press(.W)
+    let _ = recorder.record(input, 0.25)
+    let first = recorder.finish()
+    input.begin()
+    let _ = recorder.record(input, 0.25)
+    assert recorder.frames() == 2 && Replay.read(first)?.frames() == 1
+    let replay = Replay.read(recorder.finish())?
+    assert replay.seed == std.u64.MAX
+    let played = Input.new()
+    for _ in 0..3 {
+        assert replay.next(mut played) == .Some(0.25) && played.was_pressed(.W)
+        assert replay.next(mut played) == .Some(0.25) && !played.was_pressed(.W) && played.is_down(.W)
+        assert replay.next(mut played) == .None && replay.is_over()
+        replay.begin_again()
+    }
+    // Nothing recorded is nothing to play.
+    let empty = Replay.read(Recorder.new().finish())?
+    assert empty.is_over() && empty.next(mut played) == .None
+}
+
+/// Whether a frame with these bytes is refused.
+priv fn is_nonsense(frame: Vec<u8>) -> bool {
+    (try Replay.read(made_of(frame, 1))) is .Err(.Damaged(_))
+}
+
+test "core.replays: whatever no player can do is refused, also when its sum fits" {
+    // A cursor within a letter of two bytes, behind the text, and where it may be.
+    for (cursor, is_wrong) in [(1u8, true), (9, true), (2, false)] {
+        let frame: Vec<u8> = []
+        push_whole(mut frame, HAS_COMPOSING)
+        push_words(mut frame, "é")
+        frame.push(cursor)
+        assert is_nonsense(frame) == is_wrong
+    }
+    for (count, is_wrong) in [(FINGERS + 1, true), (FINGERS, false)] {
+        let frame: Vec<u8> = []
+        push_whole(mut frame, HAS_FINGERS)
+        push_whole(mut frame, count)
+        for i in 0..count { frame.push_bytes([i.to_u8(), 0, 0, 0]) }
+        assert is_nonsense(frame) == is_wrong
+    }
+    // Seconds that lie further from 0 than any number of 32 bits, and below it.
+    for far in [1i64 << 32, -1] {
+        let frame = [HAS_SECONDS.to_u8()].to_vec()
+        push_whole(mut frame, folded(far) << 1 | 1)
+        assert is_nonsense(frame)
+    }
+    // The key after the last one, and a sixth button of the mouse.
+    let key: Vec<u8> = [HAS_KEYS.to_u8(), 1, KEYS.to_u8()]
+    let button: Vec<u8> = [HAS_CLICKS.to_u8(), 128, 128, 2]
+    assert is_nonsense(key) && is_nonsense(button)
+}
+
+test "core.replays: a number that is none, one without an end, and 0 below 0 come back to the bit" {
+    let odd = [-0.0f32, std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY, 1.0e-45, 16_777_217.0, 0.1, 0.0]
+    let recorder = Recorder.new()
+    let input = Input.new()
+    for x in odd {
+        input.mouse_way = math.Vec2 { x, y: -x }
+        input.mouse = math.Vec2 { x: -x, y: x }
+        assert recorder.record(input, x)
+    }
+    let replay = Replay.read(recorder.finish())?
+    for x in odd {
+        let seconds = replay.next(mut input).get()?
+        assert is_same(seconds, x) && are_same(input.mouse, math.Vec2 { x: -x, y: x })
+        assert are_same(input.mouse_way, math.Vec2 { x, y: -x })
+    }
+}
+
+/// Somebody who plays: runs about with keys and looks around with the mouse, or both with two sticks. The
+/// seconds of a frame are off by some 50 millionths, as on a real display.
+priv fn played_minutes(minutes: u64, has_pad: bool) -> Vec<u8> {
+    let dice = rubra.core.Random.new(11)
+    let input = Input.new()
+    if has_pad { input.set_pad(0, .Some("Wireless Controller")) }
+    let recorder = Recorder.new()
+    let ways = [Key.W, .A, .S, .D, .Space, .LeftShift]
+    let (left, right) = (math.Vec2.ZERO, math.Vec2.ZERO)
+    let (is_looking, is_firing) = (false, false)
+    for frame in 0..minutes * 60 * 120 {
+        input.begin()
+        if dice.below(60) == 0 { is_looking = !is_looking }
+        if !has_pad {
+            if dice.below(40) == 0 {
+                let key = ways[dice.below(6)]
+                if input.is_down(key) { input.release(key) } else { input.press(key) }
+            }
+            if is_looking {
+                let aside = dice.below(41).to_f32() - 20.0
+                input.move_mouse(math.Vec2 { x: aside, y: dice.below(13).to_f32() - 6.0 })
+            }
+            if dice.below(80) == 0 {
+                if input.is_clicking(.Left) { input.unclick(.Left) } else { input.click(.Left) }
+            }
+        } else {
+            // A stick tells its place 100 times a second, in one of 256 steps each way.
+            if is_looking && frame % 6 != 0 {
+                left = near_stick(mut dice, left)
+                right = near_stick(mut dice, right)
+            }
+            if dice.below(80) == 0 { is_firing = !is_firing }
+            let held: Vec<PadButton> = if is_firing { [.South] } else { [] }
+            input.hold_pad(0, held, left, right, if is_firing { 1.0 } else { 0.0 })
+        }
+        let seconds = 1.0 / 120.0 + dice.between(-0.00005, 0.00005)
+        assert recorder.record(input, seconds)
+    }
+    recorder.finish()
+}
+
+priv fn near_stick(mut dice: rubra.core.Random, stick: math.Vec2) -> math.Vec2 {
+    let next = math.Vec2 {
+        x: stick.x + (dice.below(21).to_f32() - 10.0) / 128.0
+        y: stick.y + (dice.below(21).to_f32() - 10.0) / 128.0
+    }
+    math.Vec2 { x: std.f32.clamp(next.x, -1.0, 1.0), y: std.f32.clamp(next.y, -1.0, 1.0) }
+}
+
+test "core.replays: six minutes of somebody who plays stay small" {
+    let (keys, pad) = (played_minutes(6, false).len(), played_minutes(6, true).len())
+    // A tenth of an hour: 0.2 MB with keys and mouse, and 0.5 MB with two sticks that hardly rest.
+    assert keys < 200_000 && pad < 500_000
+    let recorder = Recorder.new()
+    for _ in 0..432_000 { let _ = recorder.record(Input.new(), 1.0 / 120.0) }
+    // An hour in which nobody does anything.
+    assert recorder.finish().len() < 1000
+}
+
+/// The same bytes with a sum that fits, as from somebody who wants to do harm.
+priv fn sealed(move bytes: Vec<u8>) -> Vec<u8> {
+    bytes.truncate(bytes.len() - SUM_BYTES)
+    let sum = std.hash.crc32(bytes)
+    for i in 0..SUM_BYTES { bytes.push((sum >> (8 * i.to_u32()) & 255).to_u8()) }
+    bytes
+}
+
+/// A recording whose frames are these bytes, whole but maybe without any sense.
+priv fn made_of(frames: [u8], count: u64) -> Vec<u8> {
+    let out = MARK.to_vec()
+    for number in [REPLAY_VERSION, 0, count, frames.len] { push_whole(mut out, number) }
+    out.push_bytes(std.compress.deflate.deflate(frames))
+    out.push_bytes([0, 0, 0, 0])
+    sealed(move out)
+}
+
+test "core.replays: 10,000 damaged recordings are refused or played to their end, and stop nothing" {
+    let whole = wild_recording(3, 60)
+    let recorder = Recorder.new()
+    let w = wild(3)
+    for _ in 0..60 {
+        let seconds = w.next()
+        let _ = recorder.record(w.input, seconds)
+    }
+    let frames = recorder.bytes.clone()
+    let dice = rubra.core.Random.new(5)
+    let input = Input.new()
+    let (refused, played): (u64, u64) = (0, 0)
+    for i in 0..10_000 {
+        let bytes = if i % 3 == 2 { frames.clone() } else { whole.clone() }
+        for _ in 0..1 + dice.below(4) { bytes[dice.below(bytes.len())] = dice.below(256).to_u8() }
+        if dice.below(4) == 0 { bytes.truncate(5 + dice.below(bytes.len() - 5)) }
+        let damaged = match i % 3 {
+            // As it comes from a bad disk, with a sum that fits, and with bytes in it that unpack well.
+            0 => bytes
+            1 => sealed(move bytes)
+            _ => made_of(bytes, 60)
+        }
+        let .Ok(replay) = try Replay.read(damaged) else {
+            refused += 1
+            continue
+        }
+        while replay.next(mut input).is_some() {}
+        assert replay.is_over() && input.fingers().len() <= FINGERS
+        played += 1
+    }
+    assert refused > 7000 && played > 100
+}
+
+test "core.replays: one that is something else, cut, changed or of another version says so" {
+    let bytes = wild_recording(1, 20)
+    assert (try Replay.read([])) is .Err(.NoReplay)
+    assert (try Replay.read(std.bytes.of_str("RSAV and more"))) is .Err(.NoReplay)
+    assert (try Replay.read(bytes[0..6])) is .Err(.Damaged(_))
+    assert (try Replay.read(bytes[0..bytes.len() - 1])) is .Err(.Damaged(_))
+    let newer = bytes.clone()
+    newer[4] = 2
+    assert (try Replay.read(newer)) is .Err(.Damaged(_))
+    let .Err(why) = try Replay.read(sealed(move newer)) else { assert false; return }
+    assert why == .OtherVersion(2) && why.text() == "it is of another version, 2"
+    // Somebody promises more than there is.
+    let promise = MARK.to_vec()
+    for number in [REPLAY_VERSION, 0, 1 << 50, 1 << 50] { push_whole(mut promise, number) }
+    promise.push_bytes([0, 0, 0, 0])
+    assert (try Replay.read(sealed(move promise))) is .Err(.Damaged(_))
+    assert (try Replay.read(made_of([0, 0], 3))) is .Err(.Damaged(_))
+    assert (try Replay.read(made_of([0, 0], std.u64.MAX))) is .Err(.Damaged(_))
+    assert (try Replay.read(made_of([0, 0, 0], 2))) is .Err(.Damaged(_))
+    assert Replay.read(made_of([0, 0], 2))?.frames() == 2
+}
+
+@budget(max_heap_allocs: 0)
+priv fn play_on(mut replay: Replay, mut input: Input, frames: u64) -> f32 {
+    let sum: f32 = 0.0
+    for _ in 0..frames { sum += replay.next(mut input) ?? 0.0 }
+    sum
+}
+
+test "core.replays: playing a recording asks for no memory" {
+    let replay = Replay.read(played_minutes(1, true))?
+    let input = Input.new()
+    let _ = replay.next(mut input)
+    assert std.f32.abs(play_on(mut replay, mut input, 600) - 5.0) < 0.01
+}

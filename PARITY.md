@@ -28,7 +28,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `core.time` 1: time, frames, a wished frame rate, a clock by hand for tests
 - [x] `core.steps` 1: steps of a fixed length with a limit, and how far between two of them
 - [x] `core.desktop` 6a: clipboard, dialogs for opening and saving that do not stop the game, dropped files, opening links safely, the folder for data
-- [ ] `core.replays` 6c: recorded input that plays a game again, as bytes. **Better:** also the right stick, triggers, gamepads 2 to 4, touch and text
+- [x] `core.replays` 6c: recorded input that plays a game again, as bytes. **Better:** also the right stick, triggers, gamepads 2 to 4, touch and text
 - [x] `core.easing` 1: 27 curves; numbers, vectors and colours that go along them once, again and again, or to and fro
 - [x] `core.springs` 1: springs for numbers and vectors
 - [x] `core.splines` 1: Bezier and Catmull-Rom in 2D and 3D, open and closed, with their length

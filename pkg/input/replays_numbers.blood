@@ -1,0 +1,105 @@
+/// Numbers and texts in the bytes of a recording: small ones are short, and none loses a bit.
+namespace rubra.input
+
+/// Parts of a point that a mouse or a finger is mostly at.
+priv const PARTS: f64 = 256.0
+/// A number of parts below this fits into a number of 32 bits without a loss.
+priv const MOST_PARTS: f64 = 16_777_216.0
+
+/// Whether two numbers are the same to the last bit. 0 and -0 are not, and what is no number is itself.
+priv fn is_same(a: f32, b: f32) -> bool { a.to_bits() == b.to_bits() }
+
+priv fn are_same(a: math.Vec2, b: math.Vec2) -> bool { is_same(a.x, b.x) && is_same(a.y, b.y) }
+
+priv fn push_two(mut out: Vec<u8>, now: math.Vec2, before: math.Vec2) {
+    push_near(mut out, now.x, before.x)
+    push_near(mut out, now.y, before.y)
+}
+
+priv fn read_two(bytes: [u8], mut at: u64, before: math.Vec2) -> math.Vec2 fails { BadReplay } {
+    let x = read_near(bytes, mut at, before.x)?
+    math.Vec2 { x, y: read_near(bytes, mut at, before.y)? }
+}
+
+/// How many 256ths a number is, when it is nothing but that.
+priv fn parts_of(x: f32) -> Option<i64> {
+    let parts = x.to_f64() * PARTS
+    if !(std.f64.abs(parts) < MOST_PARTS) || parts != std.f64.floor(parts) { return .None }
+    let whole = parts.to_i64()
+    if is_same(of_parts(whole), x) { .Some(whole) } else { .None }
+}
+
+priv fn of_parts(whole: i64) -> f32 { (whole.to_f64() / PARTS).to_f32() }
+
+/// Writes a number by how far it is from the one before, without losing a bit: in 256ths when both are that,
+/// as whole points of a mouse are, or else by how many numbers of 32 bits lie between both. The lowest bit
+/// says which.
+priv fn push_near(mut out: Vec<u8>, now: f32, before: f32) {
+    if parts_of(now) is .Some(whole) && parts_of(before) is .Some(last) {
+        push_whole(mut out, folded(whole - last) << 1)
+        return
+    }
+    push_whole(mut out, folded(now.to_bits().to_i64() - before.to_bits().to_i64()) << 1 | 1)
+}
+
+priv fn read_near(bytes: [u8], mut at: u64, before: f32) -> f32 fails { BadReplay } {
+    let code = read_whole(bytes, mut at)?
+    if code >> 40 != 0 { fail .Damaged(NONSENSE) }
+    let far = unfolded(code >> 1)
+    if code & 1 == 0 {
+        let .Some(last) = parts_of(before) else { fail .Damaged(NONSENSE) }
+        return of_parts(last + far)
+    }
+    let bits = before.to_bits().to_i64() + far
+    if bits < 0 || bits > std.u32.MAX.to_i64() { fail .Damaged(NONSENSE) }
+    std.f32.from_bits(bits.to_u32())
+}
+
+/// Numbers around 0 as small ones above it: 0, -1, 1, -2 and so on become 0, 1, 2, 3.
+priv fn folded(x: i64) -> u64 { if x < 0 { (-(x + 1)).to_u64() << 1 | 1 } else { x.to_u64() << 1 } }
+
+priv fn unfolded(x: u64) -> i64 {
+    let half = (x >> 1).to_i64()
+    if x & 1 == 1 { -half - 1 } else { half }
+}
+
+priv fn push_words(mut out: Vec<u8>, text: str) {
+    push_whole(mut out, text.len())
+    out.push_bytes(std.bytes.of_str(text))
+}
+
+priv fn read_words(bytes: [u8], mut at: u64) -> str fails { BadReplay } {
+    let count = read_whole(bytes, mut at)?
+    if count > bytes.len - at { fail .Damaged(NONSENSE) }
+    let from = at
+    at += count
+    std.text.from_utf8_slice(bytes[from..at]) catch { _ => fail .Damaged(NONSENSE) }
+}
+
+/// Writes 7 bits in each byte, the lowest first. The highest bit says that more follow.
+priv fn push_whole(mut out: Vec<u8>, number: u64) {
+    let rest = number
+    while rest > 127 {
+        out.push((rest & 127 | 128).to_u8())
+        rest >>= 7
+    }
+    out.push(rest.to_u8())
+}
+
+priv fn read_whole(bytes: [u8], mut at: u64) -> u64 fails { BadReplay } {
+    let number: u64 = 0
+    for i in 0u64..10 {
+        let byte = read_byte(bytes, mut at)?.to_u64()
+        // Nine bytes hold 63 bits, so the tenth has room for one more.
+        if i == 9 && byte > 1 { fail .Damaged(NONSENSE) }
+        number |= (byte & 127) << (7 * i)
+        if byte < 128 { return number }
+    }
+    fail .Damaged(NONSENSE)
+}
+
+priv fn read_byte(bytes: [u8], mut at: u64) -> u8 fails { BadReplay } {
+    if at >= bytes.len { fail .Damaged("it is cut short") }
+    at += 1
+    bytes[at - 1]
+}

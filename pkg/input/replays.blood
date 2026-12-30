@@ -1,0 +1,174 @@
+/// Input that is written down while somebody plays, and plays the game again later. For a mistake that only
+/// shows after ten minutes, for a ghost to race against, or for a test that plays a whole game.
+namespace rubra.input
+
+/// The version of the bytes that this writes and reads.
+pub const REPLAY_VERSION: u64 = 1
+/// What a recording begins with, so that something else is not taken for a damaged one.
+priv const MARK: [u8; 4] = ['R', 'R', 'E', 'P']
+priv const SUM_BYTES: u64 = 4
+/// So many bytes a recording has at most before it is packed. That is a day at 120 frames a second for
+/// somebody who plays with keys and mouse.
+priv const MOST_RECORDED: u64 = 128 << 20
+
+/// Why a recording cannot be played.
+@derive(Eq, Show)
+pub enum BadReplay {
+    /// It is something else.
+    NoReplay
+    /// It is cut short or was changed, or what is in it does not fit. The text says what was noticed.
+    Damaged(str)
+    /// It is whole, but of this version, which another Rubra reads.
+    OtherVersion(u64)
+}
+
+/// The reason as the rest of a sentence, such as "it is damaged: its sum does not fit".
+pub fn BadReplay.text(why: BadReplay) -> str {
+    match why {
+        .NoReplay => "it is no recording"
+        .Damaged(what) => "it is damaged: $what"
+        .OtherVersion(version) => "it is of another version, $version"
+    }
+}
+
+/// Writes down what the player does in each frame.
+///
+///     let recorder = rubra.input.Recorder.new()
+///     // In each frame, before the game or a menu looks at the input:
+///     recorder.record(input, seconds)
+///     // Whenever it is wanted:
+///     let bytes = recorder.finish()
+pub struct Recorder {
+    /// A number for the dice of the game, as chance has to fall the same way again. The game takes it from
+    /// `Replay.seed`.
+    pub seed: u64
+    priv bytes: Vec<u8>
+    priv frames: u64
+    /// The frame before, of which only what is different is written down.
+    priv last: Input
+    priv seconds: f32
+}
+
+/// Nothing is recorded yet.
+pub fn Recorder.new(seed: u64 = 0) -> Recorder {
+    Recorder { seed, bytes: [], frames: 0, last: Input.new(), seconds: 0.0 }
+}
+
+/// Adds a frame that takes `seconds`. Call it after the window has filled the input and before anybody looks
+/// at it: what a menu takes out of it, the menu takes again when it is played. Returns whether there was
+/// room, which there is for many hours.
+pub fn Recorder.record(mut recorder: Recorder, input: Input, seconds: f32) -> bool {
+    if recorder.bytes.len() >= MOST_RECORDED { return false }
+    write_frame(mut recorder.bytes, mut recorder.last, input, recorder.seconds, seconds)
+    recorder.seconds = seconds
+    recorder.frames += 1
+    true
+}
+
+/// How many frames were recorded.
+pub fn Recorder.frames(recorder: Recorder) -> u64 { recorder.frames }
+
+/// Everything so far as bytes, for a file or for `rubra.saves`. It can go on after that.
+pub fn Recorder.finish(recorder: Recorder) -> Vec<u8> {
+    let out = MARK.to_vec()
+    push_whole(mut out, REPLAY_VERSION)
+    push_whole(mut out, recorder.seed)
+    push_whole(mut out, recorder.frames)
+    push_whole(mut out, recorder.bytes.len())
+    out.push_bytes(std.compress.deflate.deflate(recorder.bytes))
+    let sum = std.hash.crc32(out)
+    for i in 0..SUM_BYTES { out.push((sum >> (8 * i.to_u32()) & 255).to_u8()) }
+    out
+}
+
+/// A recording that is played.
+///
+///     let replay = rubra.input.Replay.read(bytes)?
+///     while replay.next(mut input) is .Some(seconds) { play_frame(mut game, mut input, seconds) }
+pub struct Replay {
+    /// What the recorder was given for the dice of the game.
+    pub seed: u64
+    priv bytes: Vec<u8>
+    priv frames: u64
+    priv played: u64
+    priv at: u64
+    priv last: Input
+    priv seconds: f32
+}
+
+/// Reads what `Recorder.finish` made. All of it is looked through here, so nothing can go wrong while it is
+/// played.
+pub fn Replay.read(bytes: [u8]) -> Replay fails { BadReplay } {
+    let there = std.num.min(bytes.len, MARK.len)
+    if there == 0 || bytes[0..there] != MARK[0..there] { fail .NoReplay }
+    if bytes.len < MARK.len + SUM_BYTES { fail .Damaged("it is cut short") }
+    let end = bytes.len - SUM_BYTES
+    let sum: u32 = 0
+    for i in 0..SUM_BYTES { sum |= bytes[end + i].to_u32() << (8 * i.to_u32()) }
+    if sum != std.hash.crc32(bytes[0..end]) { fail .Damaged("its sum does not fit") }
+
+    let at = MARK.len
+    let version = read_whole(bytes[0..end], mut at)?
+    if version != REPLAY_VERSION { fail .OtherVersion(version) }
+    let seed = read_whole(bytes[0..end], mut at)?
+    let frames = read_whole(bytes[0..end], mut at)?
+    let size = read_whole(bytes[0..end], mut at)?
+    if size > MOST_RECORDED + MOST_IN_FRAME { fail .Damaged(NONSENSE) }
+    let replay = Replay {
+        seed
+        bytes: unpack(bytes[at..end], size)?
+        frames
+        played: 0
+        at: 0
+        last: Input.new()
+        seconds: 0.0
+    }
+    // Each takes a byte at least, so this ends with the bytes, however many frames were promised.
+    for _ in 0..frames {
+        replay.seconds = read_frame(replay.bytes, mut replay.at, mut replay.last, replay.seconds)?
+    }
+    if replay.at != replay.bytes.len() { fail .Damaged(NONSENSE) }
+    replay.begin_again()
+    replay
+}
+
+/// Never asks for more than `size` bytes, however the rest was made up.
+priv fn unpack(packed: [u8], size: u64) -> Vec<u8> fails { BadReplay } {
+    let options = std.compress.deflate.Options { max_out: size, max_blocks: std.u64.MAX }
+    let done = std.compress.deflate.inflate_consumed(packed, options, std.compress.deflate.WINDOW) catch {
+        _ => fail .Damaged(NONSENSE)
+    }
+    if done.bytes.len() != size || done.consumed != packed.len { fail .Damaged(NONSENSE) }
+    done.bytes
+}
+
+/// Puts the next frame into `input`, in place of whatever a window has put there, and returns how many
+/// seconds it takes, or nothing when all have been played. What the game itself sets in an input stays, such
+/// as how the pointer looks.
+pub fn Replay.next(mut replay: Replay, mut input: Input) -> Option<f32> {
+    if replay.is_over() { return .None }
+    // It was read once before, so nothing can be wrong in it.
+    let read = try read_frame(replay.bytes, mut replay.at, mut replay.last, replay.seconds)
+    assert read.is_ok()
+    replay.seconds = read.unwrap_or(0.0)
+    replay.played += 1
+    copy_played(replay.last, mut input)
+    .Some(replay.seconds)
+}
+
+/// How many frames it has, and how many of them were played.
+pub fn Replay.frames(replay: Replay) -> u64 { replay.frames }
+
+/// How many frames were played so far.
+pub fn Replay.played(replay: Replay) -> u64 { replay.played }
+
+/// Whether all frames were played.
+pub fn Replay.is_over(replay: Replay) -> bool { replay.played == replay.frames }
+
+/// Goes back to the first frame.
+pub fn Replay.begin_again(mut replay: Replay) {
+    replay.played = 0
+    replay.at = 0
+    replay.last = Input.new()
+    replay.seconds = 0.0
+}

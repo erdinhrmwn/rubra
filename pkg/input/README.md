@@ -136,6 +136,30 @@ if input.was_pressed(.Escape) {
 `take_click`, `take_finger`, `take_button` and `take_stick` do the same for the other devices, and `take_all` for everything. The next frame knows again what is held, so take it again until it comes up. The widgets of
 [`rubra.ui`](../ui/README.md) do all that by themselves.
 
+### Play a game again
+
+A `Recorder` writes down what the player does in each frame, and a `Replay` does it again: for a mistake that only shows after ten minutes, a ghost to race against, or a test that plays a whole game.
+
+<!-- at hand: mut recorder: rubra.input.Recorder, mut input: rubra.input.Input, seconds: f32 -->
+```blood
+// In each frame, after the window has filled the input and before a menu or the game looks at it.
+let _ = recorder.record(input, seconds)
+
+// Later, from the bytes: every frame as it was, with its seconds.
+let bytes = recorder.finish()
+let replay = rubra.input.Replay.read(bytes) catch { why => return () }
+while replay.next(mut input) is .Some(seconds_then) {
+    // The game goes on by seconds_then here, and asks the input as always.
+}
+```
+
+Everything that a game can ask of an `Input` is the same to the last bit. What a menu takes is recorded as well, as the menu takes it again. What the game itself sets, such as how the pointer looks, is not in it.
+
+For the same outcome a game has to be the same in all else: it takes its time from the replay, its chance from a `rubra.core.Random` that begins with `Recorder.new(seed)` and `replay.seed`, and nothing from a clock, a file that has changed
+or the size of a window that is another one now.
+
+The bytes have a version and a sum, so that damaged ones are refused. `rubra.saves` can keep them.
+
 ### Press keys in a test
 
 `press`, `release`, `click`, `move_mouse`, `scroll`, `type_text`, `set_pad`, `hold_pad`, `touch` and `lift` do what a player would do, and `begin` begins the next frame.
@@ -145,14 +169,9 @@ if input.was_pressed(.Escape) {
 82 keys, 5 buttons of a mouse, 4 gamepads and 10 fingers. Keys have the places of an American keyboard: `W` is the one above `S` on any other as well. Fingers were only tried in tests, as a Mac
 has no touch screen.
 
+An hour at 120 frames a second takes 1.8 MB in a recording when somebody plays with keys and mouse, and 4.1 MB with two sticks that move half of the time. Most of the first is how long each frame took. More than 128 MB before they are packed
+are not recorded, which is more than half a day.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md). Of Blood's own packages: `math`.
-
-## What is missing
-
-Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of its stage.
-
-| Stage | |
-|---:|---|
-| 6 | `core.replays` |

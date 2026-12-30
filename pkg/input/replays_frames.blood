@@ -1,0 +1,377 @@
+/// A frame of a recording: what is different from what the frame before lets one expect. So a frame in which
+/// nothing happens is one byte, and one in which a mouse moves about six.
+namespace rubra.input
+
+/// What stands in a frame, as bits of the number that it begins with. What happens most often comes first, as
+/// a number below 128 is one byte.
+priv const HAS_SECONDS: u64 = 1
+priv const HAS_PLACE: u64 = 2
+/// The way of the mouse is not that from its last place to this one.
+priv const HAS_WAY: u64 = 4
+priv const HAS_KEYS: u64 = 8
+priv const HAS_CLICKS: u64 = 16
+priv const HAS_PADS: u64 = 32
+priv const HAS_FINGERS: u64 = 64
+/// Keys that went down and up in a way that does not show in what is held.
+priv const HAS_ODD_KEYS: u64 = 128
+priv const HAS_REPEATED: u64 = 256
+priv const HAS_WHEEL: u64 = 512
+priv const HAS_TEXT: u64 = 1024
+priv const HAS_COMPOSING: u64 = 2048
+priv const CHANGES_DEVICE: u64 = 4096
+/// The player has gone to another window.
+priv const LEFT: u64 = 8192
+priv const ALL_OF_FRAME: u64 = 16_383
+
+/// The same for a gamepad.
+priv const PAD_COMES: u64 = 1
+priv const PAD_BUTTONS: u64 = 2
+priv const PAD_ODD: u64 = 4
+priv const PAD_LEFT: u64 = 8
+priv const PAD_RIGHT: u64 = 16
+priv const PAD_TRIGGERS: u64 = 32
+priv const PAD_GOES: u64 = 64
+
+/// More than a frame can have: all of its text, and as much that is still being put together.
+priv const MOST_IN_FRAME: u64 = 1 << 20
+priv const NO_KEYS: KeySet = KeySet {}
+priv const NONSENSE: str = "its bytes make no sense"
+
+/// Forgets what only happened in one frame, which leaves what is expected of the next one.
+priv fn expect_next(mut last: Input) {
+    last.pressed = KeySet {}
+    last.released = KeySet {}
+    last.repeated = KeySet {}
+    last.clicked = 0
+    last.let_go = 0
+    last.mouse_way = math.Vec2.ZERO
+    last.wheel = math.Vec2.ZERO
+    last.text.clear()
+    for i in 0..last.fingers.len() { last.fingers[i].way = math.Vec2.ZERO }
+    for i in 0..PADS {
+        let .Some(pad) = last.pads[i].take() else { continue }
+        pad.pressed = 0
+        pad.released = 0
+        last.pads[i] = .Some(move pad)
+    }
+}
+
+/// Copies all that a player did, as it was before anybody took something of it.
+priv fn copy_played(from: Input, mut to: Input) {
+    to.mouse = from.mouse
+    to.mouse_way = from.mouse_way
+    to.wheel = from.wheel
+    to.text.clear()
+    to.text.push(from.text)
+    if from.composing is .Some(now) {
+        to.composing = .Some(Composing { text: now.text.clone(), cursor: now.cursor })
+    } else {
+        to.composing = .None
+    }
+    to.is_on_pad = from.is_on_pad
+    to.was_left = from.was_left
+    to.down = from.down
+    to.pressed = from.pressed
+    to.released = from.released
+    to.repeated = from.repeated
+    to.clicks_down = from.clicks_down
+    to.clicked = from.clicked
+    to.let_go = from.let_go
+    to.taken = KeySet {}
+    to.clicks_taken = 0
+    to.fingers.clear()
+    for finger in from.fingers { to.fingers.push(Finger { is_taken: false, ..finger }) }
+    leave_fingers(mut to)
+    for i in 0..PADS { to.pads[i] = copied_pad(from.pads[i], to.pads[i].take()) }
+}
+
+/// A gamepad like `from`. The name of the one that was there is used again when it is the same.
+priv fn copied_pad(from: Option<Pad>, move before: Option<Pad>) -> Option<Pad> {
+    let .Some(now) = from else { return .None }
+    let pad = move before ?? new_pad(now.name)
+    if pad.name != now.name { pad.name = now.name.clone() }
+    pad.left = now.left_held
+    pad.right = now.right_held
+    pad.left_held = now.left_held
+    pad.right_held = now.right_held
+    pad.left_trigger = now.left_trigger
+    pad.right_trigger = now.right_trigger
+    pad.down = now.down
+    pad.pressed = now.pressed
+    pad.released = now.released
+    pad.taken = 0
+    .Some(move pad)
+}
+
+/// Writes a frame down, and makes it the last one.
+priv fn write_frame(mut out: Vec<u8>, mut last: Input, now: Input, seconds_before: f32, seconds: f32) {
+    expect_next(mut last)
+    let went = now.mouse.sub(last.mouse)
+    let has: u64 = 0
+    if !is_same(seconds, seconds_before) { has |= HAS_SECONDS }
+    if !are_same(now.mouse, last.mouse) { has |= HAS_PLACE }
+    if !are_same(now.mouse_way, went) { has |= HAS_WAY }
+    if now.down != last.down { has |= HAS_KEYS }
+    let clicks = clicks_of(now)
+    if clicks != clicks_of(last) { has |= HAS_CLICKS }
+    let pads: u64 = 0
+    for i in 0..PADS {
+        if changes_of(last.pads[i], now.pads[i]) != 0 { pads |= 1 << i }
+    }
+    if pads != 0 { has |= HAS_PADS }
+    if !have_same_fingers(last.fingers, now.fingers) { has |= HAS_FINGERS }
+    let (pressed, released) = (minus(now.down, last.down), minus(last.down, now.down))
+    if now.pressed != pressed || now.released != released { has |= HAS_ODD_KEYS }
+    if now.repeated != NO_KEYS { has |= HAS_REPEATED }
+    if !are_same(now.wheel, math.Vec2.ZERO) { has |= HAS_WHEEL }
+    if !now.text.is_empty() { has |= HAS_TEXT }
+    if !is_composing_same(last.composing, now.composing) { has |= HAS_COMPOSING }
+    if now.is_on_pad != last.is_on_pad { has |= CHANGES_DEVICE }
+    if now.was_left { has |= LEFT }
+
+    push_whole(mut out, has)
+    if has & HAS_SECONDS != 0 { push_near(mut out, seconds, seconds_before) }
+    if has & HAS_PLACE != 0 { push_two(mut out, now.mouse, last.mouse) }
+    if has & HAS_WAY != 0 { push_two(mut out, now.mouse_way, went) }
+    if has & HAS_KEYS != 0 { push_keys(mut out, either(now.down, last.down)) }
+    if has & HAS_CLICKS != 0 { push_whole(mut out, clicks) }
+    if has & HAS_PADS != 0 {
+        push_whole(mut out, pads)
+        for i in 0..PADS {
+            if pads >> i & 1 == 1 { write_pad(mut out, last.pads[i], now.pads[i]) }
+        }
+    }
+    if has & HAS_FINGERS != 0 { write_fingers(mut out, last.fingers, now.fingers) }
+    if has & HAS_ODD_KEYS != 0 {
+        push_keys(mut out, either(now.pressed, pressed))
+        push_keys(mut out, either(now.released, released))
+    }
+    if has & HAS_REPEATED != 0 { push_keys(mut out, now.repeated) }
+    if has & HAS_WHEEL != 0 { push_two(mut out, now.wheel, math.Vec2.ZERO) }
+    if has & HAS_TEXT != 0 { push_words(mut out, now.text) }
+    if has & HAS_COMPOSING != 0 {
+        if now.composing is .Some(composing) {
+            push_words(mut out, composing.text)
+            push_whole(mut out, composing.cursor)
+        } else {
+            push_words(mut out, "")
+        }
+    }
+    copy_played(now, mut last)
+}
+
+/// Reads a frame into `last`, which had the one before, and returns its seconds.
+priv fn read_frame(
+    bytes: [u8],
+    mut at: u64,
+    mut last: Input,
+    seconds_before: f32,
+) -> f32 fails { BadReplay } {
+    expect_next(mut last)
+    let (place, down) = (last.mouse, last.down)
+    let has = read_whole(bytes, mut at)?
+    if has > ALL_OF_FRAME { fail .Damaged(NONSENSE) }
+    let seconds = seconds_before
+    if has & HAS_SECONDS != 0 { seconds = read_near(bytes, mut at, seconds_before)? }
+    if has & HAS_PLACE != 0 { last.mouse = read_two(bytes, mut at, place)? }
+    last.mouse_way = last.mouse.sub(place)
+    if has & HAS_WAY != 0 { last.mouse_way = read_two(bytes, mut at, last.mouse_way)? }
+    if has & HAS_KEYS != 0 { last.down = either(down, read_keys(bytes, mut at)?) }
+    if has & HAS_CLICKS != 0 { set_clicks(mut last, read_whole(bytes, mut at)?)? }
+    if has & HAS_PADS != 0 {
+        let pads = read_whole(bytes, mut at)?
+        if pads >> PADS != 0 { fail .Damaged(NONSENSE) }
+        for i in 0..PADS {
+            if pads >> i & 1 == 1 { last.pads[i] = read_pad(bytes, mut at, last.pads[i].take())? }
+        }
+    }
+    if has & HAS_FINGERS != 0 { read_fingers(bytes, mut at, mut last.fingers)? }
+    leave_fingers(mut last)
+    last.pressed = minus(last.down, down)
+    last.released = minus(down, last.down)
+    if has & HAS_ODD_KEYS != 0 {
+        last.pressed = either(last.pressed, read_keys(bytes, mut at)?)
+        last.released = either(last.released, read_keys(bytes, mut at)?)
+    }
+    if has & HAS_REPEATED != 0 { last.repeated = read_keys(bytes, mut at)? }
+    if has & HAS_WHEEL != 0 { last.wheel = read_two(bytes, mut at, math.Vec2.ZERO)? }
+    if has & HAS_TEXT != 0 { last.text = read_words(bytes, mut at)? }
+    if has & HAS_COMPOSING != 0 { last.composing = read_composing(bytes, mut at)? }
+    if has & CHANGES_DEVICE != 0 { last.is_on_pad = !last.is_on_pad }
+    last.was_left = has & LEFT != 0
+    seconds
+}
+
+/// What is held of the mouse, what went down and what came up, 5 bits each.
+priv fn clicks_of(input: Input) -> u64 {
+    (input.clicks_down | input.clicked << 5 | input.let_go << 10).to_u64()
+}
+
+priv fn set_clicks(mut input: Input, clicks: u64) fails { BadReplay } {
+    if clicks >> 15 != 0 { fail .Damaged(NONSENSE) }
+    input.clicks_down = (clicks & 31).to_u32()
+    input.clicked = (clicks >> 5 & 31).to_u32()
+    input.let_go = (clicks >> 10).to_u32()
+}
+
+priv fn read_composing(bytes: [u8], mut at: u64) -> Option<Composing> fails { BadReplay } {
+    let text = read_words(bytes, mut at)?
+    if text.is_empty() { return .None }
+    let cursor = read_whole(bytes, mut at)?
+    if cursor > text.len() || !text.is_char_boundary(cursor) { fail .Damaged(NONSENSE) }
+    .Some(Composing { text, cursor })
+}
+
+priv fn is_composing_same(a: Option<Composing>, b: Option<Composing>) -> bool {
+    let .Some(one) = a else { return b.is_none() }
+    let .Some(other) = b else { return false }
+    one.cursor == other.cursor && one.text == other.text
+}
+
+/// What is different about a gamepad, as bits.
+priv fn changes_of(before: Option<Pad>, after: Option<Pad>) -> u64 {
+    let .Some(now) = after else { return if before.is_some() { PAD_GOES } else { 0 } }
+    let .Some(last) = before else { return PAD_COMES | changes_between(new_pad(now.name), now) }
+    if last.name != now.name { return PAD_COMES | changes_between(new_pad(now.name), now) }
+    changes_between(last, now)
+}
+
+priv fn changes_between(last: Pad, now: Pad) -> u64 {
+    let has: u64 = 0
+    if now.down != last.down { has |= PAD_BUTTONS }
+    if now.pressed != now.down & ~last.down || now.released != last.down & ~now.down { has |= PAD_ODD }
+    if !are_same(now.left_held, last.left_held) { has |= PAD_LEFT }
+    if !are_same(now.right_held, last.right_held) { has |= PAD_RIGHT }
+    let is_left_same = is_same(now.left_trigger, last.left_trigger)
+    if !is_left_same || !is_same(now.right_trigger, last.right_trigger) { has |= PAD_TRIGGERS }
+    has
+}
+
+priv fn write_pad(mut out: Vec<u8>, before: Option<Pad>, after: Option<Pad>) {
+    let has = changes_of(before, after)
+    push_whole(mut out, has)
+    let .Some(now) = after else { return }
+    if has & PAD_COMES != 0 {
+        push_words(mut out, now.name)
+        write_changes(mut out, new_pad(now.name), now, has)
+    } else if before is .Some(last) {
+        write_changes(mut out, last, now, has)
+    }
+}
+
+priv fn write_changes(mut out: Vec<u8>, last: Pad, now: Pad, has: u64) {
+    if has & PAD_BUTTONS != 0 { push_whole(mut out, (now.down ^ last.down).to_u64()) }
+    if has & PAD_ODD != 0 {
+        push_whole(mut out, now.pressed.to_u64())
+        push_whole(mut out, now.released.to_u64())
+    }
+    if has & PAD_LEFT != 0 { push_two(mut out, now.left_held, last.left_held) }
+    if has & PAD_RIGHT != 0 { push_two(mut out, now.right_held, last.right_held) }
+    if has & PAD_TRIGGERS != 0 {
+        push_near(mut out, now.left_trigger, last.left_trigger)
+        push_near(mut out, now.right_trigger, last.right_trigger)
+    }
+}
+
+priv fn read_pad(bytes: [u8], mut at: u64, move before: Option<Pad>) -> Option<Pad> fails { BadReplay } {
+    let has = read_whole(bytes, mut at)?
+    if has == PAD_GOES { return .None }
+    if has > PAD_GOES { fail .Damaged(NONSENSE) }
+    if has & PAD_COMES != 0 { before = .Some(new_pad(read_words(bytes, mut at)?)) }
+    let .Some(pad) = move before else { fail .Damaged(NONSENSE) }
+
+    let down = pad.down
+    if has & PAD_BUTTONS != 0 { pad.down = down ^ read_buttons(bytes, mut at)? }
+    pad.pressed = pad.down & ~down
+    pad.released = down & ~pad.down
+    if has & PAD_ODD != 0 {
+        pad.pressed = read_buttons(bytes, mut at)?
+        pad.released = read_buttons(bytes, mut at)?
+    }
+    if has & PAD_LEFT != 0 { pad.left_held = read_two(bytes, mut at, pad.left_held)? }
+    if has & PAD_RIGHT != 0 { pad.right_held = read_two(bytes, mut at, pad.right_held)? }
+    if has & PAD_TRIGGERS != 0 {
+        pad.left_trigger = read_near(bytes, mut at, pad.left_trigger)?
+        pad.right_trigger = read_near(bytes, mut at, pad.right_trigger)?
+    }
+    .Some(move pad)
+}
+
+priv fn read_buttons(bytes: [u8], mut at: u64) -> u32 fails { BadReplay } {
+    let buttons = read_whole(bytes, mut at)?
+    if buttons >> ALL_PAD_BUTTONS.len() != 0 { fail .Damaged(NONSENSE) }
+    buttons.to_u32()
+}
+
+/// Whether nothing happened to any finger.
+priv fn have_same_fingers(last: Vec<Finger>, now: Vec<Finger>) -> bool {
+    if last.len() != now.len() { return false }
+    for i in 0..now.len() {
+        if last[i].number != now[i].number || !are_same(last[i].place, now[i].place) { return false }
+        if !are_same(last[i].way, now[i].way) { return false }
+    }
+    true
+}
+
+/// Where a finger was in the frame before, or nothing when it is new.
+priv fn place_of(last: Vec<Finger>, number: u64) -> Option<math.Vec2> {
+    let .Some(i) = last.find_index({ finger => finger.number == number }) else { return .None }
+    .Some(last[i].place)
+}
+
+/// For each its number, whether it went as its places say, and the place.
+priv fn write_fingers(mut out: Vec<u8>, last: Vec<Finger>, now: Vec<Finger>) {
+    push_whole(mut out, now.len())
+    for finger in now {
+        let before = place_of(last, finger.number)
+        let from = before ?? math.Vec2.ZERO
+        let way = if before.is_some() { finger.place.sub(from) } else { math.Vec2.ZERO }
+        let is_odd = !are_same(finger.way, way)
+        push_whole(mut out, finger.number)
+        out.push(if is_odd { 1 } else { 0 })
+        push_two(mut out, finger.place, from)
+        if is_odd { push_two(mut out, finger.way, way) }
+    }
+}
+
+priv fn read_fingers(bytes: [u8], mut at: u64, mut last: Vec<Finger>) fails { BadReplay } {
+    let count = read_whole(bytes, mut at)?
+    if count > FINGERS { fail .Damaged(NONSENSE) }
+    // Those of the frame before stand in front until all are read.
+    let old = last.len()
+    for _ in 0..count {
+        let number = read_whole(bytes, mut at)?
+        let is_odd = read_whole(bytes, mut at)?
+        if is_odd > 1 { fail .Damaged(NONSENSE) }
+        let before = place_of(last, number)
+        let from = before ?? math.Vec2.ZERO
+        let place = read_two(bytes, mut at, from)?
+        let way = if before.is_some() { place.sub(from) } else { math.Vec2.ZERO }
+        if is_odd == 1 { way = read_two(bytes, mut at, way)? }
+        last.push(Finger { number, place, way })
+    }
+    last.drop_front(old)
+}
+
+/// Keys that are in one of both and not in the other. Done twice it gives back the first.
+priv fn either(a: KeySet, b: KeySet) -> KeySet { KeySet { low: a.low ^ b.low, high: a.high ^ b.high } }
+
+priv fn minus(a: KeySet, b: KeySet) -> KeySet { KeySet { low: a.low & ~b.low, high: a.high & ~b.high } }
+
+/// How many keys, and the number of each.
+priv fn push_keys(mut out: Vec<u8>, keys: KeySet) {
+    out.push((keys.low.popcount() + keys.high.popcount()).to_u8())
+    for i in 0..KEYS {
+        if has_key(keys, ALL_KEYS[i]) { out.push(i.to_u8()) }
+    }
+}
+
+priv fn read_keys(bytes: [u8], mut at: u64) -> KeySet fails { BadReplay } {
+    let keys = KeySet {}
+    for _ in 0..read_byte(bytes, mut at)? {
+        let number = read_byte(bytes, mut at)?.to_u64()
+        if number >= KEYS { fail .Damaged(NONSENSE) }
+        put_key(mut keys, ALL_KEYS[number], true)
+    }
+    keys
+}

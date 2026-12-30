@@ -821,6 +821,159 @@ pub fn key_named(name: str) -> Option<Key>
 
 The key with this name, for settings that were kept as text.
 
+## REPLAY_VERSION
+
+```blood
+pub const REPLAY_VERSION: u64 = 1
+```
+
+The version of the bytes that this writes and reads.
+
+## BadReplay
+
+```blood
+@derive(Eq, Show)
+pub enum BadReplay {
+    /// It is something else.
+    NoReplay
+    /// It is cut short or was changed, or what is in it does not fit. The text says what was noticed.
+    Damaged(str)
+    /// It is whole, but of this version, which another Rubra reads.
+    OtherVersion(u64)
+}
+```
+
+Why a recording cannot be played.
+
+## BadReplay.text
+
+```blood
+pub fn BadReplay.text(why: BadReplay) -> str
+```
+
+The reason as the rest of a sentence, such as "it is damaged: its sum does not fit".
+
+## Recorder
+
+```blood
+pub struct Recorder {
+    /// A number for the dice of the game, as chance has to fall the same way again. The game takes it from
+    /// `Replay.seed`.
+    pub seed: u64
+}
+```
+
+Writes down what the player does in each frame.
+
+```blood
+let recorder = rubra.input.Recorder.new()
+// In each frame, before the game or a menu looks at the input:
+recorder.record(input, seconds)
+// Whenever it is wanted:
+let bytes = recorder.finish()
+```
+
+## Recorder.new
+
+```blood
+pub fn Recorder.new(seed: u64 = 0) -> Recorder
+```
+
+Nothing is recorded yet.
+
+## Recorder.record
+
+```blood
+pub fn Recorder.record(mut recorder: Recorder, input: Input, seconds: f32) -> bool
+```
+
+Adds a frame that takes `seconds`. Call it after the window has filled the input and before anybody looks
+at it: what a menu takes out of it, the menu takes again when it is played. Returns whether there was
+room, which there is for many hours.
+
+## Recorder.frames
+
+```blood
+pub fn Recorder.frames(recorder: Recorder) -> u64
+```
+
+How many frames were recorded.
+
+## Recorder.finish
+
+```blood
+pub fn Recorder.finish(recorder: Recorder) -> Vec<u8>
+```
+
+Everything so far as bytes, for a file or for `rubra.saves`. It can go on after that.
+
+## Replay
+
+```blood
+pub struct Replay {
+    /// What the recorder was given for the dice of the game.
+    pub seed: u64
+}
+```
+
+A recording that is played.
+
+```blood
+let replay = rubra.input.Replay.read(bytes)?
+while replay.next(mut input) is .Some(seconds) { play_frame(mut game, mut input, seconds) }
+```
+
+## Replay.read
+
+```blood
+pub fn Replay.read(bytes: [u8]) -> Replay fails { BadReplay }
+```
+
+Reads what `Recorder.finish` made. All of it is looked through here, so nothing can go wrong while it is
+played.
+
+## Replay.next
+
+```blood
+pub fn Replay.next(mut replay: Replay, mut input: Input) -> Option<f32>
+```
+
+Puts the next frame into `input`, in place of whatever a window has put there, and returns how many
+seconds it takes, or nothing when all have been played. What the game itself sets in an input stays, such
+as how the pointer looks.
+
+## Replay.frames
+
+```blood
+pub fn Replay.frames(replay: Replay) -> u64
+```
+
+How many frames it has, and how many of them were played.
+
+## Replay.played
+
+```blood
+pub fn Replay.played(replay: Replay) -> u64
+```
+
+How many frames were played so far.
+
+## Replay.is_over
+
+```blood
+pub fn Replay.is_over(replay: Replay) -> bool
+```
+
+Whether all frames were played.
+
+## Replay.begin_again
+
+```blood
+pub fn Replay.begin_again(mut replay: Replay)
+```
+
+Goes back to the first frame.
+
 ## Input.take_key
 
 ```blood

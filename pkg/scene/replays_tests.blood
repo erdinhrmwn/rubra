@@ -1,0 +1,123 @@
+namespace rubra.scene
+
+/// A game that asks its input for whatever it can: it runs, jumps, shoots, builds and pauses.
+priv struct Sandbox {
+    stage: Stage
+    camera: rubra.camera.Camera
+    hero: rubra.core.Entity
+    gestures: rubra.input.Gestures
+    dice: rubra.core.Random
+    all: Vec<rubra.core.Entity>
+    is_paused: bool
+    pauses: u64
+    shots: u64
+    letters: u64
+}
+
+priv fn new_sandbox(seed: u64) -> Sandbox {
+    let stage = Stage.new()
+    let all = build_mess(mut stage)
+    Sandbox {
+        hero: all[all.len() - 1]
+        stage
+        camera: rubra.camera.Camera.new()
+        gestures: rubra.input.Gestures.new()
+        dice: rubra.core.Random.new(seed)
+        all
+        is_paused: false
+        pauses: 0
+        shots: 0
+        letters: 0
+    }
+}
+
+priv fn play_frame_of(mut game: Sandbox, mut input: rubra.input.Input, seconds: f32) {
+    // A menu goes first, and takes what it uses.
+    if input.was_pressed(.Escape) {
+        game.is_paused = !game.is_paused
+        game.pauses += 1
+        input.take_key(.Escape)
+    }
+    if game.is_paused { input.take_all() }
+
+    game.letters += input.text.len()
+    game.camera.look(input, seconds)
+    let wish = game.camera.along_ground(input.arrows()).scale(4.6)
+    let _ = game.stage.steer(game.hero, wish)
+    if input.was_pressed(.Space) { let _ = game.stage.jump(game.hero) }
+    if input.pad(1) is .Some(pad) && pad.is_down(.South) {
+        let _ = game.stage.push(game.all[0], vec(pad.right.x, pad.right_trigger, pad.left.y))
+    }
+    if game.gestures.watch(input, seconds) is .Some(.Tap(at)) {
+        let _ = game.stage.push(game.all[1], vec(at.x / 300.0, 2.0, at.y / 300.0))
+    }
+    if input.was_clicked(.Left) { shoot(mut game) }
+    game.stage.advance(if game.is_paused { 0.0 } else { seconds })
+    if place(game.stage, game.hero).length() > 30.0 { let _ = game.stage.put(game.hero, math.Vec3.ZERO) }
+}
+
+priv fn shoot(mut game: Sandbox) {
+    let from = place(game.stage, game.hero).add(vec(0.0, 1.4, 0.0))
+    let aside = vec(game.dice.between(-1.0, 1.0), game.dice.between(0.0, 2.0), game.dice.between(-1.0, 1.0))
+    let body = rubra.physics.Body.loose(.Ball(0.15), from.add(game.camera.forward()), 800.0)
+    let velocity = game.camera.forward().scale(15.0).add(aside)
+    game.all.push(game.stage.add(rubra.physics.Body { velocity, ..body }))
+    game.shots += 1
+    if game.all.len() > 40 {
+        let _ = game.stage.take_away(game.all.remove(15) ?? game.hero)
+    }
+}
+
+/// Somebody who plays without any sense, with everything that there is, for one frame.
+priv fn fiddle(mut dice: rubra.core.Random, mut input: rubra.input.Input) {
+    let keys = [rubra.input.Key.W, .A, .S, .D, .Up, .Left, .Space, .Escape]
+    if dice.below(12) == 0 {
+        let key = keys[dice.below(8)]
+        if input.is_down(key) { input.release(key) } else { input.press(key) }
+    }
+    // Nobody stays on that page for long.
+    if input.is_down(.Escape) { input.release(.Escape) }
+    if dice.below(3) == 0 {
+        let way = math.Vec2 { x: dice.between(-20.0, 20.0), y: dice.between(-8.0, 8.0) }
+        input.move_mouse(way, .Some(math.Vec2 { x: dice.between(0.0, 900.0), y: dice.between(0.0, 600.0) }))
+    }
+    if dice.below(50) == 0 { input.click(.Left) }
+    if dice.below(20) == 0 { input.unclick(.Left) }
+    if dice.below(9) == 0 { input.scroll(math.Vec2 { x: 0.0, y: dice.between(-9.0, 9.0) }) }
+    if dice.below(200) == 0 { input.type_text("é") }
+    if dice.below(300) == 0 { input.set_pad(1, if dice.below(3) == 0 { .None } else { .Some("Pad") }) }
+    if dice.below(6) == 0 {
+        let left = math.Vec2 { x: dice.between(-1.0, 1.0), y: dice.between(-1.0, 1.0) }
+        let right = math.Vec2 { x: dice.between(-1.0, 1.0), y: dice.between(-1.0, 1.0) }
+        let buttons = [rubra.input.PadButton.South, .East]
+        input.hold_pad(1, buttons[0..dice.below(3)], left, right, 0.0, dice.fraction())
+    }
+    if dice.below(40) == 0 { input.touch(5, math.Vec2 { x: dice.between(0.0, 900.0), y: 50.0 }) }
+    if dice.below(8) == 0 { input.lift(5) }
+}
+
+test "core.replays: a minute of a game ends in the same bits when it is played from its recording" {
+    let dice = rubra.core.Random.new(2026)
+    let recorder = rubra.input.Recorder.new(77)
+    let game = new_sandbox(recorder.seed)
+    let input = rubra.input.Input.new()
+    let passed: f32 = 0.0
+    while passed < 60.0 {
+        input.begin()
+        fiddle(mut dice, mut input)
+        // A computer that has now 25 and now 250 pictures a second.
+        let seconds = dice.between(0.004, 0.04)
+        assert recorder.record(input, seconds)
+        play_frame_of(mut game, mut input, seconds)
+        passed += seconds
+    }
+    assert game.pauses > 3 && game.shots > 12 && game.letters > 2 && game.stage.steps.taken > 1200
+
+    let replay = rubra.input.Replay.read(recorder.finish())?
+    let again = new_sandbox(replay.seed)
+    let played = rubra.input.Input.new()
+    while replay.next(mut played) is .Some(seconds) { play_frame_of(mut again, mut played, seconds) }
+    assert sum_of(again.stage, again.all) == sum_of(game.stage, game.all)
+    assert again.stage.steps.taken == game.stage.steps.taken && again.shots == game.shots
+    assert again.camera.place() == game.camera.place()
+}
