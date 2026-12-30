@@ -61,10 +61,11 @@ pub fn main() -> u8 {
 | Pictures on them | `keep_file` for PNG, JPEG, WebP and KTX2, `keep_packed` for a KTX2 picture that was read already, or `keep_dots`. Their ids go to `keep_material`: colour, bumps, roughness and metal, shade, glow, reflection and its colour, and coat with its roughness and bumps. A mesh needs no directions for the bumps |
 | Large pictures | KTX2 with BC7 or ASTC stays packed on the card, which takes a quarter of the memory |
 | Shadows | The sun throws them by itself, in two layers by distance. `shadows` has how far they go, how fine and how dark they are |
+| Shadows of lamps | `throws_shadow: true` for a lamp or a spot light. `shadows.lamps` is how many may at once, 4 unless the game says more. Of more, those that light most of what is seen do. A spot light needs one look at the things around it, and a lamp that shines everywhere six |
 | Sky | `sky`: one colour, colours from the ground to the zenith with sun, stars and northern lights, or a picture of the game's own. Things are lit by it, and mirrors show it, blurred on rough ones |
 | Fog | `fog`: by distance in three ways, on the ground, and mixed with the sky |
 
-Lamps throw no shadows. Mirrors show the sky, and not what stands around them. 
+Mirrors show the sky, and not what stands around them. 
 ## Models and figures
 
 `keep_model` takes a model from [`rubra.model`](../model/README.md) with its materials and pictures. After that any number of figures can be drawn with it, each in a pose of its own. The card
@@ -340,14 +341,15 @@ Three are ready: `keep_water` with waves, foam and a depth that is seen, `keep_l
 ## Limits
 
 - Land has at most 4,096 by 4,096 heights, and no caves or overhanging rocks. Put those on it as meshes.
-- 128 lamps shine in one picture, and none of them throws a shadow. Mirrors show the sky alone.
+- 128 lamps shine in one picture. Each that throws a shadow has everything around it drawn once more, or six times for one that shines everywhere, so ask only those that need it. What is closer to a lamp than 5 centimetres throws none, so that its own bulb does not hide it.
+- Mirrors show the sky alone.
 - A shadow of the sun reaches 60 metres from the eye unless `Picture.shadows` says otherwise. What is seen through throws none.
 - A material has up to ten pictures. Those for reflection and coat are looked into the way the colour picture is, as cards have few samplers.
 - A KTX2 picture in blocks that has a single size gets no smaller ones, so it flickers far away: write such files with all sizes. One in BC7 or ASTC that begins with its lowest row is unpacked, and needs four
   times the memory.
 - A corner hangs on 4 bones. How many bones a mesh has is not limited; up to 300 were tried.
 - See-through things are sorted by their middles, so two large ones that go through each other may look wrong.
-- Each mesh, material, picture and shader that is kept stays until the `Picture` goes. Only meshes can be dropped. Keep materials once, and not in every frame.
+- Each mesh, material, picture and shader that is kept stays until it is dropped. Keep materials once, and not in every frame.
 
 ## How fast it is
 
@@ -372,5 +374,5 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 8c | `draw.lamp-shadows`, `draw.reflections` |
+| 8c | `draw.reflections` |
 | 18 | `draw.far-groups`, `draw.hidden`, `draw.far-shadows`, `draw.grass`, `draw.weather` |

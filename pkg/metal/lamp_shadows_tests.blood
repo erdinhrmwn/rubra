@@ -1,0 +1,147 @@
+/// Shadows of lamps on the real card, against rays that are worked out here.
+namespace rubra.metal
+
+/// Where crates of one metre stand, on ground at the height 0.
+priv const CRATES: [(f32, f32); 4] = [(-2.0, 0.5), (1.5, -1.5), (0.5, 2.5), (3.0, 1.5)]
+
+/// Seen from straight above, 10 metres wide and high, without any light but that of lamps.
+priv fn crates_in_the_dark(lamps: [rubra.draw.Lamp]) -> rubra.draw.Picture {
+    let picture = dark_plan()
+    picture.plane(math.Vec3.ZERO, 12.0, rubra.core.Colour.WHITE)
+    for (x, z) in CRATES { picture.cube(vec(x, 0.5, z), 1.0, rubra.core.Colour.WHITE) }
+    for lamp in lamps { picture.lamp(lamp) }
+    picture
+}
+
+/// How far a ray from `from` to `to` stays away from all crates that are smaller or larger by `room`, as
+/// whether it goes through any.
+priv fn is_hidden(from: math.Vec3, to: math.Vec3, room: f32) -> bool {
+    for (x, z) in CRATES {
+        let half = 0.5 + room
+        let (low, high) = (vec(x - half, -1.0, z - half), vec(x + half, 1.0 + room, z + half))
+        let way = to.sub(from)
+        let (enters, leaves) = (0.0f32, 1.0f32)
+        for (at, along, least, most) in [
+            (from.x, way.x, low.x, high.x), (from.y, way.y, low.y, high.y), (from.z, way.z, low.z, high.z)
+        ] {
+            if std.f32.abs(along) < 0.000001 {
+                if at < least || at > most { leaves = -1.0 }
+                continue
+            }
+            let (a, b) = ((least - at) / along, (most - at) / along)
+            enters = std.f32.max(enters, std.f32.min(a, b))
+            leaves = std.f32.min(leaves, std.f32.max(a, b))
+        }
+        if enters < leaves { return true }
+    }
+    false
+}
+
+/// Compares the ground with and without shadows, and with what rays say. Gives how many dots were in shadow.
+priv fn count_shadows(mut card: Card, lamp: rubra.draw.Lamp) -> u64 needs { Metal } fails { Problem } {
+    let lit = card.shoot(crates_in_the_dark([lamp]), 100, 100)?
+    let shot = card.shoot(crates_in_the_dark([rubra.draw.Lamp { throws_shadow: true, ..lamp }]), 100, 100)?
+    let hidden: u64 = 0
+    for i in 0..100u64 {
+        for k in 0..100u64 {
+            // The middle of a dot.
+            let (x, z) = ((i.to_f32() + 0.5) / 10.0 - 5.0, (k.to_f32() + 0.5) / 10.0 - 5.0)
+            let place = vec(x, 0.0, z)
+            // Not on a crate or right at its foot, and only where there is light at all.
+            if CRATES.any(
+                { crate => std.f32.abs(x - crate.0) < 0.75 && std.f32.abs(z - crate.1) < 0.75 },
+            ) { continue }
+            let bright = on_ground(lit, x, z).r
+            if bright < 40 { continue }
+            let seen = on_ground(shot, x, z).r
+            // Edges are soft, so only what is well inside or outside counts.
+            if is_hidden(lamp.at, place, -0.12) {
+                assert seen < bright / 4
+                hidden += 1
+            } else if !is_hidden(lamp.at, place, 0.12) {
+                assert seen >= bright - 3
+            }
+        }
+    }
+    hidden
+}
+
+test "draw.lamp-shadows: a lamp that shines everywhere throws them where rays say, to all sides" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        for at in [vec(0.0, 2.0, 0.0), vec(1.0, 1.4, 1.0), vec(-3.5, 2.5, -3.0)] {
+            assert count_shadows(mut card, rubra.draw.Lamp { at, strength: 8.0, reach: 14.0 })? > 150
+        }
+        card.close()
+    }
+}
+
+test "draw.lamp-shadows: a spot light throws them, narrow or wide" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let spots = [
+            (vec(-4.0, 4.0, 0.0), vec(1.0, -1.0, 0.1), 0.5f32)
+            (vec(1.0, 5.0, 0.5), vec(0.0, -1.0, 0.0), 0.9)
+            (vec(0.0, 2.0, 0.0), vec(0.3, -1.0, 0.2), 1.4)
+        ]
+        for (at, way, outer) in spots {
+            let cone = rubra.draw.Cone { way, inner: outer * 0.9, outer }
+            let lamp = rubra.draw.Lamp { at, strength: 20.0, reach: 16.0, cone: .Some(cone) }
+            assert count_shadows(mut card, lamp)? > 60
+        }
+        card.close()
+    }
+}
+
+test "draw.lamp-shadows: many lamps at once keep to their own tiles, and the CPU draws the same" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        let lamps: Vec<rubra.draw.Lamp> = []
+        for i in 0..7u64 {
+            let angle = i.to_f32() * 0.9
+            let (sine, cosine) = std.f32.sin_cos(angle)
+            let cone = rubra.draw.Cone { way: vec(-cosine, -1.2, -sine), inner: 0.5, outer: 0.7 }
+            lamps.push(rubra.draw.Lamp {
+                at: vec(cosine * 4.0, 3.0, sine * 4.0)
+                colour: rubra.core.Colour.from_wheel(angle * 57.0, 0.7, 1.0)
+                strength: 5.0
+                reach: 9.0
+                cone: if i % 2 == 0 { .Some(cone) } else { .None }
+                throws_shadow: true
+            })
+        }
+        let picture = crates_in_the_dark(lamps)
+        picture.shadows.lamps = 7
+        picture.shadows.dots = 1024
+        picture.shadows.lamp_dots = 256
+        agree(mut both, picture, 60)?
+        let all = both.card.shoot(picture, 100, 100)?
+
+        // Each alone, added up, is what all of them give together.
+        let sums: Vec<math.Vec3> = Vec.filled(400, math.Vec3.ZERO)
+        for lamp in lamps {
+            let own = crates_in_the_dark([lamp])
+            own.shadows = picture.shadows
+            let shot = both.card.shoot(own, 100, 100)?
+            for i in 0..400u64 {
+                let light = on_ground(
+                    shot,
+                    (i % 20).to_f32() * 0.5 - 4.75,
+                    (i / 20).to_f32() * 0.5 - 4.75,
+                ).to_light()
+                sums[i] = sums[i].add(light.truncate())
+            }
+        }
+        for i in 0..400u64 {
+            let light = on_ground(
+                all,
+                (i % 20).to_f32() * 0.5 - 4.75,
+                (i / 20).to_f32() * 0.5 - 4.75,
+            ).to_light()
+            for (own, sum) in [(light.x, sums[i].x), (light.y, sums[i].y), (light.z, sums[i].z)] {
+                assert std.f32.abs(own - std.f32.min(sum, 1.0)) < 0.04
+            }
+        }
+        both.card.close()
+    }
+}

@@ -110,11 +110,13 @@ pub struct Frame {
     pub see_through: Batch
     /// Whether a shader wants to know how far away the solid things are.
     pub needs_depth: bool
-    pub shadows: [Batch; 2]
-    /// The matrix of each layer of shadows.
-    pub layers: [Vec<f32>; 2]
-    /// Dots along each side of a layer, or 0 when there are no shadows.
+    /// What the sun and the lamps see of what throws shadows, layer after layer. Only the first
+    /// `count_of_views` are of this picture.
+    pub views: Vec<ShadowView>
+    pub count_of_views: u64
+    /// Dots along each side of a layer, or 0 when there are no shadows, and how many layers there are.
     pub shadow_dots: u64
+    pub shadow_layers: u64
     /// Whether the sky has to be drawn, and is not only one colour.
     pub has_sky: bool
     /// The picture of the sky, if it is one.
@@ -352,6 +354,24 @@ pub fn Picture.needs_image(picture: Picture, mark: u64) -> bool
 
 Whether any picture that is kept looks like this, for a card that wants to know what it may let go of.
 
+## ShadowView
+
+```blood
+pub struct ShadowView {
+    /// Which layer it goes to, and which square of it.
+    pub layer: u64
+    pub left: u64
+    pub top: u64
+    pub dots: u64
+    /// The matrix that takes a place to the whole layer.
+    pub matrix: Vec<f32>
+    pub things: Batch
+}
+```
+
+One look at everything that throws a shadow: from the sun for one of its layers, or from a lamp into a
+tile.
+
 ## MOST_LAMPS
 
 ```blood
@@ -372,6 +392,8 @@ pub struct Lamp {
     pub reach: f32 = 10.0
     /// A lamp that shines everywhere, or only in a cone.
     pub cone: Option<Cone> = .None
+    /// Whether things in its light throw shadows. `Picture.shadows` says how many lamps may at once.
+    pub throws_shadow: bool = false
 }
 ```
 
@@ -2091,7 +2113,7 @@ each thing begins, in fours.
 pub const LAYERS_OF_SHADOWS: u64 = 2
 ```
 
-Layers of shadows, from the finest on.
+Layers of shadows of the sun, from the finest on. Those of lamps come behind them.
 
 ## Shadows
 
@@ -2104,8 +2126,13 @@ pub struct Shadows {
     pub fine: f32 = 20.0
     /// Dots along each side of a layer. More are sharper, and take longer.
     pub dots: u64 = 2048
-    /// How dark a shadow is: 1 leaves nothing of the sun.
+    /// How dark a shadow is: 1 leaves nothing of the light.
     pub strength: f32 = 1.0
+    /// So many lamps throw shadows at once at most, of those that are asked to, see `Lamp.throws_shadow`.
+    /// When there are more, those that light most of what is seen do.
+    pub lamps: u64 = 4
+    /// Dots along each side of what one of them sees. A lamp that shines everywhere needs six of these.
+    pub lamp_dots: u64 = 512
 }
 ```
 

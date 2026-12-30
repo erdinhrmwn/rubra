@@ -38,16 +38,20 @@ pub struct Frame {
     pub see_through: Batch
     /// Whether a shader wants to know how far away the solid things are.
     pub needs_depth: bool
-    pub shadows: [Batch; 2]
-    /// The matrix of each layer of shadows.
-    pub layers: [Vec<f32>; 2]
-    /// Dots along each side of a layer, or 0 when there are no shadows.
+    /// What the sun and the lamps see of what throws shadows, layer after layer. Only the first
+    /// `count_of_views` are of this picture.
+    pub views: Vec<ShadowView>
+    pub count_of_views: u64
+    /// Dots along each side of a layer, or 0 when there are no shadows, and how many layers there are.
     pub shadow_dots: u64
+    pub shadow_layers: u64
     /// Whether the sky has to be drawn, and is not only one colour.
     pub has_sky: bool
     /// The picture of the sky, if it is one.
     pub sky: Option<ImageId>
     priv chosen: Vec<Lamp>
+    /// The first tile of each lamp that throws shadows.
+    priv tiles: Vec<Option<u64>>
     /// What is seen through: how far away and which of `waiting`, as one number to sort by.
     priv by_distance: Vec<u64>
     priv waiting: Vec<Waiting>
@@ -68,12 +72,14 @@ pub fn Frame.new() -> Frame {
         solids: empty_batch()
         see_through: empty_batch()
         needs_depth: false
-        shadows: [empty_batch(), empty_batch()]
-        layers: [[], []]
+        views: [empty_view(), empty_view()]
+        count_of_views: 0
         shadow_dots: 0
+        shadow_layers: LAYERS_OF_SHADOWS
         has_sky: false
         sky: .None
         chosen: []
+        tiles: []
         by_distance: []
         waiting: []
     }
@@ -112,16 +118,20 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
         layer_around(sight, sun, picture.eye.near, fine, std.num.max(shadows.dots, 1))
         layer_around(sight, sun, fine, shadows.reach, std.num.max(shadows.dots, 1))
     ]
-    frame.shadow_dots = if has_shadows { shadows.dots } else { 0 }
     frame.has_sky = !(sky_of(picture) is .Plain(_))
     frame.sky = if sky_of(picture) is .Own(id) { .Some(id) } else { .None }
 
+    let planes = planes_of(view)
+    let tiles = tiles_of(shadows)
+    let most_lamps = if shadows.is_on && shadows.dots > 0 { shadows.lamps } else { 0 }
     choose_lamps(picture.lamps, picture.eye.place, mut frame.chosen)
+    choose_shadows(frame.chosen, picture.eye, planes, most_lamps, mut frame.tiles)
     frame.lamps.clear()
     frame.cells.clear()
     for _ in 0..CELLS * WORDS_OF_CELL { frame.cells.push(0) }
     for i in 0..frame.chosen.len() {
         push_lamp(mut frame.lamps, frame.chosen[i])
+        push_lamp_shadow(mut frame.lamps, frame.chosen[i], frame.tiles[i], tiles)
         mark_cells(mut frame.cells, sight, frame.chosen[i], i)
     }
 
@@ -141,15 +151,11 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
     push_four(mut frame.globals, below.extend(0.0))
     push_cells(mut frame.globals, wide, high, frame.chosen.len())
     push_sky(mut frame.globals, picture, picture.seconds)
-    for i in 0..LAYERS_OF_SHADOWS {
-        frame.layers[i].clear()
-        push_layer(mut frame.layers[i], layers[i])
-        push_layer(mut frame.globals, layers[i])
-    }
+    for layer in layers { push_layer(mut frame.globals, layer) }
     let dot = 2.0 / std.num.max(shadows.dots, 1).to_f32()
     push_all(mut frame.globals, [fine, shadows.reach, dot * layers[0].radius, dot * layers[1].radius])
+    push_tiles(mut frame.globals, tiles, shadows.strength)
 
-    let planes = planes_of(view)
     lay_out_things(mut frame.solids, picture, false, { middle, radius => is_within(planes, middle, radius) })
     for piece in picture.pieces {
         let material = piece.material.to_u64()
@@ -159,14 +165,35 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
         frame.solids.orders.push(order)
     }
     lay_out_see_through(mut frame, picture, planes, sight)
-    for i in 0..LAYERS_OF_SHADOWS {
-        clear_batch(mut frame.shadows[i])
-        if !has_shadows { continue }
-        let layer = layers[i]
-        lay_out_things(mut frame.shadows[i], picture, true, { middle, radius =>
-            reaches_layer(layer, middle, radius)
-        })
+    lay_out_shadows(mut frame, picture, layers, tiles, has_shadows)
+}
+
+/// Lays out what throws shadows, as the sun and the lamps see it.
+priv fn lay_out_shadows(
+    mut frame: Frame,
+    picture: Picture,
+    layers: [Layer; 2],
+    tiles: Tiles,
+    has_sun: bool,
+) {
+    let count: u64 = 0
+    if has_sun {
+        for i in 0..LAYERS_OF_SHADOWS {
+            view_from_sun(mut frame.views[i], picture, i, layers[i], picture.shadows.dots)
+        }
+        count = LAYERS_OF_SHADOWS
     }
+    // By their tiles, so that all of a layer are one after the other.
+    let tile: u64 = 0
+    loop {
+        let .Some(lamp) = frame.tiles.find_index({ first => first == .Some(tile) }) else { break }
+        count = view_from_lamp(mut frame.views, count, picture, frame.chosen[lamp], tile, tiles)
+        tile += tiles_for(frame.chosen[lamp])
+    }
+    frame.count_of_views = count
+    frame.shadow_dots = if count > 0 { picture.shadows.dots } else { 0 }
+    let in_layer = tiles.across * tiles.across
+    frame.shadow_layers = LAYERS_OF_SHADOWS + (tile + in_layer - 1) / in_layer
 }
 
 /// How a dot finds its cell.

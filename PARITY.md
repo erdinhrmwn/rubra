@@ -112,7 +112,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `draw.terrain` 8c: land from heights or a picture: in parts, height and slope anywhere, rays, changing it
 - [x] `draw.scatter` 8c: trees and stones spread over land, by height, slope and distance
 - [x] `draw.release` 8c: pictures, materials and shaders that are let go of as meshes are, so that memory comes to rest
-- [ ] `draw.lamp-shadows` 8c: lamps and spot lights that throw shadows, as many as a game allows, those that matter most first
+- [x] `draw.lamp-shadows` 8c: lamps and spot lights that throw shadows, as many as a game allows, those that matter most first
 - [ ] `draw.reflections` 8c: mirrors and wet ground show what stands around them, caught from places that the game chooses, and not only the sky
 - [ ] `draw.far-groups` 18: many things that are far away, such as a wood or a village, as one light mesh, made beforehand, without a jump that is seen
 - [ ] `draw.hidden` 18: what is behind hills and houses is left out

@@ -120,7 +120,7 @@ Settled on 30 December 2026, before the first stage was built from a file. Whate
 | `area` | One shape as above. `layer` as above | The same |
 | `look` | One of `model = "crate"`, `box`, `ball`, `capsule`, or none for the shape of the body | One of `picture = "crate.png"`, `picture = { from = "yard", number = 3 }`, `figure = "hero"`, `box`, `ball`, `capsule`, `corners`, or none |
 | | `colour` = `"light_grey"`, and `"white"` for a model. `metal` = 0, `roughness` = 0.8, `glow` = 0, all from 0 to 1 but `glow`, which may be more. `size` = 1, for a model that is too large or too small. `hidden` = false | `colour`, `hidden`. `size = [1, 1]` in metres for a picture, or that of the body. `layer` = 0, a higher one lies in front. `mirrored` = false |
-| `lamp` | `strength` = 5, `reach` = 10, `colour` = `"white"`. `cone`, in degrees from edge to edge, makes it a spotlight that shines along `-z` of its thing | |
+| `lamp` | `strength` = 5, `reach` = 10, `colour` = `"white"`. `cone`, in degrees from edge to edge, makes it a spotlight that shines along `-z` of its thing. `shadow` = false | |
 | `walker` | `height` = 1.8, `radius` = 0.3, and `run_speed`, `jump_height` as in `rubra.character.Build` | |
 | `runner` | | `height`, `run_speed`, `jump_height` as in `rubra.physics2d.Build` |
 | `spin` | `[0, 60, 0]`: goes on turning by so many degrees each second around `x`, `y` and `z`, such as a turntable. Its body is `"driven"` then | `60`: one number, with the clock |

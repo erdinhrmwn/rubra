@@ -1,0 +1,182 @@
+/// The shadows that lamps throw. Each lamp that does gets tiles in the layers behind those of the sun: a spot
+/// light one, and a lamp that shines everywhere six, one for each side of a cube around it.
+namespace rubra.draw
+
+/// What is closer to a lamp than this throws no shadow, such as its own bulb.
+priv const CLOSEST_TO_LAMP: f32 = 0.05
+/// So many dots at each edge of a tile are only there for soft edges, so that they never look into the next.
+/// A place is looked up as much as 4 dots beside where it is, and its edge is 2.5 dots soft.
+priv const RIM_OF_TILE: f32 = 7.0
+/// A cone that is wider than this from its middle gets six tiles as well, as one would be too coarse.
+priv const WIDEST_TILE: f32 = 1.2
+priv const SIDES_OF_CUBE: u64 = 6
+priv const WAYS_OF_CUBE: [math.Vec3; 6] = [
+    math.Vec3.X, math.Vec3.NEG_X, math.Vec3.Y, math.Vec3.NEG_Y, math.Vec3.Z, math.Vec3.NEG_Z
+]
+
+/// One look at everything that throws a shadow: from the sun for one of its layers, or from a lamp into a
+/// tile.
+pub struct ShadowView {
+    /// Which layer it goes to, and which square of it.
+    pub layer: u64
+    pub left: u64
+    pub top: u64
+    pub dots: u64
+    /// The matrix that takes a place to the whole layer.
+    pub matrix: Vec<f32>
+    pub things: Batch
+}
+
+priv fn empty_view() -> ShadowView {
+    ShadowView { layer: 0, left: 0, top: 0, dots: 0, matrix: [], things: empty_batch() }
+}
+
+/// How the tiles lie in a layer.
+@derive(Copy)
+priv struct Tiles { across: u64, dots: u64, dots_of_layer: u64 }
+
+priv fn tiles_of(shadows: Shadows) -> Tiles {
+    let dots = std.num.clamp(shadows.lamp_dots, 16, std.num.max(shadows.dots, 16))
+    Tiles { across: std.num.max(shadows.dots / dots, 1), dots, dots_of_layer: shadows.dots }
+}
+
+/// The tiles that a lamp needs.
+priv fn tiles_for(lamp: Lamp) -> u64 {
+    if lamp.cone is .Some(cone) && cone.outer <= WIDEST_TILE { 1 } else { SIDES_OF_CUBE }
+}
+
+/// Which of the chosen lamps throw shadows: of those that are asked to and that reach what is seen, the ones
+/// that light most of it. For each lamp its first tile comes back, or nothing.
+priv fn choose_shadows(
+    lamps: Vec<Lamp>,
+    eye: Eye,
+    planes: [math.Vec4; 6],
+    most: u64,
+    mut first: Vec<Option<u64>>,
+) {
+    first.clear()
+    for _ in lamps { first.push(.None) }
+    let tile: u64 = 0
+    let given: u64 = 0
+    while given < most {
+        let best: Option<u64> = .None
+        let brightest: f32 = 0.0
+        for i in 0..lamps.len() {
+            if !lamps[i].throws_shadow || first[i].is_some() { continue }
+            if !is_within(planes, lamps[i].at, lamps[i].reach) { continue }
+            let weight = weight_of(lamps[i], eye)
+            if weight > brightest {
+                brightest = weight
+                best = .Some(i)
+            }
+        }
+        let .Some(one) = best else { return }
+        first[one] = .Some(tile)
+        tile += tiles_for(lamps[one])
+        given += 1
+    }
+}
+
+/// How much a lamp matters: how large what it lights looks, and how bright that is.
+priv fn weight_of(lamp: Lamp, eye: Eye) -> f32 {
+    let light = lamp.colour.to_light().truncate()
+    let bright = std.f32.max(light.x, std.f32.max(light.y, light.z)) * lamp.strength
+    let away = std.f32.max(eye.place.distance(lamp.at), lamp.reach * 0.5)
+    bright * lamp.reach / away
+}
+
+/// Pushes what the shader needs to know of a lamp's shadow: its first tile or -1, how far a tile goes to each
+/// side one metre from the lamp, and whether it has all six.
+priv fn push_lamp_shadow(mut numbers: Vec<f32>, lamp: Lamp, first: Option<u64>, tiles: Tiles) {
+    let .Some(tile) = first else {
+        push_all(mut numbers, [-1.0, 0.0, 0.0, 0.0])
+        return
+    }
+    let is_cube = tiles_for(lamp) > 1
+    push_all(mut numbers, [tile.to_f32(), width_of_tile(lamp, tiles), if is_cube { 1.0 } else { 0.0 }, 0.0])
+}
+
+priv fn width_of_tile(lamp: Lamp, tiles: Tiles) -> f32 {
+    let half = if tiles_for(lamp) == 1 && lamp.cone is .Some(cone) { std.f32.tan(cone.outer) } else { 1.0 }
+    let dots = tiles.dots.to_f32()
+    half * dots / (dots - 2.0 * RIM_OF_TILE)
+}
+
+/// Lays out what a lamp sees, for each of its tiles, from the view `at` on. Returns the next free one.
+priv fn view_from_lamp(
+    mut views: Vec<ShadowView>,
+    at: u64,
+    picture: Picture,
+    lamp: Lamp,
+    first: u64,
+    tiles: Tiles,
+) -> u64 {
+    let wide = width_of_tile(lamp, tiles)
+    let count = tiles_for(lamp)
+    for side in 0..count {
+        let way = if count == 1
+            && lamp.cone is .Some(cone) { cone.way.normalize_or_zero() } else { WAYS_OF_CUBE[side] }
+        let sees = matrix_from_lamp(lamp, way, wide)
+        let tile = first + side
+        let row = tile % (tiles.across * tiles.across) / tiles.across
+        if at + side >= views.len() { views.push(empty_view()) }
+        let own = at + side
+        views[own].layer = LAYERS_OF_SHADOWS + tile / (tiles.across * tiles.across)
+        views[own].left = tile % tiles.across * tiles.dots
+        views[own].top = row * tiles.dots
+        views[own].dots = tiles.dots
+        push_tile(mut views[own], sees, tiles)
+        let planes = planes_of(sees)
+        lay_out_things(mut views[own].things, picture, true, { middle, radius =>
+            is_within(planes, middle, radius)
+        })
+    }
+    at + count
+}
+
+/// What is to the right and above for somebody who looks this way. The shader does the same.
+priv fn sides_for(way: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let helper = if std.f32.abs(way.y) > 0.99 { math.Vec3.X } else { math.Vec3.Y }
+    let right = way.cross(helper).normalize_or_zero()
+    (right, right.cross(way))
+}
+
+/// Takes a place to what a lamp sees: across and up from -1 to 1, and away from it from 0 to 1.
+priv fn matrix_from_lamp(lamp: Lamp, way: math.Vec3, wide: f32) -> math.Mat4 {
+    let (right, up) = sides_for(way)
+    let (near, far) = depths_of(lamp)
+    let deep = far / (far - near)
+    let (r, u, w) = (right.scale(1.0 / wide), up.scale(1.0 / wide), way.scale(deep))
+    let at = lamp.at
+    math.Mat4.from_cols(
+        math.Vec4.new(r.x, u.x, w.x, way.x),
+        math.Vec4.new(r.y, u.y, w.y, way.y),
+        math.Vec4.new(r.z, u.z, w.z, way.z),
+        math.Vec4.new(-r.dot(at), -u.dot(at), -w.dot(at) - near * deep, -way.dot(at)),
+    )
+}
+
+priv fn depths_of(lamp: Lamp) -> (f32, f32) {
+    let near = std.f32.min(CLOSEST_TO_LAMP, lamp.reach * 0.1)
+    (near, lamp.reach)
+}
+
+/// Shrinks what is seen to its tile of the layer.
+priv fn push_tile(mut view: ShadowView, sees: math.Mat4, tiles: Tiles) {
+    let whole = tiles.dots_of_layer.to_f32()
+    let size = tiles.dots.to_f32() / whole
+    let x = (view.left.to_f32() * 2.0 + tiles.dots.to_f32()) / whole - 1.0
+    let y = 1.0 - (view.top.to_f32() * 2.0 + tiles.dots.to_f32()) / whole
+    view.matrix.clear()
+    for column in [sees.x_axis, sees.y_axis, sees.z_axis, sees.w_axis] {
+        push_all(
+            mut view.matrix,
+            [column.x * size + column.w * x, column.y * size + column.w * y, column.z, column.w],
+        )
+    }
+}
+
+/// What the shader needs to find a tile.
+priv fn push_tiles(mut numbers: Vec<f32>, tiles: Tiles, strength: f32) {
+    push_all(mut numbers, [tiles.across.to_f32(), tiles.dots.to_f32(), CLOSEST_TO_LAMP, strength])
+}
