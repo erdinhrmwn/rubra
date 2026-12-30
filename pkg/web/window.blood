@@ -34,6 +34,15 @@ pub struct Window {
     /// The time since the page was opened, and how many frames there are in a second.
     pub clock: rubra.core.Clock
     priv card: Card
+    priv hands: Hands
+    priv lead: Lead
+    /// Sound that was mixed last.
+    priv samples: Vec<f32>
+    /// What the browser was told about the pointer and about writing.
+    priv pointer_was: (str, bool, bool)
+    priv writing_was: (bool, math.Vec2)
+    /// When the player last did something, in seconds.
+    priv acted_at: Option<f64>
     priv fills_screen: bool
     priv wants_close: bool
     priv is_closed: bool
@@ -63,6 +72,12 @@ pub fn open(title: str, wide: f32 = 1280.0, high: f32 = 800.0) -> Option<Window>
         is_in_front: false
         clock: rubra.core.Clock.new()
         card: move card
+        hands: new_hands()
+        lead: Lead {}
+        samples: []
+        pointer_was: ("default", false, false)
+        writing_was: (false, math.Vec2.ZERO)
+        acted_at: .None
         fills_screen: false
         wants_close: false
         is_closed: false
@@ -73,8 +88,9 @@ pub fn open(title: str, wide: f32 = 1280.0, high: f32 = 800.0) -> Option<Window>
 /// page. Returns false once the game wanted to end.
 pub fn Window.next_frame(mut w: Window) -> bool needs { Host } {
     if w.is_closed { return false }
-    // Seconds, wide, high, sharpness, and whether the page is seen, has the keys and fills the screen.
-    let facts: [f64; 7] = [0.0; 7]
+    // Seconds, wide, high, sharpness, whether the page is seen, has the keys and fills the screen, and how
+    // much news there is.
+    let facts: [f64; 8] = [0.0; 8]
     Browser.frame(mut facts)
     w.clock.tick(facts[0])
     w.seconds = std.f32.min(w.clock.seconds, LONGEST_FRAME)
@@ -85,8 +101,14 @@ pub fn Window.next_frame(mut w: Window) -> bool needs { Host } {
     w.high = high
     w.sharpness = sharpness
     w.is_seen = facts[4] != 0.0
-    w.is_in_front = facts[5] != 0.0
     w.fills_screen = facts[6] != 0.0
+    take_news(mut w, facts[7].to_u64())
+    let was_in_front = w.is_in_front
+    w.is_in_front = facts[5] != 0.0
+    if was_in_front && !w.is_in_front { w.input.let_go_all() }
+    look_at_pads(mut w.input)
+    note_act(mut w)
+    tell_browser(mut w)
     if w.wants_close {
         w.is_closed = true
         return false
@@ -110,8 +132,59 @@ pub fn Window.stay(mut w: Window) { w.wants_close = false }
 /// Ends the game with the next frame. The page stays, with its last picture.
 pub fn Window.quit(mut w: Window) { w.wants_close = true }
 
-/// Draws the picture onto the page.
+/// Everything that happened on the page since the last frame, in its order.
+priv fn take_news(mut w: Window, count: u64) needs { Browser } {
+    if count == 0 { return }
+    let news: Vec<f64> = Vec.filled(count * NUMBERS_OF_NEWS, 0.0)
+    Browser.read_news(mut news)
+    for i in 0..count {
+        let one = news[i * NUMBERS_OF_NEWS..(i + 1) * NUMBERS_OF_NEWS]
+        let kind = one[0].to_u64()
+        let has_text = kind <= KEY_UP || kind >= WRITTEN && kind <= CHOSEN
+        take_in(mut w.input, mut w.hands, one, if has_text { text_of_page(one[1].to_u32()) } else { "" })
+    }
+}
+
+priv fn look_at_pads(mut input: rubra.input.Input) needs { Browser } {
+    let pads: [f64; 32] = [0.0; 32]
+    Browser.read_pads(mut pads)
+    let told = input.take_rumbles()
+    for i in 0..rubra.input.PADS {
+        let now = pads[i * NUMBERS_OF_PAD..(i + 1) * NUMBERS_OF_PAD]
+        if now[0] == 0.0 {
+            input.set_pad(i, .None)
+            continue
+        }
+        if input.pad(i).is_none() { input.set_pad(i, .Some(text_of_page(Browser.name_of_pad(i.to_u32())))) }
+        hold_pad(mut input, i, now)
+        if told[i] is .Some(how) {
+            Browser.rumble(i.to_u32(), how.left.to_f64(), how.right.to_f64(), how.seconds.to_f64())
+        }
+    }
+}
+
+/// Lets the browser know how the pointer has to be, and whether letters are wanted, when that is new.
+priv fn tell_browser(mut w: Window) needs { Browser } {
+    let is_held = w.input.pointer_mode == .Held
+    let pointer = (name_of_pointer(w.input), is_held, is_held && w.input.wants_raw_mouse)
+    if pointer != w.pointer_was {
+        let (held, raw): (u32, u32) = (if pointer.1 { 1 } else { 0 }, if pointer.2 { 1 } else { 0 })
+        Browser.set_pointer(std.bytes.of_str(pointer.0), held, raw)
+        w.pointer_was = move pointer
+    }
+    let writing = (w.input.is_writing, w.input.writing_at ?? math.Vec2.ZERO)
+    if writing != w.writing_was {
+        let yes: u32 = if writing.0 { 1 } else { 0 }
+        Browser.set_writing(yes, writing.1.x.to_f64(), writing.1.y.to_f64())
+        w.writing_was = writing
+    }
+}
+
+/// Draws the picture onto the page, and mixes what is heard next.
 pub fn Window.show(mut w: Window) needs { Host } {
+    play_sound(mut w)
+    // A game has one more frame after nobody sees it any more, such as to save.
+    if !w.is_seen { return }
     let (wide, high) = dots_of(w)
     if (try show_picture(mut w.card, w.picture, w.sheet, wide, high)) is .Err(wrong) {
         Browser.tell(std.bytes.of_str(wrong.why))
@@ -131,6 +204,12 @@ priv fn dots_of(w: Window) -> (u64, u64) {
     let high = std.f32.round(w.high * w.sharpness)
     (std.f32.max(wide, 1.0).to_u64(), std.f32.max(high, 1.0).to_u64())
 }
+
+/// A browser does not tell how long the graphics card worked, so this is always 0.
+pub fn Window.card_seconds(_: Window) -> f64 { 0.0 }
+
+/// The page is as large as the browser has it, so this changes nothing.
+pub fn Window.set_size(_: Window, wide: f32, high: f32) requires wide >= 1.0 && high >= 1.0 {}
 
 /// Writes something else above the page.
 pub fn Window.set_title(_: Window, title: str) needs { Host } {

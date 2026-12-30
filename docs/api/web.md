@@ -55,13 +55,18 @@ pub layer GameFiles: rubra.core.Files needs { Browser } {
         let begin = "$folder/"
         [ name.clone() for name in all.lines() if name.starts_with(begin) ]
     }
-    // ponytail: nothing is kept yet. Storage comes with step 4 of the stage, and until then a game begins
-    // anew each time.
-    fn recall(_: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { .None }
-    fn keep(name: str, _: [u8]) fails { rubra.core.FileProblem } {
-        fail rubra.core.FileProblem { file: name.clone(), why: "a page keeps nothing yet" }
+    fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } {
+        rubra.core.check_name(name)?
+        file_of_page("$KEPT_NAMES$name")
     }
-    fn forget(_: str) fails { rubra.core.FileProblem } {}
+    fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } {
+        rubra.core.check_name(name)?
+        judge_keeping(name, Browser.keep(std.bytes.of_str(name), bytes))?
+    }
+    fn forget(name: str) fails { rubra.core.FileProblem } {
+        rubra.core.check_name(name)?
+        judge_keeping(name, Browser.forget(std.bytes.of_str(name)))?
+    }
 }
 ```
 
@@ -131,6 +136,139 @@ pub fn Card.close(move card: Card) needs { Browser }
 ```
 
 Lets go of everything that is on the card. The page keeps the card itself.
+
+## Dropped
+
+```blood
+pub struct Dropped {
+    /// Its name without the folders, such as "first.level".
+    pub name: str
+    /// By what `read` finds it on this page. A browser does not say where a file really lies.
+    pub path: str
+}
+```
+
+A file that was dropped onto the page. What is in it comes from outside, so look at it with care.
+
+## FileQuestion
+
+```blood
+pub struct FileQuestion {
+    /// Browsers show no sentence of a game beside the files.
+    pub text: str = ""
+    /// Which files can be chosen, by the end of their names, such as "png". Without any it is every file.
+    pub endings: Vec<str> = []
+    /// These two mean nothing to a browser.
+    pub folder: str = ""
+    pub name: str = ""
+    /// Whether several can be chosen at once.
+    pub is_many: bool = false
+    /// Whether a folder is wanted. A page cannot ask for one.
+    pub is_folder: bool = false
+}
+```
+
+What the player is asked for.
+
+## Window.dropped
+
+```blood
+pub fn Window.dropped(mut w: Window) -> Vec<Dropped>
+```
+
+The files that were dropped onto the page since the game last asked. They come only once.
+
+## Dropped.read
+
+```blood
+pub fn Dropped.read(file: Dropped) -> Vec<u8> needs { Browser } fails { rubra.core.FileProblem }
+```
+
+What is in the file. The page has read it already.
+
+## Window.ask_for_files
+
+```blood
+pub fn Window.ask_for_files(
+    mut w: Window,
+    question: FileQuestion = FileQuestion {},
+) -> bool needs { Host }
+```
+
+Asks the player to choose files. Returns false when that is open already, or when the browser refuses it:
+it has to be right after a click or a key.
+
+## Window.ask_where_to_save
+
+```blood
+pub fn Window.ask_where_to_save(
+    mut _: Window,
+    question: FileQuestion = FileQuestion {},
+) -> bool needs { Host }
+```
+
+A page has no place where it could save a file, so this always returns false. What a player shall take
+along can be a code for the clipboard.
+
+## Window.is_asking
+
+```blood
+pub fn Window.is_asking(w: Window) -> bool
+```
+
+Whether the player is still choosing.
+
+## Window.chosen
+
+```blood
+pub fn Window.chosen(mut w: Window) -> Option<Vec<str>> needs { Host }
+```
+
+What the player chose, once. There is nothing in it when the player wanted nothing. `Dropped` reads such a
+file: `Dropped { name: path, path }.read()`.
+
+## Window.clipboard
+
+```blood
+pub fn Window.clipboard(_: Window) -> Option<str> needs { Browser }
+```
+
+The text in the clipboard. When it was not pasted with the keys for that, the browser asks the player
+first, and the game waits for the answer.
+
+## Window.set_clipboard
+
+```blood
+pub fn Window.set_clipboard(_: Window, text: str) -> bool needs { Browser }
+```
+
+Puts a text into the clipboard. Browsers allow it right after a click or a key. Returns whether this one
+has a clipboard at all, as it only says later whether it took the text.
+
+## clipboard
+
+```blood
+pub fn clipboard() -> Option<str> needs { Browser }
+```
+
+The same as `Window.clipboard` without a window.
+
+## set_clipboard
+
+```blood
+pub fn set_clipboard(text: str) -> bool needs { Browser }
+```
+
+The same as `Window.set_clipboard` without a window.
+
+## Window.open_link
+
+```blood
+pub fn Window.open_link(mut w: Window, address: str) -> bool needs { Host }
+```
+
+Opens an address in a new page. It only takes what `rubra.core.is_link` allows, and only within a second
+after the player pressed a key or a button, once for each time. Returns whether it did.
 
 ## Card.target
 
@@ -385,7 +523,7 @@ Ends the game with the next frame. The page stays, with its last picture.
 pub fn Window.show(mut w: Window) needs { Host }
 ```
 
-Draws the picture onto the page.
+Draws the picture onto the page, and mixes what is heard next.
 
 ## Window.shoot
 
@@ -394,6 +532,22 @@ pub fn Window.shoot(mut w: Window) -> rubra.draw.Shot needs { Host } fails { Pro
 ```
 
 The picture of this frame as dots, for tests and for pictures that a player keeps.
+
+## Window.card_seconds
+
+```blood
+pub fn Window.card_seconds(_: Window) -> f64
+```
+
+A browser does not tell how long the graphics card worked, so this is always 0.
+
+## Window.set_size
+
+```blood
+pub fn Window.set_size(_: Window, wide: f32, high: f32) requires wide >= 1.0 && high >= 1.0
+```
+
+The page is as large as the browser has it, so this changes nothing.
 
 ## Window.set_title
 

@@ -1,6 +1,8 @@
 // Hands what a browser has on to a game in WebAssembly: its card, its frames and its files. Whatever can be
 // decided in Blood is decided there, so this only makes what it is told to make.
 
+import { calls, files, gather, openStorage } from "./player.js";
+
 const canvas = document.getElementById("game");
 const note = document.getElementById("note");
 const words = new TextDecoder();
@@ -9,7 +11,6 @@ const letters = new TextEncoder();
 /** Everything on the card, by the number that the game knows it by. 0 is nothing. */
 const things = [null];
 const free = [];
-const files = new Map();
 
 let memory;
 let device;
@@ -201,20 +202,28 @@ async function look(number, at) {
     buffer.destroy();
 }
 
-/** Waits for the next frame, and says what is new: the time, the size, and whether the page is seen. */
+/** Waits for the next frame, and says what is new: the time, the size, and whether the page is seen. A page
+    that is hidden gets one frame more, in which the game can save, and then none until it is seen again. */
 function frame(at) {
     if (!hasFailed) note.textContent = "";
     return new Promise((done) => {
-        requestAnimationFrame((now) => {
+        let isDone = false;
+        const hide = () => document.hidden && begin(performance.now());
+        const begin = (now) => {
+            if (isDone) return;
+            isDone = true;
+            document.removeEventListener("visibilitychange", hide);
             const sharpness = devicePixelRatio;
             const [wide, high] = [canvas.clientWidth, canvas.clientHeight];
             canvas.width = Math.max(1, Math.round(wide * sharpness));
             canvas.height = Math.max(1, Math.round(high * sharpness));
             const states = [!document.hidden, document.hasFocus(), document.fullscreenElement !== null];
-            const facts = new Float64Array(memory.buffer, at >>> 0, 7);
-            facts.set([now / 1000, wide, high, sharpness, ...states.map(Number)]);
+            const facts = new Float64Array(memory.buffer, at >>> 0, 8);
+            facts.set([now / 1000, wide, high, sharpness, ...states.map(Number), gather()]);
             done();
-        });
+        };
+        document.addEventListener("visibilitychange", hide);
+        requestAnimationFrame(begin);
     });
 }
 
@@ -256,6 +265,7 @@ const game = {
     rubra_cut: (x, y, wide, high) => pass.setScissorRect(x, y, wide, high),
     rubra_draw: (count, many, first, from) => pass.drawIndexed(count, many, first, 0, from),
     rubra_draw_plain: (count) => pass.draw(count),
+    ...calls(() => memory, bytes, text),
 };
 
 /** All files beside the game. Their names are in `files.json`. */
@@ -292,12 +302,17 @@ async function play() {
         throw new Error("This browser is too old for this game.\nChrome 137, Firefox 153, Safari 27 or later can play it.");
     }
     const loading = WebAssembly.compileStreaming(fetch("game.wasm"));
-    const [program] = await Promise.all([loading, fetchFiles(), openCard()]);
+    const storing = openStorage(document.body.dataset.game);
+    const [program] = await Promise.all([loading, fetchFiles(), openCard(), storing]);
     const { exports } = await WebAssembly.instantiate(program, { env: game });
     memory = exports.memory;
     exports.__wasm_call_ctors?.();
     const gave = await WebAssembly.promising(exports.rubra_play)();
-    if (gave !== 0 && !hasFailed) tell(`The game ended with ${gave}.`);
+    if (hasFailed) return;
+    if (gave !== 0) return tell(`The game ended with ${gave}.`);
+    // A page cannot close itself, so it offers the game again.
+    note.textContent = "The game has ended.\nClick or press a key to play it again.";
+    for (const name of ["pointerdown", "keydown"]) addEventListener(name, () => location.reload(), { once: true });
 }
 
 play().catch((wrong) => tell(wrong.message));

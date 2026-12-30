@@ -35,8 +35,8 @@ pub fn main() -> u8 {
 
 ## What it can do
 
-`Window` has the names of [`rubra.macos.Window`](../macos/README.md): `open`, `next_frame`, `show`, `picture`, `seconds`, `wide`, `high`, `sharpness`, `clock`, `sheet`, `shoot`, `quit`, `stay`, `set_title`, `set_full_screen`, `is_full_screen` and `close`, and for pictures that a game draws into `target`, `paint_into`,
-`paint_sheet_into`, `paint_both_into`, `read_target`, `has_target` and `drop_target`. `Host` brings what a game asks of its system: the console, the clock, and the files beside the game.
+`Window` has the names of [`rubra.macos.Window`](../macos/README.md), and does the same with them: what the player does in `input`, what is seen in `picture` and `sheet`, what is heard in `mixer`, targets to draw into, the clipboard, files that are dropped, and links.
+`Host` brings what a game asks of its system: the console, the clock, the files beside the game, and what it keeps.
 
 What is seen is all there: 3D pictures with their materials and shaders of the game, the sheet with text, masks and effects, and targets. It looks as on the Mac.
 
@@ -50,8 +50,9 @@ What is seen is all there: 3D pictures with their materials and shaders of the g
   a second writer in `rubra.shader`, and figures and lamps have to read their numbers out of pictures.
 - **What WebGPU leaves out is drawn.** It makes no smaller sizes of a picture, and does not join the samples of depths. A small shader does each in a pass of its own.
 - **Files are there before `main`.** The page fetches everything beside the game and shows how far it is. So `game.assets` is the same as on the Mac. Loading beside the game comes with stage 8.
-- **What is saved** is to be kept in memory and written into the storage of the browser (IndexedDB) after the frame, so that a game does not wait for it.
-- **Sound is to be mixed on the page**, 70 milliseconds ahead, and played by the thread that browsers have for it. Memory shared between threads would be faster, but asks for settings that many hosts do not give.
+- **What is saved** lies in the storage of the browser (IndexedDB). The page reads all of it before `main`. `keep` puts the program aside until it really is written, a few milliseconds, so that a game is told when there is no room.
+- **Sound is mixed after each frame**, 40 milliseconds ahead, and played by the thread that browsers have for it. A page whose frames take long goes further ahead by itself, up to 160. Memory shared between threads would be faster, but asks for settings that many hosts do not give.
+- **The page writes down what the player does**, and the game takes all of it at the beginning of the next frame, as on the Mac. What each thing means is decided in Blood.
 - **JavaScript only hands things on**: the card, keys, fingers, gamepads, sound, files, storage and links. No game writes any.
 
 ## What is different there
@@ -59,22 +60,32 @@ What is seen is all there: 3D pictures with their materials and shaders of the g
 | | |
 |---|---|
 | Sound, full screen and holding the pointer | They begin with a click or a key, and not before |
-| Leaving | A page cannot end itself, so the menu has no "Quit" there |
-| A page that nobody sees | It gets no frames. The game rests, as a hidden window does |
+| Leaving | A page cannot end itself. After "Quit" it offers to play again. `play.can_quit = false` leaves the button out |
+| Closing the page | The game is not asked. So save when something happened, and not at the end |
+| A page that nobody sees | It gets one more frame, with `is_seen` false, and then none until it is seen again |
+| Holding the pointer | Escape always lets it go. The game is told of that key, so that it can pause |
+| Shortcuts | Control or Command with C, V, X, R, T, N, W, L, Q, I or J belong to the browser, and so do F5, F11 and F12 |
+| `clipboard` | After the keys for pasting it is there at once. Without them the browser asks the player, and the game waits |
+| Files that the player chooses | `chosen` gives names that only `Dropped` can read: `Dropped { name: path, path }.read()` |
+| Saving a file of the player | `ask_where_to_save` always returns false |
+| `set_size`, `card_seconds` | They change nothing, and say 0 |
 | Threads | One. What Rubra does on several threads elsewhere is done one after the other |
 | Memory | What a game lets go of is used again, but not given back to the browser |
-| Saved games | Whoever clears the storage of the browser loses them |
+| Saved games | They belong to one browser and one address. Whoever clears its storage loses them, and Safari does so by itself when a page was not used for a week |
 
 ## Limits
 
 - A picture has at most 8192 dots along a side.
 - It is one program on one thread, as in every browser.
 - Older browsers than those above only see a message.
+- Only gamepads that the browser knows as usual ones are there.
+- `rubra.macos.folders` and `FilesIn` are about folders of a Mac, and there is no `std.sys.Fs`. A game that uses them cannot become a page.
 
 ## How it is tested
 
 `rubra web` runs the tests of [`rubra.metal`](../metal/README.md) in a Chrome without a window, with the card of the browser in the place of that of the Mac. They say what light, glass, letters, masks and effects have to
-look like, and compare most of it dot by dot with the CPU. 137 of its 142 tests run there and pass, with the same limits as on the Mac. The five others ask for something that only a Mac has. `rubra check` does it as well. Without Chrome it says that nobody has looked.
+look like, and compare most of it dot by dot with the CPU. 137 of its 142 tests run there and pass, with the same limits as on the Mac. The five others ask for something that only a Mac has. Ten more are about the page itself: keys, mouse,
+fingers, letters, a gamepad, holding the pointer, leaving the page, the clipboard, dropped files, sound without a gap, and what is kept, also after the page was opened anew. `rubra check` does it as well. Without Chrome it says that nobody has looked.
 
 Before that, on 30 December 2026 with Blood 0.0.26, 210 boxes that fall for 300 steps ended at the same places as on the Mac, to the last bit. So a replay from the Mac should end the same way in a browser.
 
@@ -90,5 +101,5 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 |---:|---|
 | 7 | `sys.web` |
 
-For now nothing is heard, no key arrives, and nothing is saved. "Collect the Balls" and "Breakout" can be built and seen as they are, but not played. A game that asks for the clipboard, for files that are dropped on it, or for a link
-cannot be built yet. All of it was looked at in Chrome, and not in Firefox or Safari.
+WebGL 2 is missing. "Collect the Balls", "Coins", "Breakout" and the "Shooting range" can be built and played as they are. All of it was tried in Chrome without a window, and not in Firefox or Safari. Nobody has listened to the sound yet,
+used a real gamepad or a finger, or held the pointer, which a Chrome without a window refuses.

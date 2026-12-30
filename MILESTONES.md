@@ -13,8 +13,8 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The hall in
   `bench/` with 100 figures that bones bend takes 2.46 ms for a picture, and 4.26 ms in the rival at its fastest. Flat physics is faster in all seven scenes, in the pit by little, and 20,000 sprites with 200 texts are a draw with the rival at its fastest,
   which draws them without smooth edges. The numbers are on the pages of the packages.
-- **Now:** stage 7, the browser. A page can be built of any game with `rubra serve`, and draws all that the card of a Mac does through WebGPU. Next come keys, sound and saves,
-  and then WebGL 2.
+- **Now:** stage 7, the browser. A page can be built of any game with `rubra serve`, and played with keys, mouse, fingers, gamepads, sound and saves. It draws through WebGPU. Next comes WebGL 2,
+  and then the zip to give away.
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
