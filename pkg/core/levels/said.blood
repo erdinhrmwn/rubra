@@ -1,9 +1,21 @@
 /// What things, prefabs and tiles say about themselves: names, ids, tags, places and turns.
 namespace rubra.core
 
-/// All tables in the table `group`, such as `thing`, whose names are good.
-priv fn tables_of(written: Written, group: str, mut work: Work) -> Vec<u64> {
-    let .Some(home) = child_of(written, TOP, group) else { return [] }
+/// The longest id.
+priv const LONGEST_ID: u64 = 64
+/// Beyond so many metres from the middle, places are only right to 2 millimetres.
+priv const FAR: f32 = 16_384.0
+
+/// What a thing, a prefab or a part says besides its components.
+priv const OWN_NAMES: [str; 9] = ["name", "is", "at", "turn", "on", "tags", "part", "without", "gone"]
+
+/// All tables in the table `group` of a file, such as `thing`, whose names are good.
+priv fn tables_of(written: Written, top: u64, group: str, mut work: Work) -> Vec<u64> {
+    let .Some(home) = child_of(written, top, group) else { return [] }
+    tables_in(written, home, group, mut work)
+}
+
+priv fn tables_in(written: Written, home: u64, group: str, mut work: Work) -> Vec<u64> {
     if written.nodes[home].what != .Table {
         let why = "each \"$group\" needs a name of its own, such as [$group.${example_of(group)}]"
         tell_at(written, home, mut work, why)
@@ -13,10 +25,7 @@ priv fn tables_of(written: Written, group: str, mut work: Work) -> Vec<u64> {
     for node in children_of(written, home) {
         let name = name_of(written, node)
         if !is_good_id(name) {
-            let why = "\"${shortened(name)}\" cannot be the name of a \"$group\". "
-            why.push("It begins with a small letter, and then come small letters, digits and _, ")
-            why.push("up to $LONGEST_ID in all")
-            tell_at(written, node, mut work, why)
+            tell_bad_id(written, node, name, group, mut work)
         } else if written.nodes[node].what != .Table {
             let shown = shown_value(written, node)
             let why = "\"$group.$name\" has to be a table, and this is $shown"
@@ -28,11 +37,116 @@ priv fn tables_of(written: Written, group: str, mut work: Work) -> Vec<u64> {
     out
 }
 
+priv fn tell_bad_id(written: Written, node: u64, name: str, group: str, mut work: Work) {
+    let why = "\"${shortened(name)}\" cannot be the name of a \"$group\". "
+    why.push("It begins with a small letter, and then come small letters, digits and _, ")
+    why.push("up to $LONGEST_ID in all")
+    tell_at(written, node, mut work, why)
+}
+
+/// Who says something in a file.
+@derive(Copy, Eq)
+priv enum Speaker { Prefab, PartOfPrefab, Thing, PartOfThing }
+
+/// Checks the names of all that a thing, a prefab or a part says, once and with its own lines. The values of
+/// components are checked here only in prefabs, as in things they are when all layers are together.
+priv fn check_said(
+    written: Written,
+    known: [Known],
+    node: u64,
+    who: Speaker,
+    is_flat: bool,
+    mut to: Building,
+    mut work: Work,
+) {
+    let is_part = who == .PartOfPrefab || who == .PartOfThing
+    for value in children_of(written, node) {
+        let name = name_of(written, value)
+        match name {
+            "is" | "name" | "tags" => {}
+            "at" | "turn" => if who == .Prefab { tell_no_place(written, value, mut work) }
+            "on" => {
+                if who == .Prefab { tell_no_place(written, value, mut work) }
+                if is_part && written.nodes[value].what != .Text {
+                    tell_at(written, value, mut work, "\"on\" has to be the name of another part, in quotes")
+                }
+            }
+            "mark" => {
+                if who != .Prefab {
+                    tell_at(written, value, mut work, "only a prefab or a tile has a \"mark\"")
+                } else if !is_flat {
+                    tell_flat(written, value, mut work)
+                }
+            }
+            "gone" => {
+                if !is_part { tell_at(written, value, mut work, "only a part of a prefab can be \"gone\"") }
+                if written.nodes[value].what != .Flag {
+                    tell_at(written, value, mut work, "\"gone\" has to be true or false")
+                }
+            }
+            "without" => check_words(written, known, value, mut work)
+            "part" => {
+                let is_in_thing = who == .Thing || who == .PartOfThing
+                let below: Speaker = if is_in_thing { .PartOfThing } else { .PartOfPrefab }
+                for part in tables_in(written, value, "part", mut work) {
+                    check_said(written, known, part, below, is_flat, mut to, mut work)
+                }
+            }
+            _ => check_component(written, known, value, who, mut to, mut work)
+        }
+    }
+}
+
+priv fn tell_no_place(written: Written, value: u64, mut work: Work) {
+    let name = name_of(written, value)
+    tell_at(written, value, mut work, "a prefab has no \"$name\". Each thing made from it has its own")
+}
+
+/// Checks a list of names of components.
+priv fn check_words(written: Written, known: [Known], value: u64, mut work: Work) {
+    let is_good = written.nodes[value].what == .List
+    for one in children_of(written, value) {
+        if written.nodes[one].what != .Text {
+            is_good = false
+        } else if number_of_known(known, text_of(written, one)).is_none() {
+            tell_unknown(written, known, one, text_of(written, one), mut work)
+        }
+    }
+    if !is_good {
+        tell_at(written, value, mut work, "\"without\" has to be a list of components, such as [\"body\"]")
+    }
+}
+
+priv fn check_component(
+    written: Written,
+    known: [Known],
+    node: u64,
+    who: Speaker,
+    mut to: Building,
+    mut work: Work,
+) {
+    let .Some(number) = number_of_known(known, name_of(written, node)) else {
+        tell_unknown(written, known, node, name_of(written, node), mut work)
+        return
+    }
+    if has_two_shapes(written, known[number].names.shapes, node, mut work) { return }
+    for one in known[number].names.old {
+        let .Some(old) = child_of(written, node, one.old) else { continue }
+        if child_of(written, node, one.new).is_none() { continue }
+        let path = "${known[number].name}.${one.old}"
+        tell_at(written, old, mut work, "\"$path\" is there twice, under an older name as well")
+    }
+    if who == .Prefab || who == .PartOfPrefab {
+        let _ = shared_part(written, known, number, [node], mut to, mut work)
+    }
+}
+
 priv fn example_of(group: str) -> str {
     match group {
         "thing" => "ferry"
         "prefab" => "crate"
         "map" => "ground"
+        "part" => "bulb"
         "tiles" => "yard"
         _ => "stone"
     }
@@ -59,15 +173,8 @@ priv fn number_of_known(known: [Known], name: str) -> Option<u64> {
 }
 
 /// Tells about a name that is neither a component nor something that every thing has.
-priv fn tell_unknown(written: Written, known: [Known], node: u64, mut work: Work) {
+priv fn tell_unknown(written: Written, known: [Known], node: u64, name: str, mut work: Work) {
     if is_enough(written, node, mut work) { return }
-    let name = name_of(written, node)
-    for later in LATER_NAMES {
-        if later == name {
-            tell_later(written, node, mut work, "changes to the parts of a prefab")
-            return
-        }
-    }
     let names = [ one.name.clone() for one in known ]
     for own in OWN_NAMES { names.push(own.clone()) }
     let near = suggestion(name, names)
@@ -100,25 +207,28 @@ priv fn find_prefab(written: Written, value: u64, from: Building, mut work: Work
     let name = text_of(written, value)
     if from.prefab_ids.get_cloned(name) is .Some(number) { return number }
     if is_enough(written, value, mut work) { return NOTHING }
-    if !is_in(written, "prefab", name) {
-        let near = suggestion(name, from.prefab_names)
-        tell_at(written, value, mut work, "there is no prefab \"${shortened(name)}\"$near")
-    }
+    let names = [ name_of(written, prefab.node).to_owned() for prefab in from.prefabs ]
+    let near = suggestion(name, names)
+    tell_at(written, value, mut work, "there is no prefab \"${shortened(name)}\"$near")
     NOTHING
 }
 
 /// A name for people, as its number in the list of names.
 priv fn read_name(written: Written, value: u64, mut to: Building, mut work: Work) -> u32 {
+    // That of a prefab is read once, however many things have it.
+    if to.said_at.get_cloned(value) is .Some(number) { return number }
     if written.nodes[value].what != .Text {
         tell_at(written, value, mut work, "\"name\" has to be a text in quotes")
         return NOTHING
     }
+    to.said_at.insert(value, to.names.len().to_u32())
     to.names.push(text_of(written, value).to_owned())
     (to.names.len() - 1).to_u32()
 }
 
 /// A list of tags, as its number in the list of those.
 priv fn read_tags(written: Written, value: u64, mut to: Building, mut work: Work) -> u32 {
+    if to.said_at.get_cloned(value) is .Some(number) { return number }
     let tags: Vec<str> = []
     let is_good = written.nodes[value].what == .List
     for one in children_of(written, value) {
@@ -129,6 +239,7 @@ priv fn read_tags(written: Written, value: u64, mut to: Building, mut work: Work
         tell_at(written, value, mut work, "\"tags\" has to be a list of words, such as [\"door\", \"red\"]")
         return NOTHING
     }
+    to.said_at.insert(value, to.tags.len().to_u32())
     to.tags.push(move tags)
     (to.tags.len() - 1).to_u32()
 }
@@ -188,12 +299,6 @@ priv fn is_enough(written: Written, node: u64, mut work: Work) -> bool {
     if is_wanted(work.found, place_of(written, node)) { return false }
     work.found.has_more = true
     true
-}
-
-/// Something of the format that this version of Rubra does not read yet.
-priv fn tell_later(written: Written, node: u64, mut work: Work, what: str) {
-    let name = name_of(written, node)
-    tell_at(written, node, mut work, "this version of Rubra cannot read \"$name\" yet, for $what")
 }
 
 priv fn tell_flat(written: Written, node: u64, mut work: Work) {

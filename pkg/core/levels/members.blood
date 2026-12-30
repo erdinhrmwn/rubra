@@ -1,0 +1,182 @@
+/// The parts of a prefab, and what a thing changes about them.
+namespace rubra.core
+
+/// A part, with all tables that speak of it, the highest one first.
+priv struct Member { name: str, tables: Vec<u64>, mine: u64, number: Option<u64> }
+
+/// Puts down all parts of the thing with the number `root`, right behind it.
+priv fn place_parts(
+    written: Written,
+    known: [Known],
+    one: Instance,
+    root: u64,
+    mut to: Building,
+    mut work: Work,
+) {
+    let is_changed = one.own == 0 || said(written, one.layers, one.own, "part").is_some()
+    if !is_changed && one.prefab == NOTHING { return }
+    if !is_changed {
+        let stamp = stamp_of(written, known, one.prefab, mut to, mut work)
+        put_stamp(written, stamp, 1, root, one.id, one.place, one.is_trial, mut to, mut work)
+        return
+    }
+    let members = members_of(written, one, mut work)
+    for i in 0..members.len() {
+        members[i].number = place_member(written, known, one, members[i], root, mut to, mut work)
+        if to.is_full { return }
+    }
+    let is_hanging = members.any({ member => said_on(written, member).is_some() })
+    if !is_hanging { return }
+    let ids = ids_from(to.things, root)
+    let names: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in 0..members.len() { names.insert(members[i].name.clone(), i) }
+    for member in members {
+        let .Some(number) = member.number else { continue }
+        let .Some(value) = said_on(written, member) else { continue }
+        if written.nodes[value].what != .Text { continue }
+        if ids.get_cloned(below(one.id, text_of(written, value))) is .Some(other) {
+            to.things[number].on = .Some(other)
+            to.hangs.push(Hang { thing: number, node: value })
+            continue
+        }
+        tell_no_hold(written, members, names, member.name, value, mut work)
+    }
+}
+
+priv fn said_on(written: Written, member: Member) -> Option<u64> {
+    said(written, member.tables, member.tables.len(), "on")
+}
+
+/// The numbers of all things from the number `first` on, by their ids.
+priv fn ids_from(things: Vec<Thing>, first: u64) -> std.BTreeMap<str, u64> {
+    let ids: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for i in first..things.len() { ids.insert(things[i].id.clone(), i) }
+    ids
+}
+
+/// All parts of something, in the order in which its prefabs name them.
+priv fn members_of(written: Written, one: Instance, mut work: Work) -> Vec<Member> {
+    let out: Vec<Member> = []
+    let homes = [ child_of(written, layer, "part") for layer in one.layers ]
+    let i = one.layers.len()
+    while i > 0 {
+        i -= 1
+        let .Some(home) = homes[i] else { continue }
+        for node in children_of(written, home) {
+            let name = name_of(written, node)
+            if is_in_homes(written, homes, i + 1, name) { continue }
+            // Only a prefab itself brings parts. Everybody above it can change those that are there.
+            if i < one.own {
+                tell_no_part(written, node, homes, i + 1, mut work)
+                continue
+            }
+            let member = Member { name: name.to_owned(), tables: [], mine: 0, number: .None }
+            for layer in 0..=i {
+                let .Some(place) = homes[layer] else { continue }
+                let .Some(table) = child_of(written, place, name) else { continue }
+                if written.nodes[table].what != .Table { continue }
+                member.tables.push(table)
+                if layer < one.mine { member.mine += 1 }
+            }
+            if !member.tables.is_empty() { out.push(member) }
+        }
+    }
+    out
+}
+
+priv fn is_in_homes(written: Written, homes: Vec<Option<u64>>, from: u64, name: str) -> bool {
+    for i in from..homes.len() {
+        if homes[i] is .Some(home) && child_of(written, home, name).is_some() { return true }
+    }
+    false
+}
+
+priv fn tell_no_part(written: Written, node: u64, homes: Vec<Option<u64>>, from: u64, mut work: Work) {
+    if is_enough(written, node, mut work) { return }
+    let names: Vec<str> = []
+    for i in from..homes.len() {
+        if homes[i] is .Some(home) { names.append_cloned(names_in_table(written, home)) }
+    }
+    let name = name_of(written, node)
+    let near = suggestion(name, names)
+    tell_at(written, node, mut work, "there is no part \"${shortened(name)}\" here to change$near")
+}
+
+/// Puts a part down with its own parts, and returns its number, or nothing when it is gone.
+priv fn place_member(
+    written: Written,
+    known: [Known],
+    one: Instance,
+    member: Member,
+    root: u64,
+    mut to: Building,
+    mut work: Work,
+) -> Option<u64> {
+    let own = member.tables.len()
+    if gone_by(written, member.tables).is_some() { return .None }
+    let part = Instance {
+        id: below(one.id, member.name)
+        layers: member.tables.clone()
+        own
+        mine: member.mine
+        on: .Some(root)
+        is_trial: one.is_trial
+        deep: one.deep + 1
+        place: one.place
+    }
+    if said(written, member.tables, own, "is") is .Some(value) {
+        part.prefab = find_prefab(written, value, to, mut work)
+        if part.prefab == NOTHING || !to.prefabs[part.prefab.to_u64()].is_sound { return .None }
+        // Prefabs were measured before, and only a thing that takes another one can make it deeper.
+        if part.deep + to.prefabs[part.prefab.to_u64()].height > DEEPEST {
+            tell_at(written, value, mut work, "more than $DEEPEST prefabs stand in one another here")
+            return .None
+        }
+        part.layers.append_copy(chain_of(to, part.prefab))
+    }
+    let number = to.things.len()
+    place_thing(written, known, part, mut to, mut work)
+    if number == to.things.len() { .None } else { .Some(number) }
+}
+
+/// The value that takes a part away, when one does.
+priv fn gone_by(written: Written, tables: Vec<u64>) -> Option<u64> {
+    let .Some(value) = said(written, tables, tables.len(), "gone") else { return .None }
+    if text_of(written, value) == "true" { .Some(value) } else { .None }
+}
+
+/// Tells that a part hangs on another one that is not there.
+priv fn tell_no_hold(
+    written: Written,
+    members: Vec<Member>,
+    names: std.BTreeMap<str, u64>,
+    name: str,
+    value: u64,
+    mut work: Work,
+) {
+    if is_enough(written, value, mut work) { return }
+    let id = text_of(written, value)
+    let end = id.find("/") ?? id.len()
+    let first = "${id[..end]}"
+    let .Some(i) = names.get_cloned(first) else {
+        let near = suggestion(first, [ member.name.clone() for member in members ])
+        tell_at(written, value, mut work, "there is no part \"${shortened(id)}\" to hang on$near")
+        return
+    }
+    if gone_by(written, members[i].tables) is .Some(gone) {
+        tell_at(written, gone, mut work, "\"$first\" is gone here, and \"$name\" hangs on it")
+    } else if members[i].number.is_some() {
+        tell_at(written, value, mut work, "there is no part \"${shortened(id)}\" to hang on")
+    }
+}
+
+/// The number of a part of the thing with the number `root`, or of that itself. Parts are right behind it.
+priv fn find_part(things: Vec<Thing>, root: u64, id: str) -> Option<u64> {
+    let before = "${things[root].id}/"
+    let at = root
+    while at < things.len() && (at == root || things[at].id.starts_with(before)) {
+        if things[at].id == id { return .Some(at) }
+        at += 1
+    }
+    .None
+}

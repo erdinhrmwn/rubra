@@ -10,51 +10,48 @@ priv const SHOWN: u64 = 40
 priv struct Odd { value: u64, end: u64, table: u64 }
 
 /// Checks the table that was written last, which begins at `from` in the JSON. `name` is what mistakes call
-/// it, and its values have more than `depth` names above them in the file. Returns whether nothing is
-/// missing in it.
-///
-/// In a prefab a missing value is no mistake yet, as the thing can have it.
+/// it. In a prefab a missing value is no mistake yet, as the thing can have it, and its name is returned.
 priv fn check_table(
     written: Written,
     known: Known,
     name: str,
-    depth: u64,
     from: u64,
     is_prefab: bool,
     mut work: Work,
-) -> bool {
-    if has_useless(written, name, depth, mut work) { return true }
+) -> str {
+    if has_useless(written, name, from, mut work) { return "" }
     let json = work.json.view_range(from, work.json.len()).to_vec()
     let run = known.check
     let again = ""
     if run(json, mut again) is .Some(bad) {
-        if bad.found == .Missing && is_prefab { return false }
+        if bad.found == .Missing && is_prefab { return bad.field.clone() ?? "" }
         let node = node_at(work, from + bad.at)
-        if is_enough(written, node, mut work) { return true }
-        let path = path_of(written, node, name, depth)
+        if is_enough(written, node, mut work) { return "" }
+        let path = path_of(written, node, name, work.sources)
         if bad.found == .Missing {
             tell_missing(written, known, json, bad, from, path, mut work)
         } else {
-            tell_at(written, node, mut work, wrong_kind(written, node, bad, path))
+            tell_at(written, node, mut work, wrong_kind(written, node, known, bad, path))
         }
-        return true
+        return ""
     }
 
     let odd: Vec<Odd> = []
     // Both were just written, so there is nothing in them that cannot be read.
     let _ = try find_odd(std.json.Cursor.new(json), std.json.Cursor.new(again), 0, 0, mut odd)
-    for one in odd { check_odd(written, known, name, depth, from, json, again, one, mut work) }
-    true
+    for one in odd { check_odd(written, known, name, from, json, again, one, mut work) }
+    check_limits(written, known, name, from, json, mut work)
+    ""
 }
 
 /// Whether there is a date or a number without an end in the table, and tells so. JSON has neither.
-priv fn has_useless(written: Written, name: str, depth: u64, mut work: Work) -> bool {
+priv fn has_useless(written: Written, name: str, from: u64, mut work: Work) -> bool {
     let is_there = false
-    for i in 0..work.spots.len() {
-        let node = work.spots[i].node
+    for i in spot_at(work.spots, from)..work.spots.len() {
+        let node = work.spots[i].node.to_u64()
         if written.nodes[node].what != .Useless { continue }
         is_there = true
-        let path = path_of(written, node, name, depth)
+        let path = path_of(written, node, name, work.sources)
         tell_at(written, node, mut work, "\"$path\" cannot be ${shown_value(written, node)}")
     }
     is_there
@@ -116,7 +113,6 @@ priv fn check_odd(
     written: Written,
     known: Known,
     name: str,
-    depth: u64,
     from: u64,
     json: [u8],
     again: str,
@@ -125,13 +121,13 @@ priv fn check_odd(
 ) {
     let node = node_at(work, from + odd.value)
     if is_enough(written, node, mut work) { return }
-    let path = path_of(written, node, name, depth)
+    let path = path_of(written, node, name, work.sources)
     if work.proven.contains(path) { return }
     if is_known(known, json, name_of(written, node), odd, mut work.patience) {
         work.proven.push(path)
         return
     }
-    let home = path_of(written, written.nodes[node].parent.to_u64(), name, depth)
+    let home = path_of(written, written.nodes[node].parent.to_u64(), name, work.sources)
     let names = names_in_json(std.bytes.of_str(again)[odd.table..])
     let wrong = name_of(written, node)
     tell_at(written, node, mut work, "\"$home\" has no \"$wrong\"${suggestion(wrong, names)}")
@@ -165,26 +161,29 @@ priv fn names_in_json(json: [u8]) -> Vec<str> {
 }
 
 /// The value of the file that byte `at` of the JSON came from.
-priv fn node_at(work: Work, at: u64) -> u64 {
-    let (low, high) = (0u64, work.spots.len())
+priv fn node_at(work: Work, at: u64) -> u64 { work.spots[spot_at(work.spots, at)].node.to_u64() }
+
+/// The number of the last spot that does not begin behind a byte.
+priv fn spot_at(spots: Vec<Spot>, at: u64) -> u64 {
+    let (low, high) = (0u64, spots.len())
     while high - low > 1 {
         let middle = (low + high) / 2
-        if work.spots[middle].json <= at { low = middle } else { high = middle }
+        if spots[middle].json.to_u64() <= at { low = middle } else { high = middle }
     }
-    work.spots[low].node
+    low
 }
 
-/// What a value is called in a sentence, such as `path.speed`: the names above it without the first `depth`,
-/// behind `name`.
-priv fn path_of(written: Written, node: u64, name: str, depth: u64) -> str {
+/// What a value is called in a sentence, such as `path.speed`: the names above it as far as the first of
+/// `tables`, behind `name`.
+priv fn path_of(written: Written, node: u64, name: str, tables: Vec<u64>) -> str {
     let names: Vec<str> = []
     let at = node
-    while at != TOP {
+    while !tables.contains(at) && written.nodes[at].parent != NO_NODE {
         names.push(name_of(written, at).to_owned())
         at = written.nodes[at].parent.to_u64()
     }
     let out = "$name"
-    let left = if names.len() > depth { names.len() - depth } else { 0 }
+    let left = names.len()
     while left > 0 {
         left -= 1
         // What is in a list has no name.
@@ -255,17 +254,27 @@ priv fn is_mistyped(known: Known, json: [u8], table: u64, name: str, wanted: str
 }
 
 /// A value is there, and is something else than it has to be.
-priv fn wrong_kind(written: Written, node: u64, bad: std.json.Bad, path: str) -> str {
+priv fn wrong_kind(written: Written, node: u64, known: Known, bad: std.json.Bad, path: str) -> str {
     if bad.expected == "a unique field" { return "\"$path\" is there twice, under an older name as well" }
     let is_text = written.nodes[node].what == .Text
     let shown = shown_value(written, node)
-    let wanted = wanted_kind(bad.expected)
+    let wanted = words_wanted(known, bad)
+    if wanted.is_empty() { wanted = wanted_kind(bad.expected) }
     if bad.expected == "f32" && written.nodes[node].what == .Number {
         return "\"$path\" is $shown, and no number here can be that large"
     }
     if wanted.is_empty() { return "\"$path\" cannot be $shown" }
     let words = if is_text { suggestion(text_of(written, node), words_in(wanted)) } else { "" }
     "\"$path\" has to be $wanted, and this is $shown$words"
+}
+
+/// The words that a value can be, when its component says them.
+priv fn words_wanted(known: Known, bad: std.json.Bad) -> str {
+    let name = bad.field.clone() ?? ""
+    for one in known.properties {
+        if one.name == name && !one.words.is_empty() { return one_of(one.words) }
+    }
+    ""
 }
 
 /// How a sentence says what a value has to be. Of a type of the game there is only the name, which says
@@ -297,6 +306,7 @@ priv fn shown_value(written: Written, node: u64) -> str {
     match written.nodes[node].what {
         .Table => "a table"
         .List => "a list of ${written.nodes[node].count}"
+        .Raw => "a list"
         .Text => "\"${shortened(text_of(written, node))}\""
         .Number | .Flag | .Useless => shortened(text_of(written, node))
     }

@@ -1,0 +1,122 @@
+/// What stands at the top of a file of a level: its version, its kind, and the tables `view` and `game`.
+namespace rubra.core
+
+/// Whether the file is written in a version that this can read. Nothing else is said about one that is not.
+priv fn check_version(written: Written, top: u64, mut work: Work) -> bool {
+    let .Some(node) = child_of(written, top, "rubra") else {
+        tell_at(written, top, mut work, "\"rubra = 1\" is missing at the top, the version of the format")
+        return false
+    }
+    let is_number = written.nodes[node].what == .Number
+    let version = if is_number { number_of(written, node) ?? 0.0 } else { 0.0 }
+    if version > LEVEL_VERSION.to_f32() && version == std.f32.floor(version) {
+        let shown = shown_value(written, node)
+        let why = "this level has version $shown of the format. It takes a newer Rubra"
+        tell_at(written, node, mut work, why)
+        return false
+    }
+    if version != LEVEL_VERSION.to_f32() {
+        let shown = shown_value(written, node)
+        let why = "\"rubra\" is the version of the format and has to be 1, and this is $shown"
+        tell_at(written, node, mut work, why)
+        return false
+    }
+    true
+}
+
+priv fn read_flat(written: Written, top: u64, mut work: Work) -> bool {
+    let .Some(node) = child_of(written, top, "flat") else { return false }
+    if written.nodes[node].what == .Flag { return text_of(written, node) == "true" }
+    let why = "\"flat\" has to be true or false, and this is ${shown_value(written, node)}"
+    tell_at(written, node, mut work, why)
+    false
+}
+
+/// Whether whoever reads takes flat levels, or those in 3D. For the other kind every place in the file would
+/// be a mistake, so only this is told.
+priv fn check_kind(written: Written, top: u64, reader: LevelReader, is_flat: bool, mut work: Work) -> bool {
+    let .Some(wants_flat) = reader.wants_flat else { return true }
+    if wants_flat == is_flat { return true }
+    let node = child_of(written, top, "flat") ?? child_of(written, top, "rubra") ?? top
+    let why: str = if is_flat {
+        "this level is flat. rubra.scene2d builds those, and rubra.scene only those in 3D"
+    } else {
+        "this level is in 3D. rubra.scene builds those, and rubra.scene2d only those with \"flat = true\""
+    }
+    tell_at(written, node, mut work, why)
+    false
+}
+
+/// Which file of a level is read.
+@derive(Copy, Eq)
+priv enum FileKind {
+    /// A level that is one file.
+    Whole
+    /// `level.toml` of a level in several.
+    Main
+    Square
+    Prefabs
+}
+
+/// Finds what has no place at the top of a file, and what only flat levels or other files have.
+priv fn check_top(written: Written, top: u64, kind: FileKind, is_flat: bool, mut work: Work) {
+    for node in children_of(written, top) {
+        let name = name_of(written, node)
+        let is_here = match name {
+            "rubra" | "flat" => true
+            "thing" => kind != .Prefabs
+            "land" => kind == .Main
+            "prefab" => kind != .Square
+            "view" | "game" | "tiles" | "tile" | "map" => kind == .Whole || kind == .Main
+            _ => {
+                if is_enough(written, node, mut work) { return }
+                let near = suggestion(name, TOP_NAMES.to_vec())
+                let why = "nothing at the top of a level is called \"${shortened(name)}\"$near"
+                tell_at(written, node, mut work, why)
+                continue
+            }
+        }
+        if !is_here {
+            tell_at(written, node, mut work, "\"$name\" ${belongs_to(name, kind)}")
+        } else if !is_flat && (name == "tiles" || name == "tile" || name == "map") {
+            tell_flat(written, node, mut work)
+        }
+    }
+}
+
+/// Where something belongs that stands in the wrong file.
+priv fn belongs_to(name: str, kind: FileKind) -> str {
+    if name == "land" { return "is only for \"level.toml\" in the folder of a level in several files" }
+    match kind {
+        .Prefabs => "does not belong into a file with prefabs"
+        _ => "belongs into \"level.toml\", and not into a square"
+    }
+}
+
+/// Reads the table `view` or `game`. With `is_needed` its struct wants to be read also when the file does
+/// not have the table, so that a value that has to be there is missed.
+priv fn read_own(
+    written: Written,
+    top: u64,
+    name: str,
+    known: Vec<Known>,
+    is_needed: bool,
+    mut work: Work,
+) -> Option<Part> {
+    let table = child_of(written, top, name)
+    if known.is_empty() {
+        if table is .Some(node) { tell_at(written, node, mut work, "nobody asks this level for a \"$name\"") }
+        return .None
+    }
+    let from = work.json.len()
+    work.sources = [table ?? top]
+    if table is .Some(node) {
+        write_layers(written, [node], known[0].names, mut work)
+    } else {
+        if !is_needed { return .None }
+        push_spot(top, mut work)
+        work.json.push_str("{}")
+    }
+    let _ = check_table(written, known[0], name, from, false, mut work)
+    .Some(Part { known: 0, from: from.to_u32(), to: work.json.len().to_u32() })
+}

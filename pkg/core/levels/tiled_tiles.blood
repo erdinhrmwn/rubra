@@ -1,0 +1,287 @@
+/// The tiles of a map from Tiled: its sets of pictures, and its layers.
+namespace rubra.core
+
+/// A set of tiles, which has the numbers from `first` on.
+priv struct TiledSet {
+    first: u64
+    count: u64
+    /// The number of its picture in `Maps.sheets`.
+    sheet: u64
+    /// What is said about single tiles, by their number in the set.
+    tiles: std.BTreeMap<u32, u64>
+}
+
+/// Four bits of the number of a tile say how it lies. The last of them is only for maps of hexagons.
+priv const TILED_ACROSS: u32 = 0x8000_0000
+priv const TILED_DOWN: u32 = 0x4000_0000
+priv const TILED_CORNERS: u32 = 0x2000_0000
+priv const TILED_NUMBER: u32 = 0x1FFF_FFFF
+
+/// Reads all sets of a map. Returns whether they are good.
+priv fn read_sets(written: Written, mut map: TiledMap, mut maps: Maps, mut work: Work) -> bool {
+    let .Some(list) = child_of(written, map.top, "tilesets") else { return true }
+    let before = work.found.all.len()
+    for node in children_of(written, list) {
+        if child_of(written, node, "source") is .Some(source) {
+            let file = shortened(text_of(written, source))
+            let why = "the set of tiles \"$file\" has to lie within the map. "
+            why.push("In Tiled, open it and choose \"Embed Tileset\"")
+            tell_at(written, source, mut work, why)
+            continue
+        }
+        let name = text_in(written, node, "name")
+        let of_set = "of the set \"${shortened(name)}\""
+        check_set(written, node, of_set, map.dots, mut work)
+        let picture = text_in(written, node, "image")
+        if picture.is_empty() {
+            tell_setting(written, node, "name", mut work, "\"Type\" $of_set", "\"Based on Tileset Image\"")
+            continue
+        }
+        let .Some(file) = name_beside(written, map.top, picture) else {
+            tell_setting(
+                written,
+                node,
+                "image",
+                mut work,
+                "\"Image\" $of_set",
+                "a file in the folder of the game",
+            )
+            continue
+        }
+        let tiles: std.BTreeMap<u32, u64> = std.BTreeMap.new()
+        if child_of(written, node, "tiles") is .Some(all) {
+            for tile in children_of(written, all) {
+                if whole_in(written, tile, "id") is .Some(id) { tiles.insert(id.to_u32(), tile) }
+            }
+        }
+        map.sets.push(TiledSet {
+            first: whole_in(written, node, "firstgid") ?? 1
+            count: whole_in(written, node, "tilecount") ?? 0
+            sheet: maps.sheets.len()
+            tiles
+        })
+        maps.sheets.push(TileSheet {
+            name
+            picture: file
+            wide: map.dots.to_u32()
+            high: map.dots.to_u32()
+            margin: (whole_in(written, node, "margin") ?? 0).to_u32()
+            spacing: (whole_in(written, node, "spacing") ?? 0).to_u32()
+        })
+    }
+    map.sets.sort_by({ a, b => a.first.cmp(b.first) })
+    work.found.all.len() == before
+}
+
+/// Tells about everything in a set that would look different here.
+priv fn check_set(written: Written, node: u64, of_set: str, dots: u64, mut work: Work) {
+    let (wide, high) = (whole_in(written, node, "tilewidth"), whole_in(written, node, "tileheight"))
+    let is_same = wide == .Some(dots) && high == .Some(dots)
+    if !is_same {
+        tell_setting(
+            written,
+            node,
+            "tilewidth",
+            mut work,
+            "\"Tile Width\" and \"Tile Height\" $of_set",
+            "$dots, as in the map",
+        )
+    }
+    if child_of(written, node, "tileoffset") is .Some(offset) {
+        if number_in(written, offset, "x", 0.0) != 0.0 || number_in(written, offset, "y", 0.0) != 0.0 {
+            tell_setting(written, node, "tileoffset", mut work, "\"Drawing Offset\" $of_set", "0, 0")
+        }
+    }
+    let alignment = text_in(written, node, "objectalignment")
+    if !alignment.is_empty() && alignment != "unspecified" && alignment != "bottomleft" {
+        tell_setting(
+            written,
+            node,
+            "objectalignment",
+            mut work,
+            "\"Object Alignment\" $of_set",
+            "\"Unspecified\"",
+        )
+    }
+    if child_of(written, node, "transparentcolor").is_some() {
+        tell_setting(written, node, "transparentcolor", mut work, "\"Transparent color\" $of_set", "unset")
+    }
+}
+
+/// Reads a layer of tiles as a map.
+priv fn read_tile_layer(
+    written: Written,
+    layer: u64,
+    name: str,
+    at: math.Vec2,
+    mut map: TiledMap,
+    mut count: u64,
+    mut maps: Maps,
+    mut work: Work,
+) {
+    let .Some(data) = child_of(written, layer, "data") else {
+        tell_at(written, layer, mut work, "the layer \"$name\" has no tiles")
+        return
+    }
+    if written.nodes[data].what != .Raw {
+        tell_at(written, data, mut work, "in Tiled, \"Tile Layer Format\" of the map has to be \"CSV\"")
+        return
+    }
+    let (wide, high) = (whole_in(written, layer, "width") ?? 0, whole_in(written, layer, "height") ?? 0)
+    // Both have 32 bits, so this cannot be too much for a number of 64.
+    count += wide * high
+    if count > MOST_TILES {
+        let why = "with this layer there are $count tiles, and a level has no more than $MOST_TILES"
+        tell_at(written, layer, mut work, why)
+        return
+    }
+    let all: Vec<u32> = Vec.with_capacity(wide * high)
+    let (from, to) = (written.nodes[data].from.to_u64(), written.nodes[data].to.to_u64())
+    let is_good = read_tile_numbers(written, from, to, { number, place =>
+        all.push(tile_code(written, number, place, mut map, mut maps, mut work))
+    })
+    if !is_good || all.len() != wide * high || all.is_empty() {
+        tell_at(written, data, mut work, "the layer \"$name\" has to have $wide times $high tiles")
+        return
+    }
+    maps.maps.push(LevelMap { name: "${map.name}/$name", at, tile: map.tile, wide, high, all })
+}
+
+/// Goes through a list of whole numbers of 32 bits. Returns whether there is nothing else in it.
+priv fn read_tile_numbers(written: Written, from: u64, to: u64, each: (u32, u64) -> ()) -> bool {
+    let (number, begin) = (0u64, std.u64.MAX)
+    for at in from + 1..to {
+        let c = written.text.byte(at)
+        if is_digit(c) {
+            if begin == std.u64.MAX { begin = at }
+            number = number * 10 + (c - '0').to_u64()
+            if number > 0xFFFF_FFFF { return false }
+        } else if c == ',' || c == ']' {
+            // An empty list has only its end.
+            if begin == std.u64.MAX { return c == ']' }
+            each(number.to_u32(), begin)
+            number = 0
+            begin = std.u64.MAX
+        } else if c != ' ' && c != '\n' && c != '\r' && c != '\t' {
+            return false
+        }
+    }
+    true
+}
+
+/// A tile of Tiled as `LevelMap.all` has it.
+priv fn tile_code(
+    written: Written,
+    number: u32,
+    place: u64,
+    mut map: TiledMap,
+    mut maps: Maps,
+    mut work: Work,
+) -> u32 {
+    let plain = number & TILED_NUMBER
+    if plain == 0 { return 0 }
+    let tile = map.met.get_cloned(plain) ?? NOTHING
+    if tile == NOTHING {
+        let .Some(set) = set_of(map, plain.to_u64()) else {
+            tell(mut work.found, place, "no set of tiles in this map has a tile with the number $plain")
+            return 0
+        }
+        tile = maps.tiles.len().to_u32()
+        maps.tiles.push(tile_of(written, map, set, plain.to_u64(), maps, mut work))
+        map.met.insert(plain, tile)
+    }
+    tile + 1 + lay_of(number)
+}
+
+/// How a tile lies. Tiled swaps along the line between two corners first, and then across and down. Here it
+/// is mirrored across first, and then turned.
+priv fn lay_of(number: u32) -> u32 {
+    let (across, down) = (number & TILED_ACROSS != 0, number & TILED_DOWN != 0)
+    let (quarters, is_mirrored) = if number & TILED_CORNERS == 0 {
+        (if down { 2u32 } else { 0 }, across != down)
+    } else {
+        (if across { 1u32 } else { 3 }, across == down)
+    }
+    quarters * QUARTER + (if is_mirrored { MIRRORED } else { 0 })
+}
+
+priv fn set_of(map: TiledMap, number: u64) -> Option<u64> {
+    let i = map.sets.len()
+    while i > 0 {
+        i -= 1
+        let set: view TiledSet = map.sets[i]
+        if number < set.first { continue }
+        return if number < set.first + set.count { .Some(i) } else { .None }
+    }
+    .None
+}
+
+/// A tile with the picture that it has in Tiled, and with what the level says about the tile that its class
+/// names.
+priv fn tile_of(
+    written: Written,
+    map: TiledMap,
+    set: u64,
+    number: u64,
+    maps: Maps,
+    mut work: Work,
+) -> LevelTile {
+    let own = number - map.sets[set].first
+    let tile = LevelTile {
+        name: ""
+        sheet: .Some(map.sets[set].sheet)
+        numbers: [own.to_u32()]
+        seconds: 0.0
+        solid: .No
+        material: ""
+    }
+    let .Some(node) = map.sets[set].tiles.get_cloned(own.to_u32()) else { return tile }
+    let (class, value) = class_of(written, node)
+    if map.named.get_cloned(class) is .Some(same) {
+        tile.name = class
+        tile.solid = maps.tiles[same.to_u64()].solid
+        tile.material = maps.tiles[same.to_u64()].material.clone()
+    } else if !class.is_empty() {
+        let names = [ one.name.clone() for one in maps.tiles if !one.name.is_empty() ]
+        let near = suggestion(class, names)
+        tell_at(written, value, mut work, "the level has no tile \"${shortened(class)}\"$near")
+    }
+    if child_of(written, node, "animation") is .Some(frames) {
+        move_tile(written, frames, mut tile, mut work)
+    }
+    tile
+}
+
+/// The class of a tile or an object, with the value that says it. Tiled calls it `type`, and did call it
+/// `class` for a while.
+priv fn class_of(written: Written, node: u64) -> (str, u64) {
+    for name in ["type", "class"] {
+        let class = text_in(written, node, name)
+        if !class.is_empty() { return (class, child_of(written, node, name) ?? node) }
+    }
+    ("", node)
+}
+
+/// Lets a tile show several pictures in turn.
+priv fn move_tile(written: Written, frames: u64, mut tile: LevelTile, mut work: Work) {
+    let numbers: Vec<u32> = []
+    let first: Option<u64> = .None
+    for frame in children_of(written, frames) {
+        let duration = whole_in(written, frame, "duration") ?? 0
+        if duration == 0 || (first ?? duration) != duration {
+            tell_at(
+                written,
+                frame,
+                mut work,
+                "in Tiled, all frames of a tile have to have the same \"Duration\"",
+            )
+            return
+        }
+        first = .Some(duration)
+        numbers.push((whole_in(written, frame, "tileid") ?? 0).to_u32())
+    }
+    if numbers.is_empty() { return }
+    tile.numbers = numbers
+    // Tiled counts in thousandths.
+    tile.seconds = (first ?? 0).to_f32() / 1000.0
+}

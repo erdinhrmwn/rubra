@@ -1,0 +1,250 @@
+/// The layers of a map from Tiled, and the things that its objects become.
+namespace rubra.core
+
+/// Goes through layers, from the one furthest behind on. `aside` is how far a group is moved, in dots.
+priv fn read_layers(
+    mut written: Written,
+    known: [Known],
+    list: u64,
+    aside: math.Vec2,
+    mut map: TiledMap,
+    mut count: u64,
+    mut maps: Maps,
+    mut to: Building,
+    mut work: Work,
+) {
+    for layer in children_of(written, list) {
+        let name = shortened(text_in(written, layer, "name"))
+        if is_hidden(written, layer) {
+            tell(
+                mut work.notes,
+                place_of(written, layer),
+                "the layer \"$name\" is hidden in Tiled, and left out",
+            )
+            continue
+        }
+        check_layer(written, layer, name, mut work)
+        let moved = math.Vec2.new(
+            aside.x + number_in(written, layer, "offsetx", 0.0),
+            aside.y + number_in(written, layer, "offsety", 0.0),
+        )
+        match text_in(written, layer, "type") {
+            "tilelayer" => {
+                let at = place_in_map(map, moved)
+                read_tile_layer(written, layer, name, at, mut map, mut count, mut maps, mut work)
+            }
+            "objectgroup" => {
+                let .Some(objects) = child_of(written, layer, "objects") else { continue }
+                for object in children_of(written, objects) {
+                    read_object(mut written, known, object, moved, map, mut to, mut work)
+                }
+            }
+            "group" => {
+                let .Some(inside) = child_of(written, layer, "layers") else { continue }
+                read_layers(mut written, known, inside, moved, mut map, mut count, mut maps, mut to, mut work)
+            }
+            _ => {
+                let why = "only layers of tiles and of objects can be read, and \"$name\" is another one"
+                tell_at(written, layer, mut work, why)
+            }
+        }
+    }
+}
+
+priv fn is_hidden(written: Written, node: u64) -> bool {
+    let .Some(value) = child_of(written, node, "visible") else { return false }
+    text_of(written, value) == "false"
+}
+
+/// Tells about everything in a layer that would look different here.
+priv fn check_layer(written: Written, layer: u64, name: str, mut work: Work) {
+    let of_layer = "of the layer \"$name\""
+    if number_in(written, layer, "opacity", 1.0) != 1.0 {
+        tell_setting(written, layer, "opacity", mut work, "\"Opacity\" $of_layer", "100")
+    }
+    if child_of(written, layer, "tintcolor").is_some() {
+        tell_setting(written, layer, "tintcolor", mut work, "\"Tint Color\" $of_layer", "unset")
+    }
+    for along in ["parallaxx", "parallaxy"] {
+        if number_in(written, layer, along, 1.0) != 1.0 {
+            tell_setting(written, layer, along, mut work, "\"Parallax Factor\" $of_layer", "1")
+        }
+    }
+}
+
+/// A place in dots of the map as one in metres of the level.
+priv fn place_in_map(map: TiledMap, dots: math.Vec2) -> math.Vec2 {
+    map.at.add(dots.scale(map.tile / map.dots.to_f32()))
+}
+
+/// Finds out the ids of all objects, as they may name each other, and counts them.
+priv fn name_objects(written: Written, list: u64, mut map: TiledMap, mut count: u64) {
+    for layer in children_of(written, list) {
+        if child_of(written, layer, "layers") is .Some(inside) {
+            name_objects(written, inside, mut map, mut count)
+        }
+        let .Some(objects) = child_of(written, layer, "objects") else { continue }
+        for object in children_of(written, objects) {
+            count += 1
+            let .Some(number) = whole_in(written, object, "id") else { continue }
+            let name = text_in(written, object, "name")
+            // One without a name has only its place, like what a mark puts there.
+            let id = if name.is_empty() { "${map.name}/$number" } else { name }
+            map.objects.insert(number.to_u32(), id)
+        }
+    }
+}
+
+/// Puts down what an object of Tiled stands for: the prefab that its class names, or only a place.
+priv fn read_object(
+    mut written: Written,
+    known: [Known],
+    object: u64,
+    aside: math.Vec2,
+    map: TiledMap,
+    mut to: Building,
+    mut work: Work,
+) {
+    let number = whole_in(written, object, "id") ?? 0
+    let called = "the object $number"
+    let name = text_in(written, object, "name")
+    if !name.is_empty() { called = "the object \"${shortened(name)}\"" }
+    if is_hidden(written, object) {
+        tell(mut work.notes, place_of(written, object), "$called is hidden in Tiled, and left out")
+        return
+    }
+    for shape in ["polygon", "polyline", "text", "template"] {
+        if child_of(written, object, shape).is_none() { continue }
+        let why = "$called is a $shape, and only points, rectangles and tiles can be read"
+        tell_at(written, object, mut work, why)
+        return
+    }
+    let (class, value) = class_of(written, object)
+    if name.is_empty() && class.is_empty() {
+        tell_at(
+            written,
+            object,
+            mut work,
+            "$called has neither a class, for a prefab, nor a name, for a place",
+        )
+        return
+    }
+    if !name.is_empty() && !is_good_id(name) {
+        tell_bad_id(written, object, name, "thing", mut work)
+        return
+    }
+
+    let at = written.nodes[object].at
+    let table = written.nodes.len()
+    written.nodes.push(Node { what: .Table, at, key_from: at, key_to: at, parent: NO_NODE })
+    if !class.is_empty() {
+        let place = written.nodes[value].at
+        let _ = add_made(mut written, table, "is", .Text, class, place)
+    }
+    if child_of(written, object, "properties") is .Some(list) {
+        for property in children_of(written, list) {
+            take_property(mut written, table, property, map, mut work)
+        }
+    }
+    let (middle, turn) = middle_of(written, object, called, mut work)
+    let place = place_in_map(map, middle.add(aside))
+    let one = Instance {
+        id: map.objects.get_cloned(number.to_u32()) ?? name
+        layers: [table]
+        at: math.Vec3.new(place.x, place.y, 0.0)
+        turn: math.Vec3.new(0.0, 0.0, turn)
+    }
+    read_thing(written, known, table, one, mut to, mut work)
+}
+
+/// Where the middle of an object is, in dots, and how it is turned, in radians. Tiled turns a rectangle
+/// around its upper left corner, and a tile around its lower left one.
+priv fn middle_of(written: Written, object: u64, called: str, mut work: Work) -> (math.Vec2, f32) {
+    let corner = math.Vec2.new(number_in(written, object, "x", 0.0), number_in(written, object, "y", 0.0))
+    let half = math.Vec2.new(
+        number_in(written, object, "width", 0.0) / 2.0,
+        number_in(written, object, "height", 0.0) / 2.0,
+    )
+    let turn = number_in(written, object, "rotation", 0.0) * RADIANS_PER_DEGREE
+    if whole_in(written, object, "gid") is .Some(tile) {
+        half = math.Vec2.new(half.x, -half.y)
+        if tile.to_u32() & ~TILED_NUMBER != 0 {
+            tell_at(written, object, mut work, "$called is mirrored, and only tiles in a layer can be")
+        }
+    } else if half.x != 0.0 || half.y != 0.0 {
+        let why = "the size of $called says nothing here, as its prefab has one of its own"
+        tell(mut work.notes, place_of(written, object), why)
+    }
+    let (sine, cosine) = (std.f32.sin(turn), std.f32.cos(turn))
+    let way = math.Vec2.new(half.x * cosine - half.y * sine, half.x * sine + half.y * cosine)
+    (corner.add(way), turn)
+}
+
+/// Gives a thing what a property of its object says, such as `coin.worth`.
+priv fn take_property(
+    mut written: Written,
+    table: u64,
+    property: u64,
+    map: TiledMap,
+    mut work: Work,
+) {
+    let name = text_in(written, property, "name")
+    let at = written.nodes[property].at
+    let .Some(value) = child_of(written, property, "value") else { return }
+    let path = name.split(".")
+    if path[0] == "at" || path[0] == "turn" || path[0] == "is" {
+        let why = "\"$name\" cannot be a property. The object says it by its place, its turn or its class"
+        tell_at(written, property, mut work, why)
+        return
+    }
+    let home = table
+    for i in 0..path.len() - 1 {
+        let next = child_of(written, home, path[i]) ?? add_made(mut written, home, path[i], .Table, "", at)
+        home = next
+    }
+    if written.nodes[home].what != .Table || child_of(written, home, path[path.len() - 1]).is_some() {
+        tell_at(written, property, mut work, "the property \"${shortened(name)}\" is there twice")
+        return
+    }
+    let last = path[path.len() - 1].clone()
+    let is_text = written.nodes[value].what == .Text
+    let text = if is_text { text_of(written, value).to_owned() } else { "" }
+    match text_in(written, property, "type") {
+        "color" if is_text => {
+            // Without a value it is empty. Tiled has how solid it is in front.
+            if text.is_empty() { return }
+            let is_solid = text.len() == 9 && text.starts_with("#ff")
+            let plain = if is_solid { "#${text[3..]}" } else { text }
+            let _ = add_made(mut written, home, last, .Text, plain, at)
+        }
+        "file" if is_text => {
+            if text.is_empty() { return }
+            let file = name_beside(written, map.top, text) ?? text
+            let _ = add_made(mut written, home, last, .Text, file, at)
+        }
+        "object" => {
+            let number = whole_in(written, property, "value") ?? 0
+            // 0 is none.
+            if number == 0 { return }
+            let .Some(id) = map.objects.get_cloned(number.to_u32()) else {
+                tell_at(written, property, mut work, "there is no object $number in this map")
+                return
+            }
+            let _ = add_made(mut written, home, last, .Text, id, at)
+        }
+        _ => copy_value(mut written, home, last, value, at)
+    }
+}
+
+/// Puts a value into another table, with all that is in it.
+priv fn copy_value(mut written: Written, home: u64, name: str, value: u64, at: u32) {
+    let from = written.nodes[value]
+    let copy = add_made(mut written, home, name, from.what, "", at)
+    written.nodes[copy].from = from.from
+    written.nodes[copy].to = from.to
+    if from.what != .Table { return }
+    for child in children_of(written, value) {
+        let inside = name_of(written, child).to_owned()
+        copy_value(mut written, copy, inside, child, written.nodes[child].at)
+    }
+}

@@ -271,6 +271,84 @@ for map in level.maps {
 }
 ```
 
+### Say once what can be set on a component
+
+A struct with `Properties` says beside each field what is not in its type. Then a level is checked by that as well, and an editor can ask for all of it.
+
+```blood
+/// A coin to pick up.
+@derive(std.Json, rubra.core.Properties)
+priv struct Coin {
+    /// How many points it brings.
+    @rubra.core.Properties(least: "1", most: "100")
+    worth: u32 = 5
+    /// How it takes it when somebody comes close.
+    @rubra.core.Properties(words: "calm shy", old: "temper")
+    mood: str = "calm"
+}
+
+priv fn list() -> str {
+    let reader = rubra.core.LevelReader.new()
+    reader.described<Coin>("coin")
+    let out = reader.about("coin")
+    for one in reader.properties("coin") { out.push("\n${one.name}: ${one.about} Usually ${one.usual}") }
+    out
+}
+```
+
+`described` takes the place of `component`, and `described_game` that of `game`. A level then says `"coin.worth" goes from 1 to 100, and this is 500`. In a place or a list the limits are for each number.
+`old` is a name that the value had before: files with it are still read. `words` only tells which words there are, and the type has to refuse all others, as an enum does.
+
+### Make a thing once, and place it often
+
+A prefab can have parts, and stand in others. In a level all that is done already: each part is a thing of its own, right behind the one that it belongs to, and hangs on it by `on`.
+
+<!-- at hand: level: rubra.core.Level -->
+```blood
+if level.find("by_the_bench/bulb") is .Some(i) {
+    let bulb: view rubra.core.Thing = level.things[i]
+    // Where it is on what it hangs on, which is the lamp post here.
+    let above = bulb.at.y
+    let post = bulb.on
+}
+```
+
+`from_prefab("lamp_post")` also has what is made from a prefab that is made from `lamp_post`. Prefabs for several levels lie in files in the folder `prefabs`, which `read` looks through. Files there that say
+`flat = true` are for flat levels, and all others for those in 3D.
+
+### Split a large level into squares
+
+`reader.read("levels/harbour")` reads `levels/harbour.toml`, or the folder `levels/harbour` with its `level.toml` and a file for each square. The game notices no difference. Whoever wants to load and
+drop squares while the game runs asks in which one something lies:
+
+<!-- at hand: level: rubra.core.Level, thing: rubra.core.Thing -->
+```blood
+// Nothing for what stands in `level.toml` and is always there, and for all in a level of one file.
+if level.square_of(thing) is .Some(square) {
+    let metres = level.square_size ?? 0.0
+    let left = square.x.to_f32() * metres
+}
+```
+
+The files of the squares of a flat level are called `x0_y0.toml`. A thing that lies in another square than its file is in `level.notes`.
+
+### Paint a map with Tiled
+
+`[map.ground]` with `file = "maps/ground.tmj"` reads a map from Tiled. Each layer of tiles becomes a map of `level.maps`, called `ground/` with the name of the layer, and each object a thing. The tiles
+have the pictures that they have in Tiled, and `solid` and `material` of the `tile` with the name of their class. They can be mirrored and turned:
+
+<!-- at hand: map: rubra.core.LevelMap -->
+```blood
+if map.laid_at(3, 0) is .Some(laid) {
+    let picture = laid.tile
+    let quarters = laid.quarters
+    let is_mirrored = laid.is_mirrored
+}
+```
+
+A `TileSheet` from Tiled can have a `margin` and `spacing` around its small pictures. What would look different in the game than in Tiled is refused with the name of the setting that has to be changed,
+and what is hidden there is left out with a note.
+
 ### Say what is wrong in a level
 
 A level with mistakes is not used. All are told at once, up to 20, in the order of the file:
@@ -293,7 +371,7 @@ for i in level.from_prefab("coin") {
 if !wrong.is_empty() { std.sys.Stdio.eprintln(rubra.core.BadLevel.new(wrong).text()) }
 ```
 
-`level.notes` has what is no mistake and still worth a word, such as a thing 20 kilometres away.
+`level.notes` has what is no mistake and still worth a word, such as a thing 20 kilometres away. `level.files` are the names of all files that the level was read from, to look whether one was saved again.
 
 ### Name a colour
 
@@ -312,7 +390,9 @@ let light = teal.to_light()
 - A file of a level has at most 16 MB and 20,000 things. A level has at most 200,000 things together with those of its maps, 4,000,000 tiles, and 64 MB in the components of all things once prefabs are
   applied. What is beyond that is refused before there is memory for it.
 - Of a component with a value of the wrong kind only the first one is told. When that is right, the next one is.
-- This version reads levels in one file. Parts of prefabs, `without`, `gone`, prefabs made from others, `land` and maps from Tiled are refused with their line.
+- Up to 8 prefabs stand in one another. All files of a level together have at most 256 MB.
+- Of an object in Tiled its place, turn, class, name and properties count. Its size does not, as a prefab has one of its own. Polygons, texts, templates, pictures as layers and infinite maps are refused.
+- Maps from Tiled were only tried with files written by hand after its documented format.
 
 ## How fast it is
 
@@ -344,5 +424,4 @@ No other package of Rubra. Of Blood's own packages: `math` and `toml`.
 
 | Stage | |
 |---:|---|
-| 6 | `game.ids`, `game.prefabs`, `game.properties`, `game.level-parts` |
 | 8 | `core.background` |

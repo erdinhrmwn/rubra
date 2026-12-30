@@ -1,0 +1,160 @@
+namespace rubra.core
+
+/// Files for a test, each with `rubra = 1` in its first line.
+priv fn test_files(all: [(str, str)]) -> MemoryFiles {
+    let files = MemoryFiles.new()
+    for (name, text) in all { files.put(name, std.bytes.of_str("rubra = 1\n$text")) }
+    files
+}
+
+/// Reads a level out of files, and what is wrong with it instead when it is refused.
+priv fn read_files(name: str, all: [(str, str)]) -> Result<Level, str> {
+    let files = test_files(all)
+    let read = provide { Files.Memory(files) } { try test_reader().read(name) }
+    files.close()
+    match move read {
+        .Ok(level) => .Ok(level)
+        .Err(bad) => .Err(bad.text())
+    }
+}
+
+priv const LAND: str = "game.seconds = 1\n[land]\nsquare = 10\n"
+
+test "game.prefabs: prefabs for several levels lie in files of their own" {
+    let trees = "[prefab.tree]\ncoin.worth = 3\n[prefab.pine]\nis = 'tree'\npart.cone.is = 'cone'"
+    let read = read_files("levels/a.toml", [
+        ("levels/a.toml", "game.seconds = 1\n[thing.x]\nis = 'pine'\n[prefab.own]\nis = 'tree'")
+        ("prefabs/trees.toml", trees)
+        ("prefabs/more/cones.toml", "[prefab.cone]\ncoin.worth = 4")
+        ("prefabs/flat.toml", "flat = true\n[prefab.tree]\n[prefab.mine]\nbdy = {}")
+        ("prefabs/notes.txt", "no TOML at all")
+    ])
+    let .Ok(level) = read else { fail std.NotFound {} }
+    assert ids_of(level) == ["x", "x/cone"] && worth_of(level, "x")? == 3 && worth_of(level, "x/cone")? == 4
+    // A flat level has prefabs of its own kind, and its files are left alone here.
+    assert level.files
+        == ["levels/a.toml", "prefabs/flat.toml", "prefabs/more/cones.toml", "prefabs/trees.toml"]
+    // The line is that of the file in which the value stands.
+    let told = level.mistake_in(level.things[1], "coin.worth", "too much")
+    assert told.text() == "prefabs/more/cones.toml:3: too much"
+    assert level.mistake("prefab.pine", "why").text() == "prefabs/trees.toml:4: why"
+}
+
+test "game.prefabs: mistakes in files with prefabs are told with those files" {
+    let read = read_files("levels/a.toml", [
+        ("levels/a.toml", "game.seconds = 1\n[prefab.crate]\n[thing.a]\nsmell = 5")
+        ("prefabs/b.toml", "\n[prefab.crate]\n[prefab.other]\ncoin.wort = 1\n[thing.x]")
+        ("prefabs/c.toml", "view.at = [1, 2, 3]\n[prefab.other]")
+    ])
+    let .Err(text) = read else { fail std.NotFound {} }
+    assert text.lines() == [
+        "levels/a.toml:5: nobody knows a component \"smell\""
+        "prefabs/b.toml:3: the prefab \"crate\" is also in levels/a.toml:3"
+        "prefabs/b.toml:5: \"coin\" has no \"wort\". Did you mean \"worth\"?"
+        "prefabs/b.toml:6: \"thing\" does not belong into a file with prefabs"
+        "prefabs/c.toml:2: \"view\" does not belong into a file with prefabs"
+        "prefabs/c.toml:3: the prefab \"other\" is also in b.toml:4"
+    ]
+    let broken = read_files("a.toml", [
+        ("a.toml", "game.seconds = 1\n[thing.a]\nis = 'tree'")
+        ("prefabs/b.toml", "\n[prefab.tree")
+    ])
+    // Whatever would be missing without that file is not told.
+    let .Err(one) = broken else { fail std.NotFound {} }
+    assert one.starts_with("prefabs/b.toml:3: ") && one.lines().len() == 1
+}
+
+test "game.level-parts: a folder with squares is one level, and a game notices no difference" {
+    let squares = [
+        ("levels/a/level.toml", "$LAND[prefab.coin]\ncoin.worth = 2\n[thing.hero]\nat = [15, 0, 5]")
+        (
+            "levels/a/x1_z-1.toml",
+            "[thing.rock]\nis = 'coin'\nat = [10, 0, -0.5]\n[thing.moss]\non = 'rock'\nat = [90, 0, 0]",
+        )
+        ("levels/a/x0_z0.toml", "[thing.gate]\non = 'hero'\n[thing.key]\non = 'moss'\nat = [1, 0, 1]")
+        ("levels/a/pictures/x9_z9.toml", "nobody reads this")
+        ("levels/a/x0.png", "nor this")
+    ]
+    for name in ["levels/a", "levels/a.toml", "levels/a/level.toml"] {
+        let .Ok(level) = read_files(name, squares) else { fail std.NotFound {} }
+        assert level.file == name && level.square_size == .Some(10.0)
+        assert ids_of(level) == ["hero", "gate", "key", "rock", "moss"]
+        // Things hang on each other across the squares.
+        assert level.things[1].on == .Some(0) && level.things[2].on == .Some(4)
+        assert level.things[4].on == .Some(3)
+        assert worth_of(level, "rock")? == 2 && level.game<TestGame>().seconds == 1
+
+        // What stands in level.toml is always there, with all that hangs on it.
+        let lies = [ level.square_of(thing) for thing in level.things ]
+        let right = Square { x: 1, z: -1 }
+        assert lies == [.None, .None, .Some(right), .Some(right), .Some(right)]
+        assert level.squares == [right]
+        let notes = [ note.text() for note in level.notes ]
+        assert notes == [
+            "levels/a/x0_z0.toml:2: this hangs on \"hero\", which is in level.toml, and belongs there too"
+            "levels/a/x0_z0.toml:4: this lies in the square x1_z-1.toml, and not here"
+        ]
+    }
+}
+
+test "game.level-parts: a level of one file has no squares, with or without its end" {
+    let one = [("levels/a.toml", "game.seconds = 1\n[thing.a]\nat = [500, 0, 0]")]
+    let .Ok(level) = read_files("levels/a", one) else { fail std.NotFound {} }
+    assert level.square_of(level.things[0]) == .None && level.squares.is_empty() && level.square_size == .None
+    let .Err(text) = read_files("levels/a.toml", [
+        ("levels/a.toml", LAND)
+    ]) else { fail std.NotFound {} }
+    assert text
+        == "levels/a.toml:3: \"land\" is only for \"level.toml\" in the folder of a level in several files"
+    let .Err(twice) = read_files("levels/a", [
+        ("levels/a.toml", "")
+        ("levels/a/level.toml", "")
+    ]) else { fail std.NotFound {} }
+    assert twice == "levels/a: this level is there twice, as \"levels/a.toml\" and as the folder \"levels/a\""
+}
+
+test "game.level-parts: an id is there once in all squares, and both places are told" {
+    let read = read_files("levels/a", [
+        ("levels/a/level.toml", "$LAND[thing.quay]")
+        ("levels/a/x0_z0.toml", "[thing.b]\n[thing.quay]")
+        ("levels/a/x1_z0.toml", "[thing.b]\nat = [12, 0, 0]\non = 'c'")
+    ])
+    let .Err(text) = read else { fail std.NotFound {} }
+    assert text.lines() == [
+        "levels/a/x0_z0.toml:3: the id \"quay\" is also in level.toml:5"
+        "levels/a/x1_z0.toml:2: the id \"b\" is also in x0_z0.toml:2"
+    ]
+}
+
+test "game.level-parts: squares are named after their place, and know how large they are" {
+    for name in ["x0", "x0_y0", "x01_z0", "x+1_z0", "z0_x0", "x0_z0_z0", "x9999999999_z0", "xa_z0"] {
+        let file = "levels/a/$name.toml"
+        let files = [("levels/a/level.toml", LAND), ("levels/a/$name.toml", "")]
+        let .Err(text) = read_files("levels/a", files) else {
+            fail std.NotFound {}
+        }
+        assert text == "$file:1: this is the name of no square, such as x0_z-1.toml"
+    }
+    let square = ("levels/a/x0_z0.toml", "[prefab.a]\n[view]")
+    let .Err(none) = read_files("levels/a", [("levels/a/level.toml", "game.seconds = 1"), square]) else {
+        fail std.NotFound {}
+    }
+    assert none.contains("levels/a/level.toml:1: there are squares beside this file")
+    assert none.contains("x0_z0.toml:2: \"prefab\" belongs into \"level.toml\", and not into a square")
+    assert none.contains("x0_z0.toml:3: \"view\" belongs into \"level.toml\", and not into a square")
+    let flat = [("levels/a/level.toml", "game.seconds = 1\nland.square = 0")]
+    let .Err(zero) = read_files("levels/a", flat) else {
+        fail std.NotFound {}
+    }
+    assert zero == "levels/a/level.toml:3: \"land.square\" has to be more than 0 metres"
+}
+
+test "game.level-parts: the squares of a flat level go along x and y" {
+    let files = test_files([
+        ("a/level.toml", "flat = true\nland.square = 4")
+        ("a/x0_y1.toml", "[thing.a]\nat = [3.9, 4]")
+    ])
+    let level = provide { Files.Memory(files) } { flat_reader().read("a")? }
+    files.close()
+    assert level.square_of(level.things[0]) == .Some(Square { x: 0, z: 1 }) && level.notes.is_empty()
+}

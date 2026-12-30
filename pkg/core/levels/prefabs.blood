@@ -1,0 +1,204 @@
+/// Prefabs: which there are, and which are made from each other.
+namespace rubra.core
+
+/// How many prefabs may stand in one another.
+priv const DEEPEST: u64 = 8
+
+/// One prefab that is made from another, or has a part that is. `value` is the `is` that says so.
+@derive(Copy)
+priv struct Link { to: u32, value: u64 }
+
+/// Reads all prefabs of the files whose tables begin at `tops`, so that things find them wherever they stand.
+priv fn read_prefabs(written: Written, known: [Known], tops: Vec<u64>, mut to: Building, mut work: Work) {
+    for top in tops {
+        for node in tables_of(written, top, "prefab", mut work) {
+            let name = name_of(written, node).to_owned()
+            if to.prefab_ids.get_cloned(name) is .Some(other) {
+                tell_twice(written, "prefab", node, to.prefabs[other.to_u64()].node, mut work)
+                continue
+            }
+            to.prefab_ids.insert(name, to.prefabs.len().to_u32())
+            to.prefabs.push(Prefab { node })
+        }
+    }
+    let links: Vec<Vec<Link>> = []
+    for i in 0..to.prefabs.len() {
+        let node = to.prefabs[i].node
+        check_said(written, known, node, .Prefab, to.is_flat, mut to, mut work)
+        let own: Vec<Link> = []
+        if child_of(written, node, "is") is .Some(value) {
+            to.prefabs[i].base = find_prefab(written, value, to, mut work)
+        }
+        to.prefabs[i].is_sound = collect_links(written, node, to, mut own, mut work)
+        links.push(own)
+    }
+    check_links(written, links, mut to, mut work)
+    // Made for all, also for those that nobody uses, as what is wrong in them has to be told too.
+    for i in 0..to.prefabs.len() {
+        if to.prefabs[i].is_sound { let _ = stamp_of(written, known, i.to_u32(), mut to, mut work) }
+    }
+}
+
+/// All prefabs that a table with its parts names. Returns whether all of them are there.
+priv fn collect_links(
+    written: Written,
+    node: u64,
+    from: Building,
+    mut links: Vec<Link>,
+    mut work: Work,
+) -> bool {
+    let is_sound = true
+    if child_of(written, node, "is") is .Some(value) {
+        let to = find_prefab(written, value, from, mut work)
+        if to == NOTHING { is_sound = false } else { links.push(Link { to, value }) }
+    }
+    if child_of(written, node, "part") is .Some(parts) {
+        for part in children_of(written, parts) {
+            if !collect_links(written, part, from, mut links, mut work) { is_sound = false }
+        }
+    }
+    is_sound
+}
+
+/// Finds prefabs that are made from each other in a ring, or that are too deep, and all that use such a one.
+priv fn check_links(written: Written, links: Vec<Vec<Link>>, mut to: Building, mut work: Work) {
+    // 0 is not looked at yet, 1 stands on the way at the moment, and 2 is done.
+    let state = Vec.filled(links.len(), 0u8)
+    for start in 0..links.len() {
+        if state[start] != 0 { continue }
+        // The way to here, with the number of the next link of each.
+        let way: Vec<(u64, u64)> = [(start, 0u64)]
+        state[start] = 1
+        while !way.is_empty() {
+            let (at, next) = way[way.len() - 1]
+            if next == links[at].len() {
+                state[at] = 2
+                let _ = try way.pop()
+                measure(written, at, links[at], mut to, mut work)
+                continue
+            }
+            way[way.len() - 1] = (at, next + 1)
+            let link = links[at][next]
+            let other = link.to.to_u64()
+            if state[other] == 1 {
+                to.prefabs[at].is_sound = false
+                tell_prefab_ring(written, way, other, link.value, to, mut work)
+            } else if state[other] == 0 {
+                state[other] = 1
+                way.push((other, 0))
+            }
+        }
+    }
+}
+
+/// How deep a prefab is, when that is known of all that it names.
+priv fn measure(written: Written, at: u64, links: Vec<Link>, mut to: Building, mut work: Work) {
+    for link in links {
+        let other = to.prefabs[link.to.to_u64()]
+        if !other.is_sound { to.prefabs[at].is_sound = false }
+        to.prefabs[at].height = std.num.max(to.prefabs[at].height, other.height + 1)
+    }
+    // Only the first one that is too deep. All that use it are as well.
+    if to.prefabs[at].is_sound && to.prefabs[at].height > DEEPEST {
+        to.prefabs[at].is_sound = false
+        let why = "more than $DEEPEST prefabs stand in one another here"
+        tell_at(written, to.prefabs[at].node, mut work, why)
+    }
+}
+
+priv fn tell_prefab_ring(
+    written: Written,
+    way: Vec<(u64, u64)>,
+    first: u64,
+    value: u64,
+    from: Building,
+    mut work: Work,
+) {
+    if is_enough(written, value, mut work) { return }
+    let names: Vec<str> = []
+    let is_in_ring = false
+    for (at, _) in way {
+        if at == first { is_in_ring = true }
+        if is_in_ring && names.len() < 5 { names.push(name_of(written, from.prefabs[at].node).to_owned()) }
+    }
+    if names.len() == 1 {
+        tell_at(written, value, mut work, "the prefab \"${names[0]}\" is made from itself")
+        return
+    }
+    let all = std.text.join(names, ", ")
+    tell_at(written, value, mut work, "these prefabs are made from each other in a ring: $all")
+}
+
+/// The number of what a prefab becomes when nothing in it is changed. It is made the first time.
+priv fn stamp_of(written: Written, known: [Known], prefab: u32, mut to: Building, mut work: Work) -> u64 {
+    let ready = to.prefabs[prefab.to_u64()].stamp
+    if ready != NOTHING { return ready.to_u64() }
+    let (first, hangs, lacks) = (to.things.len(), to.hangs.len(), to.lacks.len())
+    let place = place_of(written, to.prefabs[prefab.to_u64()].node)
+    let one = Instance { layers: chain_of(to, prefab), prefab, is_trial: true, place }
+    place_thing(written, known, one, mut to, mut work)
+    cut_rings(written, first, hangs, mut to, mut work)
+
+    let stamp = Stamp { things: [], lacks: [] }
+    for i in first..to.things.len() {
+        let thing = to.things[i].clone()
+        thing.on = thing.on.map({ move on => on - first })
+        stamp.things.push(thing)
+    }
+    for i in lacks..to.lacks.len() {
+        stamp.lacks.push(Lack { thing: to.lacks[i].thing - first, why: to.lacks[i].why.clone() })
+    }
+    to.things.truncate(first)
+    to.hangs.truncate(hangs)
+    to.lacks.truncate(lacks)
+    to.stamped += stamp.things.len()
+    to.prefabs[prefab.to_u64()].stamp = to.stamps.len().to_u32()
+    to.stamps.push(move stamp)
+    to.stamps.len() - 1
+}
+
+/// Puts down what a prefab becomes, from its thing with the number `from` on. The thing itself is number
+/// `root` of the level already, or becomes that.
+priv fn put_stamp(
+    written: Written,
+    stamp: u64,
+    from: u64,
+    root: u64,
+    id: str,
+    place: u64,
+    is_trial: bool,
+    mut to: Building,
+    mut work: Work,
+) {
+    let count = to.stamps[stamp].things.len()
+    if !has_room(count - from, place, is_trial, mut to, mut work) { return }
+    for i in from..count {
+        let thing = to.stamps[stamp].things[i].clone()
+        thing.id = if i == 0 { id.clone() } else { below(id, thing.id) }
+        thing.on = thing.on.map({ move on => on + root })
+        to.things.push(thing)
+    }
+    for i in 0..to.stamps[stamp].lacks.len() {
+        let lack = to.stamps[stamp].lacks[i].clone()
+        if lack.thing < from { continue }
+        if is_trial {
+            to.lacks.push(Lack { thing: root + lack.thing, why: lack.why })
+        } else {
+            tell(mut work.found, place, lack.why)
+        }
+    }
+}
+
+/// The id of a part of something. A stamp has none itself.
+priv fn below(id: str, part: str) -> str { if id.is_empty() { "$part" } else { "$id/$part" } }
+
+/// Whether so many more things still have room, and tells when they do not.
+priv fn has_room(count: u64, place: u64, is_trial: bool, mut to: Building, mut work: Work) -> bool {
+    if to.is_full { return false }
+    let before = to.things.len() + (if is_trial { to.stamped } else { 0 })
+    if before + count <= MOST_PLACED { return true }
+    to.is_full = true
+    let why = "with this one, there are more than $MOST_PLACED things once all prefabs are placed"
+    tell(mut work.found, place, why)
+    false
+}

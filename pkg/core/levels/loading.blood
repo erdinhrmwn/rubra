@@ -1,0 +1,231 @@
+/// From the name of a level to all its files, and from those to a level.
+namespace rubra.core
+
+/// Larger files are refused before anything in them is looked at.
+priv const LARGEST_LEVEL: u64 = 16 * 1024 * 1024
+/// How many bytes all files of a level may have together. Places in them are kept as numbers of 32 bits.
+priv const LARGEST_TOGETHER: u64 = 256 * 1024 * 1024
+
+/// The files that a level begins with.
+priv struct Main {
+    /// What the level is called.
+    level: str
+    /// Its only file, or the `level.toml` of a level in several files.
+    name: str
+    is_folder: bool
+    /// The names of its squares.
+    squares: Vec<str>
+    /// Whether there may be prefabs in files of their own.
+    has_others: bool
+}
+
+/// The files of a text that was handed over alone.
+priv layer NoOtherFiles: Files {
+    fn read(name: str) -> Vec<u8> fails { FileProblem } {
+        fail FileProblem { file: name.clone(), why: "there are no other files beside this text" }
+    }
+    fn stamp(_: str) -> u64 { 0 }
+    fn list(_: str) -> Vec<str> { [] }
+    fn recall(_: str) -> Option<Vec<u8>> fails { FileProblem } { .None }
+    fn keep(name: str, _: [u8]) fails { FileProblem } {
+        fail FileProblem { file: name.clone(), why: "nothing can be kept here" }
+    }
+    fn forget(_: str) fails { FileProblem } {}
+}
+
+/// Finds out whether a level is a file or a folder.
+priv fn find_main(file: str) -> Main needs { Files } fails { BadLevel } {
+    let folder = file.clone()
+    for end in [".toml", "/level"] {
+        if folder.ends_with(end) { folder = folder[..folder.len() - end.len()].clone() }
+    }
+    let whole = if file.ends_with(".toml") || Files.stamp(file) != 0 { file.clone() } else { "$file.toml" }
+    let main = "$folder/level.toml"
+    if (try check_name(main)).is_err() || Files.stamp(main) == 0 {
+        return Main { level: file.clone(), name: whole, is_folder: false, squares: [], has_others: true }
+    }
+    if whole != main && Files.stamp(whole) != 0 {
+        let why = "this level is there twice, as \"$whole\" and as the folder \"$folder\""
+        fail BadLevel { mistakes: [whole_file(file, why)] }
+    }
+    let squares: Vec<str> = []
+    for name in Files.list(folder) {
+        // Whatever else lies there, such as pictures, belongs to the game.
+        let is_beside = name.ends_with(".toml") && !name[folder.len() + 1..].contains("/")
+        if is_beside && name != main { squares.push(name.clone()) }
+    }
+    Main { level: file.clone(), name: main, is_folder: true, squares, has_others: true }
+}
+
+/// All files of TOML that a level is made of, by the tables at their tops.
+priv struct Tops { level: u64, squares: Vec<u64>, prefabs: Vec<u64> }
+
+/// Reads a level whose first file is `text`, and whatever else it needs.
+priv fn read_level(
+    reader: LevelReader,
+    main: Main,
+    text: [u8],
+) -> Level needs { Files } fails { BadLevel } {
+    let written = nothing_written()
+    let work = Work { found: no_findings(), notes: no_findings(), json: std.bytes.Bytes.new(), spots: [] }
+    let .Some(top) = take_file(mut written, main.name, text, mut work) else { fail refusal(written, work) }
+    if !check_version(written, top, mut work) { fail refusal(written, work) }
+    let is_flat = read_flat(written, top, mut work)
+    if !check_kind(written, top, reader, is_flat, mut work) { fail refusal(written, work) }
+
+    let tops = Tops { level: top, squares: [], prefabs: [] }
+    for name in main.squares {
+        if read_other(mut written, name, mut work) is .Some(square) { tops.squares.push(square) }
+    }
+    if main.has_others { read_prefab_files(mut written, is_flat, mut tops, mut work) }
+    let tiled = if is_flat { read_tiled_files(mut written, top, mut work) } else { [] }
+    // Without all files, whatever is missing in them would be told as well.
+    if !work.found.all.is_empty() { fail refusal(written, work) }
+    make_level(reader, main, tops, tiled, is_flat, move written, move work)?
+}
+
+/// Reads the files with prefabs. Those of the other kind of level are left alone.
+priv fn read_prefab_files(
+    mut written: Written,
+    is_flat: bool,
+    mut tops: Tops,
+    mut work: Work,
+) needs { Files } {
+    for name in Files.list("prefabs") {
+        if !name.ends_with(".toml") { continue }
+        let .Some(top) = read_other(mut written, name, mut work) else { continue }
+        if read_flat(written, top, mut work) == is_flat { tops.prefabs.push(top) }
+    }
+}
+
+/// Reads another file of TOML, and returns the table at its top.
+priv fn read_other(mut written: Written, name: str, mut work: Work) -> Option<u64> needs { Files } {
+    let bytes = Files.read(name) catch {
+        FileProblem { why, .. } => {
+            tell_in_file(mut written, name, "", 1, why, mut work)
+            return .None
+        }
+    }
+    let .Some(top) = take_file(mut written, name, bytes, mut work) else { return .None }
+    if check_version(written, top, mut work) { .Some(top) } else { .None }
+}
+
+/// Takes a file of TOML apart, and tells what is wrong when it is none.
+priv fn take_file(mut written: Written, name: str, bytes: [u8], mut work: Work) -> Option<u64> {
+    if !has_good_size(mut written, name, bytes, mut work) { return .None }
+    let top = read_toml(mut written, name, bytes) catch {
+        toml.Error { line, msg, .. } => {
+            tell_in_file(mut written, name, std.Vec.into_str_lossy(bytes.to_vec()), line, msg, mut work)
+            return .None
+        }
+    }
+    .Some(top)
+}
+
+priv fn has_good_size(mut written: Written, name: str, bytes: [u8], mut work: Work) -> bool {
+    let why: str = if bytes.len() > LARGEST_LEVEL {
+        "a file of a level has no more than 16 MB"
+    } else if written.text.len() + bytes.len() > LARGEST_TOGETHER {
+        "with this one, all files of the level have more than 256 MB together"
+    } else {
+        ""
+    }
+    if !why.is_empty() { tell_in_file(mut written, name, "", 0, why, mut work) }
+    why.is_empty()
+}
+
+/// Tells what is wrong with a file that could not be taken apart. With line 0 it is about the whole file.
+priv fn tell_in_file(
+    mut written: Written,
+    name: str,
+    text: str,
+    line: u64,
+    why: str,
+    mut work: Work,
+) {
+    let place = written.text.len() + begin_of_line(text, line)
+    let _ = add_file(mut written, name, text)
+    if line == 0 { written.files[written.files.len() - 1].is_whole = true }
+    tell(mut work.found, place, why)
+}
+
+/// Makes a level out of all its files, when there is no mistake in them.
+priv fn make_level(
+    reader: LevelReader,
+    main: Main,
+    tops: Tops,
+    tiled: Vec<TiledFile>,
+    is_flat: bool,
+    move written: Written,
+    move work: Work,
+) -> Level fails { BadLevel } {
+    check_top(written, tops.level, if main.is_folder { .Main } else { .Whole }, is_flat, mut work)
+    for top in tops.squares { check_top(written, top, .Square, is_flat, mut work) }
+    for top in tops.prefabs { check_top(written, top, .Prefabs, is_flat, mut work) }
+
+    let building = no_building(is_flat)
+    let with_prefabs = [tops.level].to_vec()
+    with_prefabs.append_copy(tops.prefabs)
+    read_prefabs(written, reader.known, with_prefabs, mut building, mut work)
+    let land = read_land(written, tops, main, is_flat, mut work)
+    let with_things = [tops.level].to_vec()
+    with_things.append_copy(tops.squares)
+    for top in with_things { read_things(written, reader.known, top, mut building, mut work) }
+    let named = building.things.len()
+    let maps = if is_flat {
+        read_maps(mut written, reader.known, tops.level, tiled, mut building, mut work)
+    } else {
+        no_maps()
+    }
+    hang_things(written, with_things, mut building, mut work)
+    let squares = place_in_squares(written, tops, land, named, mut building, mut work)
+    let view = read_own(written, tops.level, "view", reader.view, false, mut work)
+    let game = read_own(written, tops.level, "game", reader.game, true, mut work)
+    if !work.found.all.is_empty() { fail refusal(written, work) }
+
+    let notes = mistakes_of(written.text, written.files, work.notes)
+    let bases = [ prefab.base for prefab in building.prefabs ]
+    let prefabs = [ name_of(written, prefab.node).to_owned() for prefab in building.prefabs ]
+    let spots: Vec<Spotted> = Vec.with_capacity(work.spots.len())
+    for spot in work.spots {
+        spots.push(Spotted { json: spot.json, place: written.nodes[spot.node.to_u64()].at })
+    }
+    let Building { things, parts, names, tags, ids, .. } = move building
+    let Maps { sheets, tiles, maps: all_maps, .. } = move maps
+    let Written { text, files, .. } = move written
+    Level {
+        file: main.level.clone()
+        version: LEVEL_VERSION
+        is_flat
+        things
+        sheets
+        tiles
+        maps: all_maps
+        notes
+        files: [ file.name.clone() for file in files ]
+        square_size: land.size
+        squares
+        text
+        sources: files
+        json: work.json
+        spots
+        parts
+        known: [ one.name.clone() for one in reader.known ]
+        prefabs
+        bases
+        names
+        tags
+        ids
+        view
+        game
+    }
+}
+
+priv fn no_findings() -> Findings { Findings { all: [], has_more: false } }
+
+priv fn refusal(written: Written, work: Work) -> BadLevel {
+    BadLevel {
+        mistakes: mistakes_of(written.text, written.files, work.found)
+        has_more: work.found.has_more
+    }
+}

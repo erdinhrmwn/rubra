@@ -1,0 +1,158 @@
+/// The squares of a level in several files: which there are, and which thing lies where.
+namespace rubra.core
+
+/// A square of the land. The one that begins in the middle of the level is 0 and 0. A thing lies in the one
+/// of its place, divided by `Level.square_size` and rounded down.
+@derive(Copy, Eq, Ord, Show)
+pub struct Square {
+    /// Along `x`.
+    pub x: i32
+    /// Along `z`, or along `y` in a flat level.
+    pub z: i32
+}
+
+/// The size of the squares, and which one each of `Tops.squares` is.
+priv struct Land { size: Option<f32>, files: Vec<Square> }
+
+@derive(Copy, std.Json)
+priv struct LandValues { square: f32 }
+
+/// Reads how large the squares are, and the names of their files.
+priv fn read_land(written: Written, tops: Tops, main: Main, is_flat: bool, mut work: Work) -> Land {
+    let land = Land { size: .None, files: [] }
+    if !main.is_folder { return land }
+    if child_of(written, tops.level, "land") is .Some(node) {
+        if read_values<LandValues>(written, node, "land", mut work) is .Some(values) {
+            if values.square > 0.0 { land.size = .Some(values.square) }
+            if land.size.is_none() {
+                tell_at(written, node, mut work, "\"land.square\" has to be more than 0 metres")
+            }
+        }
+    } else if !tops.squares.is_empty() {
+        let why = "there are squares beside this file, and no \"land.square\" says how large they are"
+        tell_at(written, tops.level, mut work, why)
+    }
+    for top in tops.squares {
+        let name: view str = written.files[file_at(written.files, place_of(written, top))].name
+        let found = square_named(name, is_flat)
+        if found.is_none() {
+            let example = if is_flat { "x0_y-1.toml" } else { "x0_z-1.toml" }
+            tell_at(written, top, mut work, "this is the name of no square, such as $example")
+        }
+        land.files.push(found ?? Square { x: 0, z: 0 })
+    }
+    land
+}
+
+/// The square whose file is called like this, such as `levels/harbour/x1_z-2.toml`.
+priv fn square_named(file: str, is_flat: bool) -> Option<Square> {
+    let parts = file.split("/")
+    let pieces = parts[parts.len() - 1].replace(".toml", "").split("_")
+    if pieces.len() != 2 || !pieces[0].starts_with("x") { return .None }
+    if !pieces[1].starts_with(if is_flat { "y" } else { "z" }) { return .None }
+    let x = std.num.parse_i32(pieces[0][1..]) catch { std.Malformed { .. } | std.Overflow => return .None }
+    let z = std.num.parse_i32(pieces[1][1..]) catch { std.Malformed { .. } | std.Overflow => return .None }
+    let square = Square { x, z }
+    // Neither `x01` nor `x+1`, so that no square is there twice.
+    if file.ends_with(square_file(square, is_flat)) { .Some(square) } else { .None }
+}
+
+priv fn square_file(square: Square, is_flat: bool) -> str {
+    let other = if is_flat { "y" } else { "z" }
+    "x${square.x}_$other${square.z}.toml"
+}
+
+/// Finds out in which square each thing lies, notes those that stand in the file of another one, and
+/// returns all squares that have something. Behind the thing with the number `end` only maps put things
+/// there, and those are always there.
+priv fn place_in_squares(
+    written: Written,
+    tops: Tops,
+    land: Land,
+    end: u64,
+    mut to: Building,
+    mut work: Work,
+) -> Vec<Square> {
+    let squares: Vec<Square> = []
+    // With mistakes nobody uses the level, and things could still hang on each other in a ring.
+    if land.files.is_empty() || !work.found.all.is_empty() { return squares }
+    let .Some(size) = land.size else { return squares }
+    let numbers: std.BTreeMap<Square, u32> = std.BTreeMap.new()
+    let homes = homes_of(written, tops, to, end)
+    let roots = roots_of(to.things, end)
+    let owner: u64 = 0
+    for i in 0..end {
+        if !to.things[i].id.contains("/") { owner = i }
+        let is_land = homes[roots[i]] != NOTHING
+        let at = to.things[roots[i]].at
+        let other = if to.is_flat { at.y } else { at.z }
+        let square = Square { x: floor_of(at.x / size), z: floor_of(other / size) }
+        if is_land {
+            let number = numbers.get_cloned(square) ?? squares.len().to_u32()
+            if number.to_u64() == squares.len() {
+                numbers.insert(square, number)
+                squares.push(square)
+            }
+            to.things[i].square = number
+        }
+        if i != owner { continue }
+        let place = to.things[i].place.to_u64()
+        let is_in_square = homes[i] != NOTHING
+        if !is_land && is_in_square {
+            let root = to.things[roots[i]].id.clone()
+            tell(
+                mut work.notes,
+                place,
+                "this hangs on \"$root\", which is in level.toml, and belongs there too",
+            )
+        }
+        if !is_land || is_in_square && land.files[homes[i].to_u64()] == square { continue }
+        tell(
+            mut work.notes,
+            place,
+            "this lies in the square ${square_file(square, to.is_flat)}, and not here",
+        )
+    }
+    squares
+}
+
+/// For each thing the number of the square in whose file it stands, or `NOTHING` for `level.toml`. Parts
+/// stand where their thing does.
+priv fn homes_of(written: Written, tops: Tops, from: Building, end: u64) -> Vec<u32> {
+    let first = file_at(written.files, place_of(written, tops.level)) + 1
+    let out: Vec<u32> = Vec.with_capacity(end)
+    for i in 0..end {
+        if from.things[i].id.contains("/") {
+            out.push(out[i - 1])
+            continue
+        }
+        // The files of squares come right behind `level.toml`.
+        let file = file_at(written.files, from.things[i].place.to_u64())
+        out.push(if file >= first { (file - first).to_u32() } else { NOTHING })
+    }
+    out
+}
+
+/// For each thing the number of the one that everything hangs on in the end.
+priv fn roots_of(things: Vec<Thing>, end: u64) -> Vec<u64> {
+    let roots = Vec.filled(end, std.u64.MAX)
+    for start in 0..end {
+        let at = start
+        while roots[at] == std.u64.MAX {
+            let .Some(next) = things[at].on else {
+                roots[at] = at
+                break
+            }
+            at = next
+        }
+        let root = roots[at]
+        let back = start
+        while roots[back] == std.u64.MAX {
+            roots[back] = root
+            back = things[back].on ?? root
+        }
+    }
+    roots
+}
+
+priv fn floor_of(x: f32) -> i32 { std.f32.floor(x).to_i32() }

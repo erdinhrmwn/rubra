@@ -3,7 +3,7 @@
 How a level is written down. Stage 6a reads the first half of this, 6b the rest, the editor of stage 15 writes it, and stage 18 loads it in squares. It is settled as a whole before the
 first of them, because every level that was made would have to change with it. Whole sizes, degrees and things that stand still were agreed on 29 December 2026.
 
-**Built so far** is what [6a](#which-stage-does-what) has: the reading in [`rubra.core`](../pkg/core/README.md), stages in 3D out of it in [`rubra.scene`](../pkg/scene/README.md), and flat ones in [`rubra.scene2d`](../pkg/scene2d/README.md). The harbour and the yard below were built and played by tests. What was tried before that is [at the end](#what-was-tried).
+**Built so far** is what [6a and 6b](#which-stage-does-what) have: the reading of all of it in [`rubra.core`](../pkg/core/README.md), stages in 3D out of it in [`rubra.scene`](../pkg/scene/README.md), and flat ones in [`rubra.scene2d`](../pkg/scene2d/README.md). The harbour and the yard below were built and played by tests. What was tried before that is [at the end](#what-was-tried).
 
 ## What it has to do
 
@@ -272,15 +272,15 @@ the setting to change. Dots become metres by the size of a tile.
 
 ## What a component has
 
-`game.properties` says it once, beside the component in the code. This is how it is meant, and not yet how it is spelled:
+`game.properties` says it once, beside the component in the code:
 
-```text
+```blood
 /// A coin to pick up.
-@derive(Properties)
+@derive(std.Json, rubra.core.Properties)
 pub struct Coin {
     /// How many points it brings.
-    @Properties(least: "1", most: "100")
-    worth: u32 = 5
+    @rubra.core.Properties(least: "1", most: "100")
+    pub worth: u32 = 5
 }
 ```
 
@@ -362,8 +362,6 @@ editor saves them. One of a newer version is refused, with a sentence that says 
 | 15 | Writing |
 | 18 | Loading and dropping squares while the game runs |
 
-Until 6b is there, whatever belongs to it is refused by a message that says so, and is not passed over.
-
 ## Why not otherwise
 
 | | |
@@ -393,5 +391,4 @@ On 29 December 2026 with Blood 0.0.26 and its package `toml` 0.1.0, on a MacBook
 - The same map of 24 by 9 tiles, once in rows and once from Tiled 1.12.2, was read into the tiles of `rubra.draw2d` and `rubra.physics2d`. Both had the same tiles and the same five things in the same places, and what fell onto it lay on
   the floor and on the planks where it should. One mark that was changed changed one line of the file.
 
-Not tried: classes, properties and turned tiles from Tiled, files from LDtk, reading a component by such a derive, prefabs in one another, and how long a level of 200,000 things takes that come from
-prefabs with parts.
+Not tried: files that Tiled itself saved with classes, properties and turned tiles, as those in the tests are written by hand, and files from LDtk.

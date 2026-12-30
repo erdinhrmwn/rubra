@@ -1,0 +1,123 @@
+/// Damaging good files of levels at random, with the same damage in every run.
+namespace rubra.core
+
+/// How many broken files of each kind the reader has to get through, as `better.files` in PARITY.md says of
+/// others.
+priv const BROKEN: u64 = 10_000
+
+/// Damages up to three places, with whatever has a meaning in TOML and in levels.
+priv fn break_some(bytes: [u8], mut chance: Random) -> Vec<u8> {
+    let broken = bytes.to_vec()
+    for _ in 0..=chance.below(3) {
+        if broken.is_empty() { return broken }
+        let at = chance.below(broken.len())
+        match chance.below(6) {
+            0 => broken[at] ^= 1u8 << chance.below(8).to_u8()
+            1 => broken[at] = "[]{}\"'=.,\n#-_o "[chance.below(15)..].byte(0)
+            2 => if chance.below(8) == 0 { broken.truncate(at) }
+            3 => broken[at] = "0123456789e"[chance.below(11)..].byte(0)
+            4 => {
+                // The end moves to the front, so that something is missing in the middle.
+                let gap = std.num.min(chance.below(12), broken.len() - at)
+                for i in at..broken.len() - gap { broken[i] = broken[i + gap] }
+                broken.truncate(broken.len() - gap)
+            }
+            _ => {
+                // A piece from elsewhere, which mostly is a word that has a meaning.
+                let from = chance.below(broken.len())
+                let count = std.num.min(chance.below(12), broken.len() - std.num.max(at, from))
+                for i in 0..count { broken[at + i] = broken[from + i] }
+            }
+        }
+    }
+    broken
+}
+
+/// Uses all that a stage would. What was read into a struct once must not stop a game later.
+priv fn use_level(level: Level) {
+    for thing in level.things {
+        assert std.f32.is_finite(thing.at.length()) && std.f32.is_finite(thing.turn.length())
+        assert !level.mistake_in(thing, "coin.worth", "why").file.is_empty()
+        assert thing.on is .None || (thing.on ?? 0) < level.things.len()
+        let _ = level.component<TestCoin>(thing, "coin")
+        let _ = level.component<TestLook>(thing, "look")
+        let _ = level.square_of(thing)
+    }
+    for map in level.maps {
+        for i in 0..map.wide * map.high {
+            let laid = map.laid_at(i % map.wide, i / map.wide)
+            if laid is .Some(tile) { assert tile.tile < level.tiles.len() }
+        }
+    }
+}
+
+/// How many levels are read all the same when the file with the number `at` is damaged each time.
+priv fn survivors(reader: LevelReader, level: str, good: [(str, Vec<u8>)], at: u64, count: u64) -> u64 {
+    let chance = Random.new(count + at)
+    let read_all_the_same: u64 = 0
+    let files = MemoryFiles.new()
+    for (name, bytes) in good { files.put(name, bytes) }
+    assert (provide { Files.Memory(files) } { try reader.read(level) }).is_ok()
+    for _ in 0..count {
+        let (name, bytes) = good[at]
+        files.put(name, break_some(bytes, mut chance))
+        match provide { Files.Memory(files) } { try reader.read(level) } {
+            .Ok(read) => {
+                read_all_the_same += 1
+                use_level(read)
+            }
+            .Err(bad) => {
+                assert !bad.mistakes.is_empty() && bad.mistakes.len() <= 20
+                for mistake in bad.mistakes { assert !mistake.why.is_empty() }
+            }
+        }
+    }
+    files.close()
+    read_all_the_same
+}
+
+/// Whether some were still good, and some not: damage in a comment or to a number still is a level, and
+/// damage to a name mostly is none.
+priv fn is_likely(read_all_the_same: u64) -> bool {
+    read_all_the_same > BROKEN / 50 && read_all_the_same < BROKEN * 19 / 20
+}
+
+priv fn game_only(text: str) -> Vec<u8> { std.bytes.of_str("rubra = 1\n$text") }
+
+test "game.levels: 10,000 damaged levels in 3D stop nothing" {
+    let harbour = provide { std.sys.Host } { test_level("harbour.toml")? }
+    assert is_likely(survivors(test_reader(), "a.toml", [("a.toml", harbour)], 0, BROKEN))
+}
+
+test "game.levels: 10,000 damaged flat levels stop nothing" {
+    let yard = provide { std.sys.Host } { test_level("yard.toml")? }
+    assert is_likely(survivors(painted_reader(), "a.toml", [("a.toml", yard)], 0, BROKEN))
+}
+
+test "game.prefabs: 10,000 damaged files with prefabs stop nothing" {
+    let street = "[prefab.street]\nlook.ball = 1\npart.one.is = 'lamp'\npart.two.is = 'lamp'\n"
+    street.push("part.two.part.bulb.coin.worth = 9\n")
+    let old = "[prefab.old]\nis = 'street'\nwithout = ['look']\ncoin = {}\npart.one.part.moths.gone = true\n"
+    let things = "game.seconds = 1\n[thing.a]\nis = 'old'\n[thing.b]\nis = 'lamp'\n"
+    things.push("part.bulb.at = [1, 2, 3]\non = 'a/two'")
+    let files = [("a.toml", game_only(things)), ("prefabs/b.toml", game_only("$LAMP$street$old"))]
+    assert is_likely(survivors(test_reader(), "a.toml", files, 1, BROKEN))
+}
+
+test "game.level-parts: 10,000 damaged squares stop nothing" {
+    let files = [
+        ("a/level.toml", game_only("$LAND[prefab.coin]\ncoin.worth = 2\n[thing.hero]\nat = [15, 0, 5]"))
+        ("a/x1_z0.toml", game_only("[thing.c]\non = 'hero'"))
+        (
+            "a/x0_z0.toml",
+            game_only("[thing.a]\non = 'c'\n[thing.b]\nis = 'coin'\nat = [5, 0, 5]\non = 'd'\n[thing.d]"),
+        )
+    ]
+    assert is_likely(survivors(test_reader(), "a", files, 2, BROKEN))
+}
+
+test "game.levels: 10,000 damaged maps from Tiled stop nothing" {
+    let map = provide { std.sys.Host } { test_level("ground.tmj")? }
+    let files = [("a.toml", std.bytes.of_str(PAINTED)), ("maps/ground.tmj", map)]
+    assert is_likely(survivors(painted_reader(), "a.toml", files, 1, BROKEN))
+}

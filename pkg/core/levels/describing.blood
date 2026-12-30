@@ -1,0 +1,139 @@
+/// The derive behind `Properties`, and what comes out of it while a program runs.
+namespace rubra.core
+
+/// All of a struct as `Properties` writes it.
+@derive(std.Json)
+priv struct Described { about: str, fields: Vec<DescribedField> }
+
+@derive(std.Json)
+priv struct DescribedField {
+    name: str
+    type_name: str
+    about: str
+    is_needed: bool
+    least: str
+    most: str
+    words: str
+    old: str
+}
+
+/// Writes `Properties` for a struct. It runs in the compiler, for `@derive(rubra.core.Properties)`.
+@budget(max_steps: 5_000_000)
+pub fn derive_properties(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let .Struct { fields, .. } = info.shape else {
+        fail std.meta.Refused { field: "", reason: "only a struct has properties" }
+    }
+    let all: Vec<DescribedField> = []
+    for field in fields {
+        let least = std.meta.attr_str(field.attrs, "least", "")?
+        let most = std.meta.attr_str(field.attrs, "most", "")?
+        for limit in [least.clone(), most.clone()] {
+            if !limit.is_empty() && (try std.num.parse_f64(limit)).is_err() {
+                fail std.meta.Refused { field: field.name.clone(), reason: "a limit has to be a number" }
+            }
+        }
+        all.push(DescribedField {
+            name: field.name.clone()
+            type_name: type_name_of(s, field.ty)
+            about: field.doc.clone()
+            is_needed: field.default is .Required
+            least
+            most
+            words: std.meta.attr_str(field.attrs, "words", "")?
+            old: std.meta.attr_str(field.attrs, "old", "")?
+        })
+    }
+    let b = std.meta.builder(s)
+    let text = std.json.encode(Described { about: info.doc.clone(), fields: all })
+    let body = std.meta.str_lit(mut b, text)
+    std.meta.emit_one(b, "described", .Default, body)
+}
+
+/// The name of a type without what may be missing around it: an `Option<Colour>` is a colour.
+priv fn type_name_of(s: std.meta.Schema, ty: std.meta.Ty) -> str {
+    match std.meta.ty_node(s, ty) {
+        .Bool => "bool"
+        .Str => "str"
+        .Scalar(kind) => match kind {
+            .F32 | .F64 | .F16 => "number"
+            .Bool => "bool"
+            _ => "whole"
+        }
+        .Named { def, args } => {
+            let info = std.meta.def_info(s, def)
+            if info.name == "Option" && args.len() == 1 { return type_name_of(s, args[0]) }
+            info.path.clone()
+        }
+        _ => ""
+    }
+}
+
+priv fn description_of<T: Properties>() -> Described {
+    std.json.decode<Described>(Properties.described<T>()) catch {
+        // It was written by `derive_properties`.
+        std.json.Bad { .. } => Described { about: "", fields: [] }
+    }
+}
+
+priv fn kind_of(field: DescribedField) -> PropertyKind {
+    if !field.words.is_empty() { return .Word }
+    match field.type_name {
+        "bool" => .Flag
+        "whole" => .Whole
+        "number" => .Number
+        "str" => .Text
+        "rubra.core.Colour" => .Colour
+        "rubra.core.Triple" | "rubra.core.Pair" => .Place
+        "rubra.core.FileName" => .File
+        "std.Vec" => .List
+        _ => .Other
+    }
+}
+
+priv fn limit_of(text: str) -> Option<f64> {
+    if text.is_empty() { return .None }
+    let number = std.num.parse_f64(text) catch { std.Malformed { .. } => return .None }
+    .Some(number)
+}
+
+priv fn words_of(field: DescribedField) -> Vec<str> {
+    [ word.clone() for word in field.words.split(" ") if !word.is_empty() ]
+}
+
+/// A struct as JSON whose fields have their usual values. The code gives those only while it runs, so one is
+/// made with anything in the fields that have none.
+priv fn usual_values<T: std.Json>(described: Described) -> str {
+    let least = "{"
+    for field in described.fields {
+        if !field.is_needed { continue }
+        if least.len() > 1 { least.push(",") }
+        least.push("\"${field.name}\":${any_value(field)}")
+    }
+    least.push("}")
+    let made = std.json.decode<T>(least) catch { std.json.Bad { .. } => return "{}" }
+    std.json.encode(made)
+}
+
+/// Some value that a field takes, for want of a usual one.
+priv fn any_value(field: DescribedField) -> str {
+    match kind_of(field) {
+        .Flag => "false"
+        .Whole | .Number => "0"
+        .Text => "\"\""
+        .Word => "\"${field.words.split(" ")[0]}\""
+        .Colour => "\"white\""
+        .Place => if field.type_name == "rubra.core.Pair" { "[0,0]" } else { "[0,0,0]" }
+        .File => "\"a\""
+        .List => "[]"
+        .Other => "{}"
+    }
+}
+
+/// What has this name in a table of JSON, as it is written, or an empty text.
+priv fn usual_value(table: str, name: str) -> str {
+    let value = std.json.Cursor.new(table).get_field(name) catch { std.json.Bad { .. } => return "" }
+    let .Some(found) = value else { return "" }
+    let raw = found.raw() catch { std.json.Bad { .. } => return "" }
+    std.bytes.Bytes.from_vec(raw.to_vec()).to_str() ?? ""
+}

@@ -21,6 +21,9 @@ pub struct TileSheet {
     /// How large each small one is, in dots.
     pub wide: u32
     pub high: u32
+    /// Dots around all of them, and between two of them. Only pictures from Tiled have any.
+    pub margin: u32 = 0
+    pub spacing: u32 = 0
 }
 
 /// Whether somebody can stand on a tile.
@@ -58,16 +61,43 @@ pub struct LevelMap {
     /// How many tiles it has along both sides.
     pub wide: u64
     pub high: u64
-    /// For each place one more than the number of its tile, or 0.
+    /// For each place one more than the number of its tile, or 0. From `QUARTER` on there are the quarters of
+    /// its turn, and with `MIRRORED` it is mirrored.
     priv all: Vec<u32>
 }
+
+/// A tile as it lies in a map.
+@derive(Copy, Eq, Show)
+pub struct LaidTile {
+    /// Its number in `Level.tiles`.
+    pub tile: u64
+    /// Quarters of a turn with the clock.
+    pub quarters: u8 = 0
+    /// Whether left and right are swapped, before it is turned.
+    pub is_mirrored: bool = false
+}
+
+/// The bits of `LevelMap.all` beside the number.
+priv const QUARTER: u32 = 0x1000_0000
+priv const MIRRORED: u32 = 0x4000_0000
 
 /// The number in `Level.tiles` of the tile at a place, counted from the upper left corner, or nothing when
 /// none is there.
 pub fn LevelMap.tile_at(map: LevelMap, x: u64, y: u64) -> Option<u64> {
+    map.laid_at(x, y).map({ move laid => laid.tile })
+}
+
+/// The same with how the tile lies there. Only maps from Tiled have tiles that are mirrored or turned.
+pub fn LevelMap.laid_at(map: LevelMap, x: u64, y: u64) -> Option<LaidTile> {
     if x >= map.wide || y >= map.high { return .None }
-    let number = map.all[y * map.wide + x]
-    if number == 0 { .None } else { .Some(number.to_u64() - 1) }
+    let code = map.all[y * map.wide + x]
+    let number = (code % QUARTER).to_u64()
+    if number == 0 { return .None }
+    .Some(LaidTile {
+        tile: number - 1
+        quarters: (code / QUARTER % 4).to_u8()
+        is_mirrored: code & MIRRORED != 0
+    })
 }
 
 @derive(std.Json)
@@ -75,7 +105,7 @@ priv struct SheetValues { picture: FileName, size: Pair }
 
 @derive(std.Json)
 priv struct TileValues {
-    mark: str
+    mark: str = ""
     picture: Option<PictureValues> = .None
     solid: Solid = .No
     material: str = ""
@@ -126,36 +156,50 @@ priv fn no_maps() -> Maps {
 /// Reads a table of the format itself into a struct, with the same checks as for a component.
 priv fn read_values<T: std.Json>(written: Written, node: u64, group: str, mut work: Work) -> Option<T> {
     let from = work.json.len()
-    work.spots.clear()
+    let first_spot = work.spots.len()
     write_value(written, node, mut work)
+    work.sources = [node]
     let known = known_as<T>(group)
+    let name = if group == "land" { "land" } else { "$group.${name_of(written, node)}" }
     let before = work.found.all.len()
     let had_more = work.found.has_more
-    let _ = check_table(written, known, "$group.${name_of(written, node)}", 2, from, false, mut work)
+    let _ = check_table(written, known, name, from, false, mut work)
     let is_good = work.found.all.len() == before && work.found.has_more == had_more
     let read = try std.json.decode_bytes<T>(work.json.view_range(from, work.json.len()))
     work.json.truncate(from)
+    work.spots.truncate(first_spot)
     if is_good { read.ok() } else { .None }
 }
 
-/// Reads everything that only flat levels have, and puts there what the marks of prefabs stand for.
-priv fn read_maps(written: Written, mut to: Building, mut work: Work) -> Maps {
+/// Reads everything that only flat levels have, and puts there what the marks of prefabs stand for. `top`
+/// is the table at the top of the level, and `tiled` are the files that its maps name.
+priv fn read_maps(
+    mut written: Written,
+    known: [Known],
+    top: u64,
+    tiled: Vec<TiledFile>,
+    mut to: Building,
+    mut work: Work,
+) -> Maps {
     let maps = no_maps()
-    for node in tables_of(written, "tiles", mut work) { read_sheet(written, node, mut maps, mut work) }
-    for node in tables_of(written, "tile", mut work) { read_tile(written, node, mut maps, mut work) }
-    for node in tables_of(written, "prefab", mut work) {
-        let .Some(value) = child_of(written, node, "mark") else { continue }
-        let .Some(number) = to.prefab_ids.get_cloned(name_of(written, node)) else { continue }
-        read_mark(written, value, IS_PREFAB | number, mut maps.marks, mut work)
+    for node in tables_of(written, top, "tiles", mut work) { read_sheet(written, node, mut maps, mut work) }
+    for node in tables_of(written, top, "tile", mut work) {
+        // Whoever draws in Tiled needs no marks. There a tile is found by its name.
+        read_tile(written, top, node, tiled.is_empty(), mut maps, mut work)
     }
-    let tiles: u64 = 0
-    for node in tables_of(written, "map", mut work) {
-        if child_of(written, node, "file") is .Some(file) {
-            tell_later(written, file, mut work, "maps from Tiled")
+    for i in 0..to.prefabs.len() {
+        let .Some(value) = child_of(written, to.prefabs[i].node, "mark") else { continue }
+        read_mark(written, value, IS_PREFAB | i.to_u32(), mut maps.marks, mut work)
+    }
+    let count: u64 = 0
+    for node in tables_of(written, top, "map", mut work) {
+        if child_of(written, node, "file").is_some() {
+            let .Some(i) = tiled.find_index({ file => file.map == node }) else { continue }
+            read_tiled(mut written, known, node, tiled[i].top, mut count, mut maps, mut to, mut work)
             continue
         }
         let .Some(values) = read_values<MapValues>(written, node, "map", mut work) else { continue }
-        read_map(written, node, values, mut tiles, mut maps, mut to, mut work)
+        read_map(written, known, node, values, mut count, mut maps, mut to, mut work)
     }
     maps
 }
@@ -179,11 +223,20 @@ priv fn read_sheet(written: Written, node: u64, mut maps: Maps, mut work: Work) 
     })
 }
 
-priv fn read_tile(written: Written, node: u64, mut maps: Maps, mut work: Work) {
+priv fn read_tile(
+    written: Written,
+    top: u64,
+    node: u64,
+    needs_mark: bool,
+    mut maps: Maps,
+    mut work: Work,
+) {
     let number = maps.tiles.len().to_u32() + FIRST_TILE
     if child_of(written, node, "mark") is .Some(mark) {
         // Also when the rest is not good, so that its marks in the maps are no mistakes as well.
         read_mark(written, mark, number, mut maps.marks, mut work)
+    } else if needs_mark {
+        tell_at(written, node, mut work, "\"tile.${name_of(written, node)}\" needs a \"mark\"")
     }
     let tile = LevelTile {
         name: name_of(written, node).to_owned()
@@ -196,7 +249,9 @@ priv fn read_tile(written: Written, node: u64, mut maps: Maps, mut work: Work) {
     if read_values<TileValues>(written, node, "tile", mut work) is .Some(values) {
         tile.solid = values.solid
         tile.material = values.material.clone()
-        if values.picture is .Some(picture) { show_tile(written, node, picture, maps, mut tile, mut work) }
+        if values.picture is .Some(picture) {
+            show_tile(written, top, node, picture, maps, mut tile, mut work)
+        }
     }
     maps.tiles.push(tile)
 }
@@ -204,6 +259,7 @@ priv fn read_tile(written: Written, node: u64, mut maps: Maps, mut work: Work) {
 /// Gives a tile its pictures.
 priv fn show_tile(
     written: Written,
+    top: u64,
     node: u64,
     picture: PictureValues,
     maps: Maps,
@@ -213,8 +269,8 @@ priv fn show_tile(
     let at = child_of(written, node, "picture") ?? node
     let name = "tile.${tile.name}.picture"
     tile.sheet = maps.sheets.find_index({ sheet => sheet.name == picture.from })
-    if tile.sheet.is_none() && !is_in(written, "tiles", picture.from) {
-        let near = suggestion(picture.from, names_in(written, "tiles"))
+    if tile.sheet.is_none() && !is_in(written, top, "tiles", picture.from) {
+        let near = suggestion(picture.from, names_in(written, top, "tiles"))
         let from = child_of(written, at, "from") ?? at
         let why = "there is no picture \"${shortened(picture.from)}\" in \"tiles\"$near"
         tell_at(written, from, mut work, why)
@@ -240,14 +296,14 @@ priv fn show_tile(
 }
 
 /// Whether a table at the top of the file has this name in it, good or not.
-priv fn is_in(written: Written, group: str, name: str) -> bool {
-    let .Some(home) = child_of(written, TOP, group) else { return false }
+priv fn is_in(written: Written, top: u64, group: str, name: str) -> bool {
+    let .Some(home) = child_of(written, top, group) else { return false }
     child_of(written, home, name).is_some()
 }
 
 /// All those names.
-priv fn names_in(written: Written, group: str) -> Vec<str> {
-    let .Some(home) = child_of(written, TOP, group) else { return [] }
+priv fn names_in(written: Written, top: u64, group: str) -> Vec<str> {
+    let .Some(home) = child_of(written, top, group) else { return [] }
     names_in_table(written, home)
 }
 

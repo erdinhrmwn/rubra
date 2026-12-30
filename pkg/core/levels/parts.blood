@@ -10,17 +10,45 @@ priv const MOST_JSON: u64 = 64 * 1024 * 1024
 /// `again` becomes what the struct is as JSON.
 priv struct Known {
     name: str
-    /// Values that take the place of one another.
-    shapes: Vec<str>
+    names: Names
+    /// What can be set on it and what it is for, when its struct says so with `Properties`.
+    properties: Vec<Property>
+    about: str
     check: fn([u8], mut str) -> Option<std.json.Bad>
 }
+
+/// The names of values that need more than a look.
+priv struct Names {
+    /// Values that take the place of one another.
+    shapes: Vec<str>
+    old: Vec<OldName>
+}
+
+priv struct OldName { old: str, new: str }
+
+priv fn no_names() -> Names { Names { shapes: [], old: [] } }
 
 priv fn known_as<T: std.Json>(name: str, shapes: Vec<str> = []) -> Known {
     Known {
         name: name.clone()
-        shapes: shapes.clone()
+        names: Names { shapes: shapes.clone(), old: [] }
+        properties: []
+        about: ""
         check: { bytes, mut again => check_as<T>(bytes, mut again) }
     }
+}
+
+/// The same for a struct that says itself what can be set on it.
+priv fn described_as<T: std.Json + Properties>(name: str, shapes: Vec<str> = []) -> Known {
+    let known = known_as<T>(name, shapes)
+    known.properties = properties_of<T>()
+    known.about = description_of<T>().about
+    for one in known.properties {
+        if !one.old.is_empty() {
+            known.names.old.push(OldName { old: one.old.clone(), new: one.name.clone() })
+        }
+    }
+    known
 }
 
 priv fn check_as<T: std.Json>(bytes: [u8], mut again: str) -> Option<std.json.Bad> {
@@ -40,8 +68,11 @@ priv struct Work {
     notes: Findings
     /// All tables as JSON, one behind the other. Things that change nothing share that of their prefab.
     json: std.bytes.Bytes
-    /// For the table that is written at the moment: which value of the file begins at which byte.
+    /// Which value of the files begins at which byte of that.
     spots: Vec<Spot>
+    /// The tables that the one is made of that is written at the moment. What is in them is told by its
+    /// names from there on.
+    sources: Vec<u64> = []
     /// How many more bytes may be read a second time to find out whether a name is known. See `is_known`.
     patience: u64 = MOST_JSON
     /// Names for which that was found out, such as `body.tags`.
@@ -49,15 +80,19 @@ priv struct Work {
 }
 
 @derive(Copy)
-priv struct Spot { json: u64, node: u64 }
+priv struct Spot { json: u32, node: u32 }
+
+priv fn push_spot(node: u64, mut work: Work) {
+    work.spots.push(Spot { json: work.json.len().to_u32(), node: node.to_u32() })
+}
 
 /// Writes a value as JSON.
 priv fn write_value(written: Written, node: u64, mut work: Work) {
-    work.spots.push(Spot { json: work.json.len(), node })
+    push_spot(node, mut work)
     match written.nodes[node].what {
         .Text => std.json.push_str_with(mut work.json, text_of(written, node), .{})
         .Number => write_number(text_of(written, node), mut work.json)
-        .Flag => work.json.push_str(text_of(written, node))
+        .Raw | .Flag => work.json.push_str(text_of(written, node))
         .Useless => work.json.push_str("null")
         .List => {
             work.json.push_byte('[')
@@ -76,14 +111,10 @@ priv fn write_value(written: Written, node: u64, mut work: Work) {
 }
 
 priv fn write_field(written: Written, node: u64, mut work: Work) {
-    write_name(written, node, mut work.json)
+    write_comma(mut work.json)
+    std.json.push_str_with(mut work.json, name_of(written, node), .{})
+    work.json.push_byte(':')
     write_value(written, node, mut work)
-}
-
-priv fn write_name(written: Written, node: u64, mut out: std.bytes.Bytes) {
-    write_comma(mut out)
-    std.json.push_str_with(mut out, name_of(written, node), .{})
-    out.push_byte(':')
 }
 
 /// A comma, unless this is the first one of its table or list.
@@ -98,30 +129,86 @@ priv fn write_number(text: str, mut out: std.bytes.Bytes) {
     if is_plain { out.push_str(text) } else { out.push_str(plain_number(text)) }
 }
 
-/// Writes a table of a prefab with that of a thing above it: value by value, and what the thing says goes
-/// first. A list is one value. When the thing has a shape, that of the prefab is left out.
-priv fn write_merged(written: Written, below: u64, above: u64, shapes: Vec<str>, mut work: Work) {
-    let is_table = written.nodes[below].what == .Table && written.nodes[above].what == .Table
-    if !is_table {
-        write_value(written, above, mut work)
+/// Writes a component out of what a thing, its prefab and those below that say about it, the highest one
+/// first: value by value, and whoever stands higher goes first. A list is one value. When somebody has a
+/// shape, those of all below are left out.
+priv fn write_layers(written: Written, layers: Vec<u64>, names: Names, mut work: Work) {
+    let count: u64 = 0
+    // What is no table hides all below it.
+    while count < layers.len() && written.nodes[layers[count]].what == .Table { count += 1 }
+    if count == 0 || count == 1 && names.old.is_empty() {
+        write_value(written, layers[0], mut work)
         return
     }
-    let has_shape = shapes.any({ shape => child_of(written, above, shape).is_some() })
-    work.spots.push(Spot { json: work.json.len(), node: above })
+    let with_shape = end_of_shapes(written, layers, count, names)
+    push_spot(layers[0], mut work)
     work.json.push_byte('{')
-    for child in children_of(written, below) {
-        let name = name_of(written, child)
-        if child_of(written, above, name) is .Some(other) {
-            write_name(written, child, mut work.json)
-            write_merged(written, child, other, [], mut work)
-        } else {
-            let is_replaced = has_shape && shapes.any({ shape => shape == name })
-            if !is_replaced { write_field(written, child, mut work) }
+    let i = count
+    while i > 0 {
+        i -= 1
+        for child in children_of(written, layers[i]) {
+            let name = new_name(names, name_of(written, child))
+            // Under both names in one table it is told by `check_component`, and the new one counts.
+            if value_named(written, layers[i], name, names) != .Some(child) { continue }
+            let end = if names.shapes.any({ shape => shape == name }) { with_shape } else { count }
+            // Whatever is in a layer further down as well was written with that.
+            if i >= end || is_in_layers(written, layers, i + 1, end, name, names) { continue }
+            write_comma(mut work.json)
+            std.json.push_str_with(mut work.json, name, .{})
+            work.json.push_byte(':')
+            write_layers(written, values_named(written, layers, end, name, names), no_names(), mut work)
         }
     }
-    for child in children_of(written, above) {
-        let is_new = child_of(written, below, name_of(written, child)).is_none()
-        if is_new { write_field(written, child, mut work) }
-    }
     work.json.push_byte('}')
+}
+
+/// Behind the highest layer that has a shape, or behind the last one when none has.
+priv fn end_of_shapes(written: Written, layers: Vec<u64>, count: u64, names: Names) -> u64 {
+    if names.shapes.is_empty() { return count }
+    for i in 0..count {
+        let has_shape = names.shapes.any({ shape => value_named(written, layers[i], shape, names).is_some() })
+        if has_shape { return i + 1 }
+    }
+    count
+}
+
+priv fn is_in_layers(
+    written: Written,
+    layers: Vec<u64>,
+    from: u64,
+    end: u64,
+    name: str,
+    names: Names,
+) -> bool {
+    for i in from..end {
+        if value_named(written, layers[i], name, names).is_some() { return true }
+    }
+    false
+}
+
+/// What the first layers say about a value, the highest one first.
+priv fn values_named(written: Written, layers: Vec<u64>, end: u64, name: str, names: Names) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..end {
+        if value_named(written, layers[i], name, names) is .Some(value) { out.push(value) }
+    }
+    out
+}
+
+/// A value by its name, or by the one that it had before.
+priv fn value_named(written: Written, table: u64, name: str, names: Names) -> Option<u64> {
+    let found = child_of(written, table, name)
+    if found.is_some() { return found }
+    for one in names.old {
+        if one.new == name { return child_of(written, table, one.old) }
+    }
+    .None
+}
+
+/// The name that a value has now.
+priv fn new_name(names: Names, name: str) -> str {
+    for one in names.old {
+        if one.old == name { return one.new.clone() }
+    }
+    "$name"
 }

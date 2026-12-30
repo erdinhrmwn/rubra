@@ -827,6 +827,14 @@ pub layer Files.Memory(files: MemoryFiles): Files {
 
 The service for files, out of memory.
 
+## derive_properties
+
+```blood
+pub fn derive_properties(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused }
+```
+
+Writes `Properties` for a struct. It runs in the compiler, for `@derive(rubra.core.Properties)`.
+
 ## Level
 
 ```blood
@@ -837,8 +845,8 @@ pub struct Level {
     pub version: u64
     /// Whether it is flat, with `x` to the right and `y` down.
     pub is_flat: bool
-    /// Everything that is there: first what has an id, in the order of the file, and then what the marks of
-    /// the maps put there, row by row.
+    /// Everything that is there: first what has an id, in the order of the files, each with its parts right
+    /// behind it, and then what the maps put there.
     pub things: Vec<Thing>
     /// Pictures with many small ones in them, for `tiles`.
     pub sheets: Vec<TileSheet>
@@ -847,6 +855,13 @@ pub struct Level {
     pub maps: Vec<LevelMap>
     /// What whoever made it may want to know, and what does not stop it.
     pub notes: Vec<Mistake>
+    /// All files that it was read from, such as those with prefabs. When one of them was saved again, it is
+    /// time to read the level again.
+    pub files: Vec<str>
+    /// The squares of a level in several files that have something in them, and how many metres one is long
+    /// along each side.
+    pub squares: Vec<Square>
+    pub square_size: Option<f32>
 }
 ```
 
@@ -857,8 +872,9 @@ builds from it as often as it likes.
 
 ```blood
 pub struct Thing {
-    /// By this it is found, whatever else about it changes. What the mark of a map put there has the name of
-    /// the map with its column and row, such as `ground/20_0`.
+    /// By this it is found, whatever else about it changes. A part of a prefab is `ferry/bulb`: the thing,
+    /// and then the part. What the mark of a map put there has the name of the map with its column and row,
+    /// such as `ground/20_0`.
     pub id: str
     /// In metres. When it hangs on another thing, this is where on that. In a flat level `z` is 0.
     pub at: math.Vec3
@@ -928,6 +944,15 @@ pub fn Level.prefab(level: Level, thing: Thing) -> Option<str>
 
 The prefab that a thing is made from.
 
+## Level.square_of
+
+```blood
+pub fn Level.square_of(level: Level, thing: Thing) -> Option<Square>
+```
+
+The square that a thing lies in, or nothing when it is always there: in a level of one file, and for
+all in `level.toml`. What hangs on something lies where that lies.
+
 ## Level.tags
 
 ```blood
@@ -942,7 +967,8 @@ The words by which a game finds many things at once.
 pub fn Level.find(level: Level, id: str) -> Option<u64>
 ```
 
-The number in `things` of the one with this id.
+The number in `things` of the one with this id. A part has that of its thing before its own, such as
+`"ferry/bulb"`. It may not be there: other squares of a level come and go while a game runs.
 
 ```blood
 let start = if level.find("start") is .Some(i) { level.things[i].at } else { math.Vec3.ZERO }
@@ -954,7 +980,8 @@ let start = if level.find("start") is .Some(i) { level.things[i].at } else { mat
 pub fn Level.from_prefab(level: Level, name: str) -> Vec<u64>
 ```
 
-The numbers in `things` of all that are made from this prefab, in order.
+The numbers in `things` of all that are made from this prefab, or from one that is made from it, in
+order.
 
 ## Level.with_tag
 
@@ -963,32 +990,6 @@ pub fn Level.with_tag(level: Level, tag: str) -> Vec<u64>
 ```
 
 The numbers in `things` of all that have this tag, in order.
-
-## Level.mistake_in
-
-```blood
-pub fn Level.mistake_in(level: Level, thing: Thing, value: str, why: str) -> Mistake
-```
-
-A mistake that only whoever uses the level can find, with the line of a value of a thing, also when its
-prefab has that value. Of a value that is not there it is the line of what is around it.
-
-```blood
-level.mistake_in(thing, "body.material", "there is no material \"wod\"")
-```
-
-## Level.mistake
-
-```blood
-pub fn Level.mistake(level: Level, path: str, why: str) -> Mistake
-```
-
-Such a mistake with the line of what stands at a path of the file, such as `game.seconds` or
-`tile.stone.material`. When nothing of it is there, it is about the file as a whole.
-
-```blood
-level.mistake("thing.hero", "a level needs a hero")
-```
 
 ## TileSheet
 
@@ -1000,6 +1001,9 @@ pub struct TileSheet {
     /// How large each small one is, in dots.
     pub wide: u32
     pub high: u32
+    /// Dots around all of them, and between two of them. Only pictures from Tiled have any.
+    pub margin: u32 = 0
+    pub spacing: u32 = 0
 }
 ```
 
@@ -1057,6 +1061,22 @@ pub struct LevelMap {
 
 A map of square tiles. What its marks put there as things is in `Level.things`.
 
+## LaidTile
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct LaidTile {
+    /// Its number in `Level.tiles`.
+    pub tile: u64
+    /// Quarters of a turn with the clock.
+    pub quarters: u8 = 0
+    /// Whether left and right are swapped, before it is turned.
+    pub is_mirrored: bool = false
+}
+```
+
+A tile as it lies in a map.
+
 ## LevelMap.tile_at
 
 ```blood
@@ -1065,6 +1085,14 @@ pub fn LevelMap.tile_at(map: LevelMap, x: u64, y: u64) -> Option<u64>
 
 The number in `Level.tiles` of the tile at a place, counted from the upper left corner, or nothing when
 none is there.
+
+## LevelMap.laid_at
+
+```blood
+pub fn LevelMap.laid_at(map: LevelMap, x: u64, y: u64) -> Option<LaidTile>
+```
+
+The same with how the tile lies there. Only maps from Tiled have tiles that are mirrored or turned.
 
 ## Mistake
 
@@ -1117,6 +1145,108 @@ pub fn BadLevel.text(bad: BadLevel) -> str
 ```
 
 One line for each mistake, to be printed or shown.
+
+## PropertyKind
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum PropertyKind {
+    Flag
+    Whole
+    Number
+    Text
+    /// One of `Property.words`.
+    Word
+    Colour
+    /// Three numbers in 3D, and two in a flat level.
+    Place
+    /// The name of a file of the game.
+    File
+    List
+    /// A table of its own, or anything else.
+    Other
+}
+```
+
+What kind of value a property takes, so that an editor knows how to show it.
+
+## Property
+
+```blood
+@derive(Eq)
+pub struct Property {
+    /// Its name in a level.
+    pub name: str
+    pub kind: PropertyKind
+    /// The comment above it in the code.
+    pub about: str
+    /// Whether a level has to say it.
+    pub is_needed: bool
+    /// What it is when a level does not say it, as JSON, such as `5`, `"wood"` or `null` for nothing.
+    pub usual: str
+    /// The least and the most that it may be, when there are such limits. In a list or a place they are for
+    /// each number.
+    pub least: Option<f64>
+    pub most: Option<f64>
+    /// The words that it can be, for a choice.
+    pub words: Vec<str>
+    /// An older name that is still read.
+    pub old: str
+}
+```
+
+One value that can be set on a component.
+
+## PropertiesAttrs
+
+```blood
+pub struct PropertiesAttrs {
+    /// The least that a number may be.
+    pub least: str = ""
+    /// The most that it may be.
+    pub most: str = ""
+    /// The words that a choice has, with a space between them.
+    pub words: str = ""
+    /// The name that it had before. Files with that are still read.
+    pub old: str = ""
+}
+```
+
+What can stand beside a field of a struct with `Properties`, besides its comment. Everything is written
+as text, as an attribute takes no broken numbers.
+
+## Properties
+
+```blood
+@deriver(rubra.core.derive_properties, attrs: PropertiesAttrs)
+pub trait Properties {
+    /// The comment of the struct and all that is known about its fields before the program runs, as JSON.
+    fn described() -> str
+}
+```
+
+A struct that says itself what can be set on it: the names, kinds, usual values and comments of its
+fields, and what `@rubra.core.Properties` says beside them.
+
+```blood
+/// A coin to pick up.
+@derive(std.Json, rubra.core.Properties)
+pub struct Coin {
+    /// How many points it brings.
+    @rubra.core.Properties(least: "1", most: "100")
+    pub worth: u32 = 5
+}
+
+```
+`LevelReader.described` reads a component into such a struct, and `properties_of` lists them.
+
+## properties_of
+
+```blood
+pub fn properties_of<T: std.Json + Properties>() -> Vec<Property>
+```
+
+What can be set on a struct, in the order of its fields.
 
 ## LEVEL_VERSION
 
@@ -1179,6 +1309,19 @@ reader.component<Coin>("coin")
 reader.component<Area>("area", ["ball", "box"])
 ```
 
+## LevelReader.described
+
+```blood
+pub fn LevelReader.described<T: std.Json + Properties>(
+    mut reader: LevelReader,
+    name: str,
+    shapes: Vec<str> = [],
+)
+```
+
+The same for a struct that says with `Properties` what can be set on it. Then a level is also checked by
+the limits that are said there, old names are read, and `properties` lists all of it.
+
 ## LevelReader.game
 
 ```blood
@@ -1186,6 +1329,14 @@ pub fn LevelReader.game<T: std.Json>(mut reader: LevelReader)
 ```
 
 Names the struct for the table `game`, with whatever this game wants to know about a level.
+
+## LevelReader.described_game
+
+```blood
+pub fn LevelReader.described_game<T: std.Json + Properties>(mut reader: LevelReader)
+```
+
+The same for a struct that says with `Properties` what can be set on it.
 
 ## LevelReader.view
 
@@ -1202,7 +1353,10 @@ its camera.
 pub fn LevelReader.read(reader: LevelReader, file: str) -> Level needs { Files } fails { BadLevel }
 ```
 
-Reads the level in a file of the game.
+Reads a level of the game: a file, or a folder with `level.toml` and a file for each square of its land.
+`file` is the name of either, and may leave out `.toml`. So a game does not notice when one becomes the
+other. Whatever the level needs is read as well: the prefabs in all files of the folder `prefabs`, and
+its maps from Tiled.
 
 ## LevelReader.read_text
 
@@ -1210,7 +1364,73 @@ Reads the level in a file of the game.
 pub fn LevelReader.read_text(reader: LevelReader, file: str, text: [u8]) -> Level fails { BadLevel }
 ```
 
-Reads a level out of the bytes of a file. `file` is only the name that mistakes call it by.
+Reads a level out of the bytes of one file. `file` is only the name that mistakes call it by. It has no
+prefabs but its own, and no maps from other files.
+
+## LevelReader.components
+
+```blood
+pub fn LevelReader.components(reader: LevelReader) -> Vec<str>
+```
+
+The names of all components that this reader knows.
+
+## LevelReader.properties
+
+```blood
+pub fn LevelReader.properties(reader: LevelReader, component: str) -> Vec<Property>
+```
+
+What can be set on a component, when it was named with `described`. Of any other there is only its name.
+
+## LevelReader.about
+
+```blood
+pub fn LevelReader.about(reader: LevelReader, component: str) -> str
+```
+
+What a component is for: the comment above its struct, when it was named with `described`.
+
+## Square
+
+```blood
+@derive(Copy, Eq, Ord, Show)
+pub struct Square {
+    /// Along `x`.
+    pub x: i32
+    /// Along `z`, or along `y` in a flat level.
+    pub z: i32
+}
+```
+
+A square of the land. The one that begins in the middle of the level is 0 and 0. A thing lies in the one
+of its place, divided by `Level.square_size` and rounded down.
+
+## Level.mistake_in
+
+```blood
+pub fn Level.mistake_in(level: Level, thing: Thing, value: str, why: str) -> Mistake
+```
+
+A mistake that only whoever uses the level can find, with the line of a value of a thing, also when its
+prefab has that value. Of a value that is not there it is the line of what is around it.
+
+```blood
+level.mistake_in(thing, "body.material", "there is no material \"wod\"")
+```
+
+## Level.mistake
+
+```blood
+pub fn Level.mistake(level: Level, path: str, why: str) -> Mistake
+```
+
+Such a mistake with the line of what stands at a path of the files, such as `game.seconds` or
+`tile.stone.material`. When nothing of it is there, it is about the level as a whole.
+
+```blood
+level.mistake("thing.hero", "a level needs a hero")
+```
 
 ## Triple
 

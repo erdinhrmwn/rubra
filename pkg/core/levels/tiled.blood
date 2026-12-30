@@ -1,0 +1,175 @@
+/// Maps from Tiled: which files a level names, and whether their settings are those that can be read.
+namespace rubra.core
+
+/// A file that `file` of a map names, with the tables of both.
+@derive(Copy)
+priv struct TiledFile { map: u64, top: u64 }
+
+@derive(std.Json)
+priv struct TiledValues { at: Pair = Pair { vec: math.Vec2.ZERO }, tile: f32, file: FileName }
+
+/// What a map from Tiled is put down with.
+priv struct TiledMap {
+    /// The table at the top of its file, and its name in the level.
+    top: u64
+    name: str
+    at: math.Vec2
+    /// Metres along each side of a tile, and dots.
+    tile: f32
+    dots: u64
+    sets: Vec<TiledSet>
+    /// The numbers in `Maps.tiles` of tiles that were met before, by their number in Tiled.
+    met: std.BTreeMap<u32, u32>
+    /// The numbers of the tiles of the level by name.
+    named: std.BTreeMap<str, u32>
+    /// The ids of all objects by their number in Tiled.
+    objects: std.BTreeMap<u32, str>
+}
+
+/// Reads all files that the maps of a level name.
+priv fn read_tiled_files(
+    mut written: Written,
+    top: u64,
+    mut work: Work,
+) -> Vec<TiledFile> needs { Files } {
+    let out: Vec<TiledFile> = []
+    let .Some(home) = child_of(written, top, "map") else { return out }
+    for map in children_of(written, home) {
+        let .Some(value) = child_of(written, map, "file") else { continue }
+        let name = if written.nodes[value].what == .Text { text_of(written, value).to_owned() } else { "" }
+        if (try check_name(name)).is_err() {
+            let shown = shown_value(written, value)
+            let why = "\"map.${name_of(written, map)}.file\" has to be $A_FILE, and this is $shown"
+            tell_at(written, value, mut work, why)
+            continue
+        }
+        let bytes = Files.read(name) catch {
+            FileProblem { why, .. } => {
+                tell_at(written, value, mut work, "\"$name\" cannot be read: $why")
+                continue
+            }
+        }
+        if !has_good_size(mut written, name, bytes, mut work) { continue }
+        if take_tiled(mut written, name, bytes, mut work) is .Some(file) {
+            out.push(TiledFile { map, top: file })
+        }
+    }
+    out
+}
+
+priv fn take_tiled(mut written: Written, name: str, bytes: [u8], mut work: Work) -> Option<u64> {
+    let text = std.Vec.into_str_lossy(bytes.to_vec())
+    let before = written.text.len()
+    let top = read_json(mut written, name, text) catch {
+        std.json.Bad { at, .. } => {
+            tell(mut work.found, before + at, "this is no JSON, so it is no map that Tiled saved as .tmj")
+            return .None
+        }
+    }
+    .Some(top)
+}
+
+/// Puts down a map from Tiled: its layers of tiles as maps, and its objects as things.
+priv fn read_tiled(
+    mut written: Written,
+    known: [Known],
+    node: u64,
+    top: u64,
+    mut count: u64,
+    mut maps: Maps,
+    mut to: Building,
+    mut work: Work,
+) {
+    let .Some(values) = read_values<TiledValues>(written, node, "map", mut work) else { return }
+    let name = name_of(written, node).to_owned()
+    if !(values.tile > 0.0) {
+        let tile = child_of(written, node, "tile") ?? node
+        tell_at(written, tile, mut work, "\"map.$name.tile\" has to be more than 0 metres")
+        return
+    }
+    let .Some(dots) = check_settings(written, top, mut work) else { return }
+    let map = TiledMap {
+        top
+        name
+        at: values.at.vec
+        tile: values.tile
+        dots
+        sets: []
+        met: std.BTreeMap.new()
+        named: std.BTreeMap.new()
+        objects: std.BTreeMap.new()
+    }
+    for i in 0..maps.tiles.len() {
+        if !maps.tiles[i].name.is_empty() && map.named.get_cloned(maps.tiles[i].name).is_none() {
+            map.named.insert(maps.tiles[i].name.clone(), i.to_u32())
+        }
+    }
+    if !read_sets(written, mut map, mut maps, mut work) { return }
+    let .Some(layers) = child_of(written, top, "layers") else { return }
+    let objects: u64 = 0
+    name_objects(written, layers, mut map, mut objects)
+    if objects > MOST_THINGS {
+        let why = "a file has no more than $MOST_THINGS things, and this one has $objects objects"
+        tell_at(written, layers, mut work, why)
+        return
+    }
+    read_layers(mut written, known, layers, math.Vec2.ZERO, mut map, mut count, mut maps, mut to, mut work)
+}
+
+/// Whether the whole map is one that can be read, and how many dots a side of its tiles has.
+priv fn check_settings(written: Written, top: u64, mut work: Work) -> Option<u64> {
+    let (wide, high) = (whole_in(written, top, "tilewidth"), whole_in(written, top, "tileheight"))
+    if text_in(written, top, "type") != "map" || wide.is_none() || high.is_none() {
+        tell_at(written, top, mut work, "this is no map from Tiled")
+        return .None
+    }
+    let before = work.found.all.len()
+    if text_in(written, top, "orientation") != "orthogonal" {
+        tell_setting(written, top, "orientation", mut work, "\"Orientation\" of the map", "\"Orthogonal\"")
+    }
+    if is_set(written, top, "infinite") {
+        tell_setting(
+            written,
+            top,
+            "infinite",
+            mut work,
+            "\"Infinite\" of the map",
+            "off, as a map needs an end on each side",
+        )
+    }
+    let dots = wide ?? 0
+    if wide != high || dots == 0 {
+        tell_setting(
+            written,
+            top,
+            "tilewidth",
+            mut work,
+            "\"Tile Width\" of the map",
+            "the same as \"Tile Height\", and more than 0",
+        )
+    }
+    if work.found.all.len() == before { .Some(dots) } else { .None }
+}
+
+/// Tells about a setting in Tiled that has to be changed.
+priv fn tell_setting(written: Written, table: u64, name: str, mut work: Work, what: str, wanted: str) {
+    let value = child_of(written, table, name) ?? table
+    tell_at(written, value, mut work, "in Tiled, $what has to be $wanted")
+}
+
+/// A name that stands in a file from Tiled, which counts from the folder of that file, as one that counts
+/// from the folder of the game. Nothing when it leads out of that.
+priv fn name_beside(written: Written, top: u64, name: str) -> Option<str> {
+    let file: view Source = written.files[file_at(written.files, place_of(written, top))]
+    let parts = file.name.split("/")
+    let _ = try parts.pop()
+    for part in name.split("/") {
+        if part == ".." {
+            if (try parts.pop()).is_err() { return .None }
+        } else if part != "." {
+            parts.push(part.clone())
+        }
+    }
+    let whole = std.text.join(parts, "/")
+    if (try check_name(whole)).is_ok() { .Some(whole) } else { .None }
+}

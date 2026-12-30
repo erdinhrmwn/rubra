@@ -235,10 +235,10 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.actions` 2: actions such as "jump" in place of keys, which players can change, and what each is called on the device in use
 - [x] `game.levels` 6a: levels from files with kinds, paths, areas, points and data of the game, and messages that name the line
 - [x] `game.reload` 6a: levels that begin anew as soon as their file is saved
-- [ ] `game.ids` 6b: every thing in a level file has an id that stays, so that what points to it still does after it was renamed or moved
-- [ ] `game.level-parts` 6b: a level in several files, one for each square of the land, with ids that are there only once in all of them
-- [ ] `game.prefabs` 6b: things made once and placed many times, each with changes of its own, also inside of one another. Changing the first one changes all
-- [ ] `game.properties` 6b: what can be set on a component, with name, kind, limits and usual value, said once beside the component. Levels are checked by it, and the editor shows it
+- [x] `game.ids` 6b: every thing in a level file has an id that stays, so that what points to it still does after it was renamed or moved
+- [x] `game.level-parts` 6b: a level in several files, one for each square of the land, with ids that are there only once in all of them
+- [x] `game.prefabs` 6b: things made once and placed many times, each with changes of its own, also inside of one another. Changing the first one changes all
+- [x] `game.properties` 6b: what can be set on a component, with name, kind, limits and usual value, said once beside the component. Levels are checked by it, and the editor shows it
 - [x] `game.assets` 6a: models, pictures, sounds, fonts and levels by their name in the folder of the game, in one line and the same on every system. Also a glTF with files beside it. What is missing or
       damaged is named, and something plain stands in for it, so that the game goes on
 - [x] `game.saves` 6a: saved games that survive a crash while writing, fall back to the one before, and know their version

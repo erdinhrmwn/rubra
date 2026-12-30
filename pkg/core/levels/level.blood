@@ -13,8 +13,8 @@ pub struct Level {
     pub version: u64
     /// Whether it is flat, with `x` to the right and `y` down.
     pub is_flat: bool
-    /// Everything that is there: first what has an id, in the order of the file, and then what the marks of
-    /// the maps put there, row by row.
+    /// Everything that is there: first what has an id, in the order of the files, each with its parts right
+    /// behind it, and then what the maps put there.
     pub things: Vec<Thing>
     /// Pictures with many small ones in them, for `tiles`.
     pub sheets: Vec<TileSheet>
@@ -23,11 +23,24 @@ pub struct Level {
     pub maps: Vec<LevelMap>
     /// What whoever made it may want to know, and what does not stop it.
     pub notes: Vec<Mistake>
-    priv text: Vec<u8>
+    /// All files that it was read from, such as those with prefabs. When one of them was saved again, it is
+    /// time to read the level again.
+    pub files: Vec<str>
+    /// The squares of a level in several files that have something in them, and how many metres one is long
+    /// along each side.
+    pub squares: Vec<Square>
+    pub square_size: Option<f32>
+    /// The texts of all files, and where each one is in that.
+    priv text: str
+    priv sources: Vec<Source>
     priv json: std.bytes.Bytes
+    /// Where in the files the values in `json` stand.
+    priv spots: Vec<Spotted>
     priv parts: Vec<Part>
     priv known: Vec<str>
     priv prefabs: Vec<str>
+    /// For each prefab the number of the one that it is made from itself.
+    priv bases: Vec<u32>
     priv names: Vec<str>
     priv tags: Vec<Vec<str>>
     /// From an id to the number of its thing. Things of maps are not in it.
@@ -38,8 +51,9 @@ pub struct Level {
 
 /// Something that is there. Its name, tags, prefab and components are asked of the level.
 pub struct Thing {
-    /// By this it is found, whatever else about it changes. What the mark of a map put there has the name of
-    /// the map with its column and row, such as `ground/20_0`.
+    /// By this it is found, whatever else about it changes. A part of a prefab is `ferry/bulb`: the thing,
+    /// and then the part. What the mark of a map put there has the name of the map with its column and row,
+    /// such as `ground/20_0`.
     pub id: str
     /// In metres. When it hangs on another thing, this is where on that. In a flat level `z` is 0.
     pub at: math.Vec3
@@ -52,9 +66,14 @@ pub struct Thing {
     priv tags: u32
     priv first_part: u32
     priv end_part: u32
-    /// Where it stands in the file.
+    /// Where it stands in the files.
     priv place: u32
+    priv square: u32
 }
+
+/// Which value of the files begins at a byte of `Level.json`.
+@derive(Copy)
+priv struct Spotted { json: u32, place: u32 }
 
 /// The table of a component as JSON, as a part of `Level.json`.
 @derive(Copy)
@@ -119,24 +138,43 @@ pub fn Level.prefab(level: Level, thing: Thing) -> Option<str> {
     if thing.prefab == NOTHING { .None } else { .Some(level.prefabs[thing.prefab.to_u64()].clone()) }
 }
 
+/// The square that a thing lies in, or nothing when it is always there: in a level of one file, and for
+/// all in `level.toml`. What hangs on something lies where that lies.
+pub fn Level.square_of(level: Level, thing: Thing) -> Option<Square> {
+    if thing.square == NOTHING { .None } else { .Some(level.squares[thing.square.to_u64()]) }
+}
+
 /// The words by which a game finds many things at once.
 pub fn Level.tags(level: Level, thing: Thing) -> Vec<str> {
     if thing.tags == NOTHING { [] } else { level.tags[thing.tags.to_u64()].clone() }
 }
 
-/// The number in `things` of the one with this id.
+/// The number in `things` of the one with this id. A part has that of its thing before its own, such as
+/// `"ferry/bulb"`. It may not be there: other squares of a level come and go while a game runs.
 ///
 ///     let start = if level.find("start") is .Some(i) { level.things[i].at } else { math.Vec3.ZERO }
 pub fn Level.find(level: Level, id: str) -> Option<u64> {
-    // Only what a map put there has such an id, and hardly anybody asks for that.
-    if id.contains("/") { return level.things.find_index({ thing => thing.id == id }) }
-    level.ids.get_cloned(id)
+    let found = find_id(level.ids, level.things, id)
+    if found.is_some() || !id.contains("/") { return found }
+    // Only what a map put there is left, and hardly anybody asks for that.
+    level.things.find_index({ thing => thing.id == id })
 }
 
-/// The numbers in `things` of all that are made from this prefab, in order.
+/// The numbers in `things` of all that are made from this prefab, or from one that is made from it, in
+/// order.
 pub fn Level.from_prefab(level: Level, name: str) -> Vec<u64> {
-    let .Some(prefab) = level.prefabs.find_index({ one => one == name }) else { return [] }
-    [ i for i in 0..level.things.len() if level.things[i].prefab.to_u64() == prefab ]
+    let is_one = Vec.filled(level.prefabs.len(), false)
+    for i in 0..level.prefabs.len() {
+        let at = i.to_u32()
+        while at != NOTHING && level.prefabs[at.to_u64()] != name { at = level.bases[at.to_u64()] }
+        is_one[i] = at != NOTHING
+    }
+    let out: Vec<u64> = []
+    for i in 0..level.things.len() {
+        let prefab = level.things[i].prefab
+        if prefab != NOTHING && is_one[prefab.to_u64()] { out.push(i) }
+    }
+    out
 }
 
 /// The numbers in `things` of all that have this tag, in order.
@@ -148,65 +186,4 @@ pub fn Level.with_tag(level: Level, tag: str) -> Vec<u64> {
         if tags != NOTHING && has_it[tags.to_u64()] { out.push(i) }
     }
     out
-}
-
-/// A mistake that only whoever uses the level can find, with the line of a value of a thing, also when its
-/// prefab has that value. Of a value that is not there it is the line of what is around it.
-///
-///     level.mistake_in(thing, "body.material", "there is no material \"wod\"")
-pub fn Level.mistake_in(level: Level, thing: Thing, value: str, why: str) -> Mistake {
-    let written = read_written(level.text) catch { toml.Error { .. } => return whole_file(level.file, why) }
-    let path = value.split(".")
-    let place = thing.place.to_u64()
-    let deepest: u64 = 0
-    // The thing itself goes first. What a map put there has no table of its own.
-    if child_of(written, TOP, "thing") is .Some(things) && child_of(written, things, thing.id) is .Some(own) {
-        let node = follow(written, own, path)
-        deepest = steps_between(written, own, node)
-        if deepest > 0 { place = place_of(written, node) }
-    }
-    if level.prefab(thing) is .Some(prefab) {
-        let below = follow(written, TOP, ["prefab", prefab])
-        let node = follow(written, below, path)
-        if steps_between(written, below, node) > deepest { place = place_of(written, node) }
-    }
-    mistake_at(level, place, why)
-}
-
-/// Such a mistake with the line of what stands at a path of the file, such as `game.seconds` or
-/// `tile.stone.material`. When nothing of it is there, it is about the file as a whole.
-///
-///     level.mistake("thing.hero", "a level needs a hero")
-pub fn Level.mistake(level: Level, path: str, why: str) -> Mistake {
-    let written = read_written(level.text) catch { toml.Error { .. } => return whole_file(level.file, why) }
-    let names = path.split(".")
-    let node = follow(written, TOP, names)
-    let steps = steps_between(written, TOP, node)
-    // A table such as `thing` only stands in front of names, and has no line of its own.
-    let is_group = steps == 1 && names.len() > 1 && names[0] != "game" && names[0] != "view"
-    if steps == 0 || is_group { return whole_file(level.file, why) }
-    mistake_at(level, place_of(written, node), why)
-}
-
-/// How many names lead from a table to a value in it.
-priv fn steps_between(written: Written, table: u64, node: u64) -> u64 {
-    let count: u64 = 0
-    let at = node
-    while at != table {
-        count += 1
-        at = written.nodes[at].parent.to_u64()
-    }
-    count
-}
-
-priv fn whole_file(file: str, why: str) -> Mistake {
-    Mistake { file: file.clone(), line: 0, why: why.clone() }
-}
-
-priv fn mistake_at(level: Level, place: u64, why: str) -> Mistake {
-    let line: u64 = 1
-    for i in 0..std.num.min(place, level.text.len()) {
-        if level.text[i] == '\n' { line += 1 }
-    }
-    Mistake { file: level.file.clone(), line, why: why.clone() }
 }

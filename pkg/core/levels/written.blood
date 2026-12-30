@@ -1,8 +1,6 @@
-/// What is written in a file of TOML, as a tree in which each value knows its place in the file.
+/// What is written in the files of a level, as trees in which each value knows its place in its file.
 namespace rubra.core
 
-/// The table that everything stands in.
-priv const TOP: u64 = 0
 /// No value, in the links from one to another.
 priv const NO_NODE: u32 = 0xFFFF_FFFF
 /// Tables with more values than this find them by an index, and not one after another.
@@ -17,6 +15,9 @@ priv enum What {
     Number
     /// `true` or `false`.
     Flag
+    /// A list of JSON that is only looked at when it is needed, as it was written. It may have millions of
+    /// numbers.
+    Raw
     /// A date, a time, or a number without an end. No level has a use for them.
     Useless
 }
@@ -25,7 +26,7 @@ priv enum What {
 @derive(Copy)
 priv struct Node {
     what: What
-    /// Where it stands in the file: its name, or the value itself when it is in a list.
+    /// Where it stands in `Written.text`: its name, or the value itself when it is in a list.
     at: u32
     /// Its name and its text, as parts of `Written.text`.
     key_from: u32
@@ -41,41 +42,66 @@ priv struct Node {
     index: u32 = NO_NODE
 }
 
-/// A whole file.
+/// A file in `Written.text`, from its first byte to behind its last one. Its values hang on the node `top`.
+priv struct Source {
+    name: str
+    from: u64
+    to: u64
+    top: u64
+    /// Whether a mistake is about the file as a whole, and has no line.
+    is_whole: bool = false
+}
+
+/// All files of a level.
 priv struct Written {
-    /// The file, and after it all texts that are not in the file as they are meant, such as `"\u0041"`.
+    /// The files one behind the other. After each of them come all texts that are not in it as they are
+    /// meant, such as `"\u0041"`.
     text: str
-    /// Where the file ends in it.
-    end: u64
+    files: Vec<Source>
     nodes: Vec<Node>
     // In order and not by a hash, as names can be made up on purpose that all have the same one.
     indexes: Vec<std.BTreeMap<str, u32>>
 }
 
-/// Takes a file apart. What is no TOML, such as a name that is there twice, is refused by the package `toml`.
-priv fn read_written(bytes: [u8]) -> Written fails { toml.Error } {
+/// No file yet.
+priv fn nothing_written() -> Written { Written { text: "", files: [], nodes: [], indexes: [] } }
+
+/// Adds the text of a file, with a table for all that will be found in it, and returns that.
+priv fn add_file(mut written: Written, name: str, text: str) -> u64 {
+    let (from, top) = (written.text.len(), written.nodes.len())
+    written.text.push(text)
+    written.files.push(Source { name: name.clone(), from, to: written.text.len(), top })
+    // So that no two files begin at the same place, also when one is empty.
+    written.text.push("\n")
+    let at = from.to_u32()
+    written.nodes.push(Node { what: .Table, at, key_from: at, key_to: at, parent: NO_NODE })
+    top
+}
+
+/// Takes a file of TOML apart, and returns the table that everything stands in. What is no TOML, such as a
+/// name that is there twice, is refused by the package `toml`.
+priv fn read_toml(mut written: Written, name: str, bytes: [u8]) -> u64 fails { toml.Error } {
     let doc = toml.parse_cst_bytes_with(bytes, .V1_0)?
-    let written = Written { text: toml.decode_utf8(bytes)?, end: bytes.len(), nodes: [], indexes: [] }
-    let top = Node { what: .Table, at: 0, key_from: 0, key_to: 0, parent: NO_NODE }
-    written.nodes.push(top)
+    let top = add_file(mut written, name, toml.decode_utf8(bytes)?)
     for section in doc.sections {
         let table = match section.kind {
-            .Root => TOP
-            .Table => open_table(mut written, section.header_keys, section.header_keys.len())
-            .ArrayTable => add_table(mut written, section.header_keys)
+            .Root => top
+            .Table => walk_down(mut written, top, section.header_keys, section.header_keys.len())
+            .ArrayTable => add_table(mut written, top, section.header_keys)
         }
         for item in section.items {
             if item is .Entry(entry) { add_value(mut written, table, entry.keys, entry.value) }
         }
     }
-    written
+    top
+}
+
+/// The file that is read at the moment.
+priv fn last_file(written: Written) -> view Source from { written } {
+    written.files[written.files.len() - 1]
 }
 
 /// The table that the first `count` of these names lead to. What is missing on the way is made.
-priv fn open_table(mut written: Written, keys: Vec<toml.KeySegment>, count: u64) -> u64 {
-    walk_down(mut written, TOP, keys, count)
-}
-
 priv fn walk_down(mut written: Written, from: u64, keys: Vec<toml.KeySegment>, count: u64) -> u64 {
     let table = from
     for i in 0..count {
@@ -92,11 +118,11 @@ priv fn walk_down(mut written: Written, from: u64, keys: Vec<toml.KeySegment>, c
 }
 
 /// One more table at the end of a list of tables.
-priv fn add_table(mut written: Written, keys: Vec<toml.KeySegment>) -> u64 {
+priv fn add_table(mut written: Written, top: u64, keys: Vec<toml.KeySegment>) -> u64 {
     let end = keys.len() - 1
-    let table = open_table(mut written, keys, end)
+    let table = walk_down(mut written, top, keys, end)
     let list = child_of(written, table, keys[end].name) ?? add_node(mut written, table, keys[end], .List)
-    add_item(mut written, list, .Table, keys[end].span.start)
+    add_item(mut written, list, .Table, last_file(written).from + keys[end].span.start)
 }
 
 priv fn add_value(mut written: Written, table: u64, keys: Vec<toml.KeySegment>, value: toml.CstValue) {
@@ -109,14 +135,17 @@ priv fn add_value(mut written: Written, table: u64, keys: Vec<toml.KeySegment>, 
 /// Gives a new node its value, and makes nodes for all that is in it.
 priv fn fill_node(mut written: Written, node: u64, value: toml.CstValue) {
     match value {
-        .Scalar(span) => fill_scalar(mut written, node, span.start, span.end)
+        .Scalar(span) => {
+            let from = last_file(written).from
+            fill_scalar(mut written, node, from + span.start, from + span.end)
+        }
         .InlineTable(table) => {
             for entry in table.entries { add_value(mut written, node, entry.keys, entry.value) }
         }
         .Array(list) => {
             written.nodes[node].what = .List
             for item in list.items {
-                let one = add_item(mut written, node, .Table, item.value_span.start)
+                let one = add_item(mut written, node, .Table, last_file(written).from + item.value_span.start)
                 fill_node(mut written, one, item.value)
             }
         }
@@ -124,7 +153,8 @@ priv fn fill_node(mut written: Written, node: u64, value: toml.CstValue) {
 }
 
 priv fn add_node(mut written: Written, table: u64, key: toml.KeySegment, what: What) -> u64 {
-    let (from, to) = (key.span.start, key.span.end)
+    let begin = last_file(written).from
+    let (from, to) = (begin + key.span.start, begin + key.span.end)
     // A name in quotes stands behind the file as it is meant.
     let as_written: view str = written.text[from..to]
     if as_written != key.name {
@@ -132,7 +162,7 @@ priv fn add_node(mut written: Written, table: u64, key: toml.KeySegment, what: W
         written.text.push(key.name)
         to = written.text.len()
     }
-    let at = key.span.start.to_u32()
+    let at = (begin + key.span.start).to_u32()
     let node = Node { what, at, key_from: from.to_u32(), key_to: to.to_u32(), parent: table.to_u32() }
     hang(mut written, table, node)
 }
@@ -218,7 +248,7 @@ priv fn names_in_table(written: Written, table: u64) -> Vec<str> {
     [ name_of(written, child).to_owned() for child in children_of(written, table) ]
 }
 
-/// Where a value stands in the file, in bytes.
+/// Where a value stands in `Written.text`, in bytes.
 priv fn place_of(written: Written, node: u64) -> u64 { written.nodes[node].at.to_u64() }
 
 /// What this path leads to, such as `["thing", "ferry", "path"]`, or how far it could be followed.

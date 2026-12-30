@@ -1,0 +1,165 @@
+/// Files of JSON as the same trees as those of TOML, so that each value knows its place in them too.
+namespace rubra.core
+
+/// Lists with these names are taken apart. All others stay as they are written, as the tiles of a map are
+/// millions of numbers.
+priv const OPENED_LISTS: [str; 6] = ["layers", "tilesets", "objects", "tiles", "properties", "animation"]
+
+/// Takes a file of JSON apart, and returns the table that everything stands in.
+priv fn read_json(mut written: Written, name: str, text: str) -> u64 fails { std.json.Bad } {
+    let top = add_file(mut written, name, text)
+    let bytes = std.bytes.of_str(text)
+    let pull = std.json.Pull.new(bytes)
+    if pull.peek_kind()? != .Object {
+        fail std.json.Bad { at: pull.offset(), expected: "a table", found: .Other }
+    }
+    fill_table(mut written, top, bytes, mut pull)?
+    top
+}
+
+priv fn fill_table(
+    mut written: Written,
+    table: u64,
+    bytes: [u8],
+    mut pull: std.json.Pull,
+) fails { std.json.Bad } {
+    let from = last_file(written).from
+    pull.enter_object()?
+    while true {
+        let next = pull.next_field_key()?
+        let .Some(key) = next else { break }
+        let end = end_of_key(bytes, pull.offset())
+        let (key_from, key_to) = (from + end - key.len(), from + end)
+        if has_escape(key) {
+            let name = std.json.key_str(key)?
+            key_from = written.text.len()
+            written.text.push(name)
+            key_to = written.text.len()
+        }
+        let is_opened = is_opened_list(written.text[key_from..key_to])
+        let node = hang(mut written, table, Node {
+            what: .Table
+            at: (from + end - key.len()).to_u32()
+            key_from: key_from.to_u32()
+            key_to: key_to.to_u32()
+            parent: table.to_u32()
+        })
+        fill_json(mut written, node, is_opened, bytes, mut pull)?
+    }
+}
+
+priv fn has_escape(bytes: [u8]) -> bool {
+    for c in bytes {
+        if c == '\\' { return true }
+    }
+    false
+}
+
+/// Where the name ends that stands before the value at a byte: behind it come a quote, a colon and spaces.
+priv fn end_of_key(bytes: [u8], value: u64) -> u64 {
+    let at = value - 1
+    while bytes[at] != ':' { at -= 1 }
+    while bytes[at] != '"' { at -= 1 }
+    at
+}
+
+priv fn is_opened_list(name: str) -> bool {
+    for one in OPENED_LISTS {
+        if one == name { return true }
+    }
+    false
+}
+
+/// Gives a node the value that comes next.
+priv fn fill_json(
+    mut written: Written,
+    node: u64,
+    is_opened: bool,
+    bytes: [u8],
+    mut pull: std.json.Pull,
+) fails { std.json.Bad } {
+    let from = last_file(written).from
+    let begin = pull.offset()
+    let what = match pull.peek_kind()? {
+        .Object => {
+            fill_table(mut written, node, bytes, mut pull)?
+            return
+        }
+        .Array if is_opened => {
+            written.nodes[node].what = .List
+            pull.enter_array()?
+            while pull.next_elem_kind()?.is_some() {
+                let one = add_item(mut written, node, .Table, from + pull.offset())
+                fill_json(mut written, one, false, bytes, mut pull)?
+            }
+            return
+        }
+        .Array => What.Raw
+        .Str => What.Text
+        .Number => What.Number
+        .Bool => What.Flag
+        .Null => What.Useless
+    }
+    let raw = pull.read_raw()?
+    let (first, end) = (from + begin, from + begin + raw.len())
+    if what == .Text {
+        first += 1
+        end -= 1
+        if has_escape(raw) {
+            let at = begin
+            let meant = std.json.get_str(bytes, mut at)?
+            first = written.text.len()
+            written.text.push(meant)
+            end = written.text.len()
+        }
+    }
+    written.nodes[node].what = what
+    written.nodes[node].from = first.to_u32()
+    written.nodes[node].to = end.to_u32()
+}
+
+/// A text in a table, or an empty one when it is not there.
+priv fn text_in(written: Written, table: u64, name: str) -> str {
+    let .Some(value) = child_of(written, table, name) else { return "" }
+    if written.nodes[value].what == .Text { "${text_of(written, value)}" } else { "" }
+}
+
+/// A number in a table, or what it is when it is not there.
+priv fn number_in(written: Written, table: u64, name: str, usual: f32) -> f32 {
+    let .Some(value) = child_of(written, table, name) else { return usual }
+    number_of(written, value) ?? usual
+}
+
+/// A whole number from 0 up in a table, or nothing when there is none.
+priv fn whole_in(written: Written, table: u64, name: str) -> Option<u64> {
+    let .Some(value) = child_of(written, table, name) else { return .None }
+    if written.nodes[value].what != .Number { return .None }
+    let number = std.num.parse_u32(text_of(written, value)) catch {
+        std.Malformed { .. } | std.Overflow => return .None
+    }
+    .Some(number.to_u64())
+}
+
+/// Whether something in a table is `true`.
+priv fn is_set(written: Written, table: u64, name: str) -> bool {
+    let .Some(value) = child_of(written, table, name) else { return false }
+    written.nodes[value].what == .Flag && text_of(written, value) == "true"
+}
+
+/// Puts a table or a value into a tree that no file has like that, with the place in a file that it is made
+/// of.
+priv fn add_made(mut written: Written, table: u64, name: str, what: What, text: str, at: u32) -> u64 {
+    let key_from = written.text.len()
+    written.text.push(name)
+    let from = written.text.len()
+    written.text.push(text)
+    hang(mut written, table, Node {
+        what
+        at
+        key_from: key_from.to_u32()
+        key_to: from.to_u32()
+        from: from.to_u32()
+        to: written.text.len().to_u32()
+        parent: table.to_u32()
+    })
+}

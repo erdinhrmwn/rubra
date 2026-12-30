@@ -1,327 +1,205 @@
-/// Prefabs and things: from what is written about them to where they are and what they are like.
+/// Things and their parts: from what the files, and all prefabs below them, say to where they are and what
+/// they are like.
 namespace rubra.core
 
-/// How many things one file may name.
-priv const MOST_THINGS: u64 = 20_000
-/// How many things a level may have in all.
-priv const MOST_PLACED: u64 = 200_000
-/// The longest id.
-priv const LONGEST_ID: u64 = 64
-/// Beyond so many metres from the middle, places are only right to 2 millimetres.
-priv const FAR: f32 = 16_384.0
-
-/// What a thing or a prefab says besides its components.
-priv const OWN_NAMES: [str; 6] = ["name", "is", "at", "turn", "on", "tags"]
-/// What only the full format has, and this reader refuses.
-priv const LATER_NAMES: [str; 3] = ["part", "without", "gone"]
-
-/// A prefab that was read.
-@derive(Copy)
-priv struct Prefab {
-    /// Its name and tags in the lists of `Building`.
-    name: u32 = NOTHING
-    tags: u32 = NOTHING
-    first_part: u32 = 0
-    end_part: u32 = 0
+/// Something that is about to be put down.
+priv struct Instance {
+    /// Empty for a prefab of which nothing is placed yet. See `Stamp`.
+    id: str = ""
+    /// All tables that say something about it, the highest one first: its own, and then those of prefabs.
+    layers: Vec<u64>
+    /// How many of them are its own. Only those say where it is.
+    own: u64 = 0
+    /// How many of them belong to a thing and not to a prefab. What is missing in those is a mistake.
+    mine: u64 = 0
+    prefab: u32 = NOTHING
+    /// The number of the thing that it is a part of.
+    on: Option<u64> = .None
+    /// Where it is when no table says so.
+    at: math.Vec3 = math.Vec3.ZERO
+    turn: math.Vec3 = math.Vec3.ZERO
+    /// Whether this is only a prefab, to see what becomes of it.
+    is_trial: bool = false
+    /// In how many prefabs it stands.
+    deep: u64 = 0
+    /// Where the thing stands in the files that all this belongs to.
+    place: u64 = 0
 }
 
-/// A level that is not finished yet.
-priv struct Building {
-    things: Vec<Thing>
-    parts: Vec<Part>
-    /// For each of `parts`, the table that it was made of, or nothing when no value is missing in it.
-    lacking: Vec<bool>
-    sources: Vec<u32>
-    prefab_names: Vec<str>
-    prefab_ids: std.BTreeMap<str, u32>
-    prefabs: Vec<Prefab>
-    names: Vec<str>
-    tags: Vec<Vec<str>>
-    ids: std.BTreeMap<str, u64>
-}
-
-priv fn no_building() -> Building {
-    Building {
-        things: []
-        parts: []
-        lacking: []
-        sources: []
-        prefab_names: []
-        prefab_ids: std.BTreeMap.new()
-        prefabs: []
-        names: []
-        tags: []
-        ids: std.BTreeMap.new()
-    }
-}
-
-/// Reads all prefabs, so that things find them wherever they stand in the file.
-priv fn read_prefabs(written: Written, known: [Known], is_flat: bool, mut to: Building, mut work: Work) {
-    for node in tables_of(written, "prefab", mut work) {
-        let prefab = Prefab { first_part: to.parts.len().to_u32() }
-        for value in children_of(written, node) {
-            let name = name_of(written, value)
-            match name {
-                "name" => prefab.name = read_name(written, value, mut to, mut work)
-                "tags" => prefab.tags = read_tags(written, value, mut to, mut work)
-                "at" | "turn" | "on" => {
-                    let why = "a prefab has no \"$name\". Each thing made from it has its own"
-                    tell_at(written, value, mut work, why)
-                }
-                "is" => tell_later(written, value, mut work, "prefabs that are made from others")
-                "mark" => if !is_flat { tell_flat(written, value, mut work) }
-                _ => add_part(written, known, value, .None, true, mut to, mut work)
-            }
-        }
-        prefab.end_part = to.parts.len().to_u32()
-        to.prefab_ids.insert(name_of(written, node).to_owned(), to.prefabs.len().to_u32())
-        to.prefab_names.push(name_of(written, node).to_owned())
-        to.prefabs.push(prefab)
-    }
-}
-
-/// Reads all things that have an id.
-priv fn read_things(written: Written, known: [Known], is_flat: bool, mut to: Building, mut work: Work) {
-    let .Some(home) = child_of(written, TOP, "thing") else { return }
+/// Reads all things with an id that stand in the table `top` of a file.
+priv fn read_things(written: Written, known: [Known], top: u64, mut to: Building, mut work: Work) {
+    let .Some(home) = child_of(written, top, "thing") else { return }
     let count = written.nodes[home].count.to_u64()
     if count > MOST_THINGS && written.nodes[home].what == .Table {
-        let twenty = follow_to(written, home, MOST_THINGS)
+        let first_too_many = nth_child(written, home, MOST_THINGS)
         let why = "a file has no more than $MOST_THINGS things, and this one has $count"
-        tell_at(written, twenty, mut work, why)
+        tell_at(written, first_too_many, mut work, why)
         return
     }
-    for node in tables_of(written, "thing", mut work) {
-        read_thing(written, known, node, is_flat, mut to, mut work)
+    for node in tables_of(written, top, "thing", mut work) {
+        let one = Instance { id: name_of(written, node).to_owned(), layers: [node] }
+        read_thing(written, known, node, one, mut to, mut work)
     }
-    hang_things(written, home, mut to, mut work)
 }
 
 /// The value with this number in a table.
-priv fn follow_to(written: Written, table: u64, number: u64) -> u64 {
+priv fn nth_child(written: Written, table: u64, number: u64) -> u64 {
     let at = written.nodes[table].first
     for _ in 0..number { at = written.nodes[at.to_u64()].next }
     at.to_u64()
 }
 
+/// Reads a thing out of its own table `node`, and puts it down with all its parts.
 priv fn read_thing(
     written: Written,
     known: [Known],
     node: u64,
-    is_flat: bool,
+    move one: Instance,
     mut to: Building,
     mut work: Work,
 ) {
-    let id = name_of(written, node).to_owned()
-    let (at, turn) = (math.Vec3.ZERO, math.Vec3.ZERO)
-    let (name, tags, prefab) = (NOTHING, NOTHING, NOTHING)
-    let is_sound = true
-    let first_part = to.parts.len()
-    if child_of(written, node, "is") is .Some(value) {
-        prefab = find_prefab(written, value, to, mut work)
-        is_sound = prefab != NOTHING
+    check_said(written, known, node, .Thing, to.is_flat, mut to, mut work)
+    if to.ids.get_cloned(one.id) is .Some(other) {
+        tell_twice_id(written, node, one.id, to.things[other].place.to_u64(), mut work)
+        return
     }
-    for value in children_of(written, node) {
-        match name_of(written, value) {
-            "is" => {}
-            "name" => name = read_name(written, value, mut to, mut work)
-            "tags" => tags = read_tags(written, value, mut to, mut work)
-            "at" => at = read_place(written, value, is_flat, mut work)
-            "turn" => turn = read_turn(written, value, is_flat, mut work)
-            // Who that is can only be said when all have been read.
-            "on" => {}
-            "mark" => {
-                let why = "only a prefab or a tile has a \"mark\""
-                tell_at(written, value, mut work, why)
-            }
-            _ => {
-                let below = prefab_of(to, prefab)
-                if is_sound { add_part(written, known, value, below, false, mut to, mut work) }
-            }
+    one.own = 1
+    one.mine = 1
+    one.place = place_of(written, node)
+    if child_of(written, node, "is") is .Some(value) {
+        one.prefab = find_prefab(written, value, to, mut work)
+        let is_sound = one.prefab != NOTHING && to.prefabs[one.prefab.to_u64()].is_sound
+        // Its prefab has mistakes of its own, and without it whatever else is said here makes no sense.
+        if is_sound {
+            one.layers.append_copy(chain_of(to, one.prefab))
+        } else {
+            one = Instance { id: one.id, layers: [], place: one.place }
         }
     }
-    if prefab_of(to, prefab) is .Some(below) {
-        if name == NOTHING { name = below.name }
-        if tags == NOTHING { tags = below.tags }
-        share_parts(written, known, node, below, first_part, mut to, mut work)
-    }
-    to.ids.insert(id.clone(), to.things.len())
-    to.things.push(Thing {
-        id
-        at
-        turn
-        on: .None
-        prefab
-        name
-        tags
-        first_part: first_part.to_u32()
-        end_part: to.parts.len().to_u32()
-        place: written.nodes[node].at
-    })
+    let number = to.things.len()
+    to.ids.insert(one.id.clone(), number)
+    place_thing(written, known, one, mut to, mut work)
+    if number == to.things.len() { return }
+    if child_of(written, node, "on") is .Some(value) { to.hangs.push(Hang { thing: number, node: value }) }
 }
 
-priv fn prefab_of(from: Building, number: u32) -> Option<Prefab> {
-    if number == NOTHING { .None } else { .Some(from.prefabs[number.to_u64()]) }
-}
-
-/// Reads a component of a thing or prefab, with what a prefab `below` it says about the same.
-priv fn add_part(
-    written: Written,
-    known: [Known],
-    node: u64,
-    below: Option<Prefab>,
-    is_prefab: bool,
-    mut to: Building,
-    mut work: Work,
-) {
-    let name = name_of(written, node)
-    let .Some(number) = number_of_known(known, name) else {
-        tell_unknown(written, known, node, mut work)
-        return
-    }
-    if has_two_shapes(written, known[number].shapes, node, mut work) { return }
-
-    let from = work.json.len()
-    if from > MOST_JSON {
-        let why = "with this one, the components of all things take more than 64 MB. Use smaller prefabs"
-        tell_at(written, node, mut work, why)
-        return
-    }
-    work.spots.clear()
-    let other = same_part(to, below, number)
-    if other is .Some(i) {
-        write_merged(written, to.sources[i].to_u64(), node, known[number].shapes, mut work)
-    } else {
-        write_value(written, node, mut work)
-    }
-    let is_whole = check_table(written, known[number], name, 3, from, is_prefab, mut work)
-    to.parts.push(Part { known: number.to_u32(), from: from.to_u32(), to: work.json.len().to_u32() })
-    to.lacking.push(!is_whole)
-    to.sources.push(node.to_u32())
-}
-
-/// The part of a prefab with this component.
-priv fn same_part(from: Building, prefab: Option<Prefab>, known: u64) -> Option<u64> {
-    let .Some(below) = prefab else { return .None }
-    for i in below.first_part.to_u64()..below.end_part.to_u64() {
-        if from.parts[i].known.to_u64() == known { return .Some(i) }
+/// What the first `count` layers say about something, the highest one first.
+priv fn said(written: Written, layers: Vec<u64>, count: u64, name: str) -> Option<u64> {
+    for i in 0..count {
+        if child_of(written, layers[i], name) is .Some(value) { return .Some(value) }
     }
     .None
 }
 
-/// Gives a thing what its prefab has and it does not speak of.
-priv fn share_parts(
+/// Puts a thing down, and then its parts right behind it.
+priv fn place_thing(
     written: Written,
     known: [Known],
-    node: u64,
-    below: Prefab,
-    first_own: u64,
+    one: Instance,
     mut to: Building,
     mut work: Work,
 ) {
-    let end_own = to.parts.len()
-    for i in below.first_part.to_u64()..below.end_part.to_u64() {
-        let part = to.parts[i]
-        if has_part(to, first_own, end_own, part.known) { continue }
-        if to.lacking[i] { tell_lacking(written, known, node, to.sources[i].to_u64(), mut work) }
-        to.parts.push(part)
-        to.lacking.push(false)
-        to.sources.push(to.sources[i])
+    if !has_room(1, one.place, one.is_trial, mut to, mut work) { return }
+    let all = one.layers.len()
+    let first_part = to.parts.len()
+    let root = to.things.len()
+    place_components(written, known, one, mut to, mut work)
+    let (at, turn) = (one.at, one.turn)
+    if said(written, one.layers, one.own, "at") is .Some(value) {
+        at = read_place(written, value, to.is_flat, mut work)
     }
-}
-
-priv fn has_part(from: Building, first: u64, end: u64, known: u32) -> bool {
-    for i in first..end {
-        if from.parts[i].known == known { return true }
+    if said(written, one.layers, one.own, "turn") is .Some(value) {
+        turn = read_turn(written, value, to.is_flat, mut work)
     }
-    false
+    let (name, tags) = (NOTHING, NOTHING)
+    if said(written, one.layers, all, "name") is .Some(value) {
+        name = read_name(written, value, mut to, mut work)
+    }
+    if said(written, one.layers, all, "tags") is .Some(value) {
+        tags = read_tags(written, value, mut to, mut work)
+    }
+    let has_table = one.own > 0 && !one.layers.is_empty()
+    let place = if has_table { place_of(written, one.layers[0]) } else { one.place }
+    to.things.push(Thing {
+        id: one.id.clone()
+        at
+        turn
+        on: one.on
+        prefab: one.prefab
+        name
+        tags
+        first_part: first_part.to_u32()
+        end_part: to.parts.len().to_u32()
+        place: place.to_u32()
+        square: NOTHING
+    })
+    place_parts(written, known, one, root, mut to, mut work)
 }
 
-/// A thing takes a component from its prefab as it is, and a value is missing in that.
-priv fn tell_lacking(written: Written, known: [Known], node: u64, source: u64, mut work: Work) {
-    if is_enough(written, node, mut work) { return }
-    let name = name_of(written, source)
-    let .Some(number) = number_of_known(known, name) else { return }
-    let from = work.json.len()
-    work.spots.clear()
-    write_value(written, source, mut work)
-    let run = known[number].check
-    let again = ""
-    let bad = run(work.json.view_range(from, work.json.len()).to_vec(), mut again)
-    work.json.truncate(from)
-    let missing = if bad is .Some(one) { one.field.clone() ?? "" } else { "" }
-    tell_at(written, node, mut work, "\"$name\" needs a \"$missing\", and its prefab has none")
-}
+/// A component of something that is put down: its number, and a table that says something about it.
+@derive(Copy)
+priv struct Saying { known: u64, layer: u64, node: u64 }
 
-/// Looks up on whom each thing hangs.
-priv fn hang_things(written: Written, home: u64, mut to: Building, mut work: Work) {
-    for i in 0..to.things.len() {
-        let .Some(node) = child_of(written, home, to.things[i].id) else { continue }
-        let .Some(value) = child_of(written, node, "on") else { continue }
-        if written.nodes[value].what != .Text {
-            tell_at(written, value, mut work, "\"on\" has to be the id of a thing, in quotes")
+/// Gives something its components, each out of all layers that speak of it.
+priv fn place_components(
+    written: Written,
+    known: [Known],
+    one: Instance,
+    mut to: Building,
+    mut work: Work,
+) {
+    let sayings = sayings_of(written, known, one, mut work)
+    let done: Vec<u64> = []
+    for saying in sayings {
+        if done.contains(saying.known) { continue }
+        done.push(saying.known)
+        let tables = [ other.node for other in sayings if other.known == saying.known ]
+        if saying.layer < one.mine {
+            let (part, _) = make_part(written, known, saying.known, tables, false, mut work)
+            to.parts.push(part)
             continue
         }
-        let id = text_of(written, value)
-        if to.ids.get_cloned(id) is .Some(other) {
-            to.things[i].on = .Some(other)
-        } else if child_of(written, home, id).is_none() {
-            tell_no_thing(written, home, value, mut work)
+        let made = shared_part(written, known, saying.known, tables, mut to, mut work)
+        to.parts.push(to.resolved[made].part)
+        if to.resolved[made].lacks.is_empty() { continue }
+        let name: view str = known[saying.known].name
+        let why = "\"$name\" needs a \"${to.resolved[made].lacks}\", and its prefab has none"
+        if one.is_trial {
+            to.lacks.push(Lack { thing: to.things.len(), why })
+        } else {
+            tell(mut work.found, one.place, why)
         }
     }
-    find_rings(written, home, to, mut work)
 }
 
-priv fn tell_no_thing(written: Written, home: u64, value: u64, mut work: Work) {
-    let id = text_of(written, value)
-    if id.contains("/") {
-        let why = "nothing can hang on \"$id\", as that is no id of a thing in this file"
-        tell_at(written, value, mut work, why)
-        return
-    }
-    if is_enough(written, value, mut work) { return }
-    let near = suggestion(id, names_in_table(written, home))
-    tell_at(written, value, mut work, "there is no thing \"$id\" to hang on$near")
-}
-
-/// Finds things that hang on each other in a ring. Each is gone through once.
-priv fn find_rings(written: Written, home: u64, from: Building, mut work: Work) {
-    // For each thing, from which one it was reached first.
-    let reached = Vec.filled(from.things.len(), std.u64.MAX)
-    for start in 0..from.things.len() {
-        let at = start
-        while reached[at] == std.u64.MAX {
-            reached[at] = start
-            let .Some(next) = from.things[at].on else { break }
-            at = next
+/// All that the layers say about components, the highest layer first, but for what one further up leaves
+/// out with `without`.
+priv fn sayings_of(written: Written, known: [Known], one: Instance, mut work: Work) -> Vec<Saying> {
+    let out: Vec<Saying> = []
+    let left_out: Vec<u64> = []
+    for layer in 0..one.layers.len() {
+        for node in children_of(written, one.layers[layer]) {
+            let .Some(number) = number_of_known(known, name_of(written, node)) else { continue }
+            if !left_out.contains(number) { out.push(Saying { known: number, layer, node }) }
         }
-        let is_ring = reached[at] == start && from.things[at].on.is_some() && comes_back(from.things, at)
-        if is_ring { tell_ring(written, home, from.things, at, mut work) }
+        if child_of(written, one.layers[layer], "without") is .Some(value) {
+            for word in children_of(written, value) {
+                let name = text_of(written, word)
+                let .Some(number) = number_of_known(known, name) else { continue }
+                left_out.push(number)
+                let below_it = [ one.layers[i] for i in layer + 1..one.layers.len() ]
+                if said(written, below_it, below_it.len(), name).is_none() {
+                    tell_at(written, word, mut work, "there is no \"$name\" here that could be left out")
+                }
+            }
+        }
     }
+    out
 }
 
-/// Whether whoever follows `on` from here comes back to here.
-priv fn comes_back(things: Vec<Thing>, start: u64) -> bool {
-    let at = start
-    for _ in 0..things.len() {
-        let .Some(next) = things[at].on else { return false }
-        if next == start { return true }
-        at = next
-    }
-    false
-}
-
-priv fn tell_ring(written: Written, home: u64, things: Vec<Thing>, start: u64, mut work: Work) {
-    let names = [things[start].id.clone()].to_vec()
-    let at = things[start].on ?? start
-    while at != start && names.len() < 5 {
-        names.push(things[at].id.clone())
-        at = things[at].on ?? start
-    }
-    if at != start { names.push("...") }
-    let value = follow(written, home, [things[start].id.clone(), "on"])
-    if names.len() == 1 {
-        tell_at(written, value, mut work, "\"${names[0]}\" hangs on itself")
-        return
-    }
-    tell_at(written, value, mut work, "these hang on each other in a ring: ${std.text.join(names, ", ")}")
+/// Tells that an id is there twice, with both places.
+priv fn tell_twice_id(written: Written, node: u64, id: str, other: u64, mut work: Work) {
+    if is_enough(written, node, mut work) { return }
+    let place = shown_place(written, other, place_of(written, node))
+    tell_at(written, node, mut work, "the id \"$id\" is also in $place")
 }

@@ -1,0 +1,193 @@
+namespace rubra.core
+
+/// The lamp post of the format page, with components that the tests know: nine lines from the fourth on.
+priv const LAMP: str = "[prefab.lamp]
+look.model = 'lamp'
+body.box = [1, 4, 1]
+[prefab.lamp.part.bulb]
+at = [0, 3.8, 0]
+coin.worth = 12
+[prefab.lamp.part.moths]
+on = 'bulb'
+door = { leads_to = 'x', seconds = 6 }
+"
+
+priv fn ids_of(level: Level) -> Vec<str> { [ thing.id.clone() for thing in level.things ] }
+
+/// How many points the coin of a thing or part brings.
+priv fn worth_of(level: Level, id: str) -> u32 fails { std.NotFound } {
+    got<TestCoin>(level, level.find(id).get()?, "coin")?.worth
+}
+
+test "game.prefabs: a thing made from a prefab has its parts, which hang on it" {
+    let things = "[thing.a]\nis = 'lamp'\nat = [5, 0, 0]\n[thing.b]\nis = 'lamp'\n[thing.c]\non = 'b/bulb'"
+    let level = read_test("$LAMP$things")?
+    assert ids_of(level) == ["a", "a/bulb", "a/moths", "b", "b/bulb", "b/moths", "c"]
+    assert level.things[1].at == math.Vec3.new(0.0, 3.8, 0.0) && level.things[1].on == .Some(0)
+    // The moths go along with the bulb, each with that of their own lamp.
+    assert level.things[2].on == .Some(1) && level.things[5].on == .Some(4)
+    assert level.things[6].on == .Some(4)
+    assert worth_of(level, "b/bulb")? == 12 && got<TestDoor>(level, 5, "door")?.seconds == 6.0
+    assert level.from_prefab("lamp") == [0, 3] && level.prefab(level.things[1]) == .None
+}
+
+test "game.prefabs: a thing changes one value of a part, and all others follow the prefab" {
+    let change = "part.moths.door.leads_to = 'y'\npart.bulb.at = [0, 9, 0]\nwithout = ['body']"
+    let level = read_test("$LAMP[thing.a]\nis = 'lamp'\n$change\n[thing.b]\nis = 'lamp'")?
+    let door = got<TestDoor>(level, 2, "door")?
+    assert door.leads_to == "y" && door.seconds == 6.0 && level.things[2].on == .Some(1)
+    assert level.things[1].at.y == 9.0 && worth_of(level, "a/bulb")? == 12
+    assert level.component<TestBody>(level.things[0], "body").is_none()
+    assert level.component<TestLook>(level.things[0], "look").is_some()
+    // The other one is as the prefab says.
+    assert level.component<TestBody>(level.things[3], "body").is_some() && level.things[4].at.y == 3.8
+    assert got<TestDoor>(level, 5, "door")?.leads_to == "x"
+}
+
+test "game.prefabs: a part that is gone is not there, and whatever hangs on it is told" {
+    let level = read_test("$LAMP[thing.a]\nis = 'lamp'\npart.moths.gone = true")?
+    assert ids_of(level) == ["a", "a/bulb"]
+    assert wrong("$LAMP[thing.a]\nis = 'lamp'\npart.bulb.gone = true")
+        == "a.toml:15: \"bulb\" is gone here, and \"moths\" hangs on it"
+    // Somebody above can bring back what a prefab took away.
+    let dark = "$LAMP[prefab.dark]\nis = 'lamp'\npart.moths.gone = true\n"
+    assert ids_of(read_test("$dark[thing.a]\nis = 'dark'")?) == ["a", "a/bulb"]
+    let back = read_test("$dark[thing.a]\nis = 'dark'\npart.moths.gone = false")?
+    assert ids_of(back) == ["a", "a/bulb", "a/moths"]
+}
+
+test "game.prefabs: prefabs stand in one another, and every layer can change a value" {
+    let street = "[prefab.street]\npart.one.is = 'lamp'\npart.two.is = 'lamp'\n"
+    street.push("part.two.part.bulb.coin.worth = 9\n")
+    let things = "[thing.a]\nis = 'street'\n[thing.b]\nis = 'street'\npart.one.part.bulb.coin.worth = 7\n"
+    let level = read_test("$LAMP$street$things")?
+    assert ids_of(level)[..7]
+        == ["a", "a/one", "a/one/bulb", "a/one/moths", "a/two", "a/two/bulb", "a/two/moths"]
+    assert level.things.len() == 14 && level.things[6].on == .Some(5) && level.things[4].on == .Some(0)
+    assert worth_of(level, "a/one/bulb")? == 12 && worth_of(level, "a/two/bulb")? == 9
+    assert worth_of(level, "b/one/bulb")? == 7 && worth_of(level, "b/two/bulb")? == 9
+    assert level.from_prefab("lamp") == [1, 4, 8, 11]
+    // Changing the first one changes all that say nothing themselves.
+    let brighter = read_test("${LAMP.replace("12", "13")}$street$things")?
+    assert worth_of(brighter, "a/one/bulb")? == 13 && worth_of(brighter, "a/two/bulb")? == 9
+}
+
+test "game.prefabs: a prefab made from another has all of it, and brings parts of its own" {
+    let old = "[prefab.old]\nis = 'lamp'\nbody.density = 5\nlook.ball = 2\npart.rust.coin = {}\n"
+    old.push("part.bulb.coin.worth = 1\n")
+    let level = read_test("$LAMP$old[thing.a]\nis = 'old'\nbody.density = 6")?
+    assert ids_of(level) == ["a", "a/bulb", "a/moths", "a/rust"]
+    let body = got<TestBody>(level, 0, "body")?
+    assert body.density == .Some(6.0) && body.box.is_some()
+    // A shape of a layer takes the place of those below.
+    let look = got<TestLook>(level, 0, "look")?
+    assert look.ball == .Some(2.0) && look.model.is_none()
+    assert worth_of(level, "a/bulb")? == 1
+    assert level.from_prefab("lamp") == [0] && level.from_prefab("old") == [0]
+}
+
+test "game.prefabs: to change what a prefab does not have is told with its line" {
+    let a = "$LAMP[thing.a]\nis = 'lamp'\n"
+    assert wrong("${a}part.blub.at = [0, 1, 0]")
+        == "a.toml:15: there is no part \"blub\" here to change. Did you mean \"bulb\"?"
+    assert wrong("${a}part.bulb.part.wire.gone = true")
+        == "a.toml:15: there is no part \"wire\" here to change"
+    assert wrong("${a}without = ['coin']") == "a.toml:15: there is no \"coin\" here that could be left out"
+    assert wrong("${a}without = ['bdy']")
+        == "a.toml:15: nobody knows a component \"bdy\". Did you mean \"body\"?"
+    assert wrong("${a}part.bulb.is = 'lmp'")
+        == "a.toml:15: there is no prefab \"lmp\". Did you mean \"lamp\"?"
+    assert wrong("${a}on = 'a/blub'") == "a.toml:15: \"a\" has no part \"blub\" to hang on"
+    assert wrong("${a}gone = true") == "a.toml:15: only a part of a prefab can be \"gone\""
+    assert wrong("[thing.a]\npart.x.at = [0, 0, 0]") == "a.toml:5: there is no part \"x\" here to change"
+    // Also in a prefab that nobody uses.
+    let unused = wrong("$LAMP[prefab.b]\npart.c.is = 'lamp'\npart.c.part.blub.gone = true")
+    assert unused.starts_with("a.toml:15: there is no part \"blub\"")
+}
+
+test "game.prefabs: what is missing in a part is told where the thing stands" {
+    let gate = "[prefab.gate.part.a]\ndoor.seconds = 2\n"
+    assert wrong(gate) == ""
+    assert wrong("$gate[thing.a]\nis = 'gate'")
+        == "a.toml:6: \"door\" needs a \"leads_to\", and its prefab has none"
+    assert wrong("$gate[thing.a]\nis = 'gate'\npart.a.door.leads_to = 'x'") == ""
+}
+
+test "game.prefabs: no prefab stands in itself, and no more than 8 in one another" {
+    let ring = "[prefab.a]\nis = 'b'\n[prefab.b]\npart.x.is = 'c'\n[prefab.c]\npart.y.part.z.is = 'a'\n"
+    ring.push("[thing.x]\nis = 'a'")
+    assert wrong(ring).starts_with("a.toml:9: these prefabs are made from each other in a ring: a, b, c")
+    assert wrong("[prefab.a]\npart.b.is = 'a'") == "a.toml:5: the prefab \"a\" is made from itself"
+    // Those that hang on each other in a prefab are told once.
+    let hanging = "[prefab.a.part.b]\non = 'c'\n[prefab.a.part.c]\non = 'b'\n"
+    hanging.push("[thing.x]\nis = 'a'\n[thing.y]\nis = 'a'")
+    assert wrong(hanging) == "a.toml:5: these hang on each other in a ring: b, c"
+
+    let deep = ""
+    for i in 1..=7 { deep.push("[prefab.p$i]\npart.x.is = 'p${i + 1}'\n") }
+    let eight = "$deep[prefab.p8]\ncoin = {}\n[thing.a]\nis = 'p1'\n"
+    let level = read_test(eight)?
+    assert level.things.len() == 8 && level.things[7].id == "a/x/x/x/x/x/x/x"
+    let nine = "$eight[prefab.p0]\npart.x.is = 'p1'"
+    assert wrong(nine) == "a.toml:22: more than 8 prefabs stand in one another here"
+    // A thing cannot go around that by a prefab of its own choice.
+    assert wrong("${eight}part.x.part.x.is = 'p1'")
+        == "a.toml:22: more than 8 prefabs stand in one another here"
+}
+
+test "game.prefabs: things are counted while prefabs are placed, and not after that" {
+    // Eight prefabs with ten parts each, one in the other, are 111,111,110 things out of 90 lines.
+    let text = ""
+    for i in 1..=8 {
+        text.push("[prefab.p$i]\n")
+        let what = if i < 8 { "is = 'p${i + 1}'" } else { "at = [0, 0, 0]" }
+        for k in 0..10 { text.push("part.a$k.$what\n") }
+    }
+    let too_many = wrong(text)
+    assert too_many.ends_with("there are more than 200000 things once all prefabs are placed")
+    // At the prefab where it happens, though nobody uses one, and only there.
+    assert too_many.lines().len() == 1 && !too_many.starts_with("a.toml:1:")
+    // 101 things for each of 1,980 makes 199,980, and one more is too much.
+    let hundred = "[prefab.a]\n"
+    for k in 0..100 { hundred.push("part.p$k.at = [0, $k, 0]\n") }
+    for i in 0..1980 { hundred.push("[thing.t$i]\nis = 'a'\n") }
+    assert read_test(hundred)?.things.len() == 199_980
+    hundred.push("[thing.more]\nis = 'a'\n")
+    assert wrong(hundred).ends_with("there are more than 200000 things once all prefabs are placed")
+}
+
+test "game.prefabs: marks of a map put down prefabs with all their parts" {
+    let flat = "rubra = 1\nflat = true\n[prefab.lamp]\nmark = 'l'\n"
+    flat.push("part.bulb = { at = [0, -2], area.ball = 1 }\n")
+    let text = "$flat[map.m]\ntile = 2\nrows = '.ll'\n"
+    let level = flat_reader().read_text("a.toml", std.bytes.of_str(text))?
+    assert ids_of(level) == ["m/1_0", "m/1_0/bulb", "m/2_0", "m/2_0/bulb"]
+    assert level.things[2].at == math.Vec3.new(5.0, 1.0, 0.0) && level.things[3].at.y == -2.0
+    assert level.things[3].on == .Some(2) && level.find("m/2_0/bulb") == .Some(3)
+    // What is missing in one is told at its row, and does not stop a game later.
+    let reader = flat_reader()
+    reader.component<TestDoor>("door")
+    assert refused_by(reader, text.replace("mark = 'l'", "mark = 'l'\ndoor = {}"))
+        == "a.toml:9: \"door\" needs a \"leads_to\", and its prefab has none"
+}
+
+test "game.ids: what points to a thing still finds it after it was renamed, moved and changed" {
+    let before = read_test("$LAMP[thing.a]\nis = 'lamp'\nname = 'Old'\n[thing.b]\non = 'a/bulb'")?
+    let moved = "[thing.a]\nat = [9, 9, 9]\nis = 'lamp'\nname = 'New'"
+    let after = read_test("[thing.b]\non = 'a/bulb'\n[thing.new]\n$LAMP$moved")?
+    assert after.find("a") != before.find("a")
+    assert after.find("a/wire") == .None && after.find("x/bulb") == .None
+    for level in [before, after] {
+        let bulb = level.find("a/bulb").get()?
+        assert level.things[level.find("b").get()?].on == .Some(bulb) && level.things[bulb].id == "a/bulb"
+    }
+}
+
+test "game.prefabs: a stage tells its mistakes in parts with the lines of the prefab or of the change" {
+    let level = read_test("$LAMP[thing.a]\nis = 'lamp'\npart.bulb.coin.worth = 5\n[thing.b]\nis = 'lamp'")?
+    assert level.mistake_in(level.things[1], "coin.worth", "why").line == 15
+    assert level.mistake_in(level.things[4], "coin.worth", "why").line == 9
+    assert level.mistake_in(level.things[4], "at", "why").line == 8
+    assert level.mistake_in(level.things[3], "body.box", "why").line == 6
+    assert level.mistake_in(level.things[3], "path", "why").line == 16
+}
