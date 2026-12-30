@@ -1,0 +1,103 @@
+/// Land that is drawn, driven over and dug into.
+namespace rubra.scene
+
+/// Soft hills, 128 metres along each side.
+priv fn hills() -> rubra.draw.Terrain {
+    let heights = [
+        std.f32.sin((i % 65).to_f32() * 0.2) * 1.5 + std.f32.cos((i / 65).to_f32() * 0.17) * 1.2
+        for i in 0..65 * 65u64
+    ]
+    rubra.draw.Terrain.of_heights(heights, 65, vec(2.0, 1.0, 2.0), vec(5.0, 2.0, -3.0))
+        ?? rubra.draw.Terrain.nothing()
+}
+
+test "physics.terrain: balls, crates and capsules lie on the land that is seen" {
+    let stage = Stage.new()
+    let assert .Some(land) = stage.add_terrain(hills())
+    let things: Vec<(rubra.core.Entity, f32)> = []
+    for i in 0..30u64 {
+        let at = vec(-40.0 + (i % 6).to_f32() * 17.0, 9.0, -45.0 + (i / 6).to_f32() * 19.0)
+        let (shape, lowest) = match i % 3 {
+            0 => (rubra.physics.Shape.Ball(0.4), 0.4f32)
+            1 => (rubra.physics.Shape.Box(vec(0.6, 0.3, 0.5)), 0.3f32)
+            _ => (rubra.physics.Shape.Capsule { half: 0.5, radius: 0.3 }, 0.3f32)
+        }
+        // They stick, so that they stay where they came down.
+        let body = rubra.physics.Body.loose(move shape, at, 500.0)
+        body.material = rubra.physics.Material.RUBBER
+        body.spin_drag = 8.0
+        things.push((stage.add(move body), lowest))
+    }
+    step_for(mut stage, 400)
+    let assert .Some(seen) = stage.terrains.get(land)
+    for (thing, lowest) in things {
+        let at = place(stage, thing)
+        let assert .Some(height) = seen.height_at(at.x, at.z)
+        let assert .Some(normal) = seen.normal_at(at.x, at.z)
+        // Measured straight out of the land, not one of them is in it or above it.
+        let above = (at.y - height) * normal.y
+        assert above > lowest - 0.03 && above < lowest + 0.35
+    }
+}
+
+test "physics.terrain: a car drives over the land that is drawn, and stays on its wheels" {
+    let stage = Stage.new()
+    let assert .Some(land) = stage.add_terrain(hills())
+    let half = vec(0.9, 0.35, 2.1)
+    let car = stage.add(rubra.physics.Body.loose(.Box(half), vec(5.0, 6.5, -50.0), 1.0).with_mass(1200.0))
+    assert stage.give_wheels(car, rubra.physics.Vehicle.car(half))
+    step_for(mut stage, 90)
+    assert stage.vehicles.edit(car, { mut c => c.gas = 0.5 })
+    let furthest: f32 = 0.0
+    for _ in 0..60 {
+        step_for(mut stage, 6)
+        let assert .Some(wheels) = stage.wheels.get(car)
+        let assert .Some(seen) = stage.terrains.get(land)
+        for wheel in wheels.now {
+            let assert .Some(height) = seen.height_at(wheel.position.x, wheel.position.z)
+            // A wheel may leave the ground on a crest, and is never in it.
+            assert wheel.position.y - height > 0.25
+        }
+        furthest = std.f32.max(furthest, place(stage, car).z)
+    }
+    let assert .Some(body) = stage.world.body(car)
+    assert body.rotation.mul_vec3(math.Vec3.Y).y > 0.8
+    assert furthest > -30.0
+}
+
+test "physics.terrain: who lies where the land is dug away falls in, and the hole is seen" {
+    let stage = Stage.new()
+    let assert .Some(land) = stage.add_terrain(hills())
+    let crate = stage.add(rubra.physics.Body.loose(.Box(vec(0.5, 0.5, 0.5)), vec(5.0, 6.0, -3.0), 500.0))
+    step_for(mut stage, 600)
+    let at = place(stage, crate)
+    assert stage.world.sleeps(crate)
+    let assert .Some(seen) = stage.terrains.get(land)
+    let before = seen.height_at(at.x, at.z) ?? 0.0
+    assert stage.change_terrain(land, at, 6.0, { point, _ => point.y - 2.0 })
+    assert !stage.change_terrain(crate, at, 6.0, { point, _ => point.y })
+    step_for(mut stage, 120)
+    let assert .Some(dug) = stage.terrains.get(land)
+    assert before - (dug.height_at(at.x, at.z) ?? 0.0) > 1.9
+    assert at.y - place(stage, crate).y > 1.5
+    let hit = stage.world.raycast(vec(at.x + 0.7, 20.0, at.z), math.Vec3.NEG_Y, 40.0)
+    assert hit is .Some(one) && dug.height_at(at.x + 0.7, at.z) is .Some(height)
+        && std.f32.abs(one.at.y - height) < 0.01
+}
+
+test "draw.release: land and cloth that leave the stage leave the picture as well" {
+    let (stage, picture) = (Stage.new(), rubra.draw.Picture.new())
+    let camera = camera_ahead()
+    let most: u64 = 0
+    for round in 0..6u64 {
+        let assert .Some(land) = stage.add_terrain(hills())
+        let _ = stage.add_cloth(
+            rubra.physics.Cloth.sheet(math.Vec3.ZERO, math.Vec3.X, math.Vec3.Y, 4, 4, 1.0),
+        )
+        picture.clear()
+        stage.draw(camera, mut picture)
+        if round == 1 { most = picture.kept().len }
+        if round % 2 == 0 { stage.clear() } else { let _ = stage.take_away(land) }
+    }
+    assert picture.kept().len <= most + 4
+}

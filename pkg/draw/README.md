@@ -90,6 +90,35 @@ picture.figure(hero, pose, placing, rubra.core.Colour.WHITE, level)
 | Made ready beside the game | `ready_model` and `ready_file` do all that takes long without a `Picture`, so a helper can call them, and `keep_ready_model` and `keep_ready` hand over. `rubra.game.Wanted` does it by the name of a file |
 | Pictures in files of their own | `keep_model(model, [], [("bricks.png", bytes)])` |
 
+## Land
+
+A `Terrain` is land from heights in rows, or from a picture in which white is high. It is drawn in parts: what nobody sees is left out, and what is far away has fewer triangles, as long as that is less than a dot off.
+
+<!-- at hand: mut picture: rubra.draw.Picture, file: Vec<u8>, grass: rubra.draw.MaterialId, oak: rubra.draw.ModelId, from: math.Vec3, along: math.Vec3 -->
+```blood
+let land = rubra.draw.Terrain.of_picture(file, math.Vec3.new(1.0, 60.0, 1.0)) catch { wrong => return }
+let trees = land.spread(rubra.draw.Spread { count: 800, apart: 3.0, most_slope: 0.5, sunk: 0.1 })
+// In every frame:
+land.draw(mut picture, grass)
+for tree in trees { picture.model(oak, tree.placing, tree.colour) }
+// Whenever the game wants to know, or to dig:
+let high = land.height_at(4.0, -7.5) ?? 0.0
+if land.ray(from, along, 500.0) is .Some(hit) {
+    land.change(hit.place, 3.0, { at, out => at.y - 0.5 * (1.0 - out * out) })
+}
+```
+
+| | |
+|---|---|
+| Heights | `Terrain.of_heights` as numbers, `of_picture` from PNG, JPEG or WebP, or `flat`. A PNG with 16 bits gives smooth land. A height that is no number is a hole |
+| Asking | `height_at`, `normal_at`, `slope_at` in radians, `ray`, `extent`. They tell of the very triangles that are drawn close by |
+| Changing it | `change` makes only the parts around the place anew |
+| Pictures on it | One metre has a picture once. The `scale` of a `PictureUse` changes that. A shader of the game can go by `seen.place.y` and `seen.normal.y`, for snow on top and rock on slopes |
+| Spreading things | `spread` finds places by height, slope and distance from each other, inside of a part and outside of what stays `free`. Trees stand upright, and stones lean with `leaning: 1.0`. The same `seed` gives the same places |
+| Standing on it | `Stage.add_terrain` of `rubra.scene`, or `Ground.of_heights(land.heights().to_vec(), land.across(), land.size())` of `rubra.physics` |
+
+Making large land takes a while, and changes nothing outside of it, so a helper can do it beside the game, see `rubra.core.with_helper`.
+
 ## What is let go of
 
 Everything that is kept stays until it is dropped: `drop` for a mesh, `drop_image`, `drop_material`, `drop_shader`, and `drop_model` for a model with all that came with it. The memory of the game is free at once, and that
@@ -310,6 +339,7 @@ Three are ready: `keep_water` with waves, foam and a depth that is seen, `keep_l
 
 ## Limits
 
+- Land has at most 4,096 by 4,096 heights, and no caves or overhanging rocks. Put those on it as meshes.
 - 128 lamps shine in one picture, and none of them throws a shadow. Mirrors show the sky alone.
 - A shadow of the sun reaches 60 metres from the eye unless `Picture.shadows` says otherwise. What is seen through throws none.
 - A material has up to ten pictures. Those for reflection and coat are looked into the way the colour picture is, as cards have few samplers.
@@ -342,5 +372,5 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 8c | `draw.terrain`, `draw.scatter`, `draw.lamp-shadows`, `draw.reflections` |
+| 8c | `draw.lamp-shadows`, `draw.reflections` |
 | 18 | `draw.far-groups`, `draw.hidden`, `draw.far-shadows`, `draw.grass`, `draw.weather` |

@@ -298,6 +298,21 @@ let _ = stage.give_feet(hero)
 After that the feet of a figure stand on slopes, on stairs and on a kerb as those are, and its hips come down to the lower foot. In the air everything is as the movement has it. The bones are
 found by their names, as for `give_limbs`.
 
+### Stand on land
+
+`add_terrain` puts a `Terrain` of `rubra.draw` on the stage. It is seen and stood on by the same triangles, so nothing floats and nothing sinks in. `change_terrain` digs for both, and wakes up whoever lies there.
+
+<!-- at hand: mut stage: rubra.scene.Stage, heights: Vec<f32>, grass: rubra.draw.MaterialId, place: math.Vec3 -->
+```blood
+if rubra.draw.Terrain.of_heights(heights, 257) is .Some(land) {
+    let hills = stage.add_terrain(move land, rubra.scene.Look { material: grass }) ?? stage.add_place(place)
+    // A crater of three metres.
+    let _ = stage.change_terrain(hills, place, 3.0, { at, out => at.y - 1.0 + out })
+}
+```
+
+`stage.terrains` has it by its entity, for `height_at` and all else.
+
 ### Drive a car
 
 <!-- at hand: mut stage: rubra.scene.Stage, window: rubra.headless.Window -->

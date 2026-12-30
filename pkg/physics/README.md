@@ -394,6 +394,4 @@ shows it again.
 
 ## What is missing
 
-| Stage | |
-|---:|---|
-| 8c | `physics.terrain` |
+Nothing that is planned.

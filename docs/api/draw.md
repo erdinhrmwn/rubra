@@ -1825,6 +1825,15 @@ pub fn Picture.has(picture: Picture, id: MeshId) -> bool
 
 Whether a mesh is still kept.
 
+## Picture.mark
+
+```blood
+pub fn Picture.mark(picture: Picture, id: MeshId) -> Option<u64>
+```
+
+A number that is the same for all meshes that look the same, or nothing when it is not kept. With it one
+can tell that a picture is not another one with a mesh in the same place.
+
 ## Picture.mesh
 
 ```blood
@@ -2332,6 +2341,64 @@ pub fn Picture.colour_behind(picture: Picture) -> rubra.core.Colour
 
 The colour that is there before anything is drawn: that of a plain sky, and black below any other.
 
+## Spread
+
+```blood
+pub struct Spread {
+    /// How many there are at most. There are fewer when there is no room for them.
+    pub count: u64 = 500
+    /// The same number gives the same places again.
+    pub seed: u64 = 1
+    /// The lowest and the highest place, as heights in the world.
+    pub lowest: f32 = std.f32.NEG_INFINITY
+    pub highest: f32 = std.f32.INFINITY
+    /// How steep it may be there at least and at most, in radians. Stones may lie where nothing grows.
+    pub least_slope: f32 = 0.0
+    pub most_slope: f32 = 0.6
+    /// How many metres are between two of them at least, from middle to middle.
+    pub apart: f32 = 0.0
+    /// The part of the land, from its lowest `x` and `z` to its highest, or all of it.
+    pub within: Option<(math.Vec2, math.Vec2)> = .None
+    /// Places with so many metres around them that stay free, such as a village or a road.
+    pub free: Vec<(math.Vec3, f32)> = []
+    /// Each has a size by chance between these.
+    pub smallest: f32 = 0.8
+    pub largest: f32 = 1.25
+    /// How far it stands in the ground, in metres of the model.
+    pub sunk: f32 = 0.0
+    /// How far it leans the way that the land looks: 0 for trees, which stand upright, and 1 for stones.
+    pub leaning: f32 = 0.0
+    /// Each is tinted by chance between these.
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+    pub other_colour: rubra.core.Colour = rubra.core.Colour.WHITE
+}
+```
+
+What is spread over land, and where it may be.
+
+## Spot
+
+```blood
+@derive(Copy)
+pub struct Spot { pub placing: rubra.core.Placing, pub colour: rubra.core.Colour }
+```
+
+One of the things that were spread.
+
+## Terrain.spread
+
+```blood
+pub fn Terrain.spread(terrain: Terrain, how: Spread) -> Vec<Spot>
+```
+
+Finds places on the land for many things. The same land with the same `Spread` gives the same ones.
+
+```blood
+let trees = land.spread(rubra.draw.Spread { count: 800, apart: 3.0, most_slope: 0.4, sunk: 0.1 })
+// In every frame:
+for tree in trees { picture.model(oak, tree.placing, tree.colour) }
+```
+
 ## Mixing
 
 ```blood
@@ -2507,6 +2574,196 @@ pub fn Picture.needs_shader(picture: Picture, mark: u64) -> bool
 ```
 
 Whether this shader is still kept, for a card that wants to know what it may let go of.
+
+## Terrain
+
+```blood
+pub struct Terrain {
+    /// Where the middle of the land is, at the height 0.
+    pub middle: math.Vec3
+}
+```
+
+Land from heights. `Terrain.of_heights`, `of_picture` and `flat` make one, and `draw` shows it.
+
+## LandHit
+
+```blood
+@derive(Copy)
+pub struct LandHit { pub place: math.Vec3, pub normal: math.Vec3, pub distance: f32 }
+```
+
+Where a ray meets the land.
+
+## Terrain.of_heights
+
+```blood
+pub fn Terrain.of_heights(
+    heights: [f32],
+    across: u64,
+    size: math.Vec3 = math.Vec3.ONE,
+    middle: math.Vec3 = math.Vec3.ZERO,
+) -> Option<Terrain>
+```
+
+Land from heights, which go across along `x` first, with `across` of them in each row. `size` is how far
+apart two of them are, and how high 1 is. There is none when there are too few or too many, or a size is
+wrong.
+
+All parts are made at once, which takes a while for large land. A helper can do it, see
+`rubra.core.with_helper`.
+
+## Terrain.flat
+
+```blood
+pub fn Terrain.flat(
+    across: u64,
+    down: u64,
+    size: math.Vec3 = math.Vec3.ONE,
+    middle: math.Vec3 = math.Vec3.ZERO,
+) -> Option<Terrain>
+```
+
+Level land with so many points along both sides, to be changed afterwards.
+
+## Terrain.nothing
+
+```blood
+pub fn Terrain.nothing() -> Terrain
+```
+
+Land that is nowhere, such as for the place of one that was taken out.
+
+## Terrain.of_picture
+
+```blood
+pub fn Terrain.of_picture(
+    file: [u8],
+    size: math.Vec3,
+    middle: math.Vec3 = math.Vec3.ZERO,
+) -> Terrain fails { Broken }
+```
+
+Land from a picture, where white is as high as `size.y` and black is 0. A PNG with 16 bits gives smooth
+land. One with 8 has steps of a 255th of the height, as have JPEG and WebP.
+
+## Terrain.heights
+
+```blood
+pub fn Terrain.heights(terrain: Terrain) -> [f32] from { terrain }
+```
+
+Its heights in metres above `middle`, row after row along `x`, such as for `Ground.of_heights` of
+`rubra.physics`.
+
+## Terrain.across
+
+```blood
+pub fn Terrain.across(terrain: Terrain) -> u64
+```
+
+How many heights are in a row.
+
+## Terrain.size
+
+```blood
+pub fn Terrain.size(terrain: Terrain) -> math.Vec3
+```
+
+How far apart two heights are along `x` and `z`, with 1 for how high 1 is.
+
+## Terrain.extent
+
+```blood
+pub fn Terrain.extent(terrain: Terrain) -> rubra.model.Extent
+```
+
+A box around all of the land.
+
+## Terrain.height_at
+
+```blood
+pub fn Terrain.height_at(terrain: Terrain, x: f32, z: f32) -> Option<f32>
+```
+
+How high the land is at `x` and `z`, or nothing beside it and in a hole.
+
+```blood
+let on_land = land.height_at(at.x, at.z) ?? 0.0
+```
+
+## Terrain.normal_at
+
+```blood
+pub fn Terrain.normal_at(terrain: Terrain, x: f32, z: f32) -> Option<math.Vec3>
+```
+
+Which way the land looks at `x` and `z`, or nothing beside it and in a hole.
+
+## Terrain.slope_at
+
+```blood
+pub fn Terrain.slope_at(terrain: Terrain, x: f32, z: f32) -> Option<f32>
+```
+
+How steep the land is at `x` and `z`, in radians: 0 is level.
+
+## Terrain.ray
+
+```blood
+pub fn Terrain.ray(terrain: Terrain, from: math.Vec3, along: math.Vec3, far: f32) -> Option<LandHit>
+```
+
+Where a ray comes down on the land first, within `far` metres. From below it goes through.
+
+```blood
+let (from, along) = picture.eye.ray_through(mouse, window.wide, window.high)
+if land.ray(from, along, 500.0) is .Some(hit) { plant_at(hit.place) }
+```
+
+## Terrain.change
+
+```blood
+pub fn Terrain.change(
+    mut terrain: Terrain,
+    around: math.Vec3,
+    radius: f32,
+    height: (math.Vec3, f32) -> f32,
+) requires radius > 0.0
+```
+
+Changes the land around a place, such as for a crater. `height` gets a point of the land in the world, and
+how far out it is, from 0 in the middle to 1 at the rim, and says how high it is from now on. Only the
+parts around it are made anew.
+
+```blood
+land.change(hit.place, 3.0, { at, out => at.y - 0.5 * (1.0 - out * out) })
+```
+
+## Terrain.draw
+
+```blood
+pub fn Terrain.draw(
+    mut terrain: Terrain,
+    mut picture: Picture,
+    material: MaterialId = PLAIN,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    dots_high: f32 = 1080.0,
+) requires material.index.to_u64() < picture.materials.len()
+```
+
+Draws the land in this frame. What is far away is shown with fewer triangles, and what nobody sees is left
+out. Pictures of the material are as large as a metre, unless its `scale` says something else.
+
+`dots_high` is how high the picture is in dots.
+
+## Terrain.leave
+
+```blood
+pub fn Terrain.leave(mut terrain: Terrain, mut picture: Picture)
+```
+
+Lets go of what the picture keeps of the land. Drawing it makes that again.
 
 ## TrailKind
 

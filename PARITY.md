@@ -45,7 +45,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `physics.compounds` 8a: 16 shapes in one body. **Better:** a middle of mass of its own, so that lopsided things tip over
 - [x] `physics.meshes` 8a: ground and walls from triangles, without bumps at the edges between them. **Better:** a floor and two walls at once
 - [x] `physics.height-fields` 8a: uneven ground from heights
-- [ ] `physics.terrain` 8c: bodies, balls and capsules on the terrain that is drawn. **Better:** whole faces and not only corners
+- [x] `physics.terrain` 8c: bodies, balls and capsules on the terrain that is drawn. **Better:** whole faces and not only corners
 - [x] `physics.solver` 1: stacks, friction, bounce, numbers about each step. **Better:** see `better.stacks` and `better.fast`; when room for contacts runs out it grows
 - [x] `physics.sleep` 1: groups that rest and wake together, waking by place or all. **Better:** on from the start
 - [x] `physics.fast` 1: fast bodies that do not pass through things. **Better:** for all bodies, also turning ones and in pairs, and they bounce off
@@ -109,8 +109,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `draw.particles` 2: bursts and streams with speed, size, colour, drag and gravity, bouncing off the world. **Better:** made into pictures on the card
 - [x] `draw.trails` 2: ribbons behind things
 - [x] `draw.decals` 2: marks on ground and walls that fade, also from a hit with the colour of its material
-- [ ] `draw.terrain` 8c: land from heights or a picture: in parts, height and slope anywhere, rays, changing it
-- [ ] `draw.scatter` 8c: trees and stones spread over land, by height, slope and distance
+- [x] `draw.terrain` 8c: land from heights or a picture: in parts, height and slope anywhere, rays, changing it
+- [x] `draw.scatter` 8c: trees and stones spread over land, by height, slope and distance
 - [x] `draw.release` 8c: pictures, materials and shaders that are let go of as meshes are, so that memory comes to rest
 - [ ] `draw.lamp-shadows` 8c: lamps and spot lights that throw shadows, as many as a game allows, those that matter most first
 - [ ] `draw.reflections` 8c: mirrors and wet ground show what stands around them, caught from places that the game chooses, and not only the sky

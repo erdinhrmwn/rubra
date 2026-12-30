@@ -496,6 +496,41 @@ stage.draw(camera, mut picture)
 if stage.place_held(hero, sword) is .Some(placing) { picture.mesh(blade, placing) }
 ```
 
+## Stage.add_terrain
+
+```blood
+pub fn Stage.add_terrain(
+    mut stage: Stage,
+    move land: rubra.draw.Terrain,
+    look: Look = Look {},
+) -> Option<rubra.core.Entity>
+```
+
+Adds land. What falls comes to rest on it where it is seen, and nobody trips over its edges. It is seen in
+the colour, the material or the finish of `look`. Nothing comes back when all of it is one hole.
+
+```blood
+let hills = stage.add_terrain(move land, rubra.scene.Look { colour: rubra.core.Colour.GREEN })
+```
+
+## Stage.change_terrain
+
+```blood
+pub fn Stage.change_terrain(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    around: math.Vec3,
+    radius: f32,
+    height: (math.Vec3, f32) -> f32,
+) -> bool requires radius > 0.0
+```
+
+Changes land around a place, for those who see it and for those who stand on it, see
+`rubra.draw.Terrain.change`. What lies there wakes up. Returns whether there is such land.
+
+All of its heights are handed to the physics again, which takes about a millisecond for 500 by 500 of
+them.
+
 ## level_reader
 
 ```blood
@@ -763,6 +798,8 @@ pub struct Stage {
     pub vehicles: rubra.core.Store<rubra.physics.Vehicle>
     /// Flags, curtains and ropes, from `add_cloth`.
     pub cloths: rubra.core.Store<rubra.physics.Cloth>
+    /// Land by its entity, to ask how high it is somewhere. Change it with `change_terrain`.
+    pub terrains: rubra.core.Store<rubra.draw.Terrain>
     /// How long a step is, how many there were, and how many a long frame may have at most.
     pub steps: rubra.core.Steps
 

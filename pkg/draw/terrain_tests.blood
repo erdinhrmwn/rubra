@@ -1,0 +1,246 @@
+/// Land from heights: how high it is anywhere, what a ray meets, and what is drawn of it.
+namespace rubra.draw
+
+/// Hills that repeat nowhere, in metres.
+priv fn height_by_rule(x: f32, z: f32) -> f32 {
+    std.f32.sin(x * 0.13) * 4.0 + std.f32.cos(z * 0.21) * 2.5 + std.f32.sin((x + z) * 0.7) * 0.4
+}
+
+priv fn rough_land(across: u64, down: u64) -> Vec<f32> {
+    [ height_by_rule((i % across).to_f32(), (i / across).to_f32()) for i in 0..across * down ]
+}
+
+priv fn hilly(across: u64, down: u64, middle: math.Vec3 = math.Vec3.ZERO) -> Terrain fails { NoLand } {
+    let .Some(land) = Terrain.of_heights(rough_land(across, down), across, vec(1.0, 1.0, 2.0), middle) else {
+        fail NoLand {}
+    }
+    land
+}
+
+priv struct NoLand {}
+
+test "draw.terrain: its height, its slope and its way out are those of its triangles" {
+    let land = hilly(70, 50, vec(100.0, 10.0, -40.0))?
+    // At its points it is as high as was said.
+    for (i, k) in [(0u64, 0u64), (69, 49), (13, 7), (32, 31), (33, 33)] {
+        let (x, z) = (100.0 + i.to_f32() - 34.5, -40.0 + k.to_f32() * 2.0 - 49.0)
+        let .Some(height) = land.height_at(x, z) else { assert false; return }
+        assert std.f32.abs(height - 10.0 - height_by_rule(i.to_f32(), k.to_f32())) < 0.001
+    }
+    // Between them it lies on the triangle, and both ways of cutting a square differ.
+    let state: u64 = 5
+    for _ in 0..500 {
+        let (x, z) = (100.0 + (some(mut state) - 0.5) * 69.0, -40.0 + (some(mut state) - 0.5) * 98.0)
+        let .Some(height) = land.height_at(x, z) else { assert false; return }
+        let .Some(normal) = land.normal_at(x, z) else { assert false; return }
+        let .Some(slope) = land.slope_at(x, z) else { assert false; return }
+        assert std.f32.abs(std.f32.cos(slope) - normal.y) < 0.001 && normal.y > 0.0
+        // A small step further on the same triangle goes along its plane.
+        if land.normal_at(x + 0.001, z) == .Some(normal) && land.height_at(x + 0.001, z) is .Some(next) {
+            assert std.f32.abs((next - height) * normal.y + 0.001 * normal.x) < 0.0001
+        }
+    }
+    for (x, z) in [(65.0f32, -40.0f32), (100.0, 10.0), (135.0, -40.0), (100.0, -90.0), (std.f32.NAN, 0.0)] {
+        assert land.height_at(x, z).is_none() && land.normal_at(x, z).is_none()
+    }
+}
+
+test "draw.terrain: a ray meets the land where going along it in small steps does" {
+    let land = hilly(70, 50, vec(3.0, 1.0, 2.0))?
+    let state: u64 = 77
+    let hits: u64 = 0
+    for _ in 0..300 {
+        let from = vec(
+            (some(mut state) - 0.5) * 90.0,
+            8.0 + some(mut state) * 20.0,
+            (some(mut state) - 0.5) * 120.0,
+        )
+        let along = vec(
+            some(mut state) - 0.5,
+            some(mut state) * -0.6,
+            some(mut state) - 0.5,
+        ).normalize_or_zero()
+        let found = land.ray(from, along, 200.0)
+        // The first step that is below the land.
+        let below: Option<f32> = .None
+        let (far, was_above): (f32, bool) = (0.0, false)
+        while far < 200.0 && below.is_none() {
+            let at = from.add(along.scale(far))
+            if land.height_at(at.x, at.z) is .Some(height) {
+                // One that comes in below the rim goes through.
+                if at.y < height && !was_above { break }
+                if at.y < height { below = .Some(far) }
+                was_above = true
+            }
+            far += 0.02
+        }
+        if below is .Some(step) {
+            let .Some(hit) = found else { assert false; return }
+            assert hit.distance <= step + 0.001 && hit.distance >= step - 0.15
+            assert hit.normal.dot(along) < 0.0
+            hits += 1
+        }
+        if found is .Some(hit) {
+            assert land.height_at(hit.place.x, hit.place.z) is .Some(height)
+                && std.f32.abs(height - hit.place.y) < 0.01
+        }
+    }
+    assert hits > 100
+    // Straight down, from below, and not far enough.
+    let high = vec(3.2, 50.0, 2.3)
+    let .Some(down) = land.ray(high, math.Vec3.NEG_Y, 100.0) else { assert false; return }
+    assert std.f32.abs(down.place.y - (land.height_at(3.2, 2.3) ?? 0.0)) < 0.001
+    assert land.ray(vec(3.2, -50.0, 2.3), math.Vec3.Y, 100.0).is_none()
+    assert land.ray(high, math.Vec3.NEG_Y, 20.0).is_none() && land.ray(high, math.Vec3.ZERO, 20.0).is_none()
+}
+
+/// All triangles of a version of every part.
+priv fn triangles_of(land: Terrain, version: u64) -> Vec<[math.Vec3; 3]> {
+    let all: Vec<[math.Vec3; 3]> = []
+    for part in land.parts {
+        let .Some(made) = part.made else { continue }
+        let (first, count) = made.levels[version]
+        for t in 0..count / 3 {
+            let corners = [math.Vec3.ZERO; 3]
+            for k in 0..3u64 {
+                let at = made.triangles[first + t * 3 + k].to_u64() * NUMBERS_OF_CORNER
+                corners[k] = vec(made.corners[at], made.corners[at + 1], made.corners[at + 2])
+            }
+            all.push(corners)
+        }
+    }
+    all
+}
+
+test "draw.terrain: what is drawn is the land itself, and simpler versions are as far off as they say" {
+    let land = hilly(70, 50)?
+    assert land.parts.len() == 6
+    let (squares, area) = (69 * 49u64, 69.0f32 * 98.0)
+    for version in 0..VERSIONS_OF_PART {
+        let error: f32 = 0.0
+        for part in land.parts { error = std.f32.max(error, part.versions.all[version].error) }
+        let (flat, upright): (f32, u64) = (0.0, 0)
+        for corners in triangles_of(land, version) {
+            let across = corners[1].sub(corners[0]).cross(corners[2].sub(corners[0]))
+            if std.f32.abs(across.y) < 0.0001 {
+                upright += 1
+                continue
+            }
+            // Seen from above, all land is covered once.
+            assert across.y > 0.0
+            flat += across.y / 2.0
+            let middle = corners[0].add(corners[1]).add(corners[2]).scale(1.0 / 3.0)
+            let .Some(height) = land.height_at(middle.x, middle.z) else { assert false; return }
+            assert std.f32.abs(height - middle.y) <= error + 0.001
+        }
+        assert std.f32.abs(flat - area) < 0.5 && upright > 0
+        if version == 0 { assert error == 0.0 } else { assert error > 0.01 }
+    }
+    let full = triangles_of(land, 0).len()
+    assert full >= squares * 2 && triangles_of(land, 3).len() * 20 < full
+}
+
+test "draw.terrain: far parts have fewer triangles, those behind the eye none, and mistakes are no dot high" {
+    let picture = Picture.new()
+    let soft = [
+        std.f32.sin((i % 257).to_f32() * 0.05) * 9.0 + std.f32.cos((i / 257).to_f32() * 0.04) * 7.0
+        for i in 0..257 * 257u64
+    ]
+    let .Some(land) = Terrain.of_heights(soft, 257, vec(1.0, 1.0, 2.0)) else { assert false; return }
+    picture.look(vec(0.0, 22.0, 250.0), vec(0.0, 0.0, 0.0))
+    let frame = Frame.new()
+    land.draw(mut picture)
+    picture.lay_out(mut frame, 1920, 1080)
+    let ahead = drawn_in(picture, frame)
+    let full = 256 * 256 * 2u64
+    assert ahead > 1000 && ahead < full * 6 / 10
+    for part in land.parts {
+        let away = picture.eye.place.distance(picture.eye.place.clamp(part.low, part.high))
+        let look = rubra.model.Look { distance: away, fov: 1.0, height: 1080.0 }
+        assert look.dots(part.versions.all[part.shown].error) < 2.0
+    }
+    picture.look(vec(0.0, 12.0, 260.0), vec(0.0, 20.0, 500.0))
+    picture.clear()
+    land.draw(mut picture)
+    picture.lay_out(mut frame, 1920, 1080)
+    assert drawn_in(picture, frame) == 0
+}
+
+priv fn drawn_in(picture: Picture, frame: Frame) -> u64 {
+    let count: u64 = 0
+    for order in frame.solids.orders {
+        if order.mesh is .Some(mesh) { count += picture.meshes[mesh].levels[order.level].1 / 3 * order.count }
+    }
+    count
+}
+
+test "draw.terrain: a change makes only the parts around it anew, and what it says is there" {
+    let picture = Picture.new()
+    let land = hilly(257, 257, vec(0.0, 5.0, 0.0))?
+    land.draw(mut picture)
+    let meshes = picture.kept().len()
+    let marks = [ mesh.mark for mesh in picture.kept() ]
+    let at = vec(3.0, 0.0, 6.0)
+    let before = land.height_at(at.x, at.z) ?? 0.0
+    land.change(at, 4.0, { place, out => place.y - 3.0 * (1.0 - out) })
+    assert std.f32.abs(before - 3.0 - (land.height_at(3.0, 6.0) ?? 0.0)) < 0.8
+    assert land.height_at(20.0, 6.0) == hilly(257, 257, vec(0.0, 5.0, 0.0))?.height_at(20.0, 6.0)
+    let anew: u64 = 0
+    for part in land.parts {
+        if part.made.is_some() { anew += 1 }
+    }
+    assert anew >= 4 && anew <= 16
+    picture.clear()
+    land.draw(mut picture)
+    assert picture.kept().len() == meshes
+    let changed: u64 = 0
+    for i in 0..meshes {
+        if picture.kept()[i].mark != marks[i] { changed += 1 }
+    }
+    assert changed >= 1 && changed <= 16
+    // Beside the land and outside of it nothing happens.
+    land.change(vec(9000.0, 0.0, 0.0), 5.0, { place, _ => place.y + 1.0 })
+    assert land.parts.all({ part => part.made.is_none() })
+    land.leave(mut picture)
+    assert land.parts.all({ part => part.mesh.is_none() })
+}
+
+test "draw.terrain: a height that is no number is a hole" {
+    let heights = rough_land(40, 40)
+    heights[20 * 40 + 20] = std.f32.NAN
+    let .Some(land) = Terrain.of_heights(heights, 40) else { assert false; return }
+    assert land.height_at(0.5, 0.5).is_none() && land.height_at(0.4, 0.6).is_none()
+    assert land.height_at(3.0, 3.0).is_some()
+    assert land.ray(vec(0.5, 50.0, 0.5), math.Vec3.NEG_Y, 100.0).is_none()
+    for corners in triangles_of(land, 0) {
+        for corner in corners { assert corner.is_finite() }
+    }
+    assert land.extent().low.is_finite()
+}
+
+test "draw.terrain: a picture is land, finer with 16 bits, and what is none is refused" {
+    let samples = [ (i * 1000).to_u16() for i in 0..20u64 ]
+    let grey = image.Image16 { width: 5, height: 4, color: .Gray, samples }
+    let land = Terrain.of_picture(image.png_encode_16(grey)?, vec(2.0, 65.535, 2.0))?
+    assert land.across() == 5 && land.heights().len() == 20 && land.size() == vec(2.0, 1.0, 2.0)
+    for i in 0..20u64 { assert std.f32.abs(land.heights()[i] - i.to_f32()) < 0.001 }
+    let pixels: Vec<u8> = []
+    for i in 0..9u64 {
+        let one = (i * 25).to_u8()
+        for part in [one, one, one, 255] { pixels.push(part) }
+    }
+    let photo = image.Image { w: 3, h: 3, pixels }
+    for file in [image.png_encode(photo)?, image.webp_encode(photo)?] {
+        let coarse = Terrain.of_picture(file, vec(1.0, 255.0, 1.0))?
+        for i in 0..9u64 { assert std.f32.abs(coarse.heights()[i] - (i * 25).to_f32()) < 0.01 }
+    }
+    let tiny = image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 4] })?
+    for bad in [[1u8, 2, 3].to_vec(), tiny] { assert (try Terrain.of_picture(bad, math.Vec3.ONE)).is_err() }
+    let (none, four): (Vec<f32>, Vec<f32>) = ([], Vec.filled(4, 0.0))
+    let five: Vec<f32> = Vec.filled(5, 0.0)
+    assert Terrain.of_heights(none, 2).is_none() && Terrain.of_heights(four, 1).is_none()
+    assert Terrain.of_heights(five, 2).is_none()
+    assert Terrain.of_heights(four, 2, vec(0.0, 1.0, 1.0)).is_none()
+    assert Terrain.flat(std.u64.MAX, 2).is_none() && Terrain.flat(3, 3) is .Some(level)
+        && level.height_at(0.3, 0.4) == .Some(0.0)
+}
