@@ -26,8 +26,8 @@ Pages without a link are not written yet. They come with the stage behind them.
 | [Playing in a test](testing.md) | let the computer win the game each time something was changed | 6a |
 | [Faster](faster.md) | find out what takes the time, and move thousands of things | 6a |
 | [Giving it to a friend](share.md) | make one file of a game that others can open | 6a |
-| Large levels | use prefabs, and split a level into files | 6b |
-| In first person | hold something, aim and shoot | 6c |
+| [Large levels](large-levels.md) | build a street from prefabs with parts, and give each part of the land its own file | 6b |
+| [In first person](first-person.md) | hold something, aim and shoot | 6c |
 | In a browser | put the same game on a page | 7 |
 | Giving it to everybody | have the game open without a warning on any Mac | 13 |
 

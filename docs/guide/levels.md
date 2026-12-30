@@ -108,7 +108,7 @@ priv fn begin() -> Island needs { rubra.core.Files } fails { rubra.core.BadLevel
 
 Play it, and leave the window open. Change `at = [0, 0.5, -4]` of the crate to `[2, 3, -4]` and save: `watch` notices, and the crate falls from three metres. Now write `ball = -1` for the coin. The game goes on as it was, and the terminal says in which line the mistake is.
 
-When you want your own values in the file, such as what a coin is worth, name a struct to the reader: see [`rubra.scene`](../../pkg/scene/README.md#build-a-level).
+Once a level gets long, [Large levels](large-levels.md) goes on from here. When you want your own values in the file, such as what a coin is worth, name a struct to the reader: see [`rubra.scene`](../../pkg/scene/README.md#build-a-level).
 
 ## Try this
 

@@ -72,7 +72,7 @@ let camera = rubra.camera.Camera.new()
 camera.distance = 0.0
 ```
 
-Give `follow` a place at 1.6 metres then, and hide the hero, or one sees the inside of the skull. With the wheel one can go from one to the other: `camera.is_first_person()` says which it is.
+Give `follow` a place at 1.6 metres then, and hide the hero, or one sees the inside of the skull. With the wheel one can go from one to the other: `camera.is_first_person()` says which it is. [In first person](first-person.md) puts something into their hand.
 
 <!-- at hand: mut stage: rubra.scene.Stage, hero: rubra.core.Entity, camera: rubra.camera.Camera -->
 ```blood
