@@ -140,6 +140,35 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
 
 Lays a picture out that has so many dots.
 
+## Picture.begin_hand
+
+```blood
+pub fn Picture.begin_hand(
+    mut picture: Picture,
+    fov: f32 = HAND_FOV,
+) requires fov > 0.0 && fov < 3.0 && picture.eye.lens is .Wide { .. }
+```
+
+From now on until `end_hand`, everything that is drawn with a mesh or a model is held before the eye. Its
+place counts from there: `x` to the right, `y` up, and `-z` ahead, in metres. `fov` is the lens for it
+from the lower to the upper edge, in radians, and stays the same when the lens of the world zooms in.
+
+Say first where the eye is. All that is held in a frame has the same lens, that of the last call.
+
+```blood
+picture.begin_hand()
+picture.model(gun, rubra.core.Placing.at(math.Vec3.new(0.2, -0.2, -0.5)))
+picture.end_hand()
+```
+
+## Picture.end_hand
+
+```blood
+pub fn Picture.end_hand(mut picture: Picture)
+```
+
+What comes now lies in the world again.
+
 ## ImageId
 
 ```blood

@@ -119,7 +119,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `draw.grass` 18: grass over wide land that bends in the wind and gives way to who walks there
 - [ ] `draw.weather` 18: day, night, rain, snow and mist that go over into one another, with sky, light and wet ground
 - [x] `draw.picking` 2: rays against balls, boxes, triangles and whole meshes through a tree; boxes and balls against each other
-- [ ] `draw.in-hand` 6c: what the player holds in first person, with a lens of its own, in the light of the world and never through a wall
+- [x] `draw.in-hand` 6c: what the player holds in first person, with a lens of its own, in the light of the world and never through a wall
 - [x] `draw.software` 2: the same picture worked out on the CPU, for tests
 
 ## Models

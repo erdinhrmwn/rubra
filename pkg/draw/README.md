@@ -207,6 +207,22 @@ picture.grid(math.Vec3.ZERO, 20, 1.0, rubra.core.Colour.GREY)
 | Marks | `Marks.new(capacity)` for each kind. A hit gives place and normal, and with `rubra.physics` its colour: `world.surfaces.of(hit.material).mark_colour` |
 | Drawing marks | `draw` as flat squares, or `draw_on_ground` with a function that says how high the ground is. It has to be the ground that is seen |
 
+## What the player holds
+
+In first person a weapon or a lamp is seen right before the eye. Between `begin_hand` and `end_hand`, meshes and models are placed from there: `x` to the right, `y` up, and `-z` ahead.
+
+<!-- at hand: mut picture: rubra.draw.Picture, gun: rubra.draw.ModelId -->
+```blood
+picture.begin_hand()
+picture.model(gun, rubra.core.Placing.at(math.Vec3.new(0.2, -0.2, -0.5)))
+picture.end_hand()
+```
+
+- **It never goes through a wall,** however close the player stands to one.
+- **It is in the light of the world:** in a dark room it is dark, and a lamp beside the player lights it. It throws no shadow itself.
+- **It has a lens of its own,** 50 degrees. When the lens of the world gets wider or zooms in, it stays as it is.
+- Put the eye where it belongs before `begin_hand`. Lines, marks and particles belong to the world, also between the two.
+
 ## What the mouse points at
 
 `Eye.ray_through` turns the mouse into a ray, and these say what it meets. Keep a `MeshTree` for each mesh.
@@ -308,6 +324,5 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 6 | `draw.in-hand` |
 | 8 | `draw.terrain`, `draw.scatter`, `draw.release`, `draw.lamp-shadows`, `draw.reflections` |
 | 18 | `draw.far-groups`, `draw.hidden`, `draw.far-shadows`, `draw.grass`, `draw.weather` |
