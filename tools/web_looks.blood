@@ -61,23 +61,28 @@ priv fn check_looks() needs { std.sys.Host } fails { Stop } {
     let html = read("$page/index.html")?
     write("$page/index.html", html.replace("<script type", "$LOOKS_SCRIPT<script type"))?
 
-    let log = "$PAGE_WORK/$LOOKS.log"
-    write(log, "")?
+    // Every way of a browser to draw, at the same time.
+    let ways = [
+        ("WebGPU", ""), ("WebGL 2", "?webgl&checked"), ("WebGL 2 and nothing more", "?webgl&checked&bare")
+    ]
+    let logs = [ "$PAGE_WORK/$LOOKS$i.log" for i in 0..ways.len() ]
     let (listener, address) = open_door()?
-    let chrome = start_chrome(address, log) catch {
-        Stop { why } => {
-            std.sys.Net.close_quiet(move listener)
-            fail Stop { why }
+    let chromes: Vec<std.sys.IoChild> = Vec.new_linear<std.sys.IoChild>()
+    let started = try {
+        for i in 0..ways.len() {
+            write(logs[i], "")?
+            chromes.push_linear(start_chrome("$address${ways[i].1}", logs[i])?)
         }
     }
     let until = std.sys.Clock.now() + MOST_SECONDS * 1_000_000_000
-    let is_served = serve_until(page, listener) {
-        is_said(log, LOOKS_END) || std.sys.Clock.now() > until
+    let is_served = started.is_ok() && serve_until(page, listener) {
+        logs.all({ log => is_said(log, LOOKS_END) }) || std.sys.Clock.now() > until
     }
-    chrome.abort()
+    (move chromes).drain_with({ move chrome => chrome.abort() })
     std.sys.Net.close_quiet(move listener)
+    started?
     if !is_served { fail Stop { why: "the page that runs the tests of the card cannot be shown" } }
-    judge_looks(read(log)?, looks)?
+    for i in 0..ways.len() { judge_looks(ways[i].0, read(logs[i])?, looks)? }
 }
 
 /// The tests of the card of the Mac, as files for the package of the browser: only there they reach
@@ -124,6 +129,7 @@ priv fn look_of(code: str, mut looks: Vec<Look>) -> str {
     let changes = [
         ("namespace rubra.metal", "namespace rubra.web")
         ("provide { std.sys.Host, Metal } {", "if true {")
+        ("found.dots <= some &&", "found.dots <= some + more_off() &&")
         ("open()?", "open_card()?"), ("needs { Metal }", "needs { Browser }")
         ("needs { std.sys.Fs }", "needs { rubra.core.Files }"), ("std.sys.Fs.read(", "rubra.core.Files.read(")
         (TESTDATA, SAMPLES), ("    std.sys.Fs\n", "    rubra.core.Files\n")
@@ -185,7 +191,7 @@ priv fn start_chrome(
     address: str,
     log: str,
 ) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { Stop } {
-    let profile = "$PAGE_WORK/$LOOKS.chrome"
+    let profile = "$log.chrome"
     empty_folder(profile)?
     let where_it_is = std.sys.Fs.resolve(profile) catch { why => fail Stop { why: "no $profile: $why" } }
     let command = command_of([
@@ -208,7 +214,7 @@ priv fn is_said(log: str, words: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Chrome puts more than the words themselves into a line, and other lines between.
-priv fn judge_looks(log: str, looks: [Look]) needs { std.sys.Stdio } fails { Stop } {
+priv fn judge_looks(way: str, log: str, looks: [Look]) needs { std.sys.Stdio } fails { Stop } {
     let begin = "\"looks: "
     let wrong: u64 = 0
     for line in log.lines() {
@@ -218,15 +224,17 @@ priv fn judge_looks(log: str, looks: [Look]) needs { std.sys.Stdio } fails { Sto
         let words = said.split(" ")
         let number = std.num.parse_u64(words[1]) ?? looks.len()
         let name = if number < looks.len() { looks[number].name.clone() } else { "no test" }
-        say("web: $name\n     ${std.text.join(words[2..].to_vec(), " ")}")
+        say("web: $way: $name\n     ${std.text.join(words[2..].to_vec(), " ")}")
         wrong += 1
     }
     if !log.contains(LOOKS_END) {
         for line in log.lines() {
             if line.contains("CONSOLE") { say(line) }
         }
-        fail Stop { why: "the page that runs the tests of the card did not come to its end" }
+        fail Stop { why: "the page that runs the tests of the card did not come to its end with $way" }
     }
-    if wrong > 0 { fail Stop { why: "$wrong of ${looks.len()} tests of the card fail in a browser" } }
-    say("web: ${looks.len()} tests of the card passed in Chrome")
+    if wrong > 0 {
+        fail Stop { why: "$wrong of ${looks.len()} tests of the card fail with $way in a browser" }
+    }
+    say("web: ${looks.len()} tests of the card passed with $way in Chrome")
 }

@@ -46,8 +46,8 @@ What is seen is all there: 3D pictures with their materials and shaders of the g
   frame is due, and go on in the middle of the loop. Browsers call this JSPI. Everything that a game remembers stays where it is, and no game has to be divided for it.
 - **A page needs Chrome 137, Firefox 153 or Safari 27, or a later one**, as older ones cannot do that. Whoever has an older one is told to bring it up to date.
 - **The command puts `rubra.web` in the place of `rubra.macos`** in a copy of the game, as both have the same names. What a browser cannot do has the same name too, and says so when it is asked.
-- **WebGPU comes first, and WebGL 2 is to come after it.** Shaders are written in WGSL, which is the language of WebGPU, so nothing has to be translated. WebGL 2 has another language and no lists for its shaders. It needs
-  a second writer in `rubra.shader`, and figures and lamps have to read their numbers out of pictures.
+- **WebGPU comes first, and WebGL 2 where there is none.** WGSL is the language of WebGPU, so there nothing has to be translated. For WebGL 2 [`rubra.shader`](../shader/README.md) writes it anew. The game gives the same orders to both, and does not know which one it is. An address with `?webgl` behind it asks for WebGL 2.
+- **WebGL 2 is the other way round.** It has the lowest row of a picture first, draws at once and not when it is told to, and counts depths from -1. The page puts all three right.
 - **What WebGPU leaves out is drawn.** It makes no smaller sizes of a picture, and does not join the samples of depths. A small shader does each in a pass of its own.
 - **Files are there before `main`.** The page fetches everything beside the game and shows how far it is. So `game.assets` is the same as on the Mac. Loading beside the game comes with stage 8.
 - **What is saved** lies in the storage of the browser (IndexedDB). The page reads all of it before `main`. `keep` puts the program aside until it really is written, a few milliseconds, so that a game is told when there is no room.
@@ -85,7 +85,8 @@ What is seen is all there: 3D pictures with their materials and shaders of the g
 
 `rubra web` runs the tests of [`rubra.metal`](../metal/README.md) in a Chrome without a window, with the card of the browser in the place of that of the Mac. They say what light, glass, letters, masks and effects have to
 look like, and compare most of it dot by dot with the CPU. 137 of its 142 tests run there and pass, with the same limits as on the Mac. The five others ask for something that only a Mac has. Ten more are about the page itself: keys, mouse,
-fingers, letters, a gamepad, holding the pointer, leaving the page, the clipboard, dropped files, sound without a gap, and what is kept, also after the page was opened anew. `rubra check` does it as well. Without Chrome it says that nobody has looked.
+fingers, letters, a gamepad, holding the pointer, leaving the page, the clipboard, dropped files, sound without a gap, and what is kept, also after the page was opened anew. All of them run three times: with WebGPU, with WebGL 2, and with WebGL 2 without anything
+that only some browsers have besides. The last one keeps depths less exactly, so 8 dots of 12,288 may be off there and not 4. `rubra check` does it as well. Without Chrome it says that nobody has looked.
 
 Before that, on 30 December 2026 with Blood 0.0.26, 210 boxes that fall for 300 steps ended at the same places as on the Mac, to the last bit. So a replay from the Mac should end the same way in a browser.
 
@@ -101,5 +102,5 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 |---:|---|
 | 7 | `sys.web` |
 
-WebGL 2 is missing. "Collect the Balls", "Coins", "Breakout" and the "Shooting range" can be built and played as they are. All of it was tried in Chrome without a window, and not in Firefox or Safari. Nobody has listened to the sound yet,
+"Collect the Balls", "Coins", "Breakout" and the "Shooting range" can be built and played as they are. All of it was tried in Chrome without a window, and not in Firefox or Safari. Nobody has listened to the sound yet,
 used a real gamepad or a finger, or held the pointer, which a Chrome without a window refuses.

@@ -58,6 +58,53 @@ It knows the part of WGSL that pictures need: functions for corners and for dots
 matrices, textures and samplers. What it does not know, such as pointers or shaders that only compute, it
 says so.
 
+## Glsl
+
+```blood
+pub struct Glsl {
+    /// The text for corners and the one for dots.
+    pub corners: str
+    pub dots: str
+    /// What has to be handed over, for both.
+    pub places: Vec<GlslPlace>
+}
+```
+
+A shader for WebGL 2.
+
+## GlslPlace
+
+```blood
+@derive(Eq)
+pub struct GlslPlace {
+    /// What it is called there: a block of numbers, a list, or a texture.
+    pub name: str
+    pub wants: Wanted
+    /// The number in `@binding`, and for a texture that of its sampler, if it is looked into with one.
+    pub number: u64
+    pub sampler: Option<u64>
+}
+```
+
+Something that is handed to a shader of WebGL 2.
+
+## LIST_WIDE
+
+```blood
+pub const LIST_WIDE: u64 = 2048
+```
+
+How wide the picture of a list is, in dots of four numbers.
+
+## Shader.to_glsl
+
+```blood
+pub fn Shader.to_glsl(shader: Shader, corners: str, dots: str) -> Glsl fails { Mistake }
+```
+
+The shader for WebGL 2, of its function for corners and the one for dots, which may be empty. It fails for
+the few things that WebGL 2 cannot do.
+
 ## Shader.to_metal
 
 ```blood

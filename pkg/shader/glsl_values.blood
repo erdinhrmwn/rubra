@@ -1,0 +1,237 @@
+/// Writes values in the language of WebGL 2.
+namespace rubra.shader
+
+priv fn glsl_text(mut g: GlslWriter, shader: Shader, at: At) -> str fails { Mistake } {
+    let node: view Node = node_at(shader, at)
+    let line = node.line
+    match node.what {
+        .Literal { value, whole } => glsl_literal(value, whole, node.type)
+        .Truth(yes) => if yes { "true" } else { "false" }
+        .Name(name) => "r_$name"
+        .Resource(i) => {
+            let r: view Resource = shader.resources[i]
+            if r.memory is .Storage { "whole_${r.name}()" } else { "r_${r.name}" }
+        }
+        .Constant(i) => {
+            let c: view Constant = shader.constants[i]
+            if settled_type(c.type ?? .Nothing) == settled_type(node.type) { return "r_${c.name}" }
+            "${glsl_type(shader, node.type, line)?}(r_${c.name})"
+        }
+        .Before { sign, of } => {
+            let text = glsl_text(mut g, shader, of)?
+            if sign == "!" && width_of(node.type) > 1 { "not($text)" } else { "($sign$text)" }
+        }
+        .Between { sign, left, right } => {
+            let (one, other) = (glsl_text(mut g, shader, left)?, glsl_text(mut g, shader, right)?)
+            glsl_between(sign, one, other, node_at(shader, left).type, node_at(shader, right).type, node.type)
+        }
+        .Call { name, given } => glsl_call(mut g, shader, name, given, node.type, line)?
+        .Make { given } => {
+            let type = settled_type(node.type)
+            if given.is_empty() { return glsl_zero(shader, type, line)? }
+            "${glsl_type(shader, type, line)?}(${std.text.join(glsl_texts(mut g, shader, given)?, ", ")})"
+        }
+        .Bits(of) => {
+            let text = glsl_text(mut g, shader, of)?
+            let from = settled(number_in(node_at(shader, of).type) ?? .Float)
+            match (from, settled(number_in(node.type) ?? .Float)) {
+                (.Float, .Int) => "floatBitsToInt($text)"
+                (.Float, .Uint) => "floatBitsToUint($text)"
+                (.Int, .Float) => "intBitsToFloat($text)"
+                (.Uint, .Float) => "uintBitsToFloat($text)"
+                _ => "${glsl_type(shader, node.type, line)?}($text)"
+            }
+        }
+        .Member { of, name } => {
+            let is_struct = node_at(shader, of).type is .Struct(_)
+            let text = glsl_text(mut g, shader, of)?
+            if is_struct { "$text.r_$name" } else { "$text.$name" }
+        }
+        .Item { of, index } => {
+            let place = glsl_text(mut g, shader, index)?
+            if node_at(shader, of).what is .Resource(i) && is_open_list(shader.resources[i]) {
+                return "item_${shader.resources[i].name}(int($place))"
+            }
+            "${glsl_text(mut g, shader, of)?}[$place]"
+        }
+    }
+}
+
+priv fn glsl_texts(mut g: GlslWriter, shader: Shader, given: Vec<At>) -> Vec<str> fails { Mistake } {
+    let texts: Vec<str> = []
+    for one in given { texts.push(glsl_text(mut g, shader, one)?) }
+    texts
+}
+
+priv fn is_open_list(r: Resource) -> bool { r.type is .List { count, .. } && count == 0 }
+
+priv fn glsl_literal(value: f64, whole: i64, type: Type) -> str {
+    match settled(number_in(type) ?? .Float) {
+        .Int => "$whole"
+        .Uint => "${whole}u"
+        _ => {
+            let text = "$value"
+            if text.contains(".") || text.contains("e") { text } else { "$text.0" }
+        }
+    }
+}
+
+/// `from` and `to` are the types on both sides, and `type` that of the whole.
+priv fn glsl_between(sign: str, one: str, other: str, from: Type, to: Type, type: Type) -> str {
+    let wide = width_of(type)
+    let is_truth = number_in(from) is .Some(.Truth)
+    if sign == "%" && number_in(type) is .Some(n) && settled(n) is .Float {
+        if wide == 1 { return "rest_of($one, $other)" }
+        let a = if width_of(from) == 1 { "vec$wide($one)" } else { one.clone() }
+        let b = if width_of(to) == 1 { "vec$wide($other)" } else { other.clone() }
+        return "rest_of($a, $b)"
+    }
+    if is_truth && (sign == "&" || sign == "|") {
+        if wide == 1 { return "($one $sign$sign $other)" }
+        return "bvec$wide(uvec$wide($one) $sign uvec$wide($other))"
+    }
+    if width_of(from) > 1 {
+        // Only whole vectors can be compared by a sign there, which is another question.
+        let name = match sign {
+            "==" => "equal"
+            "!=" => "notEqual"
+            "<" => "lessThan"
+            ">" => "greaterThan"
+            "<=" => "lessThanEqual"
+            ">=" => "greaterThanEqual"
+            _ => ""
+        }
+        if !name.is_empty() { return "$name($one, $other)" }
+    }
+    "($one $sign $other)"
+}
+
+priv fn glsl_call(
+    mut g: GlslWriter,
+    shader: Shader,
+    name: str,
+    given: Vec<At>,
+    type: Type,
+    line: u64,
+) -> str fails { Mistake } {
+    if name.starts_with("texture") { return glsl_texture(mut g, shader, name, given, line)? }
+    let texts = glsl_texts(mut g, shader, given)?
+    let inner = std.text.join(texts, ", ")
+    if shader.functions.any({ f => f.name == name }) { return "r_$name($inner)" }
+    let wide = width_of(type)
+    let number = settled(number_in(type) ?? .Float)
+    match name {
+        "inverseSqrt" => "inversesqrt($inner)"
+        "round" => "roundEven($inner)"
+        "saturate" => "clamp($inner, 0.0, 1.0)"
+        "atan2" => "atan($inner)"
+        "fma" => "(${texts[0]} * ${texts[1]} + ${texts[2]})"
+        "dpdx" => "dFdx($inner)"
+        "dpdy" => "dFdy($inner)"
+        "faceForward" => "faceforward($inner)"
+        "abs" if number is .Uint => inner
+        "firstTrailingBit" => glsl_each("lowest_bit", inner, wide, number)
+        "countOneBits" => glsl_each("count_bits", inner, wide, number)
+        "select" => {
+            // The last one says which, and the second is that for yes.
+            let is_single = width_of(node_at(shader, given[2]).type) == 1
+            if is_single { return "(${texts[2]} ? ${texts[1]} : ${texts[0]})" }
+            if number is .Float { return "mix($inner)" }
+            let vector = if number is .Uint { "uvec$wide" } else { "ivec$wide" }
+            let (no, yes) = ("$vector(${texts[0]})", "$vector(${texts[1]})")
+            "${glsl_type(shader, type, line)?}($no * $vector(not(${texts[2]})) + $yes * $vector(${texts[2]}))"
+        }
+        _ => "$name($inner)"
+    }
+}
+
+/// A function of one number for each part of a vector.
+priv fn glsl_each(name: str, inner: str, wide: u64, number: Number) -> str {
+    let type = if number is .Uint { "uint" } else { "int" }
+    if wide == 1 { return "$type($name(uint($inner)))" }
+    let parts = [ "$name(uint(($inner)[$i]))" for i in 0..wide ]
+    "${type.replace("uint", "u").replace("int", "i")}vec$wide(${std.text.join(parts, ", ")})"
+}
+
+/// A texture is known by its own number and that of its sampler. One that is only read dot by dot has none.
+priv fn glsl_texture(
+    mut g: GlslWriter,
+    shader: Shader,
+    name: str,
+    given: Vec<At>,
+    line: u64,
+) -> str fails { Mistake } {
+    let .Resource(at) = node_at(shader, given[0]).what else {
+        fail wrong(line, "WebGL 2 cannot hand a texture to a function")
+    }
+    let .Texture(kind) = shader.resources[at].type else { fail wrong(line, "this is no texture") }
+    let has_layers = kind is .Layers || kind is .DepthLayers
+    let is_depth = kind is .Depth || kind is .DepthLayers
+    let one = if is_depth { ".r" } else { "" }
+    let number = shader.resources[at].number
+
+    let texts: Vec<str> = []
+    for i in 1..given.len() {
+        // A sampler is only a name.
+        let is_sampler = node_at(shader, given[i]).type is .Sampler { .. }
+        texts.push(if is_sampler { "" } else { glsl_text(mut g, shader, given[i])? })
+    }
+    let wants = wanted_by(shader.resources[at])
+    if name == "textureDimensions" || name == "textureLoad" {
+        let is_size = name == "textureDimensions"
+        let mark = if is_size { "size" } else { "read" }
+        let texture = pair_for(mut g, GlslPlace { name: "${mark}_$number", wants, number, sampler: .None })
+        if is_size { return "uvec2(textureSize($texture, 0).xy)" }
+        let place = if has_layers { "ivec3(${texts[0]}, ${texts[1]})" } else { texts[0].clone() }
+        return "texelFetch($texture, $place, int(${texts[texts.len() - 1]}))$one"
+    }
+
+    let .Resource(sampler_at) = node_at(shader, given[1]).what else {
+        fail wrong(line, "WebGL 2 cannot hand a sampler to a function")
+    }
+    let sampler = shader.resources[sampler_at].number
+    let compares = name.contains("Compare")
+    let mark = if compares { "compare" } else { "look" }
+    let pair = GlslPlace { name: "${mark}_${number}_$sampler", wants, number, sampler: .Some(sampler) }
+    let texture = pair_for(mut g, pair)
+    let last = texts[texts.len() - 1].clone()
+    let layer = if has_layers { ", float(${texts[2]})" } else { "" }
+    if compares {
+        let wide: u64 = if has_layers { 4 } else { 3 }
+        // There is no other way to say that no smaller size is wanted for layers.
+        return "textureGrad($texture, vec$wide(${texts[1]}$layer, $last), vec2(0.0), vec2(0.0))"
+    }
+    let place = if has_layers { "vec3(${texts[1]}$layer)" } else { texts[1].clone() }
+    if name == "textureSampleLevel" { return "textureLod($texture, $place, float($last))$one" }
+    "texture($texture, $place)$one"
+}
+
+/// The name of a texture with its sampler, which is remembered once.
+priv fn pair_for(mut g: GlslWriter, pair: GlslPlace) -> str {
+    if !g.pairs.contains(pair) { g.pairs.push(pair.clone()) }
+    pair.name.clone()
+}
+
+/// A shader of WebGL 2 may only have sixteen textures. So one that is asked for its size or read dot by dot
+/// is not handed over once more when it is looked into with a sampler as well.
+priv fn share_pairs(mut g: GlslWriter) {
+    let kept: Vec<GlslPlace> = []
+    for pair in g.pairs {
+        let is_size = pair.name.starts_with("size_")
+        let (other, read): (Option<str>, Option<str>) = (.None, .None)
+        for one in g.pairs {
+            if one.number != pair.number { continue }
+            // How large it is can be asked in every way, but one that compares cannot be read.
+            let does = is_size || one.name.starts_with("look_")
+            if one.sampler.is_some() && does { other = .Some(one.name.clone()) }
+            if is_size && one.name.starts_with("read_") { read = .Some(one.name.clone()) }
+        }
+        if other.is_none() { other = move read }
+        if pair.sampler.is_none() && other is .Some(name) {
+            g.w.out = g.w.out.replace("(${pair.name},", "($name,")
+        } else {
+            kept.push(pair.clone())
+        }
+    }
+    g.pairs = move kept
+}

@@ -1,0 +1,300 @@
+/// Writes a shader in the language of WebGL 2, for browsers that have nothing newer.
+///
+/// WebGL 2 has no lists for its shaders, so each comes as a picture whose dots are numbers. It has no
+/// samplers of their own either, so a texture and the way to look into it become one. Everything that a game
+/// named gets `r_` before it, so that no name is one of the language.
+namespace rubra.shader
+
+/// A shader for WebGL 2.
+pub struct Glsl {
+    /// The text for corners and the one for dots.
+    pub corners: str
+    pub dots: str
+    /// What has to be handed over, for both.
+    pub places: Vec<GlslPlace>
+}
+
+/// Something that is handed to a shader of WebGL 2.
+@derive(Eq)
+pub struct GlslPlace {
+    /// What it is called there: a block of numbers, a list, or a texture.
+    pub name: str
+    pub wants: Wanted
+    /// The number in `@binding`, and for a texture that of its sampler, if it is looked into with one.
+    pub number: u64
+    pub sampler: Option<u64>
+}
+
+/// How wide the picture of a list is, in dots of four numbers.
+pub const LIST_WIDE: u64 = 2048
+priv const LIST_BITS: u64 = 11
+
+/// The part of a shader that is being written, and which textures it looks into so far.
+priv struct GlslWriter { w: Writer, pairs: Vec<GlslPlace> }
+
+/// The shader for WebGL 2, of its function for corners and the one for dots, which may be empty. It fails for
+/// the few things that WebGL 2 cannot do.
+pub fn Shader.to_glsl(shader: Shader, corners: str, dots: str) -> Glsl fails { Mistake } {
+    let places: Vec<GlslPlace> = []
+    let one = glsl_stage(shader, corners, mut places)?
+    let other = if dots.is_empty() { GLSL_NO_DOTS.clone() } else { glsl_stage(shader, dots, mut places)? }
+    Glsl { corners: one, dots: other, places }
+}
+
+priv const GLSL_BEGIN: str = """
+#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler2DArray;
+precision highp samplerCube;
+precision highp sampler2DShadow;
+precision highp sampler2DArrayShadow;
+precision highp usampler2D;
+
+"""
+
+priv const GLSL_NO_DOTS: str = """
+#version 300 es
+precision highp float;
+#ifdef PRESSED
+in float deep;
+void main() { gl_FragDepth = deep; }
+#else
+void main() {}
+#endif
+"""
+
+/// What WGSL has and WebGL 2 has not.
+priv const GLSL_HELP: str = """
+uint lowest_bit(uint bits) {
+    if (bits == 0u) return 0xFFFFFFFFu;
+    return (floatBitsToUint(float(bits & (~bits + 1u))) >> 23u) - 127u;
+}
+uint count_bits(uint bits) {
+    bits -= (bits >> 1u) & 0x55555555u;
+    bits = (bits & 0x33333333u) + ((bits >> 2u) & 0x33333333u);
+    return (((bits + (bits >> 4u)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24u;
+}
+float rest_of(float a, float b) { return a - b * trunc(a / b); }
+vec2 rest_of(vec2 a, vec2 b) { return a - b * trunc(a / b); }
+vec3 rest_of(vec3 a, vec3 b) { return a - b * trunc(a / b); }
+vec4 rest_of(vec4 a, vec4 b) { return a - b * trunc(a / b); }
+
+"""
+
+/// WebGL has the lowest row of a picture first, and all of Rubra the highest. Depths go from -1 to 1 there
+/// unless the browser can do it the other way. What lies outside of them is cut off, and where that shall not
+/// be each dot has to say its depth itself.
+priv const GLSL_PLACED: str = """
+uniform uint first_thing;
+#ifdef PRESSED
+out float deep;
+#endif
+vec4 placed(vec4 at) {
+#ifdef PRESSED
+    deep = at.z / at.w;
+    at.z = 0.5 * at.w;
+#endif
+#ifdef ZERO_TO_ONE
+    return vec4(at.x, -at.y, at.z, at.w);
+#else
+    return vec4(at.x, -at.y, at.z * 2.0 - at.w, at.w);
+#endif
+}
+
+"""
+
+priv fn glsl_stage(shader: Shader, name: str, mut places: Vec<GlslPlace>) -> str fails { Mistake } {
+    let found: Option<u64> = .None
+    for i in 0..shader.functions.len() {
+        if shader.functions[i].name == name && !(shader.functions[i].stage is .Neither) { found = .Some(i) }
+    }
+    let .Some(at) = found else { fail wrong(0, "there is no function `$name` for a stage") }
+    let f: view Function = shader.functions[at]
+    let (used, seen) = all_reached(shader, f)
+
+    // Functions come first, as only they say which texture is looked into with which sampler.
+    let g = GlslWriter { w: Writer { out: "", level: 0 }, pairs: [] }
+    for other in shader.functions {
+        if !seen.contains(other.name) { continue }
+        line(mut g.w, "${glsl_head(shader, other)?};")
+    }
+    line(mut g.w, "")
+    for other in shader.functions {
+        if seen.contains(other.name) { glsl_function(mut g, shader, other)? }
+    }
+    glsl_main(mut g.w, shader, f)?
+    share_pairs(mut g)
+
+    let w = Writer { out: GLSL_BEGIN.clone(), level: 0 }
+    for i in 0..shader.structs.len() { glsl_struct(mut w, shader, i)? }
+    for one in shader.constants {
+        let type = settled_type(one.type ?? .Nothing)
+        let value = glsl_text(mut g, shader, one.value)?
+        line(mut w, "const ${glsl_type(shader, type, one.line)?} r_${one.name} = $value;")
+    }
+    w.out.push(GLSL_HELP)
+    if f.stage is .Corners { w.out.push(GLSL_PLACED) }
+    for i in used { glsl_resource(mut w, shader, shader.resources[i], mut places)? }
+    for pair in g.pairs {
+        line(mut w, "uniform ${glsl_sampler(pair)} ${pair.name};")
+        if !places.contains(pair) { places.push(pair.clone()) }
+    }
+    w.out.push("\n")
+    w.out.push(g.w.out)
+    w.out
+}
+
+priv fn glsl_type(shader: Shader, t: Type, line: u64) -> str fails { Mistake } {
+    match t {
+        .Nothing => "void"
+        .One(n) => glsl_number(n)
+        .Vector { count, of } => {
+            let first = match settled(of) {
+                .Truth => "b"
+                .Uint => "u"
+                .Int => "i"
+                _ => ""
+            }
+            "${first}vec$count"
+        }
+        .Matrix { columns, rows } => "mat${columns}x$rows"
+        .List { element, count } => {
+            let inner = shader.elements[element.to_u64()]
+            if inner is .List { .. } { fail wrong(line, "WebGL 2 has no lists of lists") }
+            "${glsl_type(shader, inner, line)?}[$count]"
+        }
+        .Struct(at) => "r_${shader.structs[at.to_u64()].name}"
+        _ => fail wrong(line, "WebGL 2 cannot hand a texture or a sampler to a function")
+    }
+}
+
+priv fn glsl_number(n: Number) -> str {
+    match settled(n) {
+        .Truth => "bool"
+        .Uint => "uint"
+        .Float => "float"
+        _ => "int"
+    }
+}
+
+priv fn glsl_struct(mut w: Writer, shader: Shader, at: u64) fails { Mistake } {
+    let one: view Struct = shader.structs[at]
+    line(mut w, "struct r_${one.name} {")
+    for field in one.fields {
+        line(mut w, "    ${glsl_type(shader, field.type, field.line)?} r_${field.name};")
+    }
+    line(mut w, "};")
+}
+
+/// Zeros of any type.
+priv fn glsl_zero(shader: Shader, t: Type, line: u64) -> str fails { Mistake } {
+    let type = glsl_type(shader, t, line)?
+    match t {
+        .One(n) => match settled(n) {
+            .Truth => "false"
+            .Uint => "0u"
+            .Float => "0.0"
+            _ => "0"
+        }
+        .Vector { of, .. } => "$type(${glsl_zero(shader, .One(of), line)?})"
+        .List { element, count } => {
+            let zero = glsl_zero(shader, shader.elements[element.to_u64()], line)?
+            "$type(${std.text.join(Vec.filled(count, zero), ", ")})"
+        }
+        .Struct(at) => {
+            let fields: view Vec<Field> = shader.structs[at.to_u64()].fields
+            let zeros = [ glsl_zero(shader, field.type, line)? for field in fields ]
+            "$type(${std.text.join(zeros, ", ")})"
+        }
+        _ => "$type(0.0)"
+    }
+}
+
+/// What a function takes and gives.
+priv fn glsl_head(shader: Shader, f: Function) -> str fails { Mistake } {
+    let given = [ "${glsl_type(shader, t.type, t.line)?} r_${t.name}" for t in f.takes ]
+    "${glsl_type(shader, f.gives, f.line)?} r_${f.name}(${std.text.join(given, ", ")})"
+}
+
+priv fn glsl_function(mut g: GlslWriter, shader: Shader, f: Function) fails { Mistake } {
+    line(mut g.w, "${glsl_head(shader, f)?} {")
+    glsl_all(mut g, shader, f.body)?
+    line(mut g.w, "}")
+}
+
+priv fn glsl_all(mut g: GlslWriter, shader: Shader, all: Vec<Statement>) fails { Mistake } {
+    g.w.level += 1
+    for one in all { glsl_statement(mut g, shader, one)? }
+    g.w.level -= 1
+}
+
+priv fn glsl_statement(mut g: GlslWriter, shader: Shader, one: Statement) fails { Mistake } {
+    match one {
+        .If { condition, then, other, .. } => {
+            let text = glsl_text(mut g, shader, condition)?
+            line(mut g.w, "if ($text) {")
+            glsl_all(mut g, shader, then)?
+            if !other.is_empty() {
+                line(mut g.w, "} else {")
+                glsl_all(mut g, shader, other)?
+            }
+            line(mut g.w, "}")
+        }
+        .Loop { before, condition, after, body, .. } => {
+            line(mut g.w, "{")
+            g.w.level += 1
+            for first in before { glsl_statement(mut g, shader, first)? }
+            let goes_on = if condition is .Some(c) { glsl_text(mut g, shader, c)? } else { "true" }
+            let steps: Vec<str> = []
+            for step in after { steps.push(glsl_simple(mut g, shader, step)?) }
+            line(mut g.w, "for (; $goes_on; ${std.text.join(steps, ", ")}) {")
+            glsl_all(mut g, shader, body)?
+            line(mut g.w, "}")
+            g.w.level -= 1
+            line(mut g.w, "}")
+        }
+        .Block(inner) => {
+            line(mut g.w, "{")
+            glsl_all(mut g, shader, inner)?
+            line(mut g.w, "}")
+        }
+        .Return { value, .. } => {
+            let text = if value is .Some(v) { "return ${glsl_text(mut g, shader, v)?};" } else { "return;" }
+            line(mut g.w, text)
+        }
+        .Break(_) => line(mut g.w, "break;")
+        .Continue(_) => line(mut g.w, "continue;")
+        .Discard(_) => line(mut g.w, "discard;")
+        _ => {
+            let text = glsl_simple(mut g, shader, one)?
+            line(mut g.w, "$text;")
+        }
+    }
+}
+
+/// What may also stand in the head of a loop, without a `;` behind it.
+priv fn glsl_simple(mut g: GlslWriter, shader: Shader, one: Statement) -> str fails { Mistake } {
+    match one {
+        .Local { name, type, value, line, .. } => {
+            let known = if value is .Some(v) { node_at(shader, v).type } else { type ?? .Nothing }
+            let found = settled_type(known)
+            let begin = if value is .Some(v) {
+                glsl_text(mut g, shader, v)?
+            } else {
+                glsl_zero(shader, found, line)?
+            }
+            "${glsl_type(shader, found, line)?} r_$name = $begin"
+        }
+        .Set { target, sign, value, .. } => {
+            let place = glsl_text(mut g, shader, target)?
+            let other = glsl_text(mut g, shader, value)?
+            if sign.is_empty() { return "$place = $other" }
+            let (from, to) = (node_at(shader, target).type, node_at(shader, value).type)
+            "$place = ${glsl_between(sign, place, other, from, to, from)}"
+        }
+        .Do { call, .. } => glsl_text(mut g, shader, call)?
+        _ => ""
+    }
+}

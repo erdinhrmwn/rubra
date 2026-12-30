@@ -66,10 +66,25 @@ let _ = paint.run(given, std.simd.boolx4.splat(true))
 let red = std.simd.f32x4.to_array(paint.get(paint.gives[0].first))
 ```
 
+### Write it for a browser without WebGPU
+
+A browser with WebGPU takes WGSL as it is. `to_glsl` writes the same shader for WebGL 2, which has no lists of numbers and no samplers of their own. A list becomes a picture whose dots are its numbers, and a texture becomes one with its sampler. `places` says what has to be handed over, and
+under which name.
+
+<!-- at hand: shader: rubra.shader.Shader -->
+```blood
+let glsl = shader.to_glsl("see", "paint") catch { wrong => return }
+for one in glsl.places {
+    let what = "${one.name} is what the shader has at @binding(${one.number})"
+}
+```
+
+It refuses what WebGL 2 cannot do: textures that are handed to a function, lists of lists, and a matrix with two rows in `uniform`.
+
 ## Limits
 
 `switch`, pointers, `alias`, `arrayLength` and shaders that calculate without a picture are not known, and say so. Resources belong to `@group(0)`. Lists of numbers and samplers have
-numbers below 16, and textures below 32. So far it writes for Metal alone. The other systems come with stages 7 and 10.
+numbers below 16, and textures below 32. It writes for Metal and for WebGL 2. The other systems come with stage 10.
 
 ## What it needs
 

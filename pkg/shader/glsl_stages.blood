@@ -1,0 +1,191 @@
+/// Writes what WebGL 2 calls itself, and how a shader gets at its numbers and lists there.
+namespace rubra.shader
+
+/// `main`, which hands the function of a stage what the card has, and hands on what comes back.
+priv fn glsl_main(mut w: Writer, shader: Shader, f: Function) fails { Mistake } {
+    let is_corners = f.stage is .Corners
+    let ins: Vec<Way> = []
+    for given in f.takes { add_glsl_ways(mut ins, shader, "r_${given.name}", given.type, given.role) }
+    let outs: Vec<Way> = []
+    add_glsl_ways(mut outs, shader, "made", f.gives, f.gives_role)
+
+    for way in ins {
+        let .Place { number, is_flat } = way.role else { continue }
+        let type = glsl_type(shader, way.type, f.line)?
+        let flat = if is_flat { "flat " } else { "" }
+        let how = if is_corners { "layout(location = $number) in" } else { "${flat}in" }
+        line(mut w, "$how $type ${if is_corners { "given" } else { "between" }}_$number;")
+    }
+    for way in outs {
+        let .Place { number, is_flat } = way.role else { continue }
+        let type = glsl_type(shader, way.type, f.line)?
+        let flat = if is_flat { "flat " } else { "" }
+        let how = if is_corners { "${flat}out" } else { "layout(location = $number) out" }
+        line(mut w, "$how $type ${if is_corners { "between" } else { "dot" }}_$number;")
+    }
+    line(mut w, "void main() {")
+    w.level = 1
+    for one in f.takes {
+        let type = settled_type(one.type)
+        let zero = glsl_zero(shader, type, one.line)?
+        line(mut w, "${glsl_type(shader, type, one.line)?} r_${one.name} = $zero;")
+    }
+    for way in ins {
+        let source = match way.role {
+            .Place { number, .. } => "${if is_corners { "given" } else { "between" }}_$number"
+            .Position => "gl_FragCoord"
+            .CornerNumber => "uint(gl_VertexID)"
+            .ThingNumber => "uint(gl_InstanceID) + first_thing"
+            .IsFront => "gl_FrontFacing"
+            _ => continue
+        }
+        line(mut w, "${way.path} = $source;")
+    }
+    let names = [ "r_${one.name}" for one in f.takes ]
+    line(mut w, "${glsl_type(shader, f.gives, f.line)?} made = r_${f.name}(${std.text.join(names, ", ")});")
+    for way in outs {
+        match way.role {
+            .Place { number, .. } => {
+                line(mut w, "${if is_corners { "between" } else { "dot" }}_$number = ${way.path};")
+            }
+            .Position => line(mut w, "gl_Position = placed(${way.path});")
+            .Depth => line(mut w, "gl_FragDepth = ${way.path};")
+            _ => ()
+        }
+    }
+    w.level = 0
+    line(mut w, "}")
+}
+
+/// A value, or each field of a struct.
+priv fn add_glsl_ways(mut all: Vec<Way>, shader: Shader, path: str, type: Type, role: Role) {
+    if type is .Struct(at) {
+        for field in shader.structs[at.to_u64()].fields {
+            add_glsl_ways(mut all, shader, "$path.r_${field.name}", field.type, field.role)
+        }
+        return
+    }
+    all.push(Way { path: path.clone(), type, role })
+}
+
+/// Numbers come in a block, and lists as pictures. Textures are declared with the functions that look into
+/// them.
+priv fn glsl_resource(
+    mut w: Writer,
+    shader: Shader,
+    r: Resource,
+    mut places: Vec<GlslPlace>,
+) fails { Mistake } {
+    let place = match r.memory {
+        .Card => return ()
+        .Uniform => {
+            if has_narrow_matrix(shader, r.type) {
+                fail wrong(r.line, "WebGL 2 lays out a matrix with two rows in another way")
+            }
+            let inner = "${glsl_type(shader, r.type, r.line)?} r_${r.name};"
+            line(mut w, "layout(std140) uniform numbers_${r.number} { $inner };")
+            GlslPlace { name: "numbers_${r.number}", wants: .Numbers, number: r.number, sampler: .None }
+        }
+        .Storage => {
+            glsl_list(mut w, shader, r)?
+            GlslPlace { name: "list_${r.number}", wants: .List, number: r.number, sampler: .None }
+        }
+    }
+    if !places.contains(place) { places.push(place) }
+}
+
+priv fn has_narrow_matrix(shader: Shader, t: Type) -> bool {
+    match t {
+        .Matrix { rows, .. } => rows == 2
+        .List { element, .. } => has_narrow_matrix(shader, shader.elements[element.to_u64()])
+        .Struct(at) => {
+            let fields: view Vec<Field> = shader.structs[at.to_u64()].fields
+            fields.any({ field => has_narrow_matrix(shader, field.type) })
+        }
+        _ => false
+    }
+}
+
+/// A list as a picture of whole numbers, four in each dot, and a function that puts one of its things
+/// together.
+priv fn glsl_list(mut w: Writer, shader: Shader, r: Resource) fails { Mistake } {
+    let list = "list_${r.number}"
+    line(mut w, "uniform usampler2D $list;")
+    let dot = "texelFetch($list, ivec2(i & ${LIST_WIDE - 1}, i >> $LIST_BITS), 0)"
+    line(mut w, "uvec4 four_${r.number}(int i) { return $dot; }")
+    line(mut w, "uint word_${r.number}(int i) { return four_${r.number}(i >> 2)[i & 3]; }")
+    if r.type is .List { element, count } && count == 0 {
+        let inner = shader.elements[element.to_u64()]
+        let room = room_of(shader, inner)
+        let words = rounded(room.size, room.step) / 4
+        let type = glsl_type(shader, inner, r.line)?
+        let whole = glsl_read(shader, inner, r, "i * $words", 0)?
+        line(mut w, "$type item_${r.name}(int i) { return $whole; }")
+        return
+    }
+    let type = glsl_type(shader, r.type, r.line)?
+    line(mut w, "$type whole_${r.name}() { return ${glsl_read(shader, r.type, r, "0", 0)?}; }")
+}
+
+/// A value out of a list. It begins `more` numbers behind `base`.
+priv fn glsl_read(shader: Shader, t: Type, r: Resource, base: str, more: u64) -> str fails { Mistake } {
+    let number = r.number
+    match t {
+        .One(n) => glsl_from_bits("word_$number($base + $more)", .One(n))
+        .Vector { count, .. } => {
+            if count == 2 {
+                let both = "uvec2(word_$number($base + $more), word_$number($base + ${more + 1}))"
+                return glsl_from_bits(both, t)
+            }
+            // Those of three and four begin with a dot of the picture.
+            let four = "four_$number(($base + $more) >> 2)"
+            glsl_from_bits(if count == 3 { "$four.xyz" } else { four }, t)
+        }
+        .Matrix { columns, rows } => {
+            let step: u64 = if rows == 2 { 2 } else { 4 }
+            let column = vector_or_none(rows)
+            let all = [ glsl_read(shader, column, r, base, more + i * step)? for i in 0..columns ]
+            "${glsl_type(shader, t, r.line)?}(${std.text.join(all, ", ")})"
+        }
+        .List { element, count } => {
+            let inner = shader.elements[element.to_u64()]
+            let room = room_of(shader, inner)
+            let step = rounded(room.size, room.step) / 4
+            let all = [ glsl_read(shader, inner, r, base, more + i * step)? for i in 0..count ]
+            "${glsl_type(shader, t, r.line)?}(${std.text.join(all, ", ")})"
+        }
+        .Struct(at) => {
+            let (end, all): (u64, Vec<str>) = (0, [])
+            for field in shader.structs[at.to_u64()].fields {
+                let room = room_of(shader, field.type)
+                let begin = rounded(end, room.step)
+                all.push(glsl_read(shader, field.type, r, base, more + begin / 4)?)
+                end = begin + room.size
+            }
+            "${glsl_type(shader, t, r.line)?}(${std.text.join(all, ", ")})"
+        }
+        _ => fail wrong(r.line, "WebGL 2 cannot read this out of a list")
+    }
+}
+
+priv fn glsl_from_bits(bits: str, t: Type) -> str {
+    let wide = width_of(t)
+    match settled(number_in(t) ?? .Float) {
+        .Uint => bits.clone()
+        .Int => if wide == 1 { "int($bits)" } else { "ivec$wide($bits)" }
+        _ => "uintBitsToFloat($bits)"
+    }
+}
+
+priv fn glsl_sampler(pair: GlslPlace) -> str {
+    if pair.name.starts_with("compare") {
+        return if pair.wants is .DepthsInLayers { "sampler2DArrayShadow" } else { "sampler2DShadow" }
+    }
+    match pair.wants {
+        .PicturesInLayers => "sampler2DArray"
+        .PictureAround => "samplerCube"
+        .DepthsInLayers => "sampler2DArray"
+        .List => "usampler2D"
+        _ => "sampler2D"
+    }
+}

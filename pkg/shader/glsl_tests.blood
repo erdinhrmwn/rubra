@@ -1,0 +1,112 @@
+/// What becomes of a shader in the language of WebGL 2. Whether a card draws the same with it is seen by
+/// `rubra web`.
+namespace rubra.shader
+
+priv const NUMBERS: str = """
+struct Lamp { place: vec3f, reach: f32, turn: mat3x3f, kind: vec2u, on: i32 }
+@group(0) @binding(0) var<uniform> all: vec4f;
+@group(0) @binding(1) var<storage, read> lamps: array<Lamp>;
+@group(0) @binding(2) var<storage, read> words: array<u32>;
+@group(0) @binding(3) var smooth_one: sampler;
+@group(0) @binding(4) var hard: sampler_comparison;
+@group(0) @binding(16) var image: texture_2d<f32>;
+@group(0) @binding(17) var shadows: texture_depth_2d_array;
+@group(0) @binding(18) var deep: texture_depth_2d;
+@group(0) @binding(19) var unused: texture_2d<f32>;
+"""
+
+/// The shader for dots whose body is given, and what has to be handed over.
+priv fn glsl_of(body: str) -> Glsl fails { Mistake } {
+    let see = "@vertex fn see() -> @builtin(position) vec4f { return vec4f(); }"
+    let source = "$NUMBERS$see\n@fragment fn paint() -> @location(0) vec4f {\n$body\nreturn vec4f();\n}"
+    read(source)?.to_glsl("see", "paint")?
+}
+
+/// How a value is written there.
+priv fn in_glsl(value: str) -> str fails { Mistake } {
+    let text = glsl_of("let made = $value;")?.dots
+    let begin = (text.find("r_made = ") ?? 0) + 9
+    text[begin..text.find_from(";\n", begin) ?? begin].clone()
+}
+
+test "sys.web: values are written as WebGL 2 has them" {
+    let cases = [
+        ("1 / 2.0", "(1.0 / 2.0)")
+        ("vec3f(1, 2, 3).zyx", "vec3(1.0, 2.0, 3.0).zyx")
+        ("5u % 3u", "(5u % 3u)")
+        ("5.5 % all.x", "rest_of(5.5, r_all.x)")
+        ("all % 2.0", "rest_of(r_all, vec4(2.0))")
+        ("all < vec4f(1.0)", "lessThan(r_all, vec4(1.0))")
+        ("!(all.xy == all.zw)", "not(equal(r_all.xy, r_all.zw))")
+        ("select(1.0, 2.0, all.x > 0.0)", "((r_all.x > 0.0) ? 2.0 : 1.0)")
+        ("select(all, vec4f(), all > all)", "mix(r_all, vec4(0.0), greaterThan(r_all, r_all))")
+        ("saturate(all.x)", "clamp(r_all.x, 0.0, 1.0)")
+        ("atan2(all.x, all.y)", "atan(r_all.x, r_all.y)")
+        ("round(all)", "roundEven(r_all)")
+        ("inverseSqrt(all.x)", "inversesqrt(r_all.x)")
+        ("fma(all.x, 2.0, 3.0)", "(r_all.x * 2.0 + 3.0)")
+        ("dpdx(all.x)", "dFdx(r_all.x)")
+        ("bitcast<u32>(all.x)", "floatBitsToUint(r_all.x)")
+        ("bitcast<f32>(7i)", "intBitsToFloat(7)")
+        ("firstTrailingBit(words[3])", "uint(lowest_bit(uint(item_words(int(3)))))")
+        ("array<f32, 2>(1.0, 2.0)[1]", "float[2](1.0, 2.0)[1]")
+        ("Lamp()", "r_Lamp(vec3(0.0), 0.0, mat3x3(0.0), uvec2(0u), 0)")
+    ]
+    for (value, wanted) in cases { assert in_glsl(value)? == wanted }
+}
+
+test "sys.web: a list comes as a picture, and each number is read from where WGSL has it" {
+    let text = glsl_of("let made = lamps[words[2]].on;")?
+    let four = "four_1((i * 20 + "
+    let lamp = "return r_Lamp(uintBitsToFloat(${four}0) >> 2).xyz), uintBitsToFloat(word_1(i * 20 + 3)), "
+    let turn = "mat3x3(uintBitsToFloat(${four}4) >> 2).xyz), uintBitsToFloat(${four}8) >> 2).xyz), "
+    assert text.dots.contains("$lamp${turn}uintBitsToFloat(${four}12) >> 2).xyz)), ")
+    assert text.dots.contains("uvec2(word_1(i * 20 + 16), word_1(i * 20 + 17)), int(word_1(i * 20 + 18)));")
+    // It is as long as the struct that the game fills.
+    assert read(NUMBERS)?.size_of("Lamp") == .Some(20 * 4)
+    assert text.places == [
+        GlslPlace { name: "list_1", wants: .List, number: 1, sampler: .None }
+        GlslPlace { name: "list_2", wants: .List, number: 2, sampler: .None }
+    ].to_vec()
+}
+
+test "sys.web: a texture and its sampler are one, and none is handed over twice" {
+    let looks = """
+    let a = textureSample(image, smooth_one, all.xy);
+    let b = textureLoad(image, vec2i(1, 2), 0);
+    let c = textureDimensions(image);
+    let d = textureSampleCompareLevel(shadows, hard, all.xy, 1, 0.5);
+    let e = textureDimensions(shadows);
+    let f = textureLoad(deep, vec2i(), 0);
+    let g = textureDimensions(deep);
+    """
+    let made = glsl_of(looks)?
+    let names = [ one.name.clone() for one in made.places if one.wants != .Numbers ]
+    assert names == ["look_16_3", "compare_17_4", "read_18"].to_vec()
+    for wanted in [
+        "r_a = texture(look_16_3, r_all.xy);", "r_b = texelFetch(look_16_3, ivec2(1, 2), int(0));"
+        "r_c = uvec2(textureSize(look_16_3, 0).xy);", "r_f = texelFetch(read_18, ivec2(0), int(0)).r;"
+        "textureGrad(compare_17_4, vec4(r_all.xy, float(1), 0.5), vec2(0.0), vec2(0.0));"
+        "uniform sampler2DArrayShadow compare_17_4;", "r_e = uvec2(textureSize(compare_17_4, 0).xy);"
+    ] { assert made.dots.contains(wanted) }
+    // A shadow cannot be read by a sampler that compares, so then it is handed over once more.
+    let compared = "textureSampleCompareLevel(deep, hard, all.xy, 0.5)"
+    let both = glsl_of("let a = $compared + textureLoad(deep, vec2i(), 0);")?
+    assert both.places.len() == 3
+}
+
+test "sys.web: only what a stage needs is in its text, and what WebGL 2 cannot do is told" {
+    let made = glsl_of("if all.x > 0.0 { discard; }")?
+    assert made.dots.contains("discard;") && !made.dots.contains("list_1") && !made.dots.contains("look_19")
+    assert made.corners.contains("gl_Position = placed(made);") && made.places.len() == 1
+    let refused = [
+        ("fn f(t: texture_2d<f32>) -> f32 { return 1.0; }", "f(image)", "cannot hand a texture or a sampler")
+        ("fn f() -> f32 { var a = array<array<f32, 2>, 2>(); return a[0][0]; }", "f()", "no lists of lists")
+        ("@group(0) @binding(9) var<uniform> m: mat2x2f;", "m[0].x", "with two rows in another way")
+    ]
+    for (more, value, why) in refused {
+        let stage = "@fragment fn paint() -> @location(0) vec4f { return vec4f($value); }"
+        let went = try read("$NUMBERS$more\n$stage")?.to_glsl("paint", "")
+        assert went is .Err(wrong) && wrong.why.contains(why)
+    }
+}
