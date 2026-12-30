@@ -1,0 +1,156 @@
+/// Which speed is closest to what somebody wishes and hits nobody: each other one rules out half of the plane
+/// of speeds, and both of two take half of the turn.
+namespace rubra.nav
+
+/// Lines closer than this to the same direction count as parallel.
+priv const PARALLEL: f32 = 0.00001
+
+/// A speed is allowed on the left of a line: from `point`, along `way`.
+@derive(Copy)
+priv struct Line { point: math.Vec2, way: math.Vec2 }
+
+/// One who moves, as the others see them.
+@derive(Copy)
+priv struct Mover { place: math.Vec2, velocity: math.Vec2, radius: f32 }
+
+priv fn cross(a: math.Vec2, b: math.Vec2) -> f32 { a.x * b.y - a.y * b.x }
+
+/// What `other` rules out for `own`, so that they do not touch within `ahead` seconds.
+priv fn line_against(own: Mover, other: Mover, ahead: f32, step: f32) -> Line {
+    let there = other.place.sub(own.place)
+    let closing = own.velocity.sub(other.velocity)
+    let both = own.radius + other.radius
+    let gap = there.length_sq()
+    // Those who touch already part within one step.
+    let time = if gap > both * both { ahead } else { step }
+    // From the middle of the round end of what is ruled out.
+    let off = closing.sub(there.scale(1.0 / time))
+    let dot = off.dot(there)
+    if gap > both * both && !(dot < 0.0 && dot * dot > both * both * off.length_sq()) {
+        // The closest edge is one of the two straight sides.
+        let leg = std.f32.sqrt(gap - both * both)
+        let way = if cross(there, off) > 0.0 {
+            math.Vec2 {
+                x: there.x * leg - there.y * both
+                y: there.x * both + there.y * leg
+            }.scale(1.0 / gap)
+        } else {
+            math.Vec2 {
+                x: there.x * leg + there.y * both
+                y: there.y * leg - there.x * both
+            }.scale(-1.0 / gap)
+        }
+        let change = way.scale(closing.dot(way)).sub(closing)
+        return Line { point: own.velocity.add(change.scale(0.5)), way }
+    }
+    let long = std.num.max(off.length(), 0.0001)
+    let out = off.scale(1.0 / long)
+    let change = out.scale(both / time - long)
+    Line { point: own.velocity.add(change.scale(0.5)), way: math.Vec2 { x: out.y, y: -out.x } }
+}
+
+/// What a wall rules out: going towards it faster than gets there in `ahead` seconds.
+priv fn line_at_wall(place: math.Vec2, wall: Wall, ahead: f32) -> Line {
+    let along = wall.b.sub(wall.a)
+    let share = std.f32.clamp(
+        place.sub(wall.a).dot(along) / std.num.max(along.length_sq(), 0.000001),
+        0.0,
+        1.0,
+    )
+    let towards = wall.a.add(along.scale(share)).sub(place)
+    let far = towards.length()
+    // On the edge itself the wall says which side is out.
+    let unit = if far > 0.01 { towards.scale(1.0 / far) } else { wall.out }
+    let room = std.num.max(towards.dot(unit), 0.0)
+    Line { point: unit.scale(room / ahead), way: math.Vec2 { x: -unit.y, y: unit.x } }
+}
+
+/// The speed on the `i`th line that is closest to the wish, within the lines before it and the top speed.
+/// With `furthest`, the wish is a direction to go as far as possible in.
+priv fn on_line(
+    lines: Vec<Line>,
+    i: u64,
+    most: f32,
+    wish: math.Vec2,
+    furthest: bool,
+) -> Option<math.Vec2> {
+    let line = lines[i]
+    let along = line.point.dot(line.way)
+    let room = along * along + most * most - line.point.length_sq()
+    if room < 0.0 { return .None }
+
+    let root = std.f32.sqrt(room)
+    let low = -along - root
+    let high = -along + root
+    for k in 0..i {
+        let other = lines[k]
+        let bottom = cross(line.way, other.way)
+        let top = cross(other.way, line.point.sub(other.point))
+        if std.f32.abs(bottom) < PARALLEL {
+            if top < 0.0 { return .None }
+            continue
+        }
+        let at = top / bottom
+        if bottom >= 0.0 { high = std.num.min(high, at) } else { low = std.num.max(low, at) }
+        if low > high { return .None }
+    }
+    let at = if !furthest {
+        std.f32.clamp(line.way.dot(wish.sub(line.point)), low, high)
+    } else if wish.dot(line.way) > 0.0 {
+        high
+    } else {
+        low
+    }
+    .Some(line.point.add(line.way.scale(at)))
+}
+
+/// The best speed within all lines. Gives the number of the first line that nothing fits, or of all of them.
+priv fn solve(
+    lines: Vec<Line>,
+    most: f32,
+    wish: math.Vec2,
+    furthest: bool,
+    mut out: math.Vec2,
+) -> u64 {
+    out = if furthest { wish.scale(most) } else { limit(wish, most) }
+    for i in 0..lines.len() {
+        if cross(lines[i].way, lines[i].point.sub(out)) <= 0.0 { continue }
+        let .Some(found) = on_line(lines, i, most, wish, furthest) else { return i }
+        out = found
+    }
+    lines.len()
+}
+
+/// When nothing fits all lines: the speed that breaks them by the least. The first `fixed` lines, the walls,
+/// hold all the same.
+priv fn solve_least(
+    lines: Vec<Line>,
+    fixed: u64,
+    begin: u64,
+    most: f32,
+    mut made: Vec<Line>,
+    mut out: math.Vec2,
+) {
+    let worst: f32 = 0.0
+    for i in begin..lines.len() {
+        let line = lines[i]
+        if cross(line.way, line.point.sub(out)) <= worst { continue }
+        made.clear()
+        for k in 0..fixed { made.push(lines[k]) }
+        for k in fixed..i {
+            let other = lines[k]
+            let bottom = cross(line.way, other.way)
+            let point = if std.f32.abs(bottom) < PARALLEL {
+                if line.way.dot(other.way) > 0.0 { continue }
+                line.point.add(other.point).scale(0.5)
+            } else {
+                line.point.add(line.way.scale(cross(other.way, line.point.sub(other.point)) / bottom))
+            }
+            made.push(Line { point, way: other.way.sub(line.way).normalize_or_zero() })
+        }
+        let before = out
+        let inward = math.Vec2 { x: -line.way.y, y: line.way.x }
+        if solve(made, most, inward, true, mut out) < made.len() { out = before }
+        worst = cross(line.way, line.point.sub(out))
+    }
+}

@@ -1,0 +1,337 @@
+/// People who walk their ways over a map and keep clear of each other.
+namespace rubra.nav
+
+/// How far ahead one looks for a clash, and for a wall, in seconds.
+priv const AHEAD: f32 = 2.0
+priv const AHEAD_OF_WALLS: f32 = 0.5
+/// How many of the nearest count, and from how far.
+priv const NEIGHBOURS: u64 = 10
+priv const SIGHT: f32 = 5.0
+/// A wish a little to the right, so that two who meet head on do not wait for each other.
+priv const RIGHT: f32 = 0.15
+/// Who has not come this much closer in that many seconds looks for a new way.
+priv const HEADWAY: f32 = 0.3
+priv const PATIENCE: f32 = 2.0
+/// Kept between two, in metres, so that a press in a narrow place does not push them into each other.
+priv const ELBOW: f32 = 0.02
+/// The side of a cell in which neighbours are looked for.
+priv const REACH: f32 = 2.0
+
+/// One of a crowd. A slot without somebody is free for the next one.
+priv struct Person {
+    present: bool
+    place: math.Vec3
+    velocity: math.Vec2
+    /// What it will do next, from the last `steer`.
+    wanted: math.Vec2
+    radius: f32
+    speed: f32
+    goal: Option<math.Vec3>
+    way: Way
+    /// The corner of the way that it walks to.
+    corner: u64
+    arrived: bool
+    /// The shortest it has been to the end, and how long ago that got shorter.
+    best: f32
+    waited: f32
+}
+
+/// Many who go to their goals over one map. It keeps the room that its searches and steps need.
+pub struct Crowd {
+    priv people: Vec<Person>
+    priv finder: Finder
+    priv costs: Costs
+    priv grid: rubra.core.Grid
+    priv bounds: Vec<rubra.core.Bounds>
+    priv near: Vec<Near>
+    priv lines: Vec<Line>
+    priv made: Vec<Line>
+}
+
+/// Nobody is in it yet.
+pub fn Crowd.new() -> Crowd {
+    Crowd {
+        people: []
+        finder: Finder.new()
+        costs: Costs.new()
+        grid: rubra.core.Grid.new(REACH)
+        bounds: []
+        near: []
+        lines: []
+        made: []
+    }
+}
+
+/// What the kinds of ground cost for all of them.
+pub fn Crowd.set_costs(mut crowd: Crowd, move costs: Costs) { crowd.costs = costs }
+
+/// Somebody at `place`, with their feet there, who walks `speed` metres a second. The number stays theirs
+/// until they are removed.
+pub fn Crowd.add(mut crowd: Crowd, place: math.Vec3, radius: f32 = 0.3, speed: f32 = 1.4) -> u64
+    requires radius > 0.0 && speed >= 0.0 {
+    let person = Person {
+        present: true
+        place
+        velocity: math.Vec2.ZERO
+        wanted: math.Vec2.ZERO
+        radius
+        speed
+        goal: .None
+        way: Way {}
+        corner: 1
+        arrived: false
+        best: std.f32.INFINITY
+        waited: 0.0
+    }
+    for i in 0..crowd.people.len() {
+        if !crowd.people[i].present {
+            crowd.people[i] = person
+            return i
+        }
+    }
+    crowd.people.push(person)
+    crowd.people.len() - 1
+}
+
+/// Takes somebody out.
+pub fn Crowd.remove(mut crowd: Crowd, who: u64) {
+    if who < crowd.people.len() { crowd.people[who].present = false }
+}
+
+/// Says where somebody is and how fast they are, when something else than the crowd moves them.
+pub fn Crowd.put(mut crowd: Crowd, who: u64, place: math.Vec3, velocity: math.Vec2) {
+    if who >= crowd.people.len() || !place.is_finite() { return }
+    crowd.people[who].place = place
+    crowd.people[who].velocity = velocity
+}
+
+/// Sends somebody to a place. They find their way at the next step.
+pub fn Crowd.send(mut crowd: Crowd, who: u64, goal: math.Vec3) {
+    if who >= crowd.people.len() || !goal.is_finite() { return }
+    crowd.people[who].goal = .Some(goal)
+    crowd.people[who].way.points.clear()
+    crowd.people[who].arrived = false
+    crowd.people[who].best = std.f32.INFINITY
+    crowd.people[who].waited = 0.0
+}
+
+/// Lets somebody stand where they are. They still make room for others.
+pub fn Crowd.stop(mut crowd: Crowd, who: u64) {
+    if who >= crowd.people.len() { return }
+    crowd.people[who].goal = .None
+    crowd.people[who].way.points.clear()
+    crowd.people[who].arrived = false
+}
+
+/// Where somebody is.
+pub fn Crowd.place(crowd: Crowd, who: u64) -> math.Vec3 requires who < crowd.people.len() {
+    crowd.people[who].place
+}
+
+/// How somebody moves, or wants to move when the game moves them.
+pub fn Crowd.wanted(crowd: Crowd, who: u64) -> math.Vec2 requires who < crowd.people.len() {
+    crowd.people[who].wanted
+}
+
+/// Whether somebody is at their goal, or as close to it as others let them.
+pub fn Crowd.is_there(crowd: Crowd, who: u64) -> bool {
+    who < crowd.people.len() && crowd.people[who].present && crowd.people[who].arrived
+}
+
+priv fn flat(point: math.Vec3) -> math.Vec2 { math.Vec2 { x: point.x, y: point.z } }
+
+/// Moves everybody on by `seconds`: `steer`, and then each as far as the map lets them.
+pub fn Crowd.step(mut crowd: Crowd, map: Map, seconds: f32) {
+    crowd.steer(map, seconds)
+    for i in 0..crowd.people.len() {
+        if !crowd.people[i].present { continue }
+        let velocity = crowd.people[i].wanted
+        let from = crowd.people[i].place
+        let to = from.add(math.Vec3 { x: velocity.x * seconds, y: 0.0, z: velocity.y * seconds })
+        crowd.people[i].velocity = velocity
+        if map.slide(from, to) is .Some(reached) { crowd.people[i].place = reached }
+    }
+}
+
+/// Works out what everybody wants to do in the next `seconds`, to be read with `wanted`. For a game that
+/// moves them itself and tells with `put` where they got to.
+pub fn Crowd.steer(mut crowd: Crowd, map: Map, seconds: f32) {
+    if !(seconds > 0.0) { return }
+    crowd.bounds.clear()
+    for i in 0..crowd.people.len() {
+        // Who is not there is far from everyone.
+        let at = if crowd.people[i].present { flat(crowd.people[i].place) } else {
+            math.Vec2.splat(1.0e9 + i.to_f32() * 1000.0)
+        }
+        crowd.bounds.push(rubra.core.Bounds { low: at, high: at })
+    }
+    crowd.grid.fill(crowd.bounds)
+
+    for i in 0..crowd.people.len() {
+        if !crowd.people[i].present { continue }
+        find_close(mut crowd, i)
+        let wish = wish_of(mut crowd, map, i, seconds)
+        crowd.people[i].wanted = avoid(mut crowd, map, i, wish, seconds)
+    }
+}
+
+/// The nearest ones into `near`, the closest first.
+priv fn find_close(mut crowd: Crowd, own: u64) {
+    let near = std.mem.replace(mut crowd.near, [])
+    near.clear()
+    collect(crowd.grid, crowd.people, own, mut near)
+    crowd.near = near
+}
+
+priv fn collect(grid: rubra.core.Grid, people: Vec<Person>, own: u64, mut near: Vec<Near>) {
+    let at = flat(people[own].place)
+    grid.around(at, SIGHT, { other =>
+        let who = other.to_u64()
+        // Those on another storey do not count.
+        if who == own || std.f32.abs(people[who].place.y - people[own].place.y) > 2.0 { return }
+        let far = flat(people[who].place).distance_sq(at)
+        let spot = near.len()
+        while spot > 0 && is_after(near[spot - 1], far, other) { spot -= 1 }
+        if spot >= NEIGHBOURS { return }
+        if near.len() < NEIGHBOURS { near.push(Near { far, who: other }) }
+        let back = near.len() - 1
+        while back > spot {
+            near[back] = near[back - 1]
+            back -= 1
+        }
+        near[spot] = Near { far, who: other }
+    })
+}
+
+/// Where somebody would go if they were alone: along their way.
+priv fn wish_of(mut crowd: Crowd, map: Map, own: u64, seconds: f32) -> math.Vec2 {
+    let .Some(goal) = crowd.people[own].goal else { return math.Vec2.ZERO }
+    if crowd.people[own].arrived { return give_way(crowd, own) }
+    if crowd.people[own].way.points.is_empty() { plan(mut crowd, map, own, goal) }
+    if crowd.people[own].way.points.len() == 0 { return math.Vec2.ZERO }
+
+    let radius = crowd.people[own].radius
+    let place = crowd.people[own].place
+    let last = crowd.people[own].way.points.len() - 1
+    let end = crowd.people[own].way.points[last]
+    let left = flat(end).distance(flat(place))
+    if left < radius * 0.5 || (left < radius * 5.0 && is_taken(crowd, own, end)) {
+        crowd.people[own].arrived = true
+        return math.Vec2.ZERO
+    }
+
+    // On to the next corner as soon as one can walk straight to it.
+    while crowd.people[own].corner < last {
+        let corner = crowd.people[own].corner
+        let next = crowd.people[own].way.points[corner + 1]
+        // Right at a corner the next one counts, even when a ray from the edge itself does not show it.
+        let at_it = flat(crowd.people[own].way.points[corner]).distance(flat(place)) < radius * 0.2
+        if !at_it {
+            let .Some(reach) = map.ray(place, next) else { break }
+            if reach.wall.is_some() { break }
+        }
+        crowd.people[own].corner = corner + 1
+    }
+
+    if left < crowd.people[own].best - HEADWAY {
+        crowd.people[own].best = left
+        crowd.people[own].waited = 0.0
+    } else {
+        crowd.people[own].waited += seconds
+        if crowd.people[own].waited > PATIENCE { plan(mut crowd, map, own, goal) }
+    }
+
+    let corner = crowd.people[own].way.points[crowd.people[own].corner]
+    let towards = flat(corner).sub(flat(place))
+    let speed = std.num.min(crowd.people[own].speed, left * 2.0)
+    let wish = towards.normalize_or_zero().scale(speed)
+    wish.add(math.Vec2 { x: -wish.y, y: wish.x }.scale(RIGHT))
+}
+
+/// Who stands steps away from those who still walk and come close.
+priv fn give_way(crowd: Crowd, own: u64) -> math.Vec2 {
+    let at = flat(crowd.people[own].place)
+    let away = math.Vec2.ZERO
+    for near in crowd.near {
+        let other = crowd.people[near.who.to_u64()]
+        if other.arrived || other.goal.is_none() { continue }
+        let room = (other.radius + crowd.people[own].radius) * 2.0
+        let between = at.sub(flat(other.place))
+        let far = between.length()
+        if far < room { away = away.add(between.normalize_or_zero().scale(1.0 - far / room)) }
+    }
+    limit(away.scale(crowd.people[own].speed), crowd.people[own].speed)
+}
+
+priv fn plan(mut crowd: Crowd, map: Map, own: u64, goal: math.Vec3) {
+    crowd.finder.margin = crowd.people[own].radius * 0.5
+    let way = std.mem.replace(mut crowd.people[own].way, Way {})
+    let _ = crowd.finder.find(map, crowd.people[own].place, goal, mut way, crowd.costs)
+    crowd.people[own].way = way
+    crowd.people[own].corner = std.num.min(1u64, crowd.people[own].way.points.len())
+    if crowd.people[own].corner >= crowd.people[own].way.points.len() { crowd.people[own].corner = 0 }
+    crowd.people[own].waited = 0.0
+}
+
+/// Whether somebody who has arrived stands on the goal.
+priv fn is_taken(crowd: Crowd, own: u64, goal: math.Vec3) -> bool {
+    for near in crowd.near {
+        let other = near.who.to_u64()
+        if !crowd.people[other].arrived { continue }
+        let room = crowd.people[other].radius + crowd.people[own].radius
+        if flat(crowd.people[other].place).distance(flat(goal)) < room { return true }
+    }
+    false
+}
+
+/// The speed closest to the wish that hits neither a neighbour nor a wall.
+priv fn avoid(mut crowd: Crowd, map: Map, own: u64, wish: math.Vec2, seconds: f32) -> math.Vec2 {
+    let place = crowd.people[own].place
+    let mover = Mover {
+        place: flat(place)
+        velocity: crowd.people[own].velocity
+        radius: crowd.people[own].radius + ELBOW
+    }
+    crowd.lines.clear()
+    add_walls(mut crowd, map, place)
+    let walls = crowd.lines.len()
+    for near in crowd.near {
+        let other = near.who.to_u64()
+        let they = Mover {
+            place: flat(crowd.people[other].place)
+            velocity: crowd.people[other].velocity
+            radius: crowd.people[other].radius + ELBOW
+        }
+        crowd.lines.push(line_against(mover, they, AHEAD, seconds))
+    }
+    // Somebody who stands may step aside as fast as they walk.
+    let most = crowd.people[own].speed
+    let out = math.Vec2.ZERO
+    let failed = solve(crowd.lines, most, wish, false, mut out)
+    if failed < crowd.lines.len() {
+        solve_least(crowd.lines, walls, std.num.max(failed, walls), most, mut crowd.made, mut out)
+    }
+    out
+}
+
+/// Lines for the walls of the rectangle that somebody is in and of those beside it.
+priv fn add_walls(mut crowd: Crowd, map: Map, place: math.Vec3) {
+    let .Some(floor) = floor_at(map, place) else { return }
+    let number = map.rect_of[floor]
+    let rect = map.rects[number.to_u64()]
+    add_walls_of(mut crowd, map, rect, place)
+    for i in rect.opens..rect.ends {
+        add_walls_of(mut crowd, map, map.rects[map.portals[i.to_u64()].into.to_u64()], place)
+    }
+}
+
+priv fn add_walls_of(mut crowd: Crowd, map: Map, rect: Rect, place: math.Vec3) {
+    for i in rect.walls..rect.walled {
+        let wall = map.walls[i.to_u64()]
+        let at = flat(place)
+        let low = wall.a.min(wall.b)
+        let high = wall.a.max(wall.b)
+        if at.clamp(low, high).distance_sq(at) > 1.0 { continue }
+        crowd.lines.push(line_at_wall(at, wall, AHEAD_OF_WALLS))
+    }
+}

@@ -38,5 +38,4 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 9 | `nav.path` |
 | 18 | `nav.parts` |

@@ -142,6 +142,114 @@ pub fn Cells.is_free(cells: Cells, x: u64, y: u64) -> bool
 
 Whether one can be in a cell.
 
+## Crowd
+
+```blood
+pub struct Crowd {
+}
+```
+
+Many who go to their goals over one map. It keeps the room that its searches and steps need.
+
+## Crowd.new
+
+```blood
+pub fn Crowd.new() -> Crowd
+```
+
+Nobody is in it yet.
+
+## Crowd.set_costs
+
+```blood
+pub fn Crowd.set_costs(mut crowd: Crowd, move costs: Costs)
+```
+
+What the kinds of ground cost for all of them.
+
+## Crowd.add
+
+```blood
+pub fn Crowd.add(mut crowd: Crowd, place: math.Vec3, radius: f32 = 0.3, speed: f32 = 1.4) -> u64
+requires radius > 0.0 && speed >= 0.0
+```
+
+Somebody at `place`, with their feet there, who walks `speed` metres a second. The number stays theirs
+until they are removed.
+
+## Crowd.remove
+
+```blood
+pub fn Crowd.remove(mut crowd: Crowd, who: u64)
+```
+
+Takes somebody out.
+
+## Crowd.put
+
+```blood
+pub fn Crowd.put(mut crowd: Crowd, who: u64, place: math.Vec3, velocity: math.Vec2)
+```
+
+Says where somebody is and how fast they are, when something else than the crowd moves them.
+
+## Crowd.send
+
+```blood
+pub fn Crowd.send(mut crowd: Crowd, who: u64, goal: math.Vec3)
+```
+
+Sends somebody to a place. They find their way at the next step.
+
+## Crowd.stop
+
+```blood
+pub fn Crowd.stop(mut crowd: Crowd, who: u64)
+```
+
+Lets somebody stand where they are. They still make room for others.
+
+## Crowd.place
+
+```blood
+pub fn Crowd.place(crowd: Crowd, who: u64) -> math.Vec3 requires who < crowd.people.len()
+```
+
+Where somebody is.
+
+## Crowd.wanted
+
+```blood
+pub fn Crowd.wanted(crowd: Crowd, who: u64) -> math.Vec2 requires who < crowd.people.len()
+```
+
+How somebody moves, or wants to move when the game moves them.
+
+## Crowd.is_there
+
+```blood
+pub fn Crowd.is_there(crowd: Crowd, who: u64) -> bool
+```
+
+Whether somebody is at their goal, or as close to it as others let them.
+
+## Crowd.step
+
+```blood
+pub fn Crowd.step(mut crowd: Crowd, map: Map, seconds: f32)
+```
+
+Moves everybody on by `seconds`: `steer`, and then each as far as the map lets them.
+
+## Crowd.steer
+
+```blood
+pub fn Crowd.steer(mut crowd: Crowd, map: Map, seconds: f32)
+```
+
+Works out what everybody wants to do in the next `seconds`, to be read with `wanted`. For a game that
+moves them itself and tells with `put` where they got to.
+
 ## Boid
 
 ```blood
