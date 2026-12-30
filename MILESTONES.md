@@ -27,6 +27,7 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 | 7. Made by sight, and given away | 13 to 15 | A level made in the editor, in an `.app` that opens on another Mac. Stage 13 can come right after milestone 2, and 14 and 15 after milestone 3 | not begun |
 | 8. Flat games for phones | 16, 17 | A flat game with figures that bend, on a real phone, with something to buy in it | not begun |
 | 9. A large world | 18 | An island of 2 by 2 km that is crossed without a loading screen | not begun |
+| 10. Faster than its rivals | 19 | Every scene that `bench` prints, after a review of the whole code | not begun |
 
 A release comes after milestone 4 at the earliest, and only if Rubra is faster than its rivals in the table that `bench` prints.
 
@@ -57,6 +58,7 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 - [ ] 16. Flat figures and light
 - [ ] 17. Services of phones
 - [ ] 18. Large worlds
+- [ ] 19. Review and speed
 
-A stage is ticked when its "done when" in the roadmap was measured, all its lines in PARITY.md are ticked, the pages of its packages are complete, `check` passes, and it is committed. Next to it goes the date, the commit, and what
-could not be tested.
+A stage is ticked when its "done when" in the roadmap was measured, all its lines in PARITY.md are ticked, the pages of its packages are complete, `check` passes, and it is committed. Next to it goes the date, the commit, what
+could not be tested, and what is known to be slow.

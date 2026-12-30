@@ -38,7 +38,8 @@ measures this again.
 7. **Simple to use.** The smallest game stays under 40 lines.
 8. **Code looks as [docs/style.md](docs/style.md) says**, and lies where [docs/structure.md](docs/structure.md) says.
 9. **Each package has a page**, begun before its code and finished with it, after [the outline](docs/package-page.md). `check` compiles every piece of Blood on it.
-10. What comes from others keeps its licence and its name. Whole codecs may be adapted from projects under MIT or Apache-2.0, with their notice.
+10. **Blood's own first, then ours, then anybody else's.** A package from somebody else is taken only when neither Blood has a solution nor one can be written here.
+11. What comes from others keeps its licence and its name. Whole codecs may be adapted from projects under MIT or Apache-2.0, with their notice.
 
 ## Packages
 
@@ -86,6 +87,9 @@ A package cannot hand on another one, as a trial with Blood 0.0.26 showed. So a 
 A stage is done when what stands under "done when" was measured, **every line of [PARITY.md](PARITY.md) with its number is ticked, and
 the pages of its packages say how to use what was built**. What stands in PARITY.md beyond this table counts too.
 
+From stage 8a on, features come first and speed comes last. How fast Rubra is beside its rivals is measured and worked on in stage 19, once everything is there, and holds up no stage before
+it. That something is right is still tested in its own stage.
+
 Hours are of work by Claude, without the time for trying things by hand. They are guesses, and are corrected after each stage.
 
 | Stage | What | Done when | Hours |
@@ -100,7 +104,7 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 | 6b. What an editor builds on | prefabs, ids that stay, properties and levels in several files in `scene`, and `ui` with its other widgets, for every screen, language and player | a prefab whose change reaches all its copies, and a level in four files whose things point to each other | open |
 | 6c. Shooters, and tools for developers | things in the hand, kicks of the camera, the mouse without what the system adds, states for movements, replays, outlines, pause and single steps | in first person a weapon is held, shot and never goes through a wall, and a replay ends where the game did | open |
 | 7. Browser | `web` with WebGPU and WebGL, and a zip to give away | the same game there | 3 to 5 |
-| 8a. More physics | more shapes, hulls, compounds, meshes, uneven ground, joints, snapshots, threads | the tests that follow those of the rivals for joints, meshes and shapes pass, the new scenes are faster than the rivals in `bench` on one thread, and four threads end at the same places as one. How fast the rivals are on four is shown beside it | open |
+| 8a. More physics | more shapes, hulls, compounds, meshes, uneven ground, joints, snapshots, threads | the tests that follow those of the rivals for joints, meshes and shapes pass, and four threads end at the same places as one | open |
 | 8b. What stands on it | ragdolls, shapes to hit for each limb, vehicles, cloth, feet on slopes | a car drives over uneven ground, and a figure falls down stairs and comes to rest | open |
 | 8c. Land, light, and work beside the game | land from heights with trees and stones, shadows of lamps, reflections, pictures that are let go of, files that are read beside the game, and one demo of everything | the car drives over the land that is drawn, and memory comes to rest while pictures come and go | open |
 | 9. Ways | `nav`, with the width of those who walk, and crowds | 200 people cross a square and nobody gets stuck | 2 to 4 |
@@ -110,14 +114,15 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 | 13. Giving away | an `.app` for the Mac, signed and checked by Apple, and notes for when a game stops at once | "Collect the Balls" is downloaded on another Mac and opens without a warning, and one that is made to stop leaves a note there | open |
 | 14. Assets | pictures, models and sounds that are made ready by themselves, packed for each system | a changed picture is in the game after the next build, and nothing else was made anew | open |
 | 15. Editor | a program in `tools/` made with `ui` and `scene`: the level, its things, prefabs, undo, and the files that are also written by hand. Then rules to choose from in `scene` and `scene2d`, and all of it as one program for those who do not write Blood | a level of "Collect the Balls" is made without opening its file, and saving it again without a change leaves the file as it was. And somebody who has never seen Blood makes a small game of collecting on a Mac without Blood, and gives it to a friend who plays it | open |
-| 16. Flat figures and light | bones and lamps in `draw2d` | a flat figure walks and turns without gaps, and lamps throw shadows, beside the same scene in a rival | open |
+| 16. Flat figures and light | bones and lamps in `draw2d` | a flat figure walks and turns without gaps, and lamps throw shadows | open |
 | 17. Services of phones | buying, adverts and notices in `ios` and `android` | each of the three works on a real iPhone and a real Android phone, with the test accounts of the stores | open |
 | 18. Large worlds | squares of land that come and go, in `scene`, `draw`, `nav` and `saves`: far things in groups, what is hidden left out, far shadows, grass, weather, people far away, brushes for land in the editor | an island of 2 by 2 km is crossed without a loading screen, no frame takes longer than 16 milliseconds, and memory comes to rest | open |
+| 19. Review and speed | the whole code read again for mistakes, for what is there twice and for what nobody needs. Then every part measured beside its rivals and made faster, the slowest first | every finding of the review is mended or written down with its reason, `measure` passes, and Rubra is faster than its rivals in every scene of `bench` on one thread, with new scenes for joints, meshes and shapes, and for flat figures under lamps. How fast all are on four threads is shown beside it | open |
 
 In all about 65 to 105 hours for stages 0 to 12, without phones and without what was added on 29 December 2026. After stage 6a whole games can be made on a Mac, and after stage 7 also for a
 browser.
 
-The numbers are names, and not always the order. Stages 7, 8 and 13 can come right after 6a, and 14 right after 7. Then come 15, which needs 6b, and for its program also 7 and 13, and 16, and 17 needs 11. Stage 18 needs 8, 9, 14 and 15, and begins only when a small game is finished. Ids that stay, prefabs and `game.properties` are in
+The numbers are names, and not always the order. Stages 7, 8 and 13 can come right after 6a, and 14 right after 7. Then come 15, which needs 6b, and for its program also 7 and 13, and 16, and 17 needs 11. Stage 18 needs 8, 9, 14 and 15, and begins only when a small game is finished. Stage 19 comes after all others. Ids that stay, prefabs and `game.properties` are in
 stage 6b and not with the editor, as the files of levels would have to change again otherwise. So is `game.level-parts`, which only stage 18 needs. For the same reason [docs/levels.md](docs/levels.md) settles how all four are
 written before 6a begins, and 6a refuses with a clear message what only 6b can read. Blood cannot tell types apart while a program runs, so the editor only knows what
 `game.properties` says.
@@ -129,9 +134,10 @@ and that player reads levels, rules and files. So a game with Blood of its own s
 
 | Risk | How likely | What then |
 |---|---|---|
-| Blood changes under it, with a release almost every day | certain | the version is pinned, looked after at the start of each session, and raised one at a time when `check` passes and `bench` is not slower |
+| Blood changes under it, with a release almost every day | certain | the version is pinned, looked after at the start of each session, and raised one at a time when `check` passes. Whether one made Rubra slower is looked at in stage 19 |
 | No C on Linux and Windows. Vulkan and Win32 are plain functions, but sound on Windows is COM, which has not been called from Blood here | likely to cost time | a small trial before stage 10. Vulkan also needs SPIR-V, which has to be written or made by a library of the system |
 | Linux, Windows and phones cannot be tested on this Mac | certain | needs machines, virtual ones or a build service, which is for Erdin to decide |
+| Something slow is built on by many packages before stage 19 finds it | likely | what is known to be slow is written down when it is made. Each stage is a commit of its own, so `bench` can tell later which one made a scene slower |
 | Rubra is faster in one scene and slower in others | likely | the table lists all scenes, chosen before the work on speed begins |
 | An `.app` without a warning needs a paid account at Apple, and the stores need accounts as well | certain | Erdin decides before stages 11 and 13 |
 | Buying and adverts on phones may only be offered to Swift, Java or closed libraries, which the first rule refuses | likely | a small trial before stage 17, and then Erdin decides on an exception or leaves them out |

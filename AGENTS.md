@@ -12,12 +12,17 @@ When there is a folder `notes/`, read `notes/AGENTS.md` first. It has what only 
 - **The repository speaks only of Rubra.** Other projects are named in `bench/`, where its numbers are shown, and in licence notices, and nowhere else.
 - **Every package is written anew**, with a page of its own in `pkg/NAME/README.md`. Before the code of a package its page gets what it is for
   and the smallest example; the rest at the end of the stage, after [docs/package-page.md](docs/package-page.md).
-- **Blood's own packages come first.** Look with `blood pkg search` before writing something. Only what is not good enough there, or does not fit, is
-  written here.
+- **Blood's own first, then ours, then anybody else's.** In this order, and the next one only when the one before gives no solution:
+  1. What comes with Blood: `std`, and the packages of Blood itself. Look with `blood pkg search` before writing something.
+  2. Written here, in Blood, when it is missing there, not good enough or does not fit.
+  3. A package from somebody else, as the last way out. It is pure Blood as well, and the page of the package that needs it says why the first two did not do.
 - **Blood is raised step by step.** Look for a new version with `blood update --check` at the start of each session. Raise it one version at a time, in
-  `workspace.blood` and `bench/workspace.blood`, and keep it only when `rubra check` passes and `rubra bench` is not slower.
-- One stage at a time. At the end of each: measure, tick off PARITY.md, finish the pages, bring MILESTONES.md up to date, say what was not tested, and ask for
-  the commit.
+  `workspace.blood` and `bench/workspace.blood`, and keep it only when `rubra check` passes.
+- **Build first, speed last.** Stages 8a to 18 are built without racing anybody: no `rubra bench`, no `rubra measure`, and no work on speed. All of that is stage 19,
+  with a review of the whole code. Until then each line of PARITY.md gets the test that would fail without it, and while building only the tests of what was changed run.
+  Something slow that is noticed is written down in MILESTONES.md beside its stage, and mended at once only when a game no longer runs at 60 pictures a second.
+- One stage at a time. At the end of each: tick off PARITY.md, finish the pages, bring MILESTONES.md up to date, say what was not tested and what is known to be slow, and
+  ask for the commit.
 - No release and no "alpha" label before Rubra is faster than its rivals.
 - One command in Blood does everything (build, check, measure), in place of scripts, a Makefile, Python, Node or Bun. Programs that drive a rival may be
   in the rival's language.
