@@ -1,0 +1,228 @@
+/// Writes shapes down and reads them back. What can be worked out about them is, so that broken bytes cannot
+/// say something wrong about it.
+namespace rubra.physics
+
+/// A shape may hold compounds in compounds only so deep, as each level is a call within a call.
+priv const MOST_NESTED: u64 = 16
+
+priv fn tape_part(mut tape: Tape, mut part: Part, level: u64) {
+    tape_shape(mut tape, mut part.shape, level + 1)
+    tape_vec3(mut tape, mut part.position)
+    tape_quat(mut tape, mut part.rotation)
+    tape_f32(mut tape, mut part.density)
+    tape_maybe_material(mut tape, mut part.material)
+}
+
+priv fn taped_parts(mut tape: Tape, move parts: Vec<Part>, level: u64) -> Vec<Part> {
+    let all = move parts
+    let count = tape_count(mut tape, all.len(), 4)
+    for i in 0..count {
+        if tape.is_reading { all.push(Part { shape: .Ball(0.0) }) }
+        tape_part(mut tape, mut all[i], level)
+    }
+    all
+}
+
+priv fn kind_of_shape(shape: Shape) -> u32 {
+    match shape {
+        .Ball(_) => 0
+        .Box(_) => 1
+        .Capsule { .. } => 2
+        .Cylinder { .. } => 3
+        .Tapered { .. } => 4
+        .Hull(_) => 5
+        .Compound(_) => 6
+        .Ground(_) => 7
+    }
+}
+
+priv fn tape_shape(mut tape: Tape, mut shape: Shape, level: u64) {
+    expect_that(mut tape, level < MOST_NESTED, "compounds lie too deep in each other")
+    let kind = tape_kind(mut tape, kind_of_shape(shape), 8)
+    if !is_good(tape) { return }
+    if kind == 7 { return tape_ground(mut tape, mut shape) }
+    if kind == 6 {
+        let known = std.mem.replace(mut shape, .Ball(0.0))
+        let parts: Vec<Part> = if known is .Compound(all) { all.clone() } else { [] }
+        shape = .Compound(taped_parts(mut tape, move parts, level))
+        return
+    }
+    if kind == 5 { return tape_hull(mut tape, mut shape) }
+    // All others are three numbers or fewer.
+    let numbers = match shape {
+        .Ball(radius) => math.Vec3.new(radius, 0.0, 0.0)
+        .Box(half) => half
+        .Capsule { half, radius } | .Cylinder { half, radius } => math.Vec3.new(half, radius, 0.0)
+        .Tapered { half, top, bottom } => math.Vec3.new(half, top, bottom)
+        .Hull(_) | .Compound(_) | .Ground(_) => math.Vec3.ZERO
+    }
+    tape_vec3(mut tape, mut numbers)
+    if !tape.is_reading { return }
+    let (half, radius) = (numbers.x, numbers.y)
+    shape = match kind {
+        0 => Shape.Ball(numbers.x)
+        1 => Shape.Box(numbers)
+        2 => Shape.Capsule { half, radius }
+        3 => Shape.Cylinder { half, radius }
+        _ => Shape.Tapered { half, top: numbers.y, bottom: numbers.z }
+    }
+}
+
+/// A hull is written as its corners, which of them stand around each side, and its weight.
+priv fn tape_hull(mut tape: Tape, mut shape: Shape) {
+    let (corners, counts, rims): (Vec<math.Vec3>, Vec<u32>, Vec<u32>) = ([], [], [])
+    let weight = NO_WEIGHT
+    if !tape.is_reading && shape is .Hull(hull) {
+        let made: view Making = hull.made.view()
+        corners = made.corners.clone()
+        counts = [ side.count for side in made.sides ]
+        rims = made.rims.clone()
+        weight = made.weight
+    }
+    tape_points(mut tape, mut corners)
+    tape_numbers(mut tape, mut counts)
+    tape_numbers(mut tape, mut rims)
+    tape_f64(mut tape, mut weight.volume)
+    tape_dvec3(mut tape, mut weight.middle)
+    tape_dvec3(mut tape, mut weight.own)
+    tape_dvec3(mut tape, mut weight.mixed)
+    if !tape.is_reading || !is_good(tape) { return }
+    let .Some(loops) = loops_of(corners, counts, rims) else {
+        return refuse(mut tape, "the sides of a hull do not close around it")
+    }
+    let .Some(made) = finish_hull(move corners, loops, weight) else {
+        return refuse(mut tape, "a hull has no inside")
+    }
+    expect_that(mut tape, is_sound_hull(made), "a hull has a dent, or its middle is outside of it")
+    shape = .Hull(Hull { made: Box.new(move made) })
+}
+
+/// The corners around each side. There are none unless each edge belongs to two sides, one on its left and
+/// one on its right.
+priv fn loops_of(corners: Vec<math.Vec3>, counts: Vec<u32>, rims: Vec<u32>) -> Option<Vec<Vec<u32>>> {
+    // More sides than this no hull has with so many corners.
+    if corners.len() > MOST_HULL_CORNERS || counts.len() > 2 * MOST_HULL_CORNERS { return .None }
+    if !(corners.all { p => p.is_finite() }) { return .None }
+    let loops: Vec<Vec<u32>> = []
+    let edges: Vec<(u32, u32)> = []
+    let at: u64 = 0
+    for count in counts {
+        if count < 3 || count.to_u64() > corners.len() || at + count.to_u64() > rims.len() { return .None }
+        let around: Vec<u32> = []
+        for i in 0..count.to_u64() {
+            let (from, to) = (rims[at + i], rims[at + (i + 1) % count.to_u64()])
+            if from.to_u64() >= corners.len() || from == to || edges.contains((from, to)) { return .None }
+            edges.push((from, to))
+            around.push(from)
+        }
+        loops.push(move around)
+        at += count.to_u64()
+    }
+    let is_closed = edges.all { edge => edges.contains((edge.1, edge.0)) }
+    if at == rims.len() && is_closed { .Some(move loops) } else { .None }
+}
+
+/// Whether all corners of each side lie in it, and the middle of its mass within all of them.
+priv fn is_sound_hull(made: Making) -> bool {
+    let room = made.outer * FLAT_ENOUGH
+    let is_flat = made.sides.all { side =>
+        let flat = side.normal != math.Vec3.ZERO
+        for i in side.first..side.first + side.count {
+            let corner = made.corners[made.rims[i.to_u64()].to_u64()]
+            if side.level - side.normal.dot(corner) > room { flat = false }
+        }
+        flat
+    }
+    let is_weight = made.weight.own.is_finite() && made.weight.mixed.is_finite()
+    is_flat && is_weight && made.inner > 0.0 && std.f32.is_finite(made.outer)
+}
+
+/// How far the corner of a side may lie behind it, as a part of the size of the hull.
+priv const FLAT_ENOUGH: f32 = 0.001
+
+/// Ground is written as what it was made of. As it never changes, it is the largest part of most snapshots.
+priv fn tape_ground(mut tape: Tape, mut shape: Shape) {
+    let is_land = if shape is .Ground(ground) { ground.made is .Heights(_) } else { false }
+    tape_bool(mut tape, mut is_land)
+    let (points, triangles, given): (Vec<math.Vec3>, Vec<u32>, Vec<u32>) = ([], [], [])
+    let (heights, materials): (Vec<u32>, Vec<Material>) = ([], [])
+    let (across, size, mark): (u64, math.Vec3, u64) = (0, math.Vec3.ONE, 0)
+    if !tape.is_reading && shape is .Ground(ground) {
+        mark = mark_of_ground(ground)
+        match ground.made {
+            .Triangles(all) => {
+                let made: view Triangles = all.view()
+                points = made.points.clone()
+                for c in made.corners {
+                    for i in 0..3 { triangles.push(c[i]) }
+                }
+                given = made.given.clone()
+                materials = made.materials.clone()
+            }
+            .Heights(all) => {
+                let made: view Heights = all.view()
+                heights = [ height.to_bits() for height in made.heights ]
+                across = made.across
+                size = made.size
+                materials = made.materials.clone()
+            }
+        }
+    }
+    if is_land {
+        tape_numbers(mut tape, mut heights)
+        tape_u64(mut tape, mut across)
+        tape_vec3(mut tape, mut size)
+    } else {
+        tape_points(mut tape, mut points)
+        tape_numbers(mut tape, mut triangles)
+        tape_numbers(mut tape, mut given)
+    }
+    tape_materials(mut tape, mut materials)
+    tape_u64(mut tape, mut mark)
+    if !tape.is_reading || !is_good(tape) { return }
+    let made = if is_land {
+        land_again(heights, across, size, materials, mark)
+    } else {
+        ground_again(points, triangles, given, materials, mark)
+    }
+    if made is .Some(ground) {
+        shape = .Ground(ground.clone())
+    } else {
+        refuse(mut tape, "ground is made of what makes none")
+    }
+}
+
+/// Heights that are as high already as `size` makes them.
+priv fn land_again(
+    heights: Vec<u32>,
+    across: u64,
+    size: math.Vec3,
+    materials: Vec<Material>,
+    mark: u64,
+) -> Option<Ground> {
+    if !size.is_finite() { return .None }
+    let tall = [ std.f32.from_bits(bits) for bits in heights ]
+    let .Some(land) = make_heights(tall, across, math.Vec3.new(size.x, 1.0, size.z), materials) else {
+        return .None
+    }
+    let made = move land
+    made.size = size
+    made.mark = mark
+    .Some(Ground { made: .Heights(Box.new(move made)) })
+}
+
+/// Triangles that all have an area, with the numbers that they were given by first.
+priv fn ground_again(
+    points: Vec<math.Vec3>,
+    triangles: Vec<u32>,
+    given: Vec<u32>,
+    materials: Vec<Material>,
+    mark: u64,
+) -> Option<Ground> {
+    let .Some(all) = make_triangles(points, triangles, materials) else { return .None }
+    if all.corners.len() * 3 != triangles.len() || given.len() != all.corners.len() { return .None }
+    let made = move all
+    made.given = given.clone()
+    made.mark = mark
+    .Some(Ground { made: .Triangles(Box.new(move made)) })
+}

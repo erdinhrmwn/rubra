@@ -66,7 +66,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `physics.ragdolls` 8b: a body of ten limbs or of one's own, following a movement, falling, hit at one limb, and back to a pose
 - [ ] `physics.hit-shapes` 8b: a shape for each limb that goes along with the bones, so that a shot knows head, body, arm and leg. They push nobody, and take no time while nobody shoots
 - [ ] `physics.cloth` 8b: cloth and rope with wind, folds, pins, also pinned to bodies, against shapes, terrain and the world
-- [ ] `physics.snapshots` 8a: the whole world as bytes, going back to it, and a sum to compare two worlds
+- [x] `physics.snapshots` 8a: the whole world as bytes, going back to it, and a sum to compare two worlds
 - [ ] `physics.threads` 8a: groups solved on several threads with the same outcome. **Better:** also inside one large pile
 - [x] `physics.debug` 6c: outlines of bodies and contacts
 - [x] `physics.debug-joints` 8a: outlines of joints

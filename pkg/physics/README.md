@@ -236,6 +236,26 @@ It takes along who stands on it, and is at each stop when it should be. Give a d
 `world.follow_tree(tree, seconds)` brings what is driven to where a `rubra.core.Tree` has it, and `world.lead_tree(mut tree)` puts into the tree where loose bodies went, so that a hat
 goes along with its head.
 
+### Go back to where the game was
+
+A snapshot is the whole world as bytes. Steps after `restore` go on with exactly the same numbers, so a game can go back to where it was and play that again with what another player did
+meanwhile. Bytes that are broken are refused with a reason, and the world stays as it is.
+
+<!-- at hand: mut world: rubra.physics.World -->
+```blood
+let before = world.snapshot()
+for _ in 0..10 { world.step(1.0 / 60.0) }
+let sum = world.sum()
+let why = try {
+    world.restore(before.view_of())?
+    ""
+} catch {
+    rubra.physics.BadSnapshot { why } => why.clone()
+}
+```
+
+`sum` is one number for where everything is and how fast. Players who send it to each other see at once when their games part.
+
 ### See what the solver sees
 
 `outlines` shows everything as lines, with a colour for each kind: what stands, is driven, is loose, sleeps, or is an area, and where things touch. Any package that draws lines can show them, such as `rubra.draw`.
@@ -263,6 +283,7 @@ A joint shows where it holds both, and the line that it turns around or goes alo
 - What spins freely keeps its spin, and not its turning. A long thing in space does not tumble as a real one does.
 - Beyond some kilometres from the middle the numbers get coarse: 1 mm at 8 km.
 - What is no number any more is taken out before the next step, and `world.lost` names it.
+- A snapshot has everything in it, also the ground: with a mesh of 100,000 triangles that is some 2.2 MB. It is for the same version of this package.
 - A world is stepped on one thread.
 
 ## How fast it is
@@ -301,6 +322,6 @@ shows it again.
 
 | Stage | |
 |---:|---|
-| 8a | `physics.snapshots`, `physics.threads` |
+| 8a | `physics.threads` |
 | 8b | `physics.ragdolls`, `physics.cloth`, `physics.vehicles`, `physics.hit-shapes` |
 | 8c | `physics.terrain` |

@@ -1,0 +1,369 @@
+/// The whole world as bytes: to go back to it, to send it to another player, and to see whether two players
+/// still have the same one.
+namespace rubra.physics
+
+priv const MARK: u32 = 0x5733_5232
+priv const VERSION: u32 = 1
+/// Before the content: what it is, its version, and the sum of the content.
+priv const HEAD: u64 = 16
+/// Entities have lower numbers than this, so that broken bytes cannot ask for all memory there is.
+priv const MOST_ENTITIES: u32 = 0x0100_0000
+
+/// Why bytes are no world.
+pub struct BadSnapshot { pub why: str }
+
+/// All of the world as bytes, but for what the last step told, such as `began` and `entered`. Steps after
+/// `restore` go on from there with exactly the same numbers.
+pub fn World.snapshot(world: World) -> Vec<u8> {
+    let tape = empty_tape()
+    let start: u32 = 0
+    for _ in 0..HEAD / 4 { tape_u32(mut tape, mut start) }
+    write_world(mut tape, world)
+    let sum = sum_of(tape.bytes.view_of()[HEAD..])
+    tape.bytes.put_u32_le(0, MARK)
+    tape.bytes.put_u32_le(4, VERSION)
+    tape.bytes.put_u64_le(8, sum)
+    std.mem.take(mut tape.bytes)
+}
+
+/// Brings a world back to what it was at a snapshot, whatever is in it now. When the bytes are no snapshot
+/// it stays as it is, and the reason says what is wrong with them.
+pub fn World.restore(mut world: World, bytes: [u8]) fails { BadSnapshot } {
+    if bytes.len() < HEAD || std.bytes.load_u32_le(bytes, 0) != MARK {
+        fail BadSnapshot { why: "The bytes are no snapshot of a world." }
+    }
+    let version = std.bytes.load_u32_le(bytes, 4)
+    if version != VERSION {
+        fail BadSnapshot { why: "The snapshot has version $version, and this is for version $VERSION." }
+    }
+    if sum_of(bytes[HEAD..]) != std.bytes.load_u64_le(bytes, 8) {
+        fail BadSnapshot { why: "The snapshot is damaged: its sum is not the one that was written with it." }
+    }
+    let tape = tape_of(bytes[HEAD..])
+    let read = read_world(mut tape)
+    expect_that(mut tape, tape.at == tape.bytes.len(), "something follows after its end")
+    if tape.why is .Some(why) { fail BadSnapshot { why: "The snapshot is damaged: $why." } }
+    world = move read
+}
+
+/// A number that two worlds share when all of their bodies are in the same places and as fast, to the last
+/// digit. Players who send it to each other see at once when their games part.
+pub fn World.sum(world: World) -> u64 {
+    let sum = FIRST_SUM
+    for slot in 1..world.bodies.len() {
+        if !world.states[slot].is_there { continue }
+        let body: view Body = world.bodies[slot]
+        let turn = body.rotation
+        sum = summed(sum, number_of(world.owners[slot]))
+        for v in [body.position, body.velocity, body.spin] {
+            sum = summed(sum, both_bits(v.x, v.y))
+            sum = summed(sum, v.z.to_bits().to_u64())
+        }
+        sum = summed(sum, both_bits(turn.x, turn.y))
+        sum = summed(sum, both_bits(turn.z, turn.w))
+        sum = summed(sum, if world.states[slot].sleeps { 1 } else { 0 })
+    }
+    sum
+}
+
+priv fn number_of(entity: rubra.core.Entity) -> u64 {
+    entity.generation.to_u64() << 32 | entity.index.to_u64()
+}
+
+priv fn both_bits(x: f32, y: f32) -> u64 { x.to_bits().to_u64() << 32 | y.to_bits().to_u64() }
+
+// The numbers of FNV-1a, which goes on by eight bytes at a time here.
+priv const FIRST_SUM: u64 = 0xCBF2_9CE4_8422_2325
+priv const SUM_PRIME: u64 = 0x0000_0100_0000_01B3
+
+priv fn summed(sum: u64, x: u64) -> u64 {
+    let mixed = (sum ^ x).wrapping_mul(SUM_PRIME)
+    // High digits have to come down as well, or two changes there could hide each other.
+    mixed ^ mixed >> 32
+}
+
+priv fn sum_of(bytes: [u8]) -> u64 {
+    let sum = summed(FIRST_SUM, bytes.len())
+    let at: u64 = 0
+    while at + 8 <= bytes.len() {
+        sum = summed(sum, std.bytes.load_u64_le(bytes, at))
+        at += 8
+    }
+    while at < bytes.len() {
+        sum = summed(sum, bytes[at].to_u64())
+        at += 1
+    }
+    sum
+}
+
+priv fn write_world(mut tape: Tape, world: World) {
+    let settings = Settings {
+        gravity: world.gravity
+        felt: world.felt
+        may_sleep: world.may_sleep
+        steps: world.steps
+    }
+    tape_settings(mut tape, mut settings)
+    let surfaces = world.surfaces.all.clone()
+    let _ = tape_count(mut tape, surfaces.len(), 4)
+    for i in 0..surfaces.len() { tape_surface(mut tape, mut surfaces[i]) }
+    let _ = tape_count(mut tape, world.bodies.len(), 4)
+    for slot in 1..world.bodies.len() { write_slot(mut tape, world, slot) }
+    write_slots(mut tape, world.free)
+    write_links(mut tape, world)
+    write_slots(mut tape, world.changed)
+    write_rest(mut tape, world)
+    write_bonds(mut tape, world)
+}
+
+/// What a world has beside all that is in it.
+@derive(Copy)
+priv struct Settings { gravity: math.Vec3, felt: math.Vec3, may_sleep: bool, steps: u64 }
+
+priv fn tape_settings(mut tape: Tape, mut settings: Settings) {
+    tape_vec3(mut tape, mut settings.gravity)
+    tape_vec3(mut tape, mut settings.felt)
+    tape_bool(mut tape, mut settings.may_sleep)
+    tape_u64(mut tape, mut settings.steps)
+    expect_that(mut tape, settings.steps < std.u64.MAX / 2, "too many steps were made")
+}
+
+priv fn write_slots(mut tape: Tape, slots: Vec<u32>) {
+    let _ = tape_count(mut tape, slots.len(), 4)
+    for slot in slots {
+        let number = slot
+        tape_u32(mut tape, mut number)
+    }
+}
+
+/// What only a world knows about a body, and nobody can work out from it.
+priv fn tape_state(mut tape: Tape, mut state: State, mut moves: bool) {
+    tape_bool(mut tape, mut state.sleeps)
+    tape_bool(mut tape, mut moves)
+    tape_f32(mut tape, mut state.still)
+    tape_vec3(mut tape, mut state.still_from)
+    tape_vec3(mut tape, mut state.middle)
+    tape_f64(mut tape, mut state.way)
+    tape_f64(mut tape, mut state.way_ahead)
+    tape_f64(mut tape, mut state.turned)
+    tape_f32(mut tape, mut state.room)
+    tape_vec3(mut tape, mut state.mark)
+    tape_quat(mut tape, mut state.mark_turn)
+}
+
+priv fn write_slot(mut tape: Tape, world: World, slot: u64) {
+    let (state, moves) = (world.states[slot], world.moves[slot])
+    tape_u32(mut tape, mut state.epoch)
+    tape_bool(mut tape, mut state.is_there)
+    if !state.is_there { return }
+    let (owner, body) = (world.owners[slot], world.bodies[slot].clone())
+    tape_entity(mut tape, mut owner)
+    tape_body(mut tape, mut body)
+    tape_state(mut tape, mut state, mut moves)
+    let hangs = hangs_in(world.tree, slot)
+    let box = if hangs { world.tree.boxes[slot] } else { NO_BOX }
+    tape_bool(mut tape, mut hangs)
+    tape_box(mut tape, mut box)
+    for i in 0..world.pieces[slot].len() {
+        let piece: view Piece = world.pieces[slot][i]
+        let (material, friction, bounce) = (piece.material, piece.friction, piece.bounce)
+        tape_look(mut tape, mut material, mut friction, mut bounce)
+    }
+}
+
+/// What a piece had from the materials when it was made.
+priv fn tape_look(mut tape: Tape, mut material: Material, mut friction: f32, mut bounce: f32) {
+    tape_material(mut tape, mut material)
+    tape_f32(mut tape, mut friction)
+    tape_f32(mut tape, mut bounce)
+}
+
+priv fn hangs_in(tree: BoxTree, slot: u64) -> bool {
+    slot < tree.seats.len() && tree.seats[slot].node != NO_CHILD
+}
+
+/// Pairs that are near each other, and right after each what they touch with.
+priv fn write_links(mut tape: Tape, world: World) {
+    let _ = tape_count(mut tape, world.links.len(), 4)
+    for i in 0..world.links.len() {
+        let link = world.links[i]
+        tape_u32(mut tape, mut link.a)
+        tape_u32(mut tape, mut link.b)
+        tape_link(mut tape, mut link)
+        if link.memory != NONE {
+            let memory = world.memories[link.memory.to_u64()]
+            tape_memory(mut tape, mut memory)
+        }
+        let count: u64 = 0
+        let walk = link.patch
+        while walk != NONE {
+            count += 1
+            walk = world.patches[walk.to_u64()].next
+        }
+        let _ = tape_count(mut tape, count, 4)
+        walk = link.patch
+        while walk != NONE {
+            let patch = world.patches[walk.to_u64()]
+            tape_patch(mut tape, mut patch)
+            walk = patch.next
+        }
+    }
+}
+
+priv fn tape_link(mut tape: Tape, mut link: Link) {
+    tape_bool(mut tape, mut link.touches)
+    tape_f64(mut tape, mut link.apart_until)
+}
+
+priv fn tape_memory(mut tape: Tape, mut memory: Memory) {
+    tape_vec3(mut tape, mut memory.place)
+    tape_vec3(mut tape, mut memory.way)
+    tape_f32(mut tape, mut memory.apart)
+    tape_f64(mut tape, mut memory.turned)
+}
+
+priv fn tape_patch(mut tape: Tape, mut patch: Patch) {
+    tape_u32(mut tape, mut patch.piece_a)
+    tape_u32(mut tape, mut patch.piece_b)
+    tape_u32(mut tape, mut patch.count)
+    expect_that(mut tape, patch.count >= 1 && patch.count <= 4, "a contact has no spots, or too many")
+    tape_u32(mut tape, mut patch.epoch_a)
+    tape_u32(mut tape, mut patch.epoch_b)
+    tape_bool(mut tape, mut patch.touches)
+    tape_four(mut tape, mut patch.normal)
+    tape_four(mut tape, mut patch.across)
+    tape_four(mut tape, mut patch.arm_a)
+    tape_four(mut tape, mut patch.arm_b)
+    tape_four(mut tape, mut patch.anchor_a)
+    tape_four(mut tape, mut patch.anchor_b)
+    tape_four(mut tape, mut patch.across_a)
+    tape_four(mut tape, mut patch.across_b)
+    tape_four(mut tape, mut patch.side_a)
+    tape_four(mut tape, mut patch.side_b)
+    tape_four(mut tape, mut patch.u)
+    tape_four(mut tape, mut patch.v)
+    tape_four(mut tape, mut patch.gap)
+    tape_four(mut tape, mut patch.there)
+    for i in 0..4 { tape_u32(mut tape, mut patch.feature[i]) }
+    tape_four(mut tape, mut patch.push)
+    tape_f32(mut tape, mut patch.total)
+    tape_four(mut tape, mut patch.rub)
+    tape_f32(mut tape, mut patch.least_away)
+    tape_f32(mut tape, mut patch.friction)
+    tape_f32(mut tape, mut patch.bounce)
+    tape_quat(mut tape, mut patch.turn_a)
+    tape_quat(mut tape, mut patch.turn_b)
+    tape_vec3(mut tape, mut patch.place)
+}
+
+priv fn write_rest(mut tape: Tape, world: World) {
+    let _ = tape_count(mut tape, world.visits.len(), 16)
+    for i in 0..world.visits.len() {
+        let visit = world.visits[i]
+        tape_visit(mut tape, mut visit)
+    }
+    // Only those that the next step tells of.
+    let told = std.num.min(world.told, world.ended.len())
+    let _ = tape_count(mut tape, world.ended.len() - told, 16)
+    for i in told..world.ended.len() {
+        let meeting = world.ended[i]
+        tape_meeting(mut tape, mut meeting)
+    }
+    let _ = tape_count(mut tape, world.pulls.len(), 16)
+    for i in 0..world.pulls.len() {
+        let pull = world.pulls[i]
+        tape_pull(mut tape, mut pull)
+    }
+    // Those that ended since the last step are still among them.
+    let under_way: u64 = 0
+    for trip in world.trips {
+        if trip.slot != NONE { under_way += 1 }
+    }
+    let _ = tape_count(mut tape, under_way, 16)
+    for i in 0..world.trips.len() {
+        if world.trips[i].slot == NONE { continue }
+        let trip = world.trips[i].clone()
+        tape_trip(mut tape, mut trip)
+    }
+}
+
+priv fn tape_visit(mut tape: Tape, mut visit: Visit) {
+    tape_entity(mut tape, mut visit.area)
+    tape_entity(mut tape, mut visit.guest)
+}
+
+priv fn tape_meeting(mut tape: Tape, mut meeting: Meeting) {
+    tape_entity(mut tape, mut meeting.a)
+    tape_entity(mut tape, mut meeting.b)
+    tape_vec3(mut tape, mut meeting.at)
+    tape_vec3(mut tape, mut meeting.normal)
+    tape_f32(mut tape, mut meeting.speed)
+    tape_f32(mut tape, mut meeting.push)
+    tape_material(mut tape, mut meeting.material_a)
+    tape_material(mut tape, mut meeting.material_b)
+    tape_u32(mut tape, mut meeting.part_a)
+    tape_u32(mut tape, mut meeting.part_b)
+}
+
+priv fn tape_pull(mut tape: Tape, mut pull: Pull) {
+    tape_u32(mut tape, mut pull.slot)
+    tape_vec3(mut tape, mut pull.force)
+    tape_vec3(mut tape, mut pull.torque)
+}
+
+priv fn tape_trip(mut tape: Tape, mut trip: Trip) {
+    tape_u32(mut tape, mut trip.slot)
+    tape_points(mut tape, mut trip.stops)
+    tape_f32(mut tape, mut trip.how.speed)
+    tape_f32(mut tape, mut trip.how.wait)
+    let known: u32 = match trip.how.repeats {
+        .Once => 0
+        .Again => 1
+        .ToAndFro => 2
+    }
+    let kind = tape_kind(mut tape, known, 3)
+    trip.how.repeats = if kind == 0 { .Once } else if kind == 1 { .Again } else { .ToAndFro }
+    tape_u64(mut tape, mut trip.next)
+    tape_bool(mut tape, mut trip.is_back)
+    tape_f32(mut tape, mut trip.waiting)
+}
+
+priv fn tape_filter(mut tape: Tape, mut filter: Filter) {
+    tape_u32(mut tape, mut filter.layers)
+    tape_u32(mut tape, mut filter.meets)
+    tape_u32(mut tape, mut filter.team)
+    tape_maybe_entity(mut tape, mut filter.ignores)
+}
+
+priv fn tape_body(mut tape: Tape, mut body: Body) {
+    let known: u32 = match body.kind {
+        .Fixed => 0
+        .Driven => 1
+        .Loose => 2
+    }
+    let kind = tape_kind(mut tape, known, 3)
+    body.kind = if kind == 0 { .Fixed } else if kind == 1 { .Driven } else { .Loose }
+    tape_shape(mut tape, mut body.shape, 0)
+    tape_vec3(mut tape, mut body.position)
+    tape_quat(mut tape, mut body.rotation)
+    tape_vec3(mut tape, mut body.velocity)
+    tape_vec3(mut tape, mut body.spin)
+    tape_f32(mut tape, mut body.mass)
+    tape_vec3(mut tape, mut body.inertia)
+    tape_f32(mut tape, mut body.friction)
+    tape_f32(mut tape, mut body.bounce)
+    tape_material(mut tape, mut body.material)
+    tape_filter(mut tape, mut body.filter)
+    tape_bool(mut tape, mut body.locks.x)
+    tape_bool(mut tape, mut body.locks.y)
+    tape_bool(mut tape, mut body.locks.z)
+    tape_bool(mut tape, mut body.locks.turn_x)
+    tape_bool(mut tape, mut body.locks.turn_y)
+    tape_bool(mut tape, mut body.locks.turn_z)
+    tape_f32(mut tape, mut body.drag)
+    tape_f32(mut tape, mut body.spin_drag)
+    tape_f32(mut tape, mut body.weightiness)
+    tape_bool(mut tape, mut body.is_ghost)
+    tape_bool(mut tape, mut body.is_area)
+    tape_u64(mut tape, mut body.tag)
+}

@@ -1,0 +1,342 @@
+/// Going back to a world, and knowing whether two are the same.
+namespace rubra.physics
+
+/// Uneven ground from a mesh, 24 metres wide, with a material for each triangle.
+priv fn rough_mesh(seed: u64) -> Option<Ground> {
+    let chance = rubra.core.Random.new(seed)
+    let (points, triangles): (Vec<math.Vec3>, Vec<u32>) = ([], [])
+    let materials: Vec<Material> = []
+    for i in 0..13u64 {
+        for k in 0..13u64 {
+            let (x, z) = (i.to_f32() * 2.0 - 12.0, k.to_f32() * 2.0 - 12.0)
+            points.push(vec(x, chance.between(0.0, 0.6), z))
+            if i == 12 || k == 12 { continue }
+            let at = (i * 13 + k).to_u32()
+            for n in [at, at + 1, at + 13, at + 1, at + 14, at + 13] { triangles.push(n) }
+            materials.push(if i % 3 == 0 { Material.ICE } else { Material.GRASS })
+            materials.push(Material.DIRT)
+        }
+    }
+    // One without an area, which is left out.
+    for n in [5u32, 5, 6] { triangles.push(n) }
+    materials.push(Material.PLAIN)
+    Ground.of_triangles(points, triangles, materials)
+}
+
+/// A world with some of everything in it, after some steps.
+priv fn busy(seed: u64, steps: u64) -> Scene {
+    let s = empty_scene()
+    let chance = rubra.core.Random.new(seed)
+    if rough_mesh(seed) is .Some(mesh) { let _ = put_in(mut s, Body.ground(mesh.clone())) }
+    let heights = [ chance.between(0.0, 1.0) for _ in 0..64 ]
+    if Ground.of_heights(heights, 8, vec(2.0, 0.7, 2.0)) is .Some(land) {
+        let _ = put_in(mut s, Body.ground(land.clone(), vec(30.0, 0.0, 0.0)))
+    }
+    let mallet = Shape.Compound([
+        Part { shape: .Cylinder { half: 0.4, radius: 0.05 } }
+        Part { shape: .Box(vec(0.2, 0.1, 0.1)), position: vec(0.0, 0.4, 0.0), density: 5.0, material: .Some(
+            Material.WOOD,
+        ) }
+    ])
+    let stones = [ random_place(mut chance, 0.5) for _ in 0..24 ]
+    let shapes = [
+        Shape.Ball(0.3)
+        Shape.Box(vec(0.3, 0.2, 0.4))
+        Shape.Capsule { half: 0.3, radius: 0.2 }
+        Shape.Cylinder { half: 0.2, radius: 0.3 }
+        Shape.Tapered { half: 0.3, top: 0.1, bottom: 0.2 }
+        Shape.Hull(Hull.around(stones) ?? Hull.octahedron(0.4))
+        move mallet
+    ]
+    for i in 0..56u64 {
+        let at = vec(chance.between(-3.0, 3.0), 1.0 + i.to_f32() * 0.25, chance.between(-3.0, 3.0))
+        let body = Body.loose(
+            shapes[i % shapes.len()].clone(),
+            at.add(vec(if i % 4 == 0 { 30.0 } else { 0.0 }, 0.0, 0.0)),
+            600.0,
+        )
+        let _ = put_in(
+            mut s,
+            Body { rotation: some_turn(mut chance), spin: random_place(mut chance, 3.0), ..body },
+        )
+    }
+    let _ = put_in(mut s, Body.area(.Box(vec(3.0, 1.0, 3.0)), vec(0.0, 1.0, 0.0)))
+    let _ = put_in(mut s, Body.fixed(.Compound([Part { shape: .Box(math.Vec3.ONE) }]), vec(4.0, 0.5, 4.0)))
+    let lift = put_in(mut s, Body.driven(.Box(vec(0.8, 0.1, 0.8)), vec(3.0, 1.0, 0.0)))
+    let how = Travel { speed: 1.5, wait: 0.3, repeats: .ToAndFro }
+    let _ = s.world.send(lift, [vec(3.0, 4.0, 0.0), vec(3.0, 1.0, 0.0)].to_vec(), how)
+    let moss = s.world.surfaces.add(Surface { friction: 0.3, step_sound: 40 })
+    // And one joint of each kind, on a string of crates that hangs above it all.
+    let place = vec(0.0, 40.0, 0.0)
+    let above = put_in(mut s, Body.fixed(.Box(math.Vec3.splat(0.1)), place))
+    let last = put_in(mut s, crate_at(0.0, 39.0, 0.0).made_of(s.world.surfaces, moss))
+    let ways = [Play.within(0.3), Play.NONE, Play.ANY]
+    let kinds = [
+        Joint.hinge(above, last, place, math.Vec3.Z)
+        Joint.spring(above, place, last, place, 2.0)
+        Joint.rope(above, place, last, place, .Some(1.5))
+        Joint.rod(above, place, last, place)
+        Joint { motor_strength: 300.0, least: -1.0, ..Joint.slider(above, last, place, vec(1.0, 1.0, 0.0)) }
+        Joint { twists_off_at: 9000.0, ..Joint.weld(above, last, place) }
+        Joint { hertz: 2.0, ..Joint.shoulder(above, last, place, math.Vec3.X, 0.7, 0.3) }
+        Joint.free(above, last, place, ways, ways)
+        Joint.hold(above, last, vec(0.5, 1.0, 0.0), 9000.0, 500.0)
+        Joint.ball(above, last, place)
+        Joint.apart(above, last)
+        Joint { motor_speed: 5.0, motor_strength: 50.0, ..Joint.hinge(above, last, place, math.Vec3.X) }
+    ]
+    last = above
+    for i in 0..kinds.len() {
+        let at = place.add(vec(i.to_f32(), 0.0, 0.0))
+        let e = put_in(mut s, crate_at(at.x + 0.5, at.y, 0.0))
+        let _ = join_in(
+            mut s,
+            Joint { one: last, other: e, at, other_at: at.add(vec(0.6, 0.0, 0.0)), ..kinds[i] },
+        )
+        last = e
+    }
+    play(mut s, steps)
+    s
+}
+
+/// All bits that count: where everybody is, and what was told in every step.
+priv fn story(mut world: World, steps: u64) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for _ in 0..steps {
+        world.step(STEP)
+        all.push(world.sum())
+        all.push(world.began.len() << 32 | world.ended.len())
+        all.push(world.entered.len() << 32 | world.left.len())
+        all.push(world.broken.len() << 32 | world.hits.len())
+        world.each_joint({ e, _ =>
+            let load = world.load(e) ?? NO_LOAD
+            all.push(both_bits(load.force.x, load.force.y) ^ both_bits(load.twist.z, load.twist.x))
+        })
+        let pushes = FIRST_SUM
+        world.contacts({ contact => pushes = summed(pushes, both_bits(contact.push, contact.gap)) })
+        all.push(pushes)
+    }
+    all
+}
+
+/// Tries to go back to bytes, and says why that did not work.
+priv fn refusal(mut world: World, bytes: Vec<u8>) -> Option<str> {
+    try {
+        world.restore(bytes.view_of())?
+        Option<str>.None
+    } catch {
+        BadSnapshot { why } => Option.Some(why.clone())
+    }
+}
+
+test "physics.snapshots: going back and stepping on gives exactly the same bits" {
+    for steps in [0u64, 1, 70, 400] {
+        let s = busy(11, steps)
+        // Something in the middle of happening as well: pulled, taken out, changed, new.
+        let some = s.world.owners[7]
+        let _ = s.world.pull(some, vec(3000.0, 9000.0, 0.0))
+        let _ = s.world.remove(s.world.owners[12])
+        let _ = s.world.edit(s.world.owners[14], { mut b => b.friction = 0.9 })
+        let _ = put_in(mut s, crate_at(0.0, 20.0, 0.0))
+        let bytes = s.world.snapshot()
+        let first = story(mut s.world, 100)
+        assert refusal(mut s.world, bytes) is .None
+        assert s.world.snapshot() == bytes
+        assert story(mut s.world, 100) == first
+        // The same in a world that never was there.
+        let other = World.new()
+        assert refusal(mut other, bytes) is .None
+        assert story(mut other, 100) == first
+    }
+}
+
+test "physics.snapshots: things that sleep go on sleeping, and wake at the same moment" {
+    let s = busy(4, 1200)
+    let numbers = s.world.numbers()
+    assert numbers.bodies - numbers.awake > 20
+    let other = World.new()
+    assert refusal(mut other, s.world.snapshot()) is .None
+    assert other.numbers() == s.world.numbers()
+    for world in [0u64, 1] {
+        let ball = Body { velocity: vec(0.0, -20.0, 0.0), ..Body.loose(
+            .Ball(0.4),
+            vec(0.5, 8.0, 0.5),
+            4000.0,
+        ) }
+        let e = rubra.core.Entity { index: 900, generation: 0 }
+        if world == 0 { s.world.add(e, move ball) } else { other.add(e, move ball) }
+    }
+    assert story(mut other, 200) == story(mut s.world, 200)
+}
+
+test "physics.snapshots: looking around in a world that was brought back finds the same" {
+    let s = busy(41, 90)
+    let other = World.new()
+    assert refusal(mut other, s.world.snapshot()) is .None
+    let chance = rubra.core.Random.new(41)
+    let hits: u64 = 0
+    for _ in 0..500 {
+        let from = random_place(mut chance, 6.0).add(vec(0.0, 7.0, 0.0))
+        let along = random_place(mut chance, 1.0).sub(vec(0.0, 0.6, 0.0))
+        let (one, two) = (s.world.raycast(from, along), other.raycast(from, along))
+        assert one.is_some() == two.is_some()
+        if one is .Some(a) && two is .Some(b) {
+            hits += 1
+            assert a.distance == b.distance && a.part == b.part && a.material == b.material
+        }
+    }
+    assert hits > 200 && other.len() == s.world.len()
+}
+
+test "physics.snapshots: the sum tells two worlds apart as soon as one bit is another" {
+    let (one, other) = (busy(2, 60), busy(2, 60))
+    assert one.world.sum() == other.world.sum()
+    let e = one.world.owners[20]
+    let x = of(one, e).position.x
+    assert one.world.edit(e, { mut b => b.position.x = std.f32.from_bits(x.to_bits() ^ 1) })
+    assert one.world.sum() != other.world.sum()
+}
+
+test "physics.snapshots: broken bytes are refused with a reason, and the world stays as it is" {
+    let s = busy(5, 60)
+    let bytes = s.world.snapshot()
+    let before = s.world.sum()
+    let chance = rubra.core.Random.new(6)
+    for i in 0..1000 {
+        let broken = bytes.clone()
+        if i % 3 == 0 {
+            broken.truncate(chance.below(bytes.len()))
+        } else {
+            let at = chance.below(bytes.len())
+            broken[at] = broken[at] ^ (1 + chance.below(255)).to_u8()
+        }
+        assert refusal(mut s.world, broken) is .Some(why) && why.len() > 20
+        assert s.world.sum() == before
+    }
+    assert refusal(mut s.world, []) is .Some(why) && why.contains("no snapshot")
+    let older = bytes.clone()
+    older.put_u32_le(4, 77)
+    assert refusal(mut s.world, older) is .Some(why) && why.contains("version 77")
+}
+
+/// Writes a world down after something in it was made wrong.
+priv fn refused_after(change: (mut World) -> ()) -> bool {
+    let s = busy(5, 60)
+    let _ = s.world.remove(s.world.owners[12])
+    change(mut s.world)
+    refusal(mut s.world, s.world.snapshot()).is_some()
+}
+
+test "physics.snapshots: a world whose parts do not fit together is refused" {
+    assert !refused_after({ mut _ => })
+    assert refused_after({ mut world => world.links[1] = world.links[0] })
+    assert refused_after({ mut world => world.links[1].b = 9999 })
+    assert refused_after({ mut world => world.free.push(1) })
+    assert refused_after({ mut world => world.free.clear() })
+    assert refused_after({ mut world => world.trips[0].next = 7 })
+    assert refused_after({ mut world => world.trips[0].slot = 1 })
+    assert refused_after({ mut world => world.trips[0].stops.clear() })
+    assert refused_after({ mut world => world.owners[4] = world.owners[3] })
+    assert refused_after({ mut world => world.owners[4].index = 0xFFFF_FFFE })
+    assert refused_after({ mut world => world.bodies[3].mass = 0.0 })
+    assert refused_after({ mut world => world.bodies[3].friction = std.f32.NAN })
+    assert refused_after({ mut world => world.bodies[1].kind = .Loose })
+    assert refused_after({ mut world => world.states[1].sleeps = true })
+    assert refused_after({ mut world => world.changed.push(9999) })
+    assert refused_after({ mut world => world.free_bonds.push(1) })
+    assert refused_after({ mut world => world.bonds[1].owner = world.bonds[0].owner })
+    assert refused_after({ mut world => world.bonds[1].joint.one = NOBODY })
+    assert refused_after({ mut world => world.bonds[1].joint.other = world.bonds[1].joint.one })
+    assert refused_after({ mut world => world.bonds[1].joint.hertz = -1.0 })
+    assert refused_after({ mut world => world.bonds[1].joint.least = std.f32.NAN })
+    assert refused_after({ mut world => world.bonds[1].on_a.x = std.f32.INFINITY })
+    assert refused_after({ mut world => world.bonds[1].frame_a.x = 3.0 })
+    assert refused_after({ mut world => world.steps = std.u64.MAX })
+    assert refused_after({ mut world => world.surfaces.all[0].density = 0.0 })
+    assert refused_after({ mut world => world.patches[some_patch(world)].count = 5 })
+    assert refused_after({ mut world => world.patches[some_patch(world)].piece_a = 99_999 })
+}
+
+priv fn some_patch(world: World) -> u64 {
+    for link in world.links {
+        if link.patch != NONE { return link.patch.to_u64() }
+    }
+    0
+}
+
+test "physics.snapshots: a hull comes back as it was, and one with a dent or a hole does not" {
+    let chance = rubra.core.Random.new(3)
+    for i in 0..60 {
+        let points = [ random_place(mut chance, 1.0) for _ in 0..4 + i ]
+        let assert .Some(hull) = Hull.around(points)
+        let tape = empty_tape()
+        let shape = Shape.Hull(hull.clone())
+        tape_shape(mut tape, mut shape, 0)
+        let read = tape_of(tape.bytes.view_of())
+        let again = Shape.Ball(1.0)
+        tape_shape(mut read, mut again, 0)
+        assert is_good(read) && read.at == tape.bytes.len()
+        let .Hull(other) = again else { return assert false }
+        let (one, two): (view Making, view Making) = (hull.made.view(), other.made.view())
+        assert one.corners == two.corners && one.sides == two.sides && one.rims == two.rims
+        assert one.weight == two.weight && one.mark == two.mark && one.inner == two.inner
+        assert one.edges.len() == two.edges.len()
+        // One corner pulled in or far out, and one side left away.
+        for part in 0..3 {
+            let broken = hull.clone()
+            let making = Box.into_inner(move broken.made)
+            let which = chance.below(making.corners.len())
+            if part == 0 { making.corners[which] = making.middle }
+            if part == 1 { making.corners[which] = making.corners[which].scale(-9.0) }
+            if part == 2 { let _ = making.sides.try_pop() }
+            let tape = empty_tape()
+            let shape = Shape.Hull(Hull { made: Box.new(move making) })
+            tape_shape(mut tape, mut shape, 0)
+            let read = tape_of(tape.bytes.view_of())
+            tape_shape(mut read, mut again, 0)
+            assert !is_good(read)
+        }
+    }
+}
+
+/// Gives broken bytes the sum that fits them, as somebody would who wants to do harm.
+priv fn forged(move bytes: Vec<u8>) -> Vec<u8> {
+    let now = move bytes
+    let sum = sum_of(now.view_of()[HEAD..])
+    now.put_u64_le(8, sum)
+    now
+}
+
+test "physics.snapshots: thousands of broken ones that look right do no harm" {
+    let s = busy(5, 60)
+    let bytes = s.world.snapshot()
+    let chance = rubra.core.Random.new(8)
+    let (refused, taken): (u64, u64) = (0, 0)
+    for i in 0..2000 {
+        let broken = bytes.clone()
+        for _ in 0..=i % 3 {
+            // Whole numbers, as each one is four bytes long.
+            let at = HEAD + chance.below((bytes.len() - HEAD) / 4) * 4
+            let odd = [0u32, 1, 2, 0xFFFF_FFFF, 0x7FC0_0000, 0x7F80_0000, 0x8000_0000, 0x7F7F_FFFF]
+            let known = std.bytes.load_u32_le(broken.view_of(), at)
+            let flipped_bit = known ^ 1 << chance.below(32).to_u32()
+            broken.put_u32_le(at, if i % 2 == 0 { odd[chance.below(8)] } else { flipped_bit })
+        }
+        if i % 10 == 0 { broken.truncate(HEAD + chance.below(bytes.len() - HEAD)) }
+        let world = World.new()
+        if refusal(mut world, forged(move broken)) is .Some(_) {
+            refused += 1
+            continue
+        }
+        taken += 1
+        // Whatever it is, it is a world, and goes on.
+        for _ in 0..4 { world.step(STEP) }
+        let _ = world.numbers()
+        let _ = world.raycast(vec(0.0, 20.0, 0.0), math.Vec3.NEG_Y)
+        let _ = world.snapshot()
+        world.clear()
+        world.step(STEP)
+        assert world.len() == 0
+    }
+    assert refused > 200 && taken > 200
+}

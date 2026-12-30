@@ -1722,6 +1722,41 @@ pub fn World.group_of(mut world: World, entity: rubra.core.Entity) -> Option<u64
 
 Which group a loose body belongs to, as a number that all of the group share until somebody comes or goes.
 
+## BadSnapshot
+
+```blood
+pub struct BadSnapshot { pub why: str }
+```
+
+Why bytes are no world.
+
+## World.snapshot
+
+```blood
+pub fn World.snapshot(world: World) -> Vec<u8>
+```
+
+All of the world as bytes, but for what the last step told, such as `began` and `entered`. Steps after
+`restore` go on from there with exactly the same numbers.
+
+## World.restore
+
+```blood
+pub fn World.restore(mut world: World, bytes: [u8]) fails { BadSnapshot }
+```
+
+Brings a world back to what it was at a snapshot, whatever is in it now. When the bytes are no snapshot
+it stays as it is, and the reason says what is wrong with them.
+
+## World.sum
+
+```blood
+pub fn World.sum(world: World) -> u64
+```
+
+A number that two worlds share when all of their bodies are in the same places and as fast, to the last
+digit. Players who send it to each other see at once when their games part.
+
 ## MOST_SURFACES
 
 ```blood
