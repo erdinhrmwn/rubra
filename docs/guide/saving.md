@@ -46,7 +46,8 @@ if coins.is_empty() && time < (best ?? 1_000_000.0) {
 }
 if best is .Some(seconds) {
     let shown = (seconds * 10.0).floor() / 10.0
-    window.sheet.label("Best: $shown", .Upper, 26.0, rubra.core.Colour.GOLD)
+    // 44 points below the edge, as the time to beat stands above it.
+    window.sheet.label("Best: $shown", .Upper, 26.0, rubra.core.Colour.GOLD, 44.0)
 }
 ```
 

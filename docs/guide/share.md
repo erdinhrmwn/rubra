@@ -8,7 +8,7 @@ rubra share first
 
 That builds the game, and writes `dist/share/first.zip`. Send it however you like. Nothing is uploaded: the file lies on your computer, and what happens to it is up to you.
 
-It also works with the examples: `rubra share coins`.
+It also works with the examples: `rubra share coins`. For a friend without a Mac make [a page](browser.md#give-it-to-others) of it.
 
 ## What is in it
 
@@ -38,7 +38,7 @@ An account with Apple takes that message away. `rubra share` does not know how t
 
 ## Before you send it
 
-- [ ] Your friend has a Mac with an Apple chip and macOS 15 or newer. It does not run on any other.
+- [ ] Your friend has a Mac with an Apple chip and macOS 15 or newer. The `.app` does not run on any other.
 - [ ] The version in `package.blood` is a new one, such as `0.2.0`, so that you both know which one you speak of.
 - [ ] You have opened the `.app` in `dist/share/` yourself, from there and not with `rubra play`. A file that is missing shows here.
 - [ ] Settings and saves are there again after an update. They lie outside of the game, by its name, so do not rename it.
