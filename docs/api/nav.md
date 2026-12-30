@@ -125,6 +125,53 @@ pub fn Cells.is_free(cells: Cells, x: u64, y: u64) -> bool
 
 Whether one can be in a cell.
 
+## Boid
+
+```blood
+@derive(Copy, Eq)
+pub struct Boid {
+    pub place: math.Vec2
+    pub velocity: math.Vec2 = math.Vec2.ZERO
+}
+```
+
+One of a flock.
+
+## Flock
+
+```blood
+pub struct Flock {
+    /// How much each keeps away from who is closer than `room`.
+    pub apart: f32 = 2.5
+    /// How much each takes on the speed of its neighbours.
+    pub alike: f32 = 1.0
+    /// How much each goes towards the middle of its neighbours.
+    pub together: f32 = 0.8
+    /// How much the wish from outside counts.
+    pub wish: f32 = 1.0
+    /// How close is too close, in metres.
+    pub room: f32 = 1.2
+    /// How far one sees its neighbours.
+    pub sight: f32 = 4.0
+    /// How many of the nearest count.
+    pub nearest: u64 = 7
+    /// The top speed, and how much it can change in a second.
+    pub fastest: f32 = 4.0
+    pub strength: f32 = 12.0
+}
+```
+
+How a flock behaves, and the room that a step needs. Change what is different in your game.
+
+## Flock.step
+
+```blood
+pub fn Flock.step(mut flock: Flock, mut boids: Vec<Boid>, seconds: f32, wished: math.Vec2 -> math.Vec2)
+```
+
+Moves all of them on by `seconds`. `wished` says for a place which way all there would like to go, with a
+length of 1 at the most: a `Flow`, the wind, the player. Zero for no wish.
+
 ## Flow
 
 ```blood
@@ -173,3 +220,69 @@ pub fn Flow.way_at(flow: Flow, place: math.Vec2) -> Option<math.Vec2>
 
 Which way to go from a place in the world, smooth between the cells, with a length of 1. Zero at a goal,
 and nothing where no goal can be reached from.
+
+## limit
+
+```blood
+pub fn limit(change: math.Vec2, most: f32) -> math.Vec2
+```
+
+The same direction, but `most` long at the most: a change of speed as far as a mover is strong.
+
+## seek
+
+```blood
+pub fn seek(place: math.Vec2, velocity: math.Vec2, target: math.Vec2, fastest: f32) -> math.Vec2
+```
+
+Towards a place, as fast as it goes.
+
+## flee
+
+```blood
+pub fn flee(place: math.Vec2, velocity: math.Vec2, threat: math.Vec2, fastest: f32) -> math.Vec2
+```
+
+Away from a place, as fast as it goes.
+
+## arrive
+
+```blood
+pub fn arrive(
+    place: math.Vec2,
+    velocity: math.Vec2,
+    target: math.Vec2,
+    fastest: f32,
+    slowing: f32,
+) -> math.Vec2
+```
+
+Towards a place and to a stop there: from `slowing` away it gets slower the closer it is.
+
+## chase
+
+```blood
+pub fn chase(
+    place: math.Vec2,
+    velocity: math.Vec2,
+    their_place: math.Vec2,
+    their_velocity: math.Vec2,
+    fastest: f32,
+) -> math.Vec2
+```
+
+Towards where somebody who moves will be, when both keep their speed.
+
+## dodge
+
+```blood
+pub fn dodge(
+    place: math.Vec2,
+    velocity: math.Vec2,
+    their_place: math.Vec2,
+    their_velocity: math.Vec2,
+    fastest: f32,
+) -> math.Vec2
+```
+
+Away from where somebody who moves will be.

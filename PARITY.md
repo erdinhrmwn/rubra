@@ -199,7 +199,7 @@ A line is ticked when everything in it can be done and a test would fail without
 ## Finding ways
 - [x] `nav.grid` 9: the shortest way over a grid
 - [x] `nav.flow` 9: one map of ways for a whole crowd
-- [ ] `nav.flocks` 9: seeking, fleeing, arriving, chasing, dodging, and moving as a flock
+- [x] `nav.flocks` 9: seeking, fleeing, arriving, chasing, dodging, and moving as a flock
 - [ ] `nav.mesh` 9: where one can walk, from triangles or terrain with obstacles, with costs for kinds of ground. **Better:** the width and height of who walks, and found through a tree
 - [ ] `nav.path` 9: ways with corners cut, rays over the mesh, sliding along its edge. **Better:** no silent limit on its size, and people keep clear of each other
 - [ ] `nav.parts` 18: a mesh to walk on in parts that come and go with the land, and ways that lead from one into the next

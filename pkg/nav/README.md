@@ -38,5 +38,5 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 9 | `nav.flocks`, `nav.mesh`, `nav.path` |
+| 9 | `nav.mesh`, `nav.path` |
 | 18 | `nav.parts` |
