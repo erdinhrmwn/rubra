@@ -25,24 +25,15 @@ From Poly Haven take three files of a texture, and put them into `games/first/lo
 This makes a material of them, with their names in the order of the table. `often` says how many times it is repeated along each side:
 
 ```blood
-/// A material from three files of Poly Haven, or nothing when one of them cannot be used.
-pub fn surface(
+/// A material from three files of Poly Haven. What is missing has checks in its place.
+priv fn surface(
+    mut assets: rubra.game.Assets,
     mut picture: rubra.draw.Picture,
     names: [str],
     often: f32,
-) -> Option<rubra.draw.MaterialId> needs { std.sys.Fs, std.sys.Stdio } {
+) -> rubra.draw.MaterialId needs { rubra.core.Files } {
     let images: Vec<rubra.draw.ImageId> = []
-    for name in names {
-        let bytes = std.sys.Fs.read("games/first/looks/$name") catch { _ => {
-            std.sys.Stdio.eprintln("there is no $name")
-            return .None
-        } }
-        let image = picture.keep_file(bytes) catch { wrong => {
-            std.sys.Stdio.eprintln("$name: ${wrong.why}")
-            return .None
-        } }
-        images.push(image)
-    }
+    for name in names { images.push(assets.texture(mut picture, "looks/$name")) }
     let scale = math.Vec2.splat(often)
     let looks = rubra.model.Material {
         colour_picture: .Some(rubra.model.PictureUse { picture: 0, scale })
@@ -50,12 +41,20 @@ pub fn surface(
         metal_and_roughness_picture: .Some(rubra.model.PictureUse { picture: 2, scale })
         shade_picture: .Some(rubra.model.PictureUse { picture: 2, scale })
     }
-    .Some(picture.keep_material(looks, images))
+    picture.keep_material(looks, images)
 }
 ```
 
-Make the material once, before the loop, such as with `surface(mut window.picture, ["wall_diff_1k.jpg", "wall_nor_gl_1k.jpg", "wall_arm_1k.jpg"], 1.0)`. Hand it to `plane`, `cube` or `ball` as the last argument, with white as the
-colour. On a ground of 40 metres 12 times is right for grass, and 14 times for paving stones.
+Make the material once, above the loop: `let bricks = surface(mut assets, mut window.picture, ["wall_diff_1k.jpg", "wall_nor_gl_1k.jpg", "wall_arm_1k.jpg"], 1.0)`, with `rubra.game.Assets.new()` for `assets`. Then something on the
+stage can be made of it. `stage` is `game.stage` in a game from `rubra new`:
+
+<!-- at hand: mut stage: rubra.scene.Stage, bricks: rubra.draw.MaterialId -->
+```blood
+let look = rubra.scene.Look { colour: rubra.core.Colour.WHITE, material: bricks }
+stage.add(rubra.physics.Body.fixed(.Box(math.Vec3.new(2.0, 1.5, 0.2)), math.Vec3.new(4.0, 1.5, -5.0)), look)
+```
+
+White leaves the colours as they are. On a ground of 40 metres 12 times is right for grass, and 14 times for paving stones. The one from `rubra new` has 100 metres, so take 30.
 
 ambientCG packs a ZIP with one file for each thing. Take `Color`, `NormalGL`, `Roughness` and `AmbientOcclusion`: four pictures in place of three, the third for `metal_and_roughness_picture` and the fourth for `shade_picture`. Then
 **say `metal: 0.0`** in the material, as its picture of roughness would count as metal otherwise.
@@ -69,12 +68,11 @@ enough, and on a Mac this makes it:
 sips -Z 2048 -s format jpeg -s formatOptions 85 sky_large.jpg --out sky.jpg
 ```
 
-Those with `puresky` in their name have no houses or hills in them. Before the loop, with a file in `games/first/looks/`, and in `main` with [`return 1`](wrong.md#return-in-main) for `return`:
+Those with `puresky` in their name have no houses or hills in them. Above the loop, with a file in `games/first/looks/`:
 
-<!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
+<!-- at hand: mut window: rubra.macos.Window, mut assets: rubra.game.Assets; needs: rubra.macos.Host -->
 ```blood
-let bytes = std.sys.Fs.read("games/first/looks/sky.jpg") catch { _ => return }
-let sky = window.picture.keep_file(bytes) catch { _ => return }
+let sky = assets.texture(mut window.picture, "looks/sky.jpg")
 window.picture.sky = .Own(sky)
 ```
 

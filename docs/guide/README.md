@@ -6,15 +6,15 @@ Pages without a link are not written yet. They come with the stage behind them.
 
 | Page | After it one can | From stage |
 |---|---|---:|
-| [Begin](begin.md) | begin a game with menus, and change what is in it | 2 |
+| [Begin](begin.md) | begin a game with menus, and change what is in it | 6a |
 | [Vectors and turns](vectors.md) | say where something is, and where it goes | 1 |
 | [When something is wrong](wrong.md) | look up a message, or what is seen on the screen | 3 |
-| [Making assets](assets.md) | make a crate with its wood, and know the tool for everything else | 3 |
-| [Trees, rocks and plants](plants.md) | plant a small wood | 3 |
-| [Surfaces and skies](surfaces.md) | have grass, bricks and clouds, and pack them for the card | 3 |
-| [Animals and monsters](creatures.md) | let a skeleton walk, and find a fox, a horse and a dragon | 3 |
-| [Making sounds](making-sounds.md) | have clicks, coins and a song of one's own | 5 |
-| [Voices](voices.md) | let somebody speak, with a mouth that moves | 5 |
+| [Making assets](assets.md) | make a crate with its wood, and know the tool for everything else | 6a |
+| [Trees, rocks and plants](plants.md) | plant a small wood | 6a |
+| [Surfaces and skies](surfaces.md) | have grass, bricks and clouds, and pack them for the card | 6a |
+| [Animals and monsters](creatures.md) | let a skeleton walk, and find a fox, a horse and a dragon | 6a |
+| [Making sounds](making-sounds.md) | have clicks, coins and a song of one's own | 6a |
+| [Voices](voices.md) | let somebody speak, with a mouth that moves | 6a |
 | [A first game](coins.md) | make a small [Coins](../../examples/coins/README.md), from an empty file to the end | 6a |
 | [The stage](stage.md) | put bodies, looks and time together, and add things of one's own | 6a |
 | [Somebody to play](hero.md) | let a figure run, jump and be followed by the camera | 6a |

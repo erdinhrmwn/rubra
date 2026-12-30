@@ -32,8 +32,8 @@ A function that nobody calls yet may have mistakes that only show when it is cal
 The pieces of code in this guide say `return` where something is missing. In `main` write `return 1` there, as `main` tells the system with a number how it went. And say why, or the window closes without a word:
 
 ```text
-let bytes = std.sys.Fs.read("games/first/models/tree.glb") catch { why => {
-    std.sys.Stdio.eprintln("$why")
+let bytes = rubra.core.Files.read("sounds/welcome.mp3") catch { bad => {
+    std.sys.Stdio.eprintln("${bad.file}: ${bad.why}")
     return 1
 } }
 ```
@@ -46,13 +46,13 @@ let bytes = std.sys.Fs.read("games/first/models/tree.glb") catch { why => {
 | `requires_violation` in something else | That function was given what it cannot use. Its line that begins with `requires` says what it wants |
 | `bounds_check: index 5 out of bounds for len 1` | The list has fewer things. The first one has the number 0 |
 | `integer_overflow` | A `u64` went below 0. Ask `if points > 0` first, or take `i64` |
-| `No such file or directory` | A path begins in the folder of Rubra, and not in that of the game: `games/first/models/tree.glb` |
+| `there is no such file in ...` | A name begins in the folder of the game: `models/tree.glb`, and not `games/first/models/tree.glb` |
 | `this is no picture` | [One command](assets.md#what-rubra-loads) packs the pictures of the model anew |
 | `this is neither a GLB nor a glTF file` | It is something else, whatever its name says. Perhaps a page of the web was saved in its place |
 
 ### The first frame
 
-In the first frame no time has passed, so `window.seconds` is 0, and a world cannot go on by nothing. Do not give it `window.seconds`. Steps of one length are better in any case, as things then fall the same way on every computer:
+In the first frame no time has passed, so `window.seconds` is 0, and a world cannot go on by nothing. A `rubra.scene.Stage` takes care of that by itself. Do not give a `World` of your own `window.seconds`. Steps of one length are better in any case, as things then fall the same way on every computer:
 
 <!-- at hand: mut window: rubra.macos.Window, mut world: rubra.physics.World; needs: rubra.macos.Host -->
 ```blood
@@ -69,17 +69,20 @@ for _ in 0..steps.advance(window.seconds) { world.step(steps.step) }
 | Nothing but the sky | The eye looks the other way, or stands inside of the thing. Put it back to `look(math.Vec3.new(0.0, 4.0, 6.0), math.Vec3.ZERO)` |
 | A thing is never seen | It was drawn once, before the loop. Each frame begins empty, so draw it in the loop |
 | Everything falls for ever | There is no ground in the world. What is drawn with `plane` is only seen. Add a `Body.fixed` too |
+| A grey crate, or checks in pink and black | They stand in for a file that is missing or damaged. Print `assets.problems`, as in [making assets](assets.md#a-crate-from-nothing) |
 | A model cannot be seen, or fills everything | Its size. Print `model.extent().size()`, which is in metres |
 | A model is pale | Its [colours](plants.md#the-colours-of-kenney) are those of a screen |
 | Bricks shine like metal | `metal: 0.0` is missing in the [material](surfaces.md) |
-| A figure does not move | `find_movement` found nothing, as the name in the file is another. Or `player.advance` is not in the loop |
+| A model floats, or is stuck in the ground | A body is held in its middle, and many models at their feet. Set `look.placing.position`, as in [making assets](assets.md#a-crate-from-nothing) |
+| A figure does not move | `find_movement` found nothing, as the name in the file is another. Or it was not given with `give_figure` |
+| Something goes on while a menu is open | It moves with `window.seconds`. Take `play.seconds`, which is 0 then |
 | It is faster on another computer | Something moves without `window.seconds` |
-| It gets slower and slower | Something is kept or added anew in every frame. `keep_model` and `mixer.add` belong before the loop |
+| It gets slower and slower | Something is kept or added anew in every frame. `stage.add`, `keep_model` and `mixer.add` belong before the loop |
 | No sound | The file is there, but nobody calls `play`. Or it is a song that is [silent itself](making-sounds.md#a-song-of-your-own): open it in another program |
 
 ## It is none of these
 
-1. **Print it.** `dbg(place.x)` writes a number to the terminal. A whole place cannot be printed, so take its `x`, `y` and `z`.
+1. **Print it.** `std.sys.Stdio.eprintln("${place.x}")` writes a number to the terminal. A whole place cannot be printed, so take its `x`, `y` and `z`. `dbg` writes nothing here, as `rubra play` leaves it out.
 2. **Take away half.** Put `//` before the lines until it works again. The fault is in what you took away last.
 3. **Ask Blood** about a function: `blood show --docs rubra.physics.World.step`.
 4. **Ask somebody**, with the whole message and the smallest game that shows it.

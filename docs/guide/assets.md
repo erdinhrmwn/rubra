@@ -17,7 +17,7 @@ All of these tools are free. Take one when you need it, and not all of them at o
 | Flat figures, blinking eyes, mouths | [AniCraft](https://github.com/storytold/anicraft) | PNG with many frames |
 | Menus, before they are built | [FigCraft](https://github.com/storytold/figcraft) | a plan to build from |
 | Sounds and music | [SoundCraft](https://github.com/storytold/soundcraft) or [LoopCraft](https://github.com/storytold/loopcraft), see [making sounds](making-sounds.md) | WAV, FLAC |
-| Maps of tiles | [Tiled](https://www.mapeditor.org), see [the files of levels](../levels.md#maps-from-tiled) | TMJ, from stage 6b on |
+| Maps of tiles | [Tiled](https://www.mapeditor.org), see [the files of levels](../levels.md#maps-from-tiled) | TMJ |
 | Smaller PNG files | [oxipng](https://github.com/oxipng/oxipng) | the same picture |
 
 Simple sounds need no tool: `Clip.made` of [`rubra.audio`](../../pkg/audio/README.md) has eight. The Craft apps are young and say so themselves. Save often, and keep what you export.
@@ -63,33 +63,33 @@ A name with `_` in front is a helper and does not land in the file. It stands on
 
 `crate.tcraft` can be opened in the app, to go on by hand.
 
-**3. Into the game.** Put `crate_wood.glb` into `games/first/models/`. `rubra play` runs in the folder of Rubra, so the name begins there. Before the loop, and in `main` with [`return 1`](wrong.md#return-in-main) for `return`:
+**3. Into the game.** Put `crate_wood.glb` into `games/first/models/`. Names begin in the folder of the game. Put this into `main`, above the loop. `stage` is `game.stage` in a game from `rubra new`:
 
-<!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
+<!-- at hand: mut window: rubra.macos.Window, mut stage: rubra.scene.Stage; needs: rubra.macos.Host -->
 ```blood
-let bytes = std.sys.Fs.read("games/first/models/crate_wood.glb") catch { _ => return }
-let model = rubra.model.read(bytes) catch { wrong => {
-    std.sys.Stdio.eprintln(wrong.why())
-    return
-} }
-let crate = window.picture.keep_model(model, [0.4, 0.1]) catch { _ => return }
+let assets = rubra.game.Assets.new()
+let crate = assets.model(mut window.picture, "models/crate_wood.glb", [0.4, 0.1])
+for problem in assets.problems { std.sys.Stdio.eprintln("${problem.file}: ${problem.why}") }
 
-// And in the loop, right above `window.show()`:
-window.picture.model(crate, rubra.core.Placing.at(math.Vec3.new(2.0, 0.0, -3.0)))
+let look = rubra.scene.Look.model(crate)
+// The model begins at the ground, and a body in its middle.
+look.placing.position = math.Vec3.new(0.0, -0.3, 0.0)
+stage.add(rubra.physics.Body.loose(.Box(math.Vec3.splat(0.3)), math.Vec3.new(2.0, 0.3, -3.0), 40.0), look)
 ```
+
+Run into it: it can be pushed. `[0.4, 0.1]` makes two simpler versions for far away. **A grey crate in its place means that the file is missing or damaged**, and the terminal says which.
 
 ## What Rubra loads
 
 Models as GLB, glTF, also with files beside it, and OBJ. Pictures as PNG, JPEG, WebP and KTX2. Sounds as WAV, FLAC, QOA, Ogg Vorbis and MP3. Fonts as TrueType, collections and CFF.
 
-Any of them may come from anywhere, as each reader takes bytes and refuses what is damaged or too large. Two kinds of files need a command first, which [glTF Transform](https://gltf-transform.dev) has:
+`rubra.game.Assets` loads each of them by its name, as above: `model`, `picture`, `texture`, `sound`, `music` and `font`. More on [its page](../../pkg/game/README.md#load-what-the-game-brings-along). They may come from anywhere, as whatever is damaged or too large is refused. FBX is not read.
+
+**When it says "this is no picture"**, pack the pictures of the model anew. Some tools for the web leave zeros behind the end of a PNG, and [glTF Transform](https://gltf-transform.dev) takes them away. Most files get smaller by it as well:
 
 ```bash
-bunx --bun @gltf-transform/cli@4.5.1 copy model.gltf model.glb
 bunx --bun @gltf-transform/cli@4.5.1 webp model.glb smaller.glb
 ```
-
-`copy` makes one GLB of a `.gltf` with a `.bin` and pictures beside it. `webp` packs the pictures anew, which makes most files smaller, and **helps when Rubra says "this is no picture"**: some tools for the web leave zeros behind the end of a PNG. FBX is not read. From stage 6a on, `game.assets` loads each file by its name, and nobody has to read bytes.
 
 ## Everything else
 

@@ -22,18 +22,17 @@ window.mixer.play(coin, rubra.audio.Play { volume: 0.5 })
 
 ## From others
 
-The [interface sounds of Kenney](https://kenney.nl/assets/interface-sounds) are 100 short files under CC0, so nobody has to be named. Put `click_001.ogg` into `games/first/sounds/`. In `main`, write [`return 1`](wrong.md#return-in-main) for `return`:
+The [interface sounds of Kenney](https://kenney.nl/assets/interface-sounds) are 100 short files under CC0, so nobody has to be named. Put `click_001.ogg` into `games/first/sounds/`:
 
 <!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
 ```blood
-let bytes = std.sys.Fs.read("games/first/sounds/click_001.ogg") catch { _ => return }
-let clip = rubra.audio.Clip.open(bytes) catch { rubra.audio.BadFile { why } => {
-    std.sys.Stdio.eprintln(why)
-    return
-} }
-let click = window.mixer.add(move clip)
+let assets = rubra.game.Assets.new()
+let click = assets.sound(mut window.mixer, "sounds/click_001.ogg")
+for problem in assets.problems { std.sys.Stdio.eprintln("${problem.file}: ${problem.why}") }
 window.mixer.play(click)
 ```
+
+When the file is missing there is silence in its place, and the terminal says so. [Sounds](sounds.md) is about playing the right one at the right moment.
 
 Other places have other licences, often a different one for each file. Write down where each comes from before it goes into the game.
 
@@ -60,11 +59,9 @@ soundcraft-cli convert song.wav song.flac --bit-depth 16 --rate 48000
 
 A beat has 960 ticks, and there are two beats in a second. `"8.0"` in quotes is eight seconds, while a bare `8` would be eight samples, and nothing would be heard. **Begin and end the bounce on a beat**, or the song stumbles each time it begins again. Then it goes on for ever:
 
-<!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
+<!-- at hand: mut window: rubra.macos.Window, mut assets: rubra.game.Assets; needs: rubra.macos.Host -->
 ```blood
-let file = std.sys.Fs.read("games/first/sounds/song.flac") catch { _ => return }
-let stream = rubra.audio.Stream.open(file) catch { rubra.audio.BadFile { .. } => return }
-let song = window.mixer.add_music(move stream)
+let song = assets.music(mut window.mixer, "sounds/song.flac")
 window.mixer.play_music(song, rubra.audio.PlayMusic { volume: 0.6, fade_in: 2.0 })
 ```
 

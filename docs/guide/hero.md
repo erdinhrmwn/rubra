@@ -63,7 +63,7 @@ When it does not look right:
 | It is a grey crate | The file was not found. The terminal says where it was looked for |
 | It is a giant, or a dwarf | The last number of `Look.model` is how many times as large it is |
 | Its feet slide | Its strides are longer or shorter than those of an adult: `walk_stride` and `run_stride` in [`Build`](../../pkg/character/README.md) |
-| It does not move | No name fits. `dbg` the names in `model.figure.movements`, and write the numbers into `Gaits { walking: .Some(3) }` |
+| It does not move | No name fits. Print them with `for one in model.figure.movements { std.sys.Stdio.eprintln(one.name) }`, and write the numbers into `Gaits { walking: .Some(3) }` |
 
 ## Look through their eyes
 
