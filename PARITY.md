@@ -208,7 +208,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `sys.metal` 2: the picture through Metal, for macOS and later iOS. **Better:** without Objective-C
 - [x] `sys.macos` 2: window, loudspeaker, gamepads, dialogs and clipboard on macOS. **Better:** without Objective-C
 - [x] `sys.offscreen` 2: pictures without a window, with sums to compare them
-- [ ] `sys.web` 7: browser with WebGPU and WebGL 2, sound, gamepads, touch, storage, files, links. Left out: a third way without either
+- [x] `sys.web` 7: browser with WebGPU and WebGL 2, sound, gamepads, touch, storage, files, links. Left out: a third way without either
 - [ ] `sys.vulkan` 10: the picture through Vulkan
 - [ ] `sys.linux` 10: Linux with Wayland and X11
 - [ ] `sys.windows` 10: Windows, through Vulkan
@@ -262,7 +262,7 @@ What both engines have around their packages. It lies in `tools/` and `examples/
 - [x] `tool.measure` 0: the same command times each part beside its rivals, compares where things end up, and lets a game play for hours. Measured on 29 December 2026 with `rubra bench` and `rubra measure`
 - [x] `tool.play` 2: begin a game of one's own, build it and play it
 - [x] `tool.docs` 1: the list of functions of each package, made from the comments in the code
-- [ ] `tool.web` 7: build a game for the browser, and serve it on this computer
+- [x] `tool.web` 7: build a game for the browser, and serve it on this computer
 - [ ] `tool.site` 12: the website, made from what the repository says
 - [x] `show.smallest` 6a: the smallest programs: a picture without a window, a window, physics alone, and a game to begin from
 - [ ] `show.features` 8: one demo with a scene for each thing that Rubra can do
@@ -273,7 +273,7 @@ What both engines have around their packages. It lies in `tools/` and `examples/
 What neither of the two engines had. It lies in `tools/`.
 
 - [ ] `tool.export-mac` 13: one command makes an `.app` with name, icon and version, signed and checked by Apple, that opens on another Mac without a warning
-- [ ] `tool.export-web` 7: one command packs the page of a game into a zip that a host for games takes as it is
+- [x] `tool.export-web` 7: one command packs the page of a game into a zip that a host for games takes as it is
 - [ ] `tool.export-desktop` 10: the same for Windows and Linux, as something that players can start without installing Blood
 - [ ] `tool.export-phones` 11: the same for the App Store and the Play Store, signed
 - [ ] `tool.crash-notes` 13: when a game stops at once, a file on the computer of the player says where in the game, on which system and in which version. It names no person and is sent by
@@ -305,12 +305,12 @@ These have no function to point to, so each has its proof. None may be given up 
 | [x] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |
 | [x] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |
 | [x] `better.small` 2 | Small programs | A small game with physics, sound and a camera stays under 3 MB, and a whole one with menus, levels from files and models under 4.5 MB. Measured on 30 December 2026: Coins 2.0 MB, Collect the Balls 4.3 MB |
-| [ ] `better.small-pages` 7 | Small pages in the browser | JavaScript stays under 60 KB |
+| [x] `better.small-pages` 7 | Small pages in the browser | JavaScript stays under 60 KB |
 | [x] `better.sound-at-once` 5 | Sound plays within 0.1 seconds, and comes back after the lid was shut | Heard on a real loudspeaker, together with a flash, and again after the lid was shut. Measured on 30 December 2026: 34 to 43 milliseconds, counted from what waits in the queue and what the Mac says of its loudspeaker |
 | [x] `better.hidden` 2 | A hidden window costs nothing | Memory stays flat for ten minutes. Measured on 29 December 2026: 76 MB after half a minute and 65 MB after ten, with 1.5 seconds of work in all |
 | [x] `better.simple` 6a | Easy to begin | The smallest game under 40 lines; one command to begin, run and share one |
 | [x] `better.guide` 6a | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |
-| [ ] `better.same-game` 7 | The same game on a Mac and in a browser | "Collect the Balls" needs no change, and its entry stays under 20 lines |
+| [x] `better.same-game` 7 | The same game on a Mac and in a browser | "Collect the Balls" needs no change, and its entry stays under 20 lines |
 | [x] `better.no-alloc` 1 | No memory is asked for in a step or a frame that goes on as before | Tests with a budget of none |
 | [ ] `better.large` 18 | A large world runs as smoothly as a small one | An island of 2 by 2 km is crossed from end to end, walking and driving, without a loading screen. No frame takes longer than 16 milliseconds, and memory comes to rest |
 

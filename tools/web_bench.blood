@@ -1,0 +1,154 @@
+/// How long the hall of `bench/` takes in a browser, for Rubra and for the rival there. The page keeps the
+/// time of both in the same way, see `bench/page/clock.js`.
+namespace tools
+
+priv const HALL_PAGES: str = "dist/web/timed"
+priv const HALL_END: str = "hall: the end"
+/// The files that say what there is to see, and how Rubra puts it into a picture.
+priv const HALL_FILES: [str; 4] = ["hall", "figures", "hall_in_rubra", "chance"]
+priv const BEVY: str = "bench/bevy_picture"
+priv const BEVY_FOR_PAGES: str = "bench/dist/bevy_page"
+priv const BINDGEN: str = "0.2.131"
+/// The middle of so many runs counts.
+priv const RUNS: u64 = 3
+
+priv const HALL_PROGRAM: str = """
+/// The hall as a page, to be timed in a browser. `rubra bench web` wrote this.
+namespace bench
+
+pub fn main() -> u8 {
+    provide { rubra.web.Host } {
+        let figures = std.text.from_utf8(rubra.core.Files.read("figures.txt") ?? []) ?? ""
+        let has_skins = figures == "skins"
+        let .Some(window) = rubra.web.open("The hall in Rubra") else { return 1 }
+        let hall = hall()
+        let cube = window.picture.keep(rubra.draw.cube_mesh())
+        let ball = window.picture.keep(rubra.draw.ball_mesh())
+        let paints = paints_of(mut window.picture, hall)
+        let colours = colours_of(hall)
+        let meshes = meshes_of_figures(mut window.picture, hall)
+        let skin = skin_of_all(mut window.picture, hall)
+        let frame: u64 = 0
+        while window.next_frame() {
+            frame += 1
+            let seconds = frame.to_f32() / 60.0
+            fill_picture(mut window.picture, hall, cube, paints, seconds)
+            if has_skins {
+                add_skins(mut window.picture, hall, meshes, skin, seconds)
+            } else {
+                add_parts(mut window.picture, hall, ball, paints, colours, seconds)
+            }
+            window.show()
+        }
+    }
+    0
+}
+"""
+
+/// The canvas has as many dots as the pictures of the hall on a Mac, however large the window is.
+priv const HALL_HEAD: str = """
+<style>#game { width: 2560px !important; height: 1440px !important; }</style>
+<script src="../clock.js"></script>
+"""
+
+/// Makes the rival ready for a browser, which takes minutes. Its program is the same as on a Mac.
+priv fn build_bevy_page() needs { std.sys.Host } fails { Stop } {
+    let cargo = [
+        "/usr/bin/env", "RUSTFLAGS=-C target-feature=+simd128", "cargo", "build", "--release", "--target"
+        FOR_BROWSERS.clone()
+    ]
+    run_in(BEVY, cargo.to_vec())?
+    let program = "$BEVY/target/$FOR_BROWSERS/release/bevy_picture-rival.wasm"
+    let bind = [
+        "wasm-bindgen", "--target", "web", "--no-typescript", "--out-dir", BEVY_FOR_PAGES.clone()
+        "--out-name", "bevy", program
+    ]
+    run(bind.to_vec()) catch {
+        Stop { why } => fail Stop {
+            why: "$why\nThe rival needs: cargo install wasm-bindgen-cli --version $BINDGEN"
+        }
+    }
+}
+
+/// Times the hall in Chrome, and prints a table.
+priv fn bench_pages() needs { std.sys.Host } fails { Stop } {
+    if !exists(CHROME) { fail Stop { why: "the hall is timed in Chrome, which is not here" } }
+    bench("hall")?
+    empty_folder(HALL_PAGES)?
+    copy_text("bench/page/clock.js", "$HALL_PAGES/clock.js")?
+    hall_of_rubra("parts")?
+    hall_of_rubra("skins")?
+    let has_rival = exists("$BEVY_FOR_PAGES/bevy.js")
+    if has_rival { hall_of_bevy()? } else { say("Bevy is not built for a browser: rubra bench build") }
+
+    let ways = [("Rubra, WebGPU", "rubra", ""), ("Rubra, WebGL 2", "rubra", "?webgl")].to_vec()
+    if has_rival {
+        ways.push(("Bevy 0.20.1, WebGPU, as it comes", "bevy", "bevy.html?orders=usual"))
+        ways.push(("Bevy 0.20.1, WebGPU, orders from the processor", "bevy", "bevy.html?orders=direct"))
+    }
+    say("\nMilliseconds for a frame of the hall in Chrome, 2560 by 1440 dots, without a display.\n")
+    say("| Engine | stiff parts | skins |\n|---|---:|---:|")
+    for (name, folder, page) in ways {
+        let found: Vec<str> = []
+        for figures in ["parts", "skins"] {
+            let is_bevy = folder == "bevy"
+            let place = if is_bevy { "bevy/$page&figures=$figures" } else { "$folder-$figures/$page" }
+            let times: Vec<f64> = []
+            for _ in 0..RUNS { times.push(time_of_page(place)?) }
+            times.sort_by({ a, b => if a < b { .Less } else { .Greater } })
+            found.push(fixed_two(times[RUNS / 2]))
+        }
+        say("| $name | ${found[0]} | ${found[1]} |")
+    }
+}
+
+priv fn fixed_two(number: f64) -> str {
+    let text = ""
+    std.text.push_f64(mut text, number, 2)
+    text
+}
+
+/// Builds the hall in Rubra as a page with these figures.
+priv fn hall_of_rubra(figures: str) needs { std.sys.Host } fails { Stop } {
+    let place = "$PAGE_WORK/hall.game"
+    empty_folder(place)?
+    for file in HALL_FILES { copy_text("bench/$file.blood", "$place/$file.blood")? }
+    write("$place/main.blood", HALL_PROGRAM)?
+    write("$place/package.blood", manifest_of("bench"))?
+    write("$place/figures.txt", figures)?
+    let page = page_of("bench", place, [])?
+    let html = read("$page/index.html")?
+    write("$page/index.html", html.replace("<script type", "$HALL_HEAD<script type"))?
+    let onto = "$HALL_PAGES/rubra-$figures"
+    for file in all_below(page, "")? {
+        make_folder(std.path.parent("$onto/$file") ?? ".")?
+        std.sys.Fs.copy_file("$page/$file", "$onto/$file") catch {
+            why => fail Stop { why: "no $file: $why" }
+        }
+    }
+}
+
+priv fn hall_of_bevy() needs { std.sys.Host } fails { Stop } {
+    let onto = "$HALL_PAGES/bevy"
+    make_folder(onto)?
+    copy_text("bench/page/bevy.html", "$onto/bevy.html")?
+    copy_text("bench/dist/hall.txt", "$onto/hall.txt")?
+    for file in ["bevy.js", "bevy_bg.wasm"] {
+        std.sys.Fs.copy_file("$BEVY_FOR_PAGES/$file", "$onto/$file") catch {
+            why => fail Stop { why: "no $file: $why" }
+        }
+    }
+}
+
+/// The milliseconds that a page says.
+priv fn time_of_page(place: str) -> f64 needs { std.sys.Host } fails { Stop } {
+    let log = said_by_page(HALL_PAGES, place, HALL_END)?
+    let begin = "\"hall: "
+    for line in log.lines() {
+        if !line.contains(begin) { continue }
+        let said = line.split(begin)[1].split("\"")[0].clone()
+        if (try std.num.parse_f64(said)) is .Ok(ms) { return ms }
+    }
+    say_console(log)
+    fail Stop { why: "$place did not come to its end" }
+}

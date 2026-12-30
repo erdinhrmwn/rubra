@@ -9,7 +9,7 @@ rubra bench
 ```
 
 `rubra bench build` builds the rivals in other languages, once. That takes some minutes, most of them for the pictures of Bevy. `rubra bench` takes about two minutes. After it can come
-`physics`, `rays`, `entities`, `sound`, `pictures` or `models` for one part.
+`physics`, `rays`, `entities`, `sound`, `pictures` or `models` for one part, and `web` for pictures in Chrome.
 Let nothing else run beside it.
 
 `rubra measure` does what is too long for a test, and takes about five minutes. It compares where each box ends up with the steadiest rival, looks how far large stacks went aside
@@ -53,6 +53,21 @@ parts here.
 
 Each is the middle of three runs on 29 December 2026 on a MacBook with an M5. Rubra draws on one thread. The two pictures are nearly the same: one dot in 800 differs by more than a tenth of
 the whole range, most of them at the edges of shadows. Rubra also sorts all sparks by distance, which one mesh does not.
+
+**Pictures in a browser** are of both halls in Chrome, by `rubra bench web`, which is not part of `rubra bench`. The program for Bevy is the same as on the Mac, built for WebGPU with
+SIMD and in one thread, as a browser has no other. Every engine asks for its frames with `requestAnimationFrame`, and `page/clock.js` gives it the next one at once. With WebGPU no engine gets
+more than two pictures ahead of the card, and the clock begins and ends when the card has done everything before. WebGL says late that a picture is done, so there it may be 60. Rubra draws onto
+the canvas of the page and Bevy onto a picture of the same size, as in its program for the Mac, which spares it the way to the screen.
+
+| Engine | stiff parts | skins |
+|---|---:|---:|
+| Rubra, WebGPU | 2.61 | 2.83 |
+| Rubra, WebGL 2 | 5.33 | 7.47 |
+| Bevy 0.20.1, WebGPU, as it comes | 4.43 (+70%) | 4.38 (+55%) |
+| Bevy 0.20.1, WebGPU, orders straight from the processor | 4.53 (+74%) | 4.40 (+55%) |
+
+Milliseconds for a frame, each the middle of three runs on 30 December 2026 in Chrome 159 on a MacBook with an M5. How both look was compared by eye. For this `rubra bench build` needs
+`wasm-bindgen`, once: `cargo install wasm-bindgen-cli --version 0.2.131`.
 
 **Pictures with skins** are of the same hall, in which each figure is one mesh that 12 bones bend on the card (`figures.blood`). The mesh is that of the twelve stretched balls, with as many
 corners and triangles as twelve parts have, and each bone moves by the formula of its part. A corner is held by the bone of its part, and near the joint also by the one that this part hangs on

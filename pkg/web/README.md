@@ -40,6 +40,16 @@ pub fn main() -> u8 {
 
 What is seen is all there: 3D pictures with their materials and shaders of the game, the sheet with text, masks and effects, and targets. It looks as on the Mac.
 
+### Give it away
+
+```bash
+rubra share hop --web
+```
+
+That writes `dist/share/hop-web.zip`, with `index.html` at its very top, as hosts for games take it. It can also be unpacked into any folder of a website. Nothing is uploaded. By double click a page cannot play, as browsers let no page from a file fetch anything, and it says so.
+
+"Collect the Balls" is 1.8 MB as such a file, with its models and levels.
+
 ## How it works
 
 - **The loop of a game stays.** A browser wants to be asked for each frame, and nothing on a page moves while a program runs. So `next_frame` lets the browser put the whole program aside until the next
@@ -81,12 +91,24 @@ What is seen is all there: 3D pictures with their materials and shaders of the g
 - Only gamepads that the browser knows as usual ones are there.
 - `rubra.macos.folders` and `FilesIn` are about folders of a Mac, and there is no `std.sys.Fs`. A game that uses them cannot become a page.
 
+## How fast it is
+
+The hall of [`bench`](../../bench/README.md) in Chrome 159, in 2560 by 1440 dots and without waiting for a display. The page keeps the time of both engines in the same way.
+
+| Engine | figures of stiff parts | figures that bones bend |
+|---|---:|---:|
+| Rubra, WebGPU | 2.61 | 2.83 |
+| Rubra, WebGL 2 | 5.33 | 7.47 |
+| Bevy 0.20.1 at its fastest, WebGPU | 4.43 (+70%) | 4.38 (+55%) |
+
+Milliseconds for each frame, the middle of three runs on 30 December 2026 on a MacBook with an M5. On the Mac itself, without a browser, Rubra takes 2.04 and 2.34. Bevy with WebGL 2 was not built. `rubra bench web` measures it again.
+
 ## How it is tested
 
 `rubra web` runs the tests of [`rubra.metal`](../metal/README.md) in a Chrome without a window, with the card of the browser in the place of that of the Mac. They say what light, glass, letters, masks and effects have to
 look like, and compare most of it dot by dot with the CPU. 137 of its 142 tests run there and pass, with the same limits as on the Mac. The five others ask for something that only a Mac has. Ten more are about the page itself: keys, mouse,
 fingers, letters, a gamepad, holding the pointer, leaving the page, the clipboard, dropped files, sound without a gap, and what is kept, also after the page was opened anew. All of them run three times: with WebGPU, with WebGL 2, and with WebGL 2 without anything
-that only some browsers have besides. The last one keeps depths less exactly, so 8 dots of 12,288 may be off there and not 4. `rubra check` does it as well. Without Chrome it says that nobody has looked.
+that only some browsers have besides. The last one keeps depths less exactly, so 8 dots of 12,288 may be off there and not 4. Then it plays "Collect the Balls" as it is, in both ways. `rubra check` does all of this as well. Without Chrome it says that nobody has looked.
 
 Before that, on 30 December 2026 with Blood 0.0.26, 210 boxes that fall for 300 steps ended at the same places as on the Mac, to the last bit. So a replay from the Mac should end the same way in a browser.
 
@@ -96,11 +118,8 @@ Before that, on 30 December 2026 with Blood 0.0.26, 210 boxes that fall for 300 
 
 ## What is missing
 
-Each name is a line of [PARITY.md](../../PARITY.md).
+Nothing of its lines in [PARITY.md](../../PARITY.md). These were not tried:
 
-| Stage | |
-|---:|---|
-| 7 | `sys.web` |
-
-"Collect the Balls", "Coins", "Breakout" and the "Shooting range" can be built and played as they are. All of it was tried in Chrome without a window, and not in Firefox or Safari. Nobody has listened to the sound yet,
-used a real gamepad or a finger, or held the pointer, which a Chrome without a window refuses.
+- Firefox and Safari. All of it was seen in Chrome without a window.
+- Sound by ear, a real gamepad, a real finger, and holding the pointer, which a Chrome without a window refuses.
+- A phone. That is stage 11.

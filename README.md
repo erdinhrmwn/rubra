@@ -28,6 +28,7 @@ blood build tools.main -o rubra && ./rubra install
 | `rubra play first` | builds it and plays it |
 | `rubra test first` | lets its tests play it, without a window |
 | `rubra share first` | makes one file of it for others. [This page](docs/guide/share.md) says what macOS asks of them |
+| `rubra serve first` | plays the same game in a browser. `rubra share first --web` packs [that page](pkg/web/README.md) for a host of games |
 
 [The guide](docs/guide/README.md) goes on from there, page by page. `rubra bench` times Rubra beside the engines that it has to beat, and needs [some things more](bench/README.md).
 

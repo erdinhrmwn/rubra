@@ -107,65 +107,81 @@ priv fn has_narrow_matrix(shader: Shader, t: Type) -> bool {
 }
 
 /// A list as a picture of whole numbers, four in each dot, and a function that puts one of its things
-/// together.
+/// together. What begins with a dot reads each of its dots only once, as that takes the most time.
 priv fn glsl_list(mut w: Writer, shader: Shader, r: Resource) fails { Mistake } {
     let list = "list_${r.number}"
     line(mut w, "uniform usampler2D $list;")
     let dot = "texelFetch($list, ivec2(i & ${LIST_WIDE - 1}, i >> $LIST_BITS), 0)"
     line(mut w, "uvec4 four_${r.number}(int i) { return $dot; }")
-    line(mut w, "uint word_${r.number}(int i) { return four_${r.number}(i >> 2)[i & 3]; }")
-    if r.type is .List { element, count } && count == 0 {
-        let inner = shader.elements[element.to_u64()]
-        let room = room_of(shader, inner)
-        let words = rounded(room.size, room.step) / 4
-        let type = glsl_type(shader, inner, r.line)?
-        let whole = glsl_read(shader, inner, r, "i * $words", 0)?
-        line(mut w, "$type item_${r.name}(int i) { return $whole; }")
+    let is_open = is_open_list(r)
+    let inner = r.type
+    if r.type is .List { element, .. } && is_open { inner = shader.elements[element.to_u64()] }
+    let (name, takes) = if is_open { ("item_${r.name}", "int i") } else { ("whole_${r.name}", "") }
+    let type = glsl_type(shader, inner, r.line)?
+    let room = room_of(shader, inner)
+    let words = rounded(room.size, room.step) / 4
+
+    if words % 4 != 0 {
+        line(mut w, "uint word_${r.number}(int i) { return four_${r.number}(i >> 2)[i & 3]; }")
+        let whole = glsl_read(shader, inner, r, "word_${r.number}(i * $words + ", 0)?
+        line(mut w, "$type $name($takes) { return $whole; }")
         return
     }
-    let type = glsl_type(shader, r.type, r.line)?
-    line(mut w, "$type whole_${r.name}() { return ${glsl_read(shader, r.type, r, "0", 0)?}; }")
+    line(mut w, "$type $name($takes) {")
+    for k in 0..words / 4 {
+        let at = if is_open { "i * ${words / 4} + $k" } else { "$k" }
+        line(mut w, "    uvec4 dot$k = four_${r.number}($at);")
+    }
+    line(mut w, "    return ${glsl_read(shader, inner, r, "", 0)?};")
+    line(mut w, "}")
 }
 
-/// A value out of a list. It begins `more` numbers behind `base`.
-priv fn glsl_read(shader: Shader, t: Type, r: Resource, base: str, more: u64) -> str fails { Mistake } {
-    let number = r.number
+/// A value out of a list, `more` numbers behind where its thing begins. `begin` is how one number is asked
+/// for, or empty when the dots of the thing are there already.
+priv fn glsl_read(
+    shader: Shader,
+    t: Type,
+    r: Resource,
+    begin: str,
+    more: u64,
+) -> str fails { Mistake } {
     match t {
-        .One(n) => glsl_from_bits("word_$number($base + $more)", .One(n))
-        .Vector { count, .. } => {
-            if count == 2 {
-                let both = "uvec2(word_$number($base + $more), word_$number($base + ${more + 1}))"
-                return glsl_from_bits(both, t)
-            }
-            // Those of three and four begin with a dot of the picture.
-            let four = "four_$number(($base + $more) >> 2)"
-            glsl_from_bits(if count == 3 { "$four.xyz" } else { four }, t)
-        }
+        .One(_) => glsl_from_bits(glsl_words(begin, more, 1), t)
+        .Vector { count, .. } => glsl_from_bits(glsl_words(begin, more, count), t)
         .Matrix { columns, rows } => {
             let step: u64 = if rows == 2 { 2 } else { 4 }
             let column = vector_or_none(rows)
-            let all = [ glsl_read(shader, column, r, base, more + i * step)? for i in 0..columns ]
+            let all = [ glsl_read(shader, column, r, begin, more + i * step)? for i in 0..columns ]
             "${glsl_type(shader, t, r.line)?}(${std.text.join(all, ", ")})"
         }
         .List { element, count } => {
             let inner = shader.elements[element.to_u64()]
             let room = room_of(shader, inner)
             let step = rounded(room.size, room.step) / 4
-            let all = [ glsl_read(shader, inner, r, base, more + i * step)? for i in 0..count ]
+            let all = [ glsl_read(shader, inner, r, begin, more + i * step)? for i in 0..count ]
             "${glsl_type(shader, t, r.line)?}(${std.text.join(all, ", ")})"
         }
         .Struct(at) => {
             let (end, all): (u64, Vec<str>) = (0, [])
             for field in shader.structs[at.to_u64()].fields {
                 let room = room_of(shader, field.type)
-                let begin = rounded(end, room.step)
-                all.push(glsl_read(shader, field.type, r, base, more + begin / 4)?)
-                end = begin + room.size
+                let from = rounded(end, room.step)
+                all.push(glsl_read(shader, field.type, r, begin, more + from / 4)?)
+                end = from + room.size
             }
             "${glsl_type(shader, t, r.line)?}(${std.text.join(all, ", ")})"
         }
         _ => fail wrong(r.line, "WebGL 2 cannot read this out of a list")
     }
+}
+
+/// So many whole numbers that follow each other. By the rules of WGSL they never lie in two dots, when a
+/// thing begins with one.
+priv fn glsl_words(begin: str, more: u64, count: u64) -> str {
+    if begin.is_empty() { return "dot${more / 4}.${"xyzw"[more % 4..more % 4 + count]}" }
+    if count == 1 { return "$begin$more)" }
+    let all = [ "$begin${more + i})" for i in 0..count ]
+    "uvec$count(${std.text.join(all, ", ")})"
 }
 
 priv fn glsl_from_bits(bits: str, t: Type) -> str {

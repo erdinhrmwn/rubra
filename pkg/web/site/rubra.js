@@ -78,6 +78,14 @@ async function fetchFiles() {
     await Promise.all(getting);
 }
 
+/** The game itself. Not every host says that it is WebAssembly, and only then a browser reads it as it comes. */
+async function fetchProgram() {
+    const answer = await fetch("game.wasm");
+    if (!answer.ok) throw new Error(`The game cannot be loaded: ${answer.status}`);
+    const isNamed = answer.headers.get("content-type")?.startsWith("application/wasm");
+    return isNamed ? WebAssembly.compileStreaming(answer) : WebAssembly.compile(await answer.arrayBuffer());
+}
+
 /** WebGPU, or WebGL 2 where there is none. An address with `?webgl` asks for that. */
 async function openCard() {
     const isOlder = new URLSearchParams(location.search).has("webgl");
@@ -90,7 +98,7 @@ async function play() {
     if (!WebAssembly.Suspending) {
         throw new Error("This browser is too old for this game.\nChrome 137, Firefox 153, Safari 27 or later can play it.");
     }
-    const loading = WebAssembly.compileStreaming(fetch("game.wasm"));
+    const loading = fetchProgram();
     const storing = openStorage(document.body.dataset.game);
     const [program, card] = await Promise.all([loading, openCard(), fetchFiles(), storing]);
     const { exports } = await WebAssembly.instantiate(program, { env: { ...game, ...card(() => memory, bytes, text) } });

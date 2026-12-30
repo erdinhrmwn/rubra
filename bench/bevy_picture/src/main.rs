@@ -12,7 +12,9 @@
 //!
 //! Light is set so that Bevy's units mean the same as those of the hall: a white wall that faces the sun is as bright
 //! as its strength says, and a lamp of strength 1 lights one that is a metre away with 1.
-use bevy::app::{AppExit, ScheduleRunnerPlugin, TaskPoolOptions, TaskPoolPlugin};
+use bevy::app::{TaskPoolOptions, TaskPoolPlugin};
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::app::{AppExit, ScheduleRunnerPlugin};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::{Exposure, RenderTarget};
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -23,12 +25,17 @@ use bevy::light::{
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_resource::{PollType, TextureFormat, TextureUsages};
+#[cfg(not(target_arch = "wasm32"))]
+use bevy::render::render_resource::PollType;
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::render::renderer::RenderDevice;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+#[cfg(not(target_arch = "wasm32"))]
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::window::ExitCondition;
 use std::f32::consts::PI;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
 mod skins;
@@ -74,6 +81,7 @@ struct Run {
     is_direct: bool,
     figures: Figures,
     frame: usize,
+    #[cfg(not(target_arch = "wasm32"))]
     begun: Option<Instant>,
     target: Handle<Image>,
 }
@@ -92,9 +100,9 @@ fn at(v: &[f32], i: usize) -> Vec3 {
     Vec3::new(v[i], v[i + 1], v[i + 2])
 }
 
-fn read_hall(path: &str) -> Hall {
+fn read_hall(text: &str) -> Hall {
     let mut hall = Hall::default();
-    for line in std::fs::read_to_string(path).expect("the hall").lines() {
+    for line in text.lines() {
         let (word, rest) = line.split_once(' ').expect("a word and numbers");
         let numbers: Vec<f32> = rest
             .split(' ')
@@ -343,12 +351,25 @@ fn move_on(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn wait_for_card(device: Res<RenderDevice>) {
     device
         .poll(PollType::wait_indefinitely())
         .expect("the card");
 }
 
+/// In a browser the page keeps the time, in the same way for every engine.
+#[cfg(target_arch = "wasm32")]
+fn keep_time(mut run: ResMut<Run>, mut commands: Commands) {
+    run.frame += 1;
+    if run.frame == run.warm + run.frames + FRAMES_FOR_PICTURE {
+        commands
+            .spawn(Screenshot::image(run.target.clone()))
+            .observe(save_to_disk(run.picture.clone()));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn keep_time(
     mut run: ResMut<Run>,
     mut commands: Commands,
@@ -380,25 +401,24 @@ fn keep_time(
     }
 }
 
-fn main() {
-    let words: Vec<String> = std::env::args().collect();
+/// What is drawn, and how: the words after HALL, as they stand above.
+fn app_of(hall: Hall, words: &[String]) -> App {
     let count = |i: usize| -> usize { words[i].parse().expect("a number") };
-    let hall = read_hall(&words[1]);
-    let _ = std::fs::remove_file(&words[4]);
     let around = hall.around[0];
     let run = Run {
-        warm: count(2),
-        frames: count(3),
-        picture: words[4].clone(),
-        sparks_are_mesh: words[7] == "mesh",
-        is_direct: words[8] == "direct",
-        figures: match words[9].as_str() {
+        warm: count(0),
+        frames: count(1),
+        picture: words[2].clone(),
+        sparks_are_mesh: words[5] == "mesh",
+        is_direct: words[6] == "direct",
+        figures: match words[7].as_str() {
             "parts" => Figures::Parts,
             "skins" => Figures::Skins,
             "stiff-skins" => Figures::StiffSkins,
             other => panic!("{other} is not a way to draw figures"),
         },
         frame: 0,
+        #[cfg(not(target_arch = "wasm32"))]
         begun: None,
         target: default(),
     };
@@ -407,16 +427,18 @@ fn main() {
         exit_condition: ExitCondition::DontExit,
         ..default()
     });
-    if words[5] == "one" {
-        plugins = plugins
-            .set(TaskPoolPlugin {
-                task_pool_options: TaskPoolOptions::with_num_threads(1),
-            })
-            .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
+    if words[3] == "one" {
+        plugins = plugins.set(TaskPoolPlugin {
+            task_pool_options: TaskPoolOptions::with_num_threads(1),
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            plugins = plugins
+                .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
+        }
     }
     let mut app = App::new();
     app.add_plugins(plugins)
-        .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
         // The sky of the picture.
         .insert_resource(ClearColor(Color::srgb_u8(112, 192, 250)))
         .insert_resource(GlobalAmbientLight {
@@ -431,9 +453,61 @@ fn main() {
         .insert_resource(run)
         .add_systems(Startup, set_up)
         .add_systems(Update, (move_on, keep_time).chain());
-    if words[6] == "wait" {
+    app
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let hall = read_hall(&std::fs::read_to_string(&words[0]).expect("the hall"));
+    let _ = std::fs::remove_file(&words[3]);
+    let mut app = app_of(hall, &words[1..]);
+    app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO));
+    if words[5] == "wait" {
         app.sub_app_mut(RenderApp)
             .add_systems(Render, wait_for_card.after(RenderSystems::Render));
     }
     app.run();
+}
+
+/// The page gives the text of the hall in `hall` and the words after it in `words`. Each frame is asked for with
+/// `requestAnimationFrame`, by which the page keeps the time.
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use bevy::app::PluginsState;
+    use std::{cell::RefCell, rc::Rc};
+    use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
+
+    std::panic::set_hook(Box::new(|why| {
+        web_sys::console::error_1(&why.to_string().into());
+    }));
+    let given = |name: &str| -> String {
+        js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str(name))
+            .ok()
+            .and_then(|value| value.as_string())
+            .expect("a text from the page")
+    };
+    let words: Vec<String> = given("words").split(' ').map(String::from).collect();
+    let mut app = app_of(read_hall(&given("hall")), &words);
+    let mut is_ready = false;
+    let next: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::default();
+    let first = next.clone();
+    let ask = |frame: &Closure<dyn FnMut()>| {
+        web_sys::window()
+            .expect("a page")
+            .request_animation_frame(frame.as_ref().unchecked_ref())
+            .expect("a frame");
+    };
+    *first.borrow_mut() = Some(Closure::new(move || {
+        if is_ready {
+            app.update();
+        } else if app.plugins_state() == PluginsState::Ready {
+            // The card is asked for in the background, and there is no frame before it is there.
+            app.finish();
+            app.cleanup();
+            is_ready = true;
+        }
+        ask(next.borrow().as_ref().expect("the next frame"));
+    }));
+    ask(first.borrow().as_ref().expect("the first frame"));
 }
