@@ -3,7 +3,7 @@
 How a level is written down. Stage 6a reads the first half of this, 6b the rest, the editor of stage 15 writes it, and stage 18 loads it in squares. It is settled as a whole before the
 first of them, because every level that was made would have to change with it. Whole sizes, degrees and things that stand still were agreed on 29 December 2026.
 
-**Built so far** is what [6a and 6b](#which-stage-does-what) have: the reading of all of it in [`rubra.core`](../pkg/core/README.md), stages in 3D out of it in [`rubra.scene`](../pkg/scene/README.md), and flat ones in [`rubra.scene2d`](../pkg/scene2d/README.md). The harbour and the yard below were built and played by tests. What was tried before that is [at the end](#what-was-tried).
+**Built so far** is what [6a and 6b](#which-stage-does-what) have: the reading of all of it in [`rubra.core`](../pkg/core/README.md), stages in 3D out of it in [`rubra.scene`](../pkg/scene/README.md), and flat ones in [`rubra.scene2d`](../pkg/scene2d/README.md). The harbour and the yard below were built and played by tests. [Rules](#rules) are proposed for stage 15, and nothing reads them yet. What was tried before that is [at the end](#what-was-tried).
 
 ## What it has to do
 
@@ -76,6 +76,7 @@ turn = [0, 180, 0]
 | `prefab.NAME` | Something that can be placed |
 | `thing.ID` | Something that is there |
 | `tiles`, `tile`, `map` | [Maps of tiles](#maps-of-tiles) |
+| `number`, `rule` | [Rules](#rules), and the numbers that they count |
 
 ## Things
 
@@ -88,6 +89,7 @@ turn = [0, 180, 0]
 | `on` | The thing that it hangs on, which may stand further down in the file. No ring of things that hang on each other |
 | `tags` | Words by which a game finds many at once |
 | `part`, `without`, `gone` | [Changes to a prefab](#prefabs) |
+| `rule` | [What happens with it](#rules) |
 
 **Everything else is a component**, such as `body`, `look`, `lamp` or `coin`. A thing with none is a place, so points need nothing of their own.
 
@@ -290,6 +292,122 @@ From this come the name, the kind, the usual value, the limits, and the comment 
 - A name that nobody knows is a mistake, for components and for values. The message has the nearest one that there is.
 - When a value gets another name, the old one is kept beside it. Files with the old one can still be read, and the editor writes the new one.
 
+## Rules
+
+**Proposed on 30 December 2026 for `game.rules` of stage 15, and not built.** With them a small game needs no Blood. A rule says one thing that happens, and what is done then:
+
+```toml
+[number.points]                # starts at 0
+
+[number.seconds]
+from = 45
+each_second = -1
+least = 0
+
+[prefab.ball]
+area = { ball = 0.3 }
+look = { ball = 0.3, colour = "#F2B705" }
+
+[prefab.ball.rule.pick_up]
+when = { touch = "hero" }
+then = [{ take_away = "this" }, { add = { points = 100 } }, { play = "coin" }]
+
+[rule.won]
+when = { none_left = "ball" }
+then = [{ win = true }]
+
+[rule.too_late]
+when = { reach = { seconds = 0 } }
+then = [{ lose = true }]
+```
+
+- **A rule stands where it belongs.** What happens with a thing stands with the thing or its prefab, so each ball brings its rule along. What concerns the whole level stands at the top.
+- **A name** is `"this"`, the id of a thing, or a prefab, which means everything that was made from it. When a thing and a prefab have the same name, a rule that uses it is a mistake.
+- A rule has a name of its own, by the same letters as an id. So a thing can change one rule of its prefab, or leave it out with `rule.pick_up.gone = true`.
+- Numbers and rules for every level stand in `prefabs/`, beside the prefabs that they speak of.
+
+### When
+
+One of these:
+
+| | |
+|---|---|
+| `touch = "hero"` | It comes into the `area` of this thing |
+| `leave = "hero"` | It goes out again |
+| `press = "use"` | The player does this act, such as with a key. With a thing it counts only while the player is in its `area` |
+| `after = 3` | So many seconds after the level began, once |
+| `every = 2` | Each time that so many seconds went by |
+| `reach = { points = 500 }` | The number comes there, or past it, seen from where it starts |
+| `none_left = "ball"` | The last one is gone |
+
+`needs = { keys = 1 }` beside it asks for so many at least, and `lacks = { keys = 1 }` for fewer. `once = true` lets a rule happen a single time.
+
+### Then
+
+A list, done from left to right. Each entry is one of these:
+
+| | |
+|---|---|
+| `take_away = "this"` | It is gone |
+| `make = { is = "crate", at = "spout" }` | A new one from this prefab, where that thing is |
+| `put = { thing = "hero", at = "gate" }` | Brings it where that thing is, at once |
+| `move = { thing = "door", to = [0, 3, 0], speed = 3 }` | Lets it go there. `to` counts from where the level has it, so `[0, 0, 0]` closes the door again |
+| `rest = "hero"` | From now on it is put back to here |
+| `put_back = "hero"` | To where it rested last, or where the level has it |
+| `add = { points = 100 }`, `set = { lives = 3 }` | Changes numbers, never below `least` or above `most` |
+| `play = "coin"` | A sound, by its name in the folder of the game |
+| `say = "It is locked"` | A text on the screen for some seconds |
+| `win = true`, `lose = true` | The level ends, and no rule happens any more |
+| `level = "next"` | Goes on with that level, or the one with this name |
+
+A door that wants a key is two rules of the mat before it:
+
+```toml
+[thing.mat.rule.locked]
+when = { touch = "hero" }
+lacks = { keys = 1 }
+then = [{ say = "It is locked" }]
+
+[thing.mat.rule.open]
+when = { touch = "hero" }
+needs = { keys = 1 }
+then = [{ add = { keys = -1 } }, { move = { thing = "door", to = [0, 3, 0], speed = 3 } }]
+```
+
+### In which order
+
+1. The world goes on by a step, and then the numbers that change by themselves.
+2. All rules that this step sets off are found: those of things in the order of the file, then those of the level.
+3. They are done one after the other.
+
+**What a rule causes is noticed in the next step**, a sixtieth of a second later. So two rules that set each other off never hold the game up, and the same keys always give the same game.
+While a menu is open no rule happens.
+
+### What rules cannot do
+
+No sums, no loops, no rule within a rule, and no more conditions than those two. Ten points for each second that is left, targets that come out by chance, and a ball that flies off a bat stay in Blood. A list of rules that can do everything is a
+language, and Blood is the better one.
+
+**A game adds its own**, named once like a component: a struct for something that happens or is done, with the same limits and comments. The game says that it happened, and is told when it shall be done. The editor shows it between the others.
+
+### Mistakes in rules
+
+```text
+levels/meadow.toml:21: there is no thing and no prefab "heros". Did you mean "hero"?
+levels/meadow.toml:21: "touch" needs an "area", and this thing has none
+levels/meadow.toml:27: "when" says two things, "touch" and "after". Make two rules of it
+levels/meadow.toml:30: there is no "ball" in this level, so none can be left
+levels/meadow.toml:34: "this" is the thing of a rule, and this one belongs to the level
+```
+
+A level has at most 10,000 rules, once all prefabs are placed, and at most 1,000 things that rules made are there at once. After that `make` does nothing, and a note says so.
+
+### Not settled
+
+- **What belongs to the game and not to a level**: its name, the order of its levels, its acts and their keys, and which numbers go on into the next level. `tool.app` needs a file for that.
+- Which numbers are seen on the screen, and where.
+- Texts of `say` in several languages.
+
 ## A level in several files
 
 A folder in place of a file. Its name is the name of the level, and the game notices no difference.
@@ -314,6 +432,7 @@ square = 128                   # metres
 - An id is there only once in all files of a level, and points across them. In stage 18 the other square may not be there at the moment, so the game always asks whether a thing is there.
 - A thing that was moved by hand across the border still counts, and a note says so. The editor puts it into the right file.
 - Two people who work on two squares never change the same file.
+- Numbers and rules of the whole level stand in `level.toml`. A rule that names a thing in a square that is not there does nothing to it.
 
 ## What the editor does to a file
 
@@ -359,7 +478,7 @@ editor saves them. One of a newer version is refused, with a sentence that says 
 |---|---|
 | 6a | One file. `view`, `game`, prefabs without parts, things, `on`, `tags`, components of Rubra and of the game, ids by hand, flat levels with maps in rows, mistakes with their line, reading again when it was saved |
 | 6b | Parts, `without`, `gone`, prefabs in one another and in `prefabs/`, `game.properties`, levels in several files, maps from Tiled |
-| 15 | Writing |
+| 15 | Writing. `number` and `rule` |
 | 18 | Loading and dropping squares while the game runs |
 
 ## Why not otherwise
@@ -370,6 +489,9 @@ editor saves them. One of a newer version is refused, with a sentence that says 
 | A format of its own | It needs a reader, a writer and a page in every editor. Blood's `toml` already changes a file without losing a comment |
 | One list of things, `[[thing]]` | A thing would only have a number, and that changes. As a table with a name, TOML itself refuses the same id twice |
 | Maps of tiles as lists of numbers | Nobody sees a floor in them. For large maps that does not matter, as Tiled shows them |
+| Rules as boxes with lines between them | They cannot be written by hand or compared in Git, and grow until nobody finds a way through them |
+| Rules as a line of code, such as `"points + seconds * 10"` | It would be a second language with a reader, mistakes and a page of its own, beside Blood |
+| All rules of a level in one list | A prefab could not bring its rules along, and each level would have to say them again |
 | Bytes in place of text | They load faster, and Git cannot show what was changed. When a large world needs it, `tool.packing` can make them out of these files |
 
 ## What was tried
@@ -391,4 +513,14 @@ On 29 December 2026 with Blood 0.0.26 and its package `toml` 0.1.0, on a MacBook
 - The same map of 24 by 9 tiles, once in rows and once from Tiled 1.12.2, was read into the tiles of `rubra.draw2d` and `rubra.physics2d`. Both had the same tiles and the same five things in the same places, and what fell onto it lay on
   the floor and on the planks where it should. One mark that was changed changed one line of the file.
 
-Not tried: files that Tiled itself saved with classes, properties and turned tiles, as those in the tests are written by hand, and files from LDtk.
+On 30 December 2026 with Blood 0.0.27, also outside of this repository, for the rules:
+
+- The three levels of "Collect the Balls" got rules, 23 or 24 lines more in each, and a player of about 220 lines that knows nothing of that game. It ran beside the game in Blood with the same moves. In 4,967 frames the hero was never
+  elsewhere and the clock never different, to the last digit. Both picked up all 30 balls, and won. The one with rules says so one step later. The points for seconds that are left are missing, as they are a sum.
+- In the pit the hero fell 19 times until the time was over, in both at the same moments and back to the same place.
+- A yard with a key, a door, a lever, a hint and a clock that ticks was played by a test: locked without the key as often as one comes, open with it.
+- Rules were read as a component by the reader of today, so prefabs hand them on already. `move` was called `move_to` there, and numbers and rules of the level stood in `game`.
+
+Not tried of the rules: `leave`, `make`, `put`, `set`, `level`, changing one rule of a prefab, flat levels, and what a game adds itself.
+
+Not tried of the rest: files that Tiled itself saved with classes, properties and turned tiles, as those in the tests are written by hand, and files from LDtk.
