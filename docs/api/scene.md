@@ -1029,3 +1029,57 @@ pub fn Stage.is_standing(stage: Stage, entity: rubra.core.Entity) -> bool
 ```
 
 Whether somebody stands or goes on something, and is not in the air.
+
+## Stage.make_ways
+
+```blood
+pub fn Stage.make_ways(
+    mut stage: Stage,
+    who: rubra.nav.Who = rubra.nav.Who {},
+) fails { rubra.nav.BadMap }
+```
+
+Makes the map that walkers of one size find their ways on, from all fixed bodies on the stage, terrains
+among them. Make it again when what stands there has changed; who is on the way goes on.
+
+```blood
+stage.make_ways()?
+let _ = stage.send(hero, door)
+```
+
+## Stage.edit_map
+
+```blood
+pub fn Stage.edit_map(mut stage: Stage, change: (mut rubra.nav.Map) -> ()) -> bool
+```
+
+Changes the map, such as to shut a door on it or to say what mud costs. False before `make_ways`.
+
+```blood
+let _ = stage.edit_map({ mut map => map.block(doorway) })
+```
+
+## Stage.send
+
+```blood
+pub fn Stage.send(mut stage: Stage, entity: rubra.core.Entity, goal: math.Vec3) -> bool
+```
+
+Sends a walker to a place, at the pace at which they walk. False when they are no walker, or there is no
+map yet.
+
+## Stage.stop_sending
+
+```blood
+pub fn Stage.stop_sending(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Lets a walker stand where they are, and steer them yourself again. False when they were not sent.
+
+## Stage.is_there
+
+```blood
+pub fn Stage.is_there(stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Whether a walker who was sent is at their goal, or as close to it as others let them.

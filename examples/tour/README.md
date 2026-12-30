@@ -21,6 +21,7 @@ Play it with `rubra play tour`, or as a page with `rubra serve tour`. It is the 
 | A car on land | A car, hills with trees, and holes that are dug behind it. The arrows drive, so N and B lead on | `physics.vehicles`, `draw.terrain`, `physics.terrain`, `draw.scatter` |
 | Cloth and ropes | A flag in the wind, a blanket on a ball, and ropes | `physics.cloth` |
 | Walking | Five people at five speeds, over stairs that their feet stand on | `game.gait`, `game.feet`, `draw.figures` |
+| A crowd | Forty-eight who cross between blocks, each with a way of their own, and nobody in another | `nav.mesh`, `nav.path` |
 | Lamps | Three lamps and a spot light that throw shadows in a dark hall | `draw.lights`, `draw.lamp-shadows` |
 | Mirrors | A wet street at night, and a ball of chrome | `draw.reflections` |
 | Materials | Paint, metal, clear coat and glow, from smooth to rough | `draw.materials` |

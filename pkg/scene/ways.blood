@@ -1,0 +1,157 @@
+/// Walkers who are sent somewhere: they find their way around what stands on the stage, and keep clear of
+/// each other. How ways are found is in `rubra.nav`.
+namespace rubra.scene
+
+/// The map of the stage, and who is on their way over it.
+priv struct Ways {
+    map: Option<rubra.nav.Map> = .None
+    crowd: rubra.nav.Crowd = rubra.nav.Crowd.new()
+    /// The number that each who is sent has in the crowd.
+    sent: rubra.core.Store<u64> = rubra.core.Store.new()
+}
+
+/// Makes the map that walkers of one size find their ways on, from all fixed bodies on the stage, terrains
+/// among them. Make it again when what stands there has changed; who is on the way goes on.
+///
+///     stage.make_ways()?
+///     let _ = stage.send(hero, door)
+pub fn Stage.make_ways(
+    mut stage: Stage,
+    who: rubra.nav.Who = rubra.nav.Who {},
+) fails { rubra.nav.BadMap } {
+    let points: Vec<math.Vec3> = []
+    let triangles: Vec<u32> = []
+    stage.world.each({ entity, body =>
+        let is_solid = body.kind == .Fixed && !body.is_area && !body.is_ghost
+        if is_solid && !stage.walkers.has(entity) {
+            add_shape(body.shape, body.position, body.rotation, mut points, mut triangles)
+        }
+    })
+    let map = rubra.nav.Map.of_triangles(points, triangles, who)?
+    stage.ways.map = .Some(move map)
+    // Ways that were found on the map before do not hold on this one.
+    for row in 0..stage.ways.sent.len() { stage.ways.crowd.look_again(stage.ways.sent.rows[row]) }
+}
+
+/// Changes the map, such as to shut a door on it or to say what mud costs. False before `make_ways`.
+///
+///     let _ = stage.edit_map({ mut map => map.block(doorway) })
+pub fn Stage.edit_map(mut stage: Stage, change: (mut rubra.nav.Map) -> ()) -> bool {
+    let .Some(map) = stage.ways.map.take() else { return false }
+    change(mut map)
+    stage.ways.map = .Some(move map)
+    for row in 0..stage.ways.sent.len() { stage.ways.crowd.look_again(stage.ways.sent.rows[row]) }
+    true
+}
+
+/// Sends a walker to a place, at the pace at which they walk. False when they are no walker, or there is no
+/// map yet.
+pub fn Stage.send(mut stage: Stage, entity: rubra.core.Entity, goal: math.Vec3) -> bool {
+    if stage.ways.map.is_none() { return false }
+    let .Some(walker) = stage.walkers.get(entity) else { return false }
+    let .Some(body) = stage.world.body(entity) else { return false }
+    let feet = walker.feet(body)
+    let number = if stage.ways.sent.get(entity) is .Some(number) { number } else {
+        let added = stage.ways.crowd.add(feet, walker.build.radius, walker.build.walk_speed)
+        let _ = stage.ways.sent.insert(entity, added)
+        added
+    }
+    stage.ways.crowd.put(number, feet, math.Vec2.ZERO)
+    stage.ways.crowd.send(number, goal)
+    true
+}
+
+/// Lets a walker stand where they are, and steer them yourself again. False when they were not sent.
+pub fn Stage.stop_sending(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    let .Some(number) = stage.ways.sent.get(entity) else { return false }
+    stage.ways.crowd.remove(number)
+    let _ = stage.ways.sent.remove(entity)
+    let _ = stage.steer(entity, math.Vec3.ZERO)
+    true
+}
+
+/// Whether a walker who was sent is at their goal, or as close to it as others let them.
+pub fn Stage.is_there(stage: Stage, entity: rubra.core.Entity) -> bool {
+    let .Some(number) = stage.ways.sent.get(entity) else { return false }
+    stage.ways.crowd.is_there(number)
+}
+
+/// Tells everybody who was sent which way to go in this step.
+priv fn lead_sent(mut stage: Stage, seconds: f32) {
+    if stage.ways.sent.len() == 0 { return }
+    let .Some(map) = stage.ways.map.take() else { return }
+    for row in 0..stage.ways.sent.len() {
+        let entity = stage.ways.sent.owner(row)
+        let number = stage.ways.sent.rows[row]
+        let .Some(walker) = stage.walkers.get(entity) else { continue }
+        let .Some(body) = stage.world.body(entity) else { continue }
+        let velocity = math.Vec2 { x: body.velocity.x, y: body.velocity.z }
+        stage.ways.crowd.put(number, walker.feet(body), velocity)
+    }
+    stage.ways.crowd.steer(map, seconds)
+    stage.ways.map = .Some(move map)
+    for row in 0..stage.ways.sent.len() {
+        let entity = stage.ways.sent.owner(row)
+        let wanted = stage.ways.crowd.wanted(stage.ways.sent.rows[row])
+        let _ = stage.steer(entity, math.Vec3 { x: wanted.x, y: 0.0, z: wanted.y })
+    }
+}
+
+/// Adds the triangles of a shape where it stands.
+priv fn add_shape(
+    shape: rubra.physics.Shape,
+    position: math.Vec3,
+    rotation: math.Quat,
+    mut points: Vec<math.Vec3>,
+    mut triangles: Vec<u32>,
+) {
+    match shape {
+        .Box(half) => {
+            let mesh = rubra.draw.cube_mesh()
+            add_mesh(mesh, half.scale(2.0), position, rotation, mut points, mut triangles)
+        }
+        .Ball(radius) => {
+            let size = math.Vec3.splat(radius * 2.0)
+            add_mesh(rubra.draw.ball_mesh(), size, position, rotation, mut points, mut triangles)
+        }
+        .Cylinder { half, radius } => {
+            let size = math.Vec3 { x: radius * 2.0, y: half * 2.0, z: radius * 2.0 }
+            add_mesh(rubra.draw.cylinder_mesh(), size, position, rotation, mut points, mut triangles)
+        }
+        .Capsule { half, radius } => {
+            let mesh = tapered_mesh(half, radius, radius)
+            add_mesh(mesh, math.Vec3.ONE, position, rotation, mut points, mut triangles)
+        }
+        .Tapered { half, top, bottom } => {
+            let mesh = tapered_mesh(half, top, bottom)
+            add_mesh(mesh, math.Vec3.ONE, position, rotation, mut points, mut triangles)
+        }
+        .Hull(hull) => {
+            let mesh = hull_mesh(hull)
+            add_mesh(mesh, math.Vec3.ONE, position, rotation, mut points, mut triangles)
+        }
+        .Ground(ground) => {
+            let mesh = ground_mesh(ground)
+            add_mesh(mesh, math.Vec3.ONE, position, rotation, mut points, mut triangles)
+        }
+        .Compound(parts) => {
+            for part in parts {
+                let at = position.add(rotation.mul_vec3(part.position))
+                add_shape(part.shape, at, rotation.mul(part.rotation), mut points, mut triangles)
+            }
+        }
+    }
+}
+
+priv fn add_mesh(
+    mesh: rubra.model.Mesh,
+    size: math.Vec3,
+    position: math.Vec3,
+    rotation: math.Quat,
+    mut points: Vec<math.Vec3>,
+    mut triangles: Vec<u32>,
+) {
+    let first = points.len().to_u32()
+    for point in mesh.positions { points.push(position.add(rotation.mul_vec3(point.mul(size)))) }
+    for index in mesh.triangles { triangles.push(first + index) }
+}

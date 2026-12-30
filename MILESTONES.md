@@ -2,7 +2,7 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stages 0 to 8c are built. Whole games can be made for a Mac and for browsers, played, and given to others.
+**Now:** stages 0 to 9 are built. Whole games can be made for a Mac and for browsers, played, and given to others.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; pictures with `rubra.shader`, `rubra.draw` and
   `rubra.metal`, and the same ones on the CPU with `rubra.headless`; models with `rubra.model`, whose figures bend on the card and walk without sliding feet; flat pictures, text and effects with `rubra.draw2d`, and flat physics with joints and runners
@@ -18,7 +18,8 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **On that stand** ragdolls that fall and get up, shots that know the limb they met, cars, cloth and rope, and feet on slopes and stairs.
 - **Land and light:** land from heights or a picture with trees and stones on it, lamps that throw shadows, and mirrors that show what stands around them.
 - **Beside the game** a helper loads models, pictures and sounds, and what is dropped is gone from memory and from the card.
-- **Next:** stage 9, ways. Then 14, 16, 18, 19 and 12, in this order. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
+- **Ways:** over grids and over maps made from any triangles, for one or for a crowd whose members keep clear of each other, and flocks.
+- **Next:** stage 14, assets. Then 16, 18, 19 and 12, in this order. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
@@ -56,10 +57,11 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 - [x] 8c. Land, light, and work beside the game: 31 December 2026, the commit after `1d7237a`. Not tested: the tour by hand and by ear, land of more than 385 by 385 heights in a game that runs, Safari and Firefox, and mirrors, lamps
   and land beside a rival. Known to be slow: a lamp with shadows draws everything around it once more, and one that shines everywhere six times; changing land hands all of its heights to the physics again; and a browser, which has one thread,
   holds up a frame while it unpacks what was asked for
+- [x] 9. Ways: 31 December 2026, the commit after `2d3bec7`. Not tested: crowds by eye in a game that runs, maps of large terrains and of figures made in a modelling program, crowds on stairs
+  and bridges, and anything beside a rival. Known to be slow or weak: all who are sent at once search in one step, a changed map is merged anew as a whole, and two large streams that meet in a narrow gate get stuck
 
 Next, in this order:
 
-- [ ] 9. Ways
 - [ ] 14. Assets
 - [ ] 16. Flat figures and light
 - [ ] 18. Large worlds

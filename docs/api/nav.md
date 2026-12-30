@@ -201,6 +201,14 @@ pub fn Crowd.send(mut crowd: Crowd, who: u64, goal: math.Vec3)
 
 Sends somebody to a place. They find their way at the next step.
 
+## Crowd.look_again
+
+```blood
+pub fn Crowd.look_again(mut crowd: Crowd, who: u64)
+```
+
+Lets somebody find their way anew at the next step, as after the map has changed.
+
 ## Crowd.stop
 
 ```blood
@@ -288,6 +296,14 @@ pub struct Flock {
 
 How a flock behaves, and the room that a step needs. Change what is different in your game.
 
+## Flock.new
+
+```blood
+pub fn Flock.new() -> Flock
+```
+
+A flock with the usual ways. Set what is different: `flock.apart = 4.0`.
+
 ## Flock.step
 
 ```blood
@@ -353,15 +369,6 @@ pub struct BadMap { pub why: str }
 ```
 
 Why there is no map.
-
-## Area
-
-```blood
-@derive(Copy)
-pub struct Area { pub low: math.Vec3, pub high: math.Vec3 }
-```
-
-A box in the world, from its smallest to its largest numbers.
 
 ## Map
 
@@ -439,7 +446,7 @@ The closest place on the map. Nothing when there is nowhere to walk.
 ## Map.set_kind
 
 ```blood
-pub fn Map.set_kind(mut map: Map, area: Area, kind: u8)
+pub fn Map.set_kind(mut map: Map, area: math.Aabb, kind: u8)
 ```
 
 Says what kind of ground an area is from now on.
@@ -447,7 +454,7 @@ Says what kind of ground an area is from now on.
 ## Map.block
 
 ```blood
-pub fn Map.block(mut map: Map, area: Area)
+pub fn Map.block(mut map: Map, area: math.Aabb)
 ```
 
 Closes an area, as a shut door or a fallen tree does: nobody comes closer to it than their radius. Open it
@@ -456,7 +463,7 @@ again with `unblock` and the same area.
 ## Map.unblock
 
 ```blood
-pub fn Map.unblock(mut map: Map, area: Area)
+pub fn Map.unblock(mut map: Map, area: math.Aabb)
 ```
 
 Opens what `block` closed.
