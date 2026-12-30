@@ -426,7 +426,7 @@ for visit in stage.entered { let door = stage.thing_of(visit.area) }
 ## Look
 
 ```blood
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Look {
     /// A model is tinted by it, so give one `WHITE` to see it as it was made.
     pub colour: rubra.core.Colour = rubra.core.Colour.LIGHT_GREY
@@ -467,11 +467,11 @@ picture lasts. So do not change these numbers from frame to frame.
 ## Form
 
 ```blood
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Form {
     /// The shape of its body. A thing without one is not seen.
     Body
-    /// A ball, a box or a capsule, whatever its body is.
+    /// A ball, a box, a hull and so on, whatever its body is.
     Shape(rubra.physics.Shape)
     /// From `Picture.keep`.
     Mesh(rubra.draw.MeshId)
@@ -618,7 +618,7 @@ Entities are counted from the beginning again, so empty the stores of the game a
 ```blood
 pub fn Stage.add(
     mut stage: Stage,
-    body: rubra.physics.Body,
+    move body: rubra.physics.Body,
     look: Look = Look {},
 ) -> rubra.core.Entity
 ```

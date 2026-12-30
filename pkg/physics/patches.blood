@@ -18,6 +18,9 @@ priv const KEEP_TURN: f32 = 0.02
 priv const ROUND_SPOT: f32 = 0.03
 /// Spots closer to where one was a step ago than this count as the same.
 priv const SAME_PLACE: f32 = 0.05
+/// How far two that touch already may go in a step without being followed, as part of how large the smaller
+/// is.
+priv const SHORT_WAY: f32 = 0.4
 /// A floor that only holds from above holds nobody who is deeper in it than this.
 priv const ONE_WAY_DEPTH: f32 = 0.1
 
@@ -25,6 +28,13 @@ priv const ONE_WAY_DEPTH: f32 = 0.1
 priv struct Patch {
     a: u32
     b: u32
+    /// Which pieces of them these are, or `NONE` when a body is a single shape, and the next patch of the
+    /// same two bodies.
+    piece_a: u32
+    piece_b: u32
+    next: u32
+    /// How fast two pieces came together that met in this step. Else 0.
+    met_at: f32
     count: u32
     /// The epochs of both when it was last looked at.
     epoch_a: u32
@@ -68,6 +78,10 @@ priv struct Patch {
 priv const NO_PATCH: Patch = Patch {
     a: 0
     b: 0
+    piece_a: NONE
+    piece_b: NONE
+    next: NONE
+    met_at: 0.0
     count: 0
     epoch_a: 0
     epoch_b: 0
@@ -107,27 +121,37 @@ priv fn meet(mut world: World, at: u64, seconds: f32) {
     // are new to each other: something may have been put into one that sleeps.
     let is_new = link.patch == NONE && link.apart_until == 0.0
     if !is_new && !world.moves[a] && !world.moves[b] { return }
+    if link.has_pieces { return meet_pieces(mut world, at, seconds) }
     let ways = world.states[a].way + world.states[b].way
     if link.patch == NONE {
         if world.states[a].way_ahead + world.states[b].way_ahead < link.apart_until { return }
+        if link.memory != NONE && keeps_apart(world, link, seconds) { return }
     } else {
         let patch: view Patch = world.patches[link.patch.to_u64()]
         let is_same = patch.epoch_a == world.states[a].epoch && patch.epoch_b == world.states[b].epoch
-        if is_same || still_fits(patch, world.bodies[a], world.states[a].pose, world.bodies[b]) {
+        if is_same || still_fits(world, patch) {
             world.patches[link.patch.to_u64()].epoch_a = world.states[a].epoch
             world.patches[link.patch.to_u64()].epoch_b = world.states[b].epoch
             poke(mut world, a, b)
             return
         }
     }
-    let (found, when) = find_touch(world, a, b, seconds)
+    let (one_pose, two_pose): (view Pose, view Pose) = (world.states[a].pose, world.states[b].pose)
+    let way = way_before(world, link)
+    let (found, when) = find_touch(world, a, NONE, one_pose, b, NONE, two_pose, link.patch, way, seconds)
     if found.count == 0 || slips_through(world, a, b, found) {
         part(mut world, link.patch)
         world.links[at].patch = NONE
         world.links[at].apart_until = if found.count == 0 { ways + found.apart.to_f64() } else { ways }
+        if link.memory != NONE { remember_apart(
+            mut world,
+            at,
+            if found.count == 0 { found.apart } else { 0.0 },
+            found.normal,
+        ) }
         return
     }
-    let patch = patch_of(world, a, b, found, when)
+    let patch = patch_of(world, a, NONE, b, NONE, found, when)
     if link.patch != NONE {
         let old: view Patch = world.patches[link.patch.to_u64()]
         remember(mut patch, old)
@@ -140,6 +164,39 @@ priv fn meet(mut world: World, at: u64, seconds: f32) {
     poke(mut world, a, b)
 }
 
+/// Keeps how far two bodies are apart, for `keeps_apart`.
+priv fn remember_apart(mut world: World, at: u64, apart: f32, way: math.Vec3) {
+    let (a, b) = (world.links[at].a.to_u64(), world.links[at].b.to_u64())
+    world.memories[world.links[at].memory.to_u64()] = Memory {
+        place: world.states[b].middle.sub(world.states[a].middle)
+        way
+        apart
+        turned: world.states[a].turned + world.states[b].turned
+    }
+}
+
+/// The direction from the first to the second when they were last looked at, or nothing.
+@inline(always)
+priv fn way_before(world: World, link: Link) -> math.Vec3 {
+    if link.memory == NONE { math.Vec3.ZERO } else { world.memories[link.memory.to_u64()].way }
+}
+
+/// Whether two bodies have not moved against each other since they were last looked at by as much as they
+/// were apart then, and will not in this step.
+@inline
+priv fn keeps_apart(world: World, link: Link, seconds: f32) -> bool {
+    let before: view Memory = world.memories[link.memory.to_u64()]
+    if before.apart <= 0.0 { return false }
+    let (a, b) = (link.a.to_u64(), link.b.to_u64())
+    let (one, two): (view State, view State) = (world.states[a], world.states[b])
+    let moved = two.middle.sub(one.middle).distance(before.place)
+    let turned = (one.turned + two.turned - before.turned).to_f32()
+    let (mine, theirs) = (world.bodies[a].velocity, world.bodies[b].velocity)
+    // All that they may do in this step but for going where they go together.
+    let ahead = ways_ahead(world, a, b) - (mine.length() + theirs.length() - mine.distance(theirs)) * seconds
+    moved + turned + ahead < before.apart
+}
+
 priv fn keep_patch(mut world: World, patch: Patch) -> u32 {
     if world.free_patches.try_pop() is .Some(at) {
         world.patches[at.to_u64()] = patch
@@ -149,11 +206,20 @@ priv fn keep_patch(mut world: World, patch: Patch) -> u32 {
     (world.patches.len() - 1).to_u32()
 }
 
+/// Whether a patch is all that two bodies touch with.
+priv fn is_whole_pair(patch: Patch) -> bool { patch.piece_a == NONE && patch.piece_b == NONE }
+
 /// Two bodies no longer touch.
 priv fn part(mut world: World, at: u32) {
     if at == NONE { return }
-    let patch: view Patch = world.patches[at.to_u64()]
-    if patch.touches { tell_ended(mut world.ended, world.owners, world.bodies, patch) }
+    if world.patches[at.to_u64()].touches {
+        let meeting = meeting_of(world, at.to_u64(), 0.0)
+        world.ended.push(meeting)
+    }
+    free_patch(mut world, at)
+}
+
+priv fn free_patch(mut world: World, at: u32) {
     world.patches[at.to_u64()] = NO_PATCH
     world.free_patches.push(at)
     world.is_seated = false
@@ -168,41 +234,88 @@ priv fn poke(mut world: World, a: u64, b: u64) {
     }
 }
 
-/// Whether two boxes that rest on four spots lie almost as they did when those were found. Then the spots,
-/// the normal and the arms stay as they were, and only the gaps are measured anew.
+/// Whether two flat sides that rest on several spots lie almost as they did when those were found. Then the
+/// spots, the normal and the arms stay as they were, and only the gaps are measured anew.
 ///
 /// This is what lets tall stacks stand. Working out the arms anew in each step, under pushes that are carried
 /// over, feeds a little energy into any lean, and a tower of twenty falls within seconds.
-priv fn still_fits(patch: Patch, a: Body, a_pose: Pose, b: Body) -> bool {
-    if patch.count < 4 { return false }
-    let .Box(a_half) = a.shape else { return false }
-    let .Box(b_half) = b.shape else { return false }
+priv fn still_fits(world: World, patch: Patch) -> bool {
+    if patch.count < 3 { return false }
+    let (one, other) = (patch.a.to_u64(), patch.b.to_u64())
+    let (a, b): (view Body, view Body) = (world.bodies[one], world.bodies[other])
+    let (a_far, a_small) = flat_size(shape_at(world, one, patch.piece_a))
+    let (b_far, b_small) = flat_size(shape_at(world, other, patch.piece_b))
+    if a_small == 0.0 || b_small == 0.0 { return false }
     if angle_between(a.rotation, patch.turn_a) > KEEP_TURN { return false }
     if angle_between(b.rotation, patch.turn_b) > KEEP_TURN { return false }
     let then = patch.turn_a.conjugate().mul(patch.turn_b)
     let turned = angle_between(a.rotation.conjugate().mul(b.rotation), then)
-    let place = inward(a_pose, b.position.sub(a.position))
-    let drift = place.distance(patch.place) + turned * std.num.min(a_half.length(), b_half.length())
-    let small = std.num.min(least_part(a_half), least_part(b_half))
+    let place = inward(world.states[one].pose, world.states[other].middle.sub(world.states[one].middle))
+    // What turns inside of a larger body also comes further.
+    if patch.piece_a != NONE { a_far = world.states[one].reach }
+    if patch.piece_b != NONE { b_far = world.states[other].reach }
+    let drift = place.distance(patch.place) + turned * std.num.min(a_far, b_far)
+    let small = std.num.min(a_small, b_small)
     drift < std.num.min(KEEP_WAY, small * KEEP_PART)
+}
+
+/// How far it is from the middle of something with a flat side to its furthest point, and how small it is at
+/// its thinnest. Both are 0 for all else.
+priv fn flat_size(shape: Shape) -> (f32, f32) {
+    match shape {
+        .Box(half) => (half.length(), least_part(half))
+        .Cylinder { half, radius } => (std.f32.sqrt(half * half + radius * radius), std.num.min(half, radius))
+        .Hull(hull) => {
+            let made: view Making = hull.made.view()
+            (made.outer, made.inner)
+        }
+        .Ball(_) | .Capsule { .. } | .Tapered { .. } | .Compound(_) => (0.0, 0.0)
+    }
 }
 
 priv fn least_part(v: math.Vec3) -> f32 { std.num.min(v.x, std.num.min(v.y, v.z)) }
 
 /// How two bodies touch in this step, and after how many seconds. Things that are fast are followed on their
 /// way, also when they turn, so that a ball is hit where it is struck and not where it was seen from afar.
-priv fn find_touch(world: World, a: u64, b: u64, seconds: f32) -> (Touch, f32) {
+/// `before` is the patch that they had, or `NONE`, and `way` about the direction from the first to the second
+/// when that is known.
+priv fn find_touch(
+    world: World,
+    a: u64,
+    piece_a: u32,
+    one_pose: Pose,
+    b: u64,
+    piece_b: u32,
+    two_pose: Pose,
+    before: u32,
+    way: math.Vec3,
+    seconds: f32,
+) -> (Touch, f32) {
     let (one, two): (view Body, view Body) = (world.bodies[a], world.bodies[b])
-    let (one_pose, two_pose) = (world.states[a].pose, world.states[b].pose)
-    let most = (world.states[a].way_ahead - world.states[a].way + world.states[b].way_ahead
-        - world.states[b].way).to_f32()
-    if most <= REACH { return (touch(one.shape, one_pose, two.shape, two_pose, REACH), 0.0) }
+    let (one_shape, two_shape) = (shape_at(world, a, piece_a), shape_at(world, b, piece_b))
+    let most = ways_ahead(world, a, b)
+    let is_slow = is_slow_pair(one_shape, two_shape)
+    let guess = way
+    let small = std.num.min(world.states[a].reach, world.states[b].reach)
+    if before != NONE && most < std.num.max(small * SHORT_WAY, REACH) {
+        let old: view Patch = world.patches[before.to_u64()]
+        if is_slow {
+            guess = three(old.normal)
+            let again = touch_again(one_shape, one_pose, two_shape, two_pose, guess, old.feature[0], REACH)
+            if again is .Some(known) && (known.count > 0 || most <= REACH) { return (known, 0.0) }
+        }
+        // Whoever touched before and does not come far is only looked at where they are.
+        let known = touch(one_shape, one_pose, two_shape, two_pose, REACH, guess)
+        if known.count > 0 || most <= REACH { return (known, 0.0) }
+    }
+    if most <= REACH { return (touch(one_shape, one_pose, two_shape, two_pose, REACH, guess), 0.0) }
+    if is_slow { return chase(world, a, piece_a, b, piece_b, guess, seconds) }
 
     let going = two.velocity.sub(one.velocity)
     // Turning and falling may bring any two points closer by this much in a second besides.
     let other_ways = most / seconds - one.velocity.length() - two.velocity.length()
     let when: f32 = 0.0
-    let found = touch(one.shape, one_pose, two.shape, two_pose, REACH + most)
+    let found = touch(one_shape, one_pose, two_shape, two_pose, REACH + most)
     for _ in 0..MOST_LOOKS {
         if found.count == 0 { return (found, when) }
         // There is a plane between the two, and until one has come through that they cannot touch.
@@ -214,10 +327,17 @@ priv fn find_touch(world: World, a: u64, b: u64, seconds: f32) -> (Touch, f32) {
         }
         if nearest > closing * (seconds - when) { return (no_touch(0.0), when) }
         when += nearest / closing
-        let (then_a, then_b) = (pose_after(one, one_pose, when), pose_after(two, two_pose, when))
-        found = touch(one.shape, then_a, two.shape, then_b, REACH + most)
+        let (then_a, then_b) = (pose_after(world, a, piece_a, when), pose_after(world, b, piece_b, when))
+        found = touch(one_shape, then_a, two_shape, then_b, REACH + most)
     }
     (found, when)
+}
+
+/// How much closer two bodies may come in this step at most.
+@inline(always)
+priv fn ways_ahead(world: World, a: u64, b: u64) -> f32 {
+    let (one, two): (view State, view State) = (world.states[a], world.states[b])
+    (one.way_ahead - one.way + two.way_ahead - two.way).to_f32()
 }
 
 priv fn nearest_gap(touch: Touch) -> f32 {
@@ -226,10 +346,18 @@ priv fn nearest_gap(touch: Touch) -> f32 {
     least
 }
 
-priv fn pose_after(body: Body, pose: Pose, seconds: f32) -> Pose {
-    let position = body.position.add(body.velocity.scale(seconds))
-    if body.spin == math.Vec3.ZERO { return Pose { position, ..pose } }
-    pose_of(position, turn_after(body, seconds))
+/// Where a piece of a body will be when that goes on like this.
+priv fn pose_after(world: World, slot: u64, piece: u32, seconds: f32) -> Pose {
+    let (body, state): (view Body, view State) = (world.bodies[slot], world.states[slot])
+    let way = body.velocity.scale(seconds)
+    let pose = state.pose
+    if body.spin == math.Vec3.ZERO {
+        pose.position = pose.position.add(way)
+    } else {
+        pose = pose_of(math.Vec3.ZERO, turn_after(body, seconds))
+        pose.position = state.middle.add(way).sub(outward(pose, world.frames[slot].position))
+    }
+    if piece == NONE { pose } else { pose_within(pose, world.pieces[slot][piece.to_u64()].pose) }
 }
 
 priv fn turn_after(body: Body, seconds: f32) -> math.Quat {
@@ -252,14 +380,26 @@ priv fn slips_through(world: World, a: u64, b: u64, touch: Touch) -> bool {
 }
 
 /// Everything that is worth keeping about a touch that comes after `when` seconds.
-priv fn patch_of(world: World, a: u64, b: u64, touch: Touch, when: f32) -> Patch {
+priv fn patch_of(
+    world: World,
+    a: u64,
+    piece_a: u32,
+    b: u64,
+    piece_b: u32,
+    touch: Touch,
+    when: f32,
+) -> Patch {
     let (one, two): (view Body, view Body) = (world.bodies[a], world.bodies[b])
     let is_later = when > 0.0
-    let one_pose = if is_later { pose_after(one, world.states[a].pose, when) } else { world.states[a].pose }
-    let two_pose = if is_later { pose_after(two, world.states[b].pose, when) } else { world.states[b].pose }
+    let one_pose = if is_later { pose_after(world, a, NONE, when) } else { world.states[a].pose }
+    let two_pose = if is_later { pose_after(world, b, NONE, when) } else { world.states[b].pose }
+    let (_, one_hold, one_bounce) = surface_at(world, a, piece_a)
+    let (_, two_hold, two_bounce) = surface_at(world, b, piece_b)
     let side = quick_cross(touch.normal, touch.across)
-    let arm_a = touch.middle.sub(one_pose.position)
-    let arm_b = touch.middle.sub(two_pose.position)
+    let middle_a = world.states[a].middle.add(one.velocity.scale(when))
+    let middle_b = world.states[b].middle.add(two.velocity.scale(when))
+    let arm_a = touch.middle.sub(middle_a)
+    let arm_b = touch.middle.sub(middle_b)
     let (u, v): ([f32; 4], [f32; 4]) = ([0.0; 4], [0.0; 4])
     let (gap, there): ([f32; 4], [f32; 4]) = ([0.0; 4], [0.0; 4])
     let feature: [u32; 4] = [0; 4]
@@ -273,6 +413,8 @@ priv fn patch_of(world: World, a: u64, b: u64, touch: Touch, when: f32) -> Patch
     Patch {
         a: a.to_u32()
         b: b.to_u32()
+        piece_a
+        piece_b
         count: touch.count.to_u32()
         // What was found on the way has to be looked at again as soon as it is there.
         epoch_a: world.states[a].epoch.wrapping_sub(if is_later { 1 } else { 0 })
@@ -292,12 +434,15 @@ priv fn patch_of(world: World, a: u64, b: u64, touch: Touch, when: f32) -> Patch
         gap: std.simd.f32x4.from_array(gap)
         there: std.simd.f32x4.from_array(there)
         feature
-        least_away: ROUND_SPOT * std.num.max(roundness(one.shape), roundness(two.shape))
-        friction: std.f32.sqrt(one.friction * two.friction)
-        bounce: std.num.max(one.bounce, two.bounce)
+        least_away: ROUND_SPOT * std.num.max(
+            roundness(shape_at(world, a, piece_a)),
+            roundness(shape_at(world, b, piece_b)),
+        )
+        friction: std.f32.sqrt(one_hold * two_hold)
+        bounce: std.num.max(one_bounce, two_bounce)
         turn_a: one.rotation
         turn_b: two.rotation
-        place: inward(world.states[a].pose, two.position.sub(one.position))
+        place: inward(world.states[a].pose, world.states[b].middle.sub(world.states[a].middle))
         ..NO_PATCH
     }
 }

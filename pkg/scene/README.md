@@ -331,7 +331,7 @@ A stage needs no window. A test calls `step`, or `advance` with any time, and lo
 - A spin is below half a turn in a step, which is 30 turns a second.
 - A finish that is different is a material of its own in the picture, and stays there. So do not change one from frame to frame.
 - Draw a stage into the same picture each time. A new picture works as well, but one that has other meshes in it already may show those in place of balls and boxes.
-- Each new `Stage` that is drawn keeps up to three small meshes in the picture. `clear` uses those that are there.
+- Each new `Stage` that is drawn keeps up to three small meshes in the picture, and one more for each hull or tapered capsule that is different. `clear` uses those that are there.
 - A capsule is drawn of three parts, so one that is seen through shows its inner ends.
 - Whoever goes to the side while looking ahead is shown walking ahead with `Gaits`, as the stage does not turn hips. States can show another movement for that.
 - States hear once in a frame what somebody does. Of a hop that is shorter than that nothing is told.

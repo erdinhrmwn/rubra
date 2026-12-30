@@ -72,19 +72,20 @@ It stays in the plane of `x` and `y`, for games that are seen from the side.
 ## Body
 
 ```blood
-@derive(Copy)
 pub struct Body {
     pub kind: Kind
     pub shape: Shape
+    /// Where the shape has 0, which need not be the point around which it turns. See `Body.middle`.
     pub position: math.Vec3
     pub rotation: math.Quat = math.Quat.IDENTITY
-    /// Metres per second.
+    /// Metres per second, of the point around which it turns.
     pub velocity: math.Vec3 = math.Vec3.ZERO
     /// Radians per second around each axis of the world.
     pub spin: math.Vec3 = math.Vec3.ZERO
     /// Kilograms. Only what is loose has a mass that counts.
     pub mass: f32 = 0.0
-    /// How hard it is to turn around its own axes. `Shape.inertia` works it out.
+    /// How hard it is to turn around each of `Shape.axes`, which are its own for most shapes. `Shape.inertia`
+    /// works it out.
     pub inertia: math.Vec3 = math.Vec3.ZERO
     pub friction: f32 = 0.5
     /// How much of its speed it keeps when it bounces, from 0 to 1.
@@ -117,7 +118,7 @@ Body { bounce: 0.6, ..rubra.physics.Body.loose(.Ball(0.5), math.Vec3.Y, 300.0) }
 ## Body.fixed
 
 ```blood
-pub fn Body.fixed(shape: Shape, position: math.Vec3) -> Body
+pub fn Body.fixed(move shape: Shape, position: math.Vec3) -> Body
 ```
 
 Something that nothing can push, such as the ground.
@@ -125,7 +126,11 @@ Something that nothing can push, such as the ground.
 ## Body.driven
 
 ```blood
-pub fn Body.driven(shape: Shape, position: math.Vec3, velocity: math.Vec3 = math.Vec3.ZERO) -> Body
+pub fn Body.driven(
+    move shape: Shape,
+    position: math.Vec3,
+    velocity: math.Vec3 = math.Vec3.ZERO,
+) -> Body
 ```
 
 Something that goes its way with `velocity`, such as a lift. See also `World.send`.
@@ -134,10 +139,10 @@ Something that goes its way with `velocity`, such as a lift. See also `World.sen
 
 ```blood
 pub fn Body.loose(
-    shape: Shape,
+    move shape: Shape,
     position: math.Vec3,
     density: f32,
-) -> Body requires density > 0.0 && shape.is_solid()
+) -> Body requires density > 0.0
 ```
 
 Something that falls and can be pushed. `density` is in kilograms per cubic metre: 1,000 is water.
@@ -145,7 +150,7 @@ Something that falls and can be pushed. `density` is in kilograms per cubic metr
 ## Body.area
 
 ```blood
-pub fn Body.area(shape: Shape, position: math.Vec3) -> Body
+pub fn Body.area(move shape: Shape, position: math.Vec3) -> Body
 ```
 
 A place that everything goes through, and that notices who does. It tells about what is loose or driven,
@@ -154,7 +159,7 @@ on layers that it meets.
 ## Body.water
 
 ```blood
-pub fn Body.water(shape: Shape, position: math.Vec3) -> Body
+pub fn Body.water(move shape: Shape, position: math.Vec3) -> Body
 ```
 
 Water to swim in, which is an area as well.
@@ -162,7 +167,7 @@ Water to swim in, which is an area as well.
 ## Body.with_mass
 
 ```blood
-pub fn Body.with_mass(body: Body, mass: f32) -> Body requires mass > 0.0
+pub fn Body.with_mass(move body: Body, mass: f32) -> Body requires mass > 0.0
 ```
 
 The same body with another mass, spread as evenly as before.
@@ -170,10 +175,19 @@ The same body with another mass, spread as evenly as before.
 ## Body.made_of
 
 ```blood
-pub fn Body.made_of(body: Body, surfaces: Surfaces, material: Material) -> Body
+pub fn Body.made_of(move body: Body, surfaces: Surfaces, material: Material) -> Body
 ```
 
 The same body made of something else: it slides, bounces and weighs like that.
+
+## Body.middle
+
+```blood
+pub fn Body.middle(body: Body) -> math.Vec3
+```
+
+The point in the world around which it turns. What is loose turns around the middle of its mass, and all
+else around its place.
 
 ## Body.velocity_at
 
@@ -236,6 +250,8 @@ pub struct Hit {
     pub material: Material
     pub layers: u32
     pub tag: u64
+    /// Which part of a compound it is, from 0.
+    pub part: u32
     /// Whether it began inside. Then the distance is 0, and the normal looks back.
     pub is_inside: bool
 }
@@ -252,14 +268,16 @@ pub struct Nearest {
     pub at: math.Vec3
     /// The way out of the surface there.
     pub normal: math.Vec3
-    /// Below 0 when the point is inside.
+    /// Below 0 when the point is inside, or when the shape overlaps the body.
     pub distance: f32
     pub material: Material
     pub layers: u32
+    /// Which part of a compound it is, from 0.
+    pub part: u32
 }
 ```
 
-A place on a body that is nearest to some point.
+A place on a body that is nearest to some point or shape.
 
 ## Overlap
 
@@ -273,6 +291,8 @@ pub struct Overlap {
     pub depth: f32
     pub material: Material
     pub layers: u32
+    /// Which part of a compound it is, from 0.
+    pub part: u32
 }
 ```
 
@@ -311,77 +331,6 @@ pub fn World.raycast_all(
 
 Everything that a ray hits, the nearest first, into `hits`, which is emptied before.
 
-## World.in_box
-
-```blood
-pub fn World.in_box(
-    world: World,
-    area: math.Aabb,
-    visit: rubra.core.Entity -> (),
-    search: Search = Search {},
-)
-```
-
-Shows everyone whose box touches `area`, which is quick and a little generous.
-
-## World.in_shape
-
-```blood
-pub fn World.in_shape(
-    world: World,
-    shape: Shape,
-    position: math.Vec3,
-    rotation: math.Quat,
-    visit: Overlap -> (),
-    search: Search = Search {},
-)
-```
-
-Shows everyone who overlaps a shape at `position`, with the way out and how deep it is.
-
-## World.around
-
-```blood
-pub fn World.around(
-    world: World,
-    middle: math.Vec3,
-    radius: f32,
-    visit: Nearest -> (),
-    search: Search = Search {},
-)
-```
-
-Shows everyone within `radius` of a place, such as around an explosion.
-
-## World.nearest
-
-```blood
-pub fn World.nearest(
-    world: World,
-    point: math.Vec3,
-    far: f32,
-    search: Search = Search {},
-) -> Option<Nearest>
-```
-
-The place on any body that is nearest to `point`, within `far` metres.
-
-## World.contents
-
-```blood
-pub fn World.contents(
-    world: World,
-    point: math.Vec3,
-    search: Search = Search { sees_ghosts: true },
-) -> u32
-```
-
-What is at a point, as the layers of everything there together: 0 for air, `WATER` in water, and so on.
-
-```blood
-let swims = world.contents(eyes) & rubra.physics.WATER != 0
-```
-
 ## Meeting
 
 ```blood
@@ -400,6 +349,9 @@ pub struct Meeting {
     /// What each is made of at that place, for sounds, marks and dust.
     pub material_a: Material
     pub material_b: Material
+    /// Which part of a compound it was, from 0.
+    pub part_a: u32
+    pub part_b: u32
 }
 ```
 
@@ -890,6 +842,102 @@ pub fn World.lead_tree(world: World, mut tree: rubra.core.Tree)
 Puts everything that is loose where its body is, as far as it is in the tree and hangs on nothing there.
 What hangs on it goes along at the next `tree.update()`.
 
+## MOST_HULL_CORNERS
+
+```blood
+pub const MOST_HULL_CORNERS: u64 = 64
+```
+
+How many corners a hull has at most. Of more points those are kept that make the largest hull.
+
+## Hull
+
+```blood
+pub struct Hull { priv made: Box<Making> }
+```
+
+A shape with flat sides and no dents, as a cloth pulled tight around some points makes it.
+
+## Hull.around
+
+```blood
+pub fn Hull.around(points: Vec<math.Vec3>) -> Option<Hull>
+```
+
+The hull around these points, such as the corners of a mesh. There is none when they all lie in a plane.
+
+```blood
+let stone = rubra.physics.Hull.around(mesh_points) ?? rubra.physics.Hull.octahedron(0.5)
+```
+
+## Hull.wedge
+
+```blood
+pub fn Hull.wedge(half: math.Vec3) -> Hull requires half.x > 0.0 && half.y > 0.0 && half.z > 0.0
+```
+
+A ramp as large as a box with half of these sizes. It rises towards `-z`, where it is as high as that box.
+
+## Hull.prism
+
+```blood
+pub fn Hull.prism(
+    count: u64,
+    radius: f32,
+    half: f32,
+) -> Hull requires count >= 3 && radius > 0.0 && half > 0.0
+```
+
+A pillar with `count` equal sides, that reaches `half` up and down. Its corners are `radius` from `y`.
+
+## Hull.octahedron
+
+```blood
+pub fn Hull.octahedron(radius: f32) -> Hull requires radius > 0.0
+```
+
+Eight equal triangles, with corners that are `radius` from the middle.
+
+## Hull.len
+
+```blood
+pub fn Hull.len(hull: Hull) -> u64
+```
+
+How many corners it has.
+
+## Hull.corner
+
+```blood
+pub fn Hull.corner(hull: Hull, i: u64) -> math.Vec3 requires i < hull.len()
+```
+
+A corner, as the points were given.
+
+## Hull.sides
+
+```blood
+pub fn Hull.sides(hull: Hull) -> u64
+```
+
+How many flat sides it has. Triangles that lie in a plane are one.
+
+## Hull.each_side
+
+```blood
+pub fn Hull.each_side(hull: Hull, visit: (math.Vec3, Vec<math.Vec3>) -> ())
+```
+
+Shows each side: its way out, and its corners against the clock as seen from outside. For a mesh of it.
+
+## Hull.holds
+
+```blood
+pub fn Hull.holds(hull: Hull, point: math.Vec3) -> bool
+```
+
+Whether a point is inside, or on a side.
+
 ## Line
 
 ```blood
@@ -990,10 +1038,97 @@ pub fn World.travels(world: World, entity: rubra.core.Entity) -> bool
 
 Whether a body is still on its way to some stop.
 
+## World.in_box
+
+```blood
+pub fn World.in_box(
+    world: World,
+    area: math.Aabb,
+    visit: rubra.core.Entity -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone whose box touches `area`, which is quick and a little generous.
+
+## World.in_shape
+
+```blood
+pub fn World.in_shape(
+    world: World,
+    shape: Shape,
+    position: math.Vec3,
+    rotation: math.Quat,
+    visit: Overlap -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone who overlaps a shape at `position`, with the way out and how deep it is.
+
+## World.around
+
+```blood
+pub fn World.around(
+    world: World,
+    middle: math.Vec3,
+    radius: f32,
+    visit: Nearest -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone within `radius` of a place, such as around an explosion.
+
+## World.nearest
+
+```blood
+pub fn World.nearest(
+    world: World,
+    point: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Nearest>
+```
+
+The place on any body that is nearest to `point`, within `far` metres.
+
+## World.nearest_to
+
+```blood
+pub fn World.nearest_to(
+    world: World,
+    shape: Shape,
+    position: math.Vec3,
+    rotation: math.Quat,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Nearest>
+```
+
+The place on any body that is nearest to a shape that stands at `position`, within `far` metres. How far
+apart two things are, for whoever has to keep a distance.
+
+## World.contents
+
+```blood
+pub fn World.contents(
+    world: World,
+    point: math.Vec3,
+    search: Search = Search { sees_ghosts: true },
+) -> u32
+```
+
+What is at a point, as the layers of everything there together: 0 for air, `WATER` in water, and so on.
+
+```blood
+let swims = world.contents(eyes) & rubra.physics.WATER != 0
+```
+
 ## Shape
 
 ```blood
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Shape {
     /// With this radius.
     Ball(f32)
@@ -1001,10 +1136,36 @@ pub enum Shape {
     Box(math.Vec3)
     /// A line along `y` that reaches `half` up and down, with `radius` around it.
     Capsule { half: f32, radius: f32 }
+    /// A can that stands along `y` and reaches `half` up and down.
+    Cylinder { half: f32, radius: f32 }
+    /// As a capsule, with one radius at its top and another one at its bottom, such as an arm or a leg.
+    Tapered { half: f32, top: f32, bottom: f32 }
+    /// With flat sides and no dents. See `Hull.around`.
+    Hull(Hull)
+    /// Several shapes that stay together, such as the head and the handle of a hammer.
+    Compound(Vec<Part>)
 }
 ```
 
-A shape around its middle.
+A shape around the place of its body.
+
+## Part
+
+```blood
+@derive(Eq)
+pub struct Part {
+    pub shape: Shape
+    pub position: math.Vec3 = math.Vec3.ZERO
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    /// How dense it is beside the other parts: a head of 10 on a handle of 1 is ten times as heavy for its
+    /// size.
+    pub density: f32 = 1.0
+    /// What it is made of, when that is something else than its body.
+    pub material: Option<Material> = .None
+}
+```
+
+One of the shapes of a compound. It may be a compound itself.
 
 ## Shape.is_solid
 
@@ -1012,7 +1173,7 @@ A shape around its middle.
 pub fn Shape.is_solid(shape: Shape) -> bool
 ```
 
-Whether each side is at least a millimetre long.
+Whether each part has a size, so that it can fall and be pushed. Each side is at least a millimetre long.
 
 ## Shape.reach
 
@@ -1020,7 +1181,7 @@ Whether each side is at least a millimetre long.
 pub fn Shape.reach(shape: Shape) -> f32
 ```
 
-From the middle to the point that is furthest from it.
+From the place of the body to the point that is furthest from it.
 
 ## Shape.volume
 
@@ -1028,7 +1189,25 @@ From the middle to the point that is furthest from it.
 pub fn Shape.volume(shape: Shape) -> f32
 ```
 
-Cubic metres.
+Cubic metres. In a compound a part counts as often as it is denser than others.
+
+## Shape.middle
+
+```blood
+pub fn Shape.middle(shape: Shape) -> math.Vec3
+```
+
+The point around which it turns when it flies freely, as the body sees it. For balls, boxes, capsules and
+cylinders that is the place of the body.
+
+## Shape.axes
+
+```blood
+pub fn Shape.axes(shape: Shape) -> math.Quat
+```
+
+How the axes are turned around which it spins without wobbling. Only those of hulls and compounds may lie
+askew in the body.
 
 ## Shape.inertia
 
@@ -1036,7 +1215,7 @@ Cubic metres.
 pub fn Shape.inertia(shape: Shape, mass: f32) -> math.Vec3
 ```
 
-How hard it is to turn around each of its own axes, with `mass` spread evenly.
+How hard it is to turn around each of its `axes`, with `mass` spread evenly.
 
 ## Shape.bounds
 
@@ -1312,6 +1491,24 @@ pub fn World.sweep(
 The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
 distance is how far it gets. One that overlaps something from the start gets nowhere.
 
+## World.sweep_all
+
+```blood
+pub fn World.sweep_all(
+    world: World,
+    mut hits: Vec<Hit>,
+    shape: Shape,
+    from: math.Vec3,
+    rotation: math.Quat,
+    direction: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+)
+```
+
+Everything that a shape hits when it is moved like that and goes through it all, the nearest first, into
+`hits`, which is emptied before. Each body is in it once.
+
 ## World
 
 ```blood
@@ -1387,7 +1584,7 @@ Shows all bodies.
 ## World.add
 
 ```blood
-pub fn World.add(mut world: World, entity: rubra.core.Entity, body: Body) requires is_complete(body)
+pub fn World.add(mut world: World, entity: rubra.core.Entity, move body: Body)
 ```
 
 Gives `entity` a body, in place of the one that it had.

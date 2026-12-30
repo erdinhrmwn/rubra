@@ -6,19 +6,23 @@ A complete game engine of modular packages in pure Blood. A game takes only the 
 
 ## What it has to beat
 
-Measured on 30 December 2026 on a MacBook with an M5, with Blood 0.0.26, one thread and nothing asleep. Milliseconds for a step:
+Measured on 30 December 2026 on a MacBook with an M5, with Blood 0.0.28, one thread and nothing asleep. Milliseconds for a step:
 
 | Scene | Rubra | Rapier 0.36.1 | Jolt 5.7.0 | Jolt, 2 parts |
 |---|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.077 | 0.117 | 0.176 | 0.332 |
-| Pyramid of 465 boxes | 0.174 | 0.270 | 0.474, falls | 0.833 |
-| Block of 512 boxes | 0.104 | 0.214 | 0.271 | 0.528 |
+| Pyramid of 210 boxes | 0.078 | 0.116 | 0.175 | 0.331 |
+| Pyramid of 465 boxes | 0.177 | 0.269 | 0.474, falls | 0.832 |
+| Block of 512 boxes | 0.110 | 0.214 | 0.271 | 0.529 |
 | Tower of 20 boxes | 0.004 | 0.008 | 0.011, falls | 0.017 |
 | Tower of 40 boxes | 0.008 | 0.014 | 0.022, falls | 0.034, falls |
-| Heap of 1,000 boxes | 0.222 | 0.353 | 0.777 | 1.168 |
-| 1,000 balls in a pit | 0.477 | 0.532 | 1.041 | 1.962 |
-| 1,000 capsules in a pit | 0.608 | 0.670 | 1.371 | 2.379 |
-| 1,000 of all three in a pit | 0.632 | 0.770 | 1.310 | 2.243 |
+| Heap of 1,000 boxes | 0.229 | 0.354 | 0.776 | 1.169 |
+| 1,000 balls in a pit | 0.476 | 0.533 | 1.040 | 1.960 |
+| 1,000 capsules in a pit | 0.599 | 0.672 | 1.376 | 2.385 |
+| 1,000 of all three in a pit | 0.619 | 0.768 | 1.313 | 2.244 |
+| Pyramid of 210 cylinders | 0.079 | 0.119 | 0.173 | 0.338 |
+| 1,000 cylinders in a pit | 1.221 | 1.405 | 2.092 | 3.896 |
+| 1,000 hulls of 16 corners in a pit | 1.004 | 1.076 | 1.824 | 3.446 |
+| 1,000 compounds of two boxes in a pit | 1.111 | 1.166 | 1.742 | 3.172 |
 
 "Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
 about large scenes on all cores.

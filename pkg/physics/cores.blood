@@ -1,0 +1,436 @@
+/// How far two shapes without dents are apart, and in which direction.
+///
+/// Round things are seen as what is inside of them, with some room around it: a capsule is a line. As long as
+/// two of these do not meet, the shortest way between them says exactly how the shapes touch, also when they
+/// overlap a little. It is found by looking from ever nearer for the points that are furthest in one
+/// direction, after Gilbert, Johnson and Keerthi.
+namespace rubra.physics
+
+/// How much of a cylinder is room around its inside, at most, and as part of its smaller size.
+priv const MOST_RIM: f32 = 0.02
+priv const RIM_PART: f32 = 0.5
+/// No step brings the two closer than this part of how far they are.
+priv const NEAR_ENOUGH: f32 = 0.00001
+/// The insides of two shapes meet when they are closer than this.
+priv const HAVE_MET: f32 = 0.0001
+priv const MOST_NEARER: u64 = 32
+/// Four corners lie in a plane when the last is no further from it than this.
+priv const THIN: f64 = 0.000001
+
+/// A corner of the difference of two shapes, and the point of the first that it comes from. That of the
+/// second is what is left.
+@derive(Copy)
+priv struct Corner { between: math.Vec3, on_a: math.Vec3 }
+
+priv const NO_CORNER: Corner = Corner {
+    between: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    on_a: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+/// Which corners the point nearest to the origin lies between, how much each counts for it, and that point.
+/// Four are only named when the origin is inside.
+@derive(Copy)
+priv struct Among { which: [u64; 3], parts: [f32; 3], count: u64, nearest: math.Vec3 }
+
+/// The shortest way between two shapes, as the first one sees it. `gap` is below 0 when they overlap.
+@derive(Copy)
+priv struct Way { gap: f32, normal: math.Vec3, on_a: math.Vec3, on_b: math.Vec3 }
+
+/// How much room is around the inside of a shape.
+priv fn room_of(shape: Shape) -> f32 {
+    match shape {
+        .Ball(radius) | .Capsule { radius, .. } => radius
+        .Cylinder { half, radius } => std.num.min(RIM_PART * std.num.min(half, radius), MOST_RIM)
+        .Tapered { top, bottom, .. } => std.num.min(top, bottom)
+        .Box(_) | .Hull(_) | .Compound(_) => 0.0
+    }
+}
+
+/// The point of the inside that is furthest in a direction, as the shape sees both. `room` is what `room_of`
+/// says, or 0 for the whole shape.
+priv fn furthest_in(shape: Shape, room: f32, way: math.Vec3) -> math.Vec3 {
+    match shape {
+        .Ball(radius) => if room == radius { math.Vec3.ZERO } else { way.normalize_or_zero().scale(radius) }
+        .Box(half) => math.Vec3 {
+            x: std.f32.copysign(half.x, way.x)
+            y: std.f32.copysign(half.y, way.y)
+            z: std.f32.copysign(half.z, way.z)
+        }
+        .Capsule { half, radius } => {
+            let end = math.Vec3 { x: 0.0, y: std.f32.copysign(half, way.y), z: 0.0 }
+            if room == radius { end } else { end.add(way.normalize_or_zero().scale(radius)) }
+        }
+        .Cylinder { half, radius } => {
+            let aside = std.f32.sqrt(way.x * way.x + way.z * way.z)
+            let part = if aside > 0.0 { (radius - room) / aside } else { 0.0 }
+            math.Vec3 { x: way.x * part, y: std.f32.copysign(half - room, way.y), z: way.z * part }
+        }
+        .Tapered { half, top, bottom } => {
+            let out = way.normalize_or_zero()
+            let up = half * out.y + top
+            let down = bottom - half * out.y
+            if up >= down {
+                math.Vec3.new(0.0, half, 0.0).add(out.scale(top - room))
+            } else {
+                math.Vec3.new(0.0, -half, 0.0).add(out.scale(bottom - room))
+            }
+        }
+        .Hull(hull) => {
+            let made: view Making = hull.made.view()
+            made.corners[furthest_corner(made.fours, way, made.corners.len())]
+        }
+        // Whoever has one goes through its pieces.
+        .Compound(_) => math.Vec3.ZERO
+    }
+}
+
+/// The number of the corner that is furthest in a direction.
+priv fn furthest_corner(fours: Vec<Wide>, way: math.Vec3, count: u64) -> u64 {
+    let wide = Wide { x: same(way.x), y: same(way.y), z: same(way.z) }
+    let (most, best) = (same(std.f32.NEG_INFINITY), same(0.0))
+    let which = std.simd.f32x4.from_array([0.0, 1.0, 2.0, 3.0])
+    for corners in fours {
+        let far = dot(corners, wide)
+        let is_further = far > most
+        most = pick(is_further, far, most)
+        best = pick(is_further, which, best)
+        which = which + same(4.0)
+    }
+    let lane: u64 = 0
+    for k in 1..4 {
+        if std.simd.f32x4.lane(most, k) > std.simd.f32x4.lane(most, lane) { lane = k }
+    }
+    std.num.min(std.simd.f32x4.lane(best, lane).to_u64(), count - 1)
+}
+
+/// How another body is turned and placed as this one sees it.
+priv fn as_seen_by(pose: Pose, other: Pose) -> Pose {
+    Pose {
+        x: inward(pose, other.x)
+        y: inward(pose, other.y)
+        z: inward(pose, other.z)
+        position: inward(pose, other.position.sub(pose.position))
+    }
+}
+
+/// A pose within another one, seen from outside of both.
+priv fn pose_within(outer: Pose, inner: Pose) -> Pose {
+    Pose {
+        x: outward(outer, inner.x)
+        y: outward(outer, inner.y)
+        z: outward(outer, inner.z)
+        position: outer.position.add(outward(outer, inner.position))
+    }
+}
+
+/// What is asked about the way between two shapes.
+@derive(Copy)
+priv struct Aim {
+    /// Further than this, a little less than the gap is good enough.
+    reach: f32
+    /// By how much the second one may come closer besides, as the first one sees it.
+    going: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Where the second one is likely to be from the first, or nothing.
+    start: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    near_enough: f32 = NEAR_ENOUGH
+    most: u64 = MOST_NEARER
+}
+
+/// The shortest way between two shapes that have only one piece, as the first one sees it. With more than
+/// `reach` between them only the gap is right, or a little less.
+priv fn way_between(a: Shape, b: Shape, b_pose: Pose, reach: f32) -> Way {
+    if !is_can(a) && !is_can(b) {
+        return shortest_way(a, room_of(a), b, room_of(b), b_pose, Aim { reach }) ?? deep_way(a, b, b_pose)
+    }
+    // Seen from its inside the rim of a cylinder would be round, so that is only for those that overlap.
+    let apart = shortest_way(a, sharp_room(a), b, sharp_room(b), b_pose, Aim { reach })
+    if apart is .Some(way) { return way }
+    way_inside(a, b, b_pose, Aim { reach: std.f32.INFINITY })
+}
+
+@inline(always)
+priv fn is_can(shape: Shape) -> bool { shape is .Cylinder { .. } }
+
+/// The shortest way between two shapes that overlap a little: the direction is the one between their insides,
+/// and the gap that of the shapes themselves. For cylinders that touch with their rims it may be a little too
+/// small.
+priv fn way_inside(a: Shape, b: Shape, b_pose: Pose, aim: Aim) -> Way {
+    let .Some(way) = quick_way(a, b, b_pose, aim) else { return deep_way(a, b, b_pose) }
+    if way.gap < -room_of(a) - room_of(b) && (is_can(a) || is_can(b)) {
+        // The insides hardly miss each other, and then their shortest way may lead nowhere.
+        let deep = deep_way(a, b, b_pose)
+        if deep.gap > way.gap { return deep }
+    }
+    way
+}
+
+/// The shortest way between the insides of two shapes, or nothing when these overlap.
+@inline
+priv fn quick_way(a: Shape, b: Shape, b_pose: Pose, aim: Aim) -> Option<Way> {
+    if tube_of(a) is .Some(one) && tube_of(b) is .Some(other) {
+        let way = way_between_tubes(one, other, b_pose)
+        if way.is_some() { return way }
+    }
+    shortest_way(a, room_of(a), b, room_of(b), b_pose, aim)
+}
+
+/// Shapes that are round around `y`, with that of a capsule or a cylinder.
+@inline(always)
+priv fn tube_of(shape: Shape) -> Option<Round> {
+    match shape {
+        .Capsule { half, radius } | .Cylinder { half, radius } => .Some(Round { half, radius })
+        .Ball(_) | .Box(_) | .Tapered { .. } | .Hull(_) | .Compound(_) => .None
+    }
+}
+
+/// The way between the sides of two tubes, when it begins and ends between their ends. Then it goes straight
+/// away from both lines in them.
+priv fn way_between_tubes(a: Round, b: Round, b_pose: Pose) -> Option<Way> {
+    let (d, along) = (b_pose.position, b_pose.y)
+    let level = along.y
+    let squared = 1.0 - level * level
+    // Lines that go the same way have no one place where they are nearest.
+    if squared < LEAST_CROSSING { return .None }
+    let on_line = (d.y - level * d.dot(along)) / squared
+    let on_other = on_line * level - d.dot(along)
+    if std.f32.abs(on_line) > a.half || std.f32.abs(on_other) > b.half { return .None }
+    let from = math.Vec3 { x: 0.0, y: on_line, z: 0.0 }
+    let to = d.add(along.scale(on_other))
+    let between = to.sub(from)
+    let away = between.length()
+    if away < HAVE_MET { return .None }
+    let normal = between.scale(1.0 / away)
+    let gap = away - a.radius - b.radius
+    .Some(Way { gap, normal, on_a: from.add(normal.scale(a.radius)), on_b: to.sub(normal.scale(b.radius)) })
+}
+
+/// The room around the inside of a shape whose surface is the same all around that.
+@inline(always)
+priv fn sharp_room(shape: Shape) -> f32 { if is_can(shape) { 0.0 } else { room_of(shape) } }
+
+/// How much further a shape reaches in a direction than its inside. The rim of a cylinder is sharp.
+@inline(always)
+priv fn room_towards(shape: Shape, room: f32, way: math.Vec3) -> f32 {
+    if !is_can(shape) { return room }
+    room * (std.f32.abs(way.y) + std.f32.sqrt(std.num.max(1.0 - way.y * way.y, 0.0)))
+}
+
+/// The shortest way between the insides of two shapes, or nothing when these overlap.
+priv fn shortest_way(a: Shape, a_room: f32, b: Shape, b_room: f32, b_pose: Pose, aim: Aim) -> Option<Way> {
+    let corners: [Corner; 4] = [NO_CORNER; 4]
+    let found = Among { which: [0; 3], parts: [0.0; 3], count: 0, nearest: math.Vec3.ZERO }
+    let v = if aim.start == math.Vec3.ZERO { b_pose.position } else { aim.start }
+    let normal = v.try_normalize() ?? math.Vec3.X
+    let away = std.f32.INFINITY
+    for _ in 0..aim.most {
+        let back = inward(b_pose, normal.neg())
+        let on_a = furthest_in(a, a_room, normal)
+        let on_b = b_pose.position.add(outward(b_pose, furthest_in(b, b_room, back)))
+        let corner = Corner { between: on_a.sub(on_b), on_a }
+        // A plane across this way has one on either side, and so they are at least so far apart.
+        let least = -corner.between.dot(normal)
+        if found.count > 0 && away - least <= aim.near_enough * away { break }
+        let gap = least - room_towards(a, a_room, normal) - room_towards(b, b_room, back)
+        if gap > aim.reach + std.num.max(-aim.going.dot(normal), 0.0) {
+            return .Some(Way { gap, normal, ..NO_WAY })
+        }
+        if is_known(corners, found.count, corner) { break }
+        corners[found.count] = corner
+        let grown = nearest_among(corners, found.count + 1)
+        let squared = grown.nearest.length_sq()
+        if found.count > 0 && squared >= away * away { break }
+        if grown.count == 4 || squared < HAVE_MET * HAVE_MET { return .None }
+        found = grown
+        // Those that are kept move to the front, each at most to where it was.
+        for i in 0..found.count { corners[i] = corners[found.which[i]] }
+        away = std.f32.sqrt(squared)
+        normal = found.nearest.scale(-1.0 / away)
+    }
+    let on_a = math.Vec3.ZERO
+    for i in 0..found.count { on_a = on_a.add(corners[i].on_a.scale(found.parts[i])) }
+    let on_b = on_a.sub(found.nearest)
+    let mine = room_towards(a, a_room, normal)
+    let theirs = room_towards(b, b_room, inward(b_pose, normal.neg()))
+    let gap = away - mine - theirs
+    .Some(Way { gap, normal, on_a: on_a.add(normal.scale(mine)), on_b: on_b.sub(normal.scale(theirs)) })
+}
+
+priv const NO_WAY: Way = Way {
+    gap: 0.0
+    normal: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    on_a: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    on_b: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+priv fn corner_towards(a: Shape, a_room: f32, b: Shape, b_room: f32, b_pose: Pose, way: math.Vec3) -> Corner {
+    let on_a = furthest_in(a, a_room, way)
+    let on_b = b_pose.position.add(outward(b_pose, furthest_in(b, b_room, inward(b_pose, way.neg()))))
+    Corner { between: on_a.sub(on_b), on_a }
+}
+
+@inline(always)
+priv fn is_known(corners: [Corner; 4], count: u64, corner: Corner) -> bool {
+    for i in 0..count {
+        if corners[i].between == corner.between { return true }
+    }
+    false
+}
+
+/// What the point nearest to the origin lies between, when the last of these corners is new.
+@inline
+priv fn nearest_among(c: [Corner; 4], count: u64) -> Among {
+    if count == 1 { return only_corner(c, 0) }
+    if count == 2 { return on_line(c, 0, 1) }
+    if count == 3 { return on_triangle(c, 0, 1, 2) }
+    let best = Among { which: [0, 1, 2], parts: [0.0; 3], count: 4, nearest: math.Vec3.ZERO }
+    let least = std.f32.INFINITY
+    let from = exact(c[3].between)
+    let to = [exact(c[0].between).sub(from), exact(c[1].between).sub(from), exact(c[2].between).sub(from)]
+    // The nearest point is never on the triangle that was there before, or the new corner would be none.
+    for (i, j, k) in [(0u64, 1u64, 2u64), (1, 2, 0), (0, 2, 1)] {
+        let normal = to[i].cross(to[j])
+        let of_origin = -from.dot(normal)
+        let of_fourth = to[k].dot(normal)
+        // Four that lie in a plane have nothing inside.
+        let is_thick = of_fourth * of_fourth > THIN * THIN * normal.length_sq()
+        // The origin is on the same side of this triangle as the fourth corner.
+        if is_thick && of_origin * of_fourth > 0.0 { continue }
+        let tried = on_triangle(c, i, j, 3)
+        let squared = tried.nearest.length_sq()
+        if squared >= least { continue }
+        least = squared
+        best = tried
+    }
+    best
+}
+
+@inline(always)
+priv fn only_corner(c: [Corner; 4], a: u64) -> Among {
+    Among { which: [a, 0, 0], parts: [1.0, 0.0, 0.0], count: 1, nearest: c[a].between }
+}
+
+@inline(always)
+priv fn on_line(c: [Corner; 4], a: u64, b: u64) -> Among {
+    let from = c[a].between
+    let line = c[b].between.sub(from)
+    let squared = line.length_sq()
+    let part = if squared > 0.0 { -from.dot(line) / squared } else { 0.0 }
+    if part <= 0.0 { return only_corner(c, a) }
+    if part >= 1.0 { return only_corner(c, b) }
+    Among { which: [a, b, 0], parts: [1.0 - part, part, 0.0], count: 2, nearest: from.add(line.scale(part)) }
+}
+
+/// Asks for each corner and each edge whether the nearest point belongs to it, after Ericson. The numbers go
+/// up, so that those that are kept can move to the front one after the other.
+priv fn on_triangle(corners: [Corner; 4], a: u64, b: u64, c: u64) -> Among {
+    // Triangles get as thin as a needle here, which needs more digits than an `f32` has.
+    let from = exact(corners[a].between)
+    let (b_at, c_at) = (exact(corners[b].between), exact(corners[c].between))
+    let (ab, ac) = (b_at.sub(from), c_at.sub(from))
+    let (d1, d2) = (-ab.dot(from), -ac.dot(from))
+    if d1 <= 0.0 && d2 <= 0.0 { return only_corner(corners, a) }
+    let (d3, d4) = (-ab.dot(b_at), -ac.dot(b_at))
+    if d3 >= 0.0 && d4 <= d3 { return only_corner(corners, b) }
+    let of_c = d1 * d4 - d3 * d2
+    if of_c <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return on_line(corners, a, b) }
+    let (d5, d6) = (-ab.dot(c_at), -ac.dot(c_at))
+    if d6 >= 0.0 && d5 <= d6 { return only_corner(corners, c) }
+    let of_b = d5 * d2 - d1 * d6
+    if of_b <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return on_line(corners, a, c) }
+    let of_a = d3 * d6 - d5 * d4
+    if of_a <= 0.0 && d4 >= d3 && d5 >= d6 { return on_line(corners, b, c) }
+    let all = of_a + of_b + of_c
+    if all <= 0.0 { return on_line(corners, a, b) }
+    let (v, w) = (of_b / all, of_c / all)
+    // The foot of the origin on the plane, which says the direction better than a sum of the corners does.
+    let normal = ab.cross(ac)
+    Among {
+        which: [a, b, c]
+        parts: [(1.0 - v - w).to_f32(), v.to_f32(), w.to_f32()]
+        count: 3
+        nearest: normal.scale(from.dot(normal) / normal.length_sq()).to_f32()
+    }
+}
+
+@inline(always)
+priv fn exact(v: math.Vec3) -> math.DVec3 { math.DVec3.from_f32(v) }
+
+/// How two shapes get out of each other when even their insides overlap. It tries the ways out that they have
+/// by themselves, and takes the shortest. That may not be the very shortest of all, but it does lead out.
+priv fn deep_way(a: Shape, b: Shape, b_pose: Pose) -> Way {
+    let best = Way { gap: std.f32.NEG_INFINITY, ..NO_WAY }
+    let between = b_pose.position
+    each_way_out(a, between, { way => consider(mut best, a, b, b_pose, way) })
+    each_way_out(b, inward(b_pose, between.neg()), { way =>
+        consider(mut best, a, b, b_pose, outward(b_pose, way).neg())
+    })
+    if !(a is .Ball(_)) && !(b is .Ball(_)) {
+        each_edge_way(
+            a,
+            { edge => consider(mut best, a, b, b_pose, towards(quick_cross(edge, b_pose.y), between)) },
+        )
+        each_edge_way(b, { edge =>
+            let across = quick_cross(outward(b_pose, edge), math.Vec3.Y)
+            consider(mut best, a, b, b_pose, towards(across, between))
+        })
+    }
+    consider(mut best, a, b, b_pose, between)
+    best
+}
+
+/// Takes a way out for the best one when it is shorter.
+priv fn consider(mut best: Way, a: Shape, b: Shape, b_pose: Pose, way: math.Vec3) {
+    let .Some(normal) = way.try_normalize() else { return }
+    let corner = corner_towards(a, 0.0, b, 0.0, b_pose, normal)
+    let gap = -corner.between.dot(normal)
+    let on_b = corner.on_a.sub(corner.between)
+    if gap > best.gap + HARDLY { best = Way { gap, normal, on_a: corner.on_a, on_b } }
+}
+
+/// `v` or its opposite, whichever goes more in the direction of `way`.
+priv fn towards(v: math.Vec3, way: math.Vec3) -> math.Vec3 { if v.dot(way) < 0.0 { v.neg() } else { v } }
+
+/// The directions in which a shape is left through its own sides, with something at `other`.
+priv fn each_way_out(shape: Shape, other: math.Vec3, visit: math.Vec3 -> ()) {
+    let aside = math.Vec3.new(other.x, 0.0, other.z)
+    match shape {
+        .Ball(_) => visit(other)
+        .Box(_) => {
+            for axis in [math.Vec3.X, math.Vec3.Y, math.Vec3.Z] { visit(towards(axis, other)) }
+        }
+        .Capsule { .. } | .Tapered { .. } => visit(
+            if aside.length_sq() > HARDLY { aside } else { math.Vec3.X },
+        )
+        .Cylinder { .. } => {
+            visit(towards(math.Vec3.Y, other))
+            visit(if aside.length_sq() > HARDLY { aside } else { math.Vec3.X })
+        }
+        .Hull(hull) => {
+            for side in hull.made.view().sides { visit(side.normal) }
+        }
+        .Compound(_) => ()
+    }
+}
+
+priv fn each_edge_way(shape: Shape, visit: math.Vec3 -> ()) {
+    match shape {
+        .Box(_) => {
+            for axis in [math.Vec3.X, math.Vec3.Y, math.Vec3.Z] { visit(axis) }
+        }
+        .Hull(hull) => {
+            for edges in hull.made.view().edges {
+                for k in 0..4 { visit(lane_of(edges.along, k)) }
+            }
+        }
+        .Capsule { .. } | .Tapered { .. } | .Cylinder { .. } => visit(math.Vec3.Y)
+        .Ball(_) | .Compound(_) => ()
+    }
+}
+
+priv fn lane_of(wide: Wide, k: u64) -> math.Vec3 {
+    math.Vec3 {
+        x: std.simd.f32x4.lane(wide.x, k)
+        y: std.simd.f32x4.lane(wide.y, k)
+        z: std.simd.f32x4.lane(wide.z, k)
+    }
+}

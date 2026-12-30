@@ -51,6 +51,30 @@ if world.body(ball) is .Some(b) && b.position.y < -10.0 {
 
 Steps are best equally long. `rubra.core.Steps` says how many are due in a frame, and how far it is between two of them.
 
+### Give things their shape
+
+There are balls, boxes, capsules, cylinders, capsules with a different radius at each end, hulls with flat sides, and compounds of all of these. A hull is what a cloth pulled tight
+around some points makes, such as around the corners of a mesh.
+
+<!-- at hand: mut world: rubra.physics.World, corners: Vec<math.Vec3>, stone: rubra.core.Entity, mallet: rubra.core.Entity -->
+```blood
+let hull = rubra.physics.Hull.around(corners) ?? rubra.physics.Hull.octahedron(0.5)
+world.add(stone, rubra.physics.Body.loose(.Hull(hull), math.Vec3.Y, 2400.0))
+
+let handle = rubra.physics.Part { shape: .Cylinder { half: 0.4, radius: 0.03 } }
+let head = rubra.physics.Part {
+    shape: .Box(math.Vec3.new(0.15, 0.08, 0.08))
+    position: math.Vec3.new(0.0, 0.4, 0.0)
+    density: 8.0
+}
+world.add(mallet, rubra.physics.Body.loose(.Compound([handle, head]), math.Vec3.Y, 700.0))
+```
+
+`Hull.wedge` is a ramp, and `Hull.prism` a pillar with any number of sides. `Hull.each_side` gives them back for a mesh.
+
+What is not even turns around the middle of its mass, and tips over when that is not above its feet. `Body.position` is where its shape has 0, and `Body.middle` that other point, which
+`velocity` belongs to. A `Part` may be made of something of its own, and `Hit.part` says which one a ray met.
+
 ### Push, pull and turn
 
 `push` and `turn` work once, and `pull` and `twist` during the next step. At a place off the middle a push also turns.
@@ -82,7 +106,7 @@ Those of one team go through each other. A floor on the layer `ONE_WAY` holds on
 
 <!-- at hand: mut world: rubra.physics.World, floor: rubra.physics.Body, e: rubra.core.Entity -->
 ```blood
-world.add(e, floor.made_of(world.surfaces, rubra.physics.Material.ICE))
+world.add(e, floor.clone().made_of(world.surfaces, rubra.physics.Material.ICE))
 let moss = world.surfaces.add(rubra.physics.Surface { friction: 0.3, is_slippery: true, step_sound: 40 })
 let sound = world.surfaces.of(moss).step_sound
 ```
@@ -133,7 +157,8 @@ world.around(from, 3.0, { found =>
 let far = world.sweep(.Ball(0.3), from, math.Quat.IDENTITY, along, 10.0)
 ```
 
-`raycast_all` gives everything on the way, `in_box` and `in_shape` who is there, and `sweep` how far a shape gets. They see bodies where they are after the last step.
+`raycast_all` and `sweep_all` give everything on the way, `in_box` and `in_shape` who is there, `sweep` how far a shape gets, and `nearest_to` how far it is from the nearest thing. They
+see bodies where they are after the last step.
 
 ### Send a lift
 
@@ -164,7 +189,9 @@ Joints get theirs in stage 8a, when there are any. `Looks` says what is shown. `
 
 ## Limits
 
-- Shapes are balls, boxes and capsules. Each side is at least a millimetre long.
+- A hull has at most 64 corners, and no dents. Of more points those are kept that make the largest one. Each side is at least a millimetre long.
+- A compound may have any number of parts. Each pair of parts that is near is looked at, so more than about 16 in one thing get slow.
+- Where the rim of a cylinder meets another edge, they touch up to about a centimetre too early.
 - Contacts are a little soft, as those of the rivals are: a tower of 20 boxes sinks by 11 cm in all, and one of 40 by 43 cm.
 - Small things at 200 m/s that roll and hit each other may be knocked into a floor of a few centimetres: 12 of 5,800 balls were, in a test with 200 at a time.
 - What spins freely keeps its spin, and not its turning. A long thing in space does not tumble as a real one does.
@@ -174,20 +201,24 @@ Joints get theirs in stage 8a, when there are any. `Looks` says what is shown. `
 
 ## How fast it is
 
-Milliseconds for a step with nothing asleep, on 30 December 2026 on a MacBook with an M5, with Blood 0.0.26 and one thread. Each is the middle of three runs of `rubra bench physics`,
+Milliseconds for a step with nothing asleep, on 30 December 2026 on a MacBook with an M5, with Blood 0.0.28 and one thread. Each is the middle of three runs of `rubra bench physics`,
 which measures it again. The delta is how much longer the rival takes; below 10% it is close to a draw.
 
 | Scene | Rubra | Rapier 0.36.1 | Delta | Jolt 5.7.0 | Delta |
 |---|---:|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.077 | 0.117 | +52% | 0.176 | +129% |
-| Pyramid of 465 boxes | 0.174 | 0.270 | +55% | 0.474, falls | +172% |
-| Block of 512 boxes | 0.104 | 0.214 | +106% | 0.271 | +161% |
+| Pyramid of 210 boxes | 0.078 | 0.116 | +49% | 0.175 | +124% |
+| Pyramid of 465 boxes | 0.177 | 0.269 | +52% | 0.474, falls | +168% |
+| Block of 512 boxes | 0.110 | 0.214 | +95% | 0.271 | +146% |
 | Tower of 20 boxes | 0.004 | 0.008 | +100% | 0.011, falls | +175% |
 | Tower of 40 boxes | 0.008 | 0.014 | +75% | 0.022, falls | +175% |
-| Heap of 1,000 boxes | 0.222 | 0.353 | +59% | 0.777 | +250% |
-| 1,000 balls in a pit | 0.477 | 0.532 | +12% | 1.041 | +118% |
-| 1,000 capsules in a pit | 0.608 | 0.670 | +10% | 1.371 | +125% |
-| 1,000 of all three in a pit | 0.632 | 0.770 | +22% | 1.310 | +107% |
+| Heap of 1,000 boxes | 0.229 | 0.354 | +55% | 0.776 | +239% |
+| 1,000 balls in a pit | 0.476 | 0.533 | +12% | 1.040 | +118% |
+| 1,000 capsules in a pit | 0.599 | 0.672 | +12% | 1.376 | +130% |
+| 1,000 of all three in a pit | 0.619 | 0.768 | +24% | 1.313 | +112% |
+| Pyramid of 210 cylinders | 0.079 | 0.119 | +51% | 0.173 | +119% |
+| 1,000 cylinders in a pit | 1.221 | 1.405 | +15% | 2.092 | +71% |
+| 1,000 hulls of 16 corners in a pit | 1.004 | 1.076 | +7% | 1.824 | +82% |
+| 1,000 compounds of two boxes in a pit | 1.111 | 1.166 | +5% | 1.742 | +57% |
 | A ray at that heap, in nanoseconds | 185 | 203 | +10% | 286 | +55% |
 
 What was not compared: many threads, which Rubra does not use yet.
@@ -204,6 +235,6 @@ shows it again.
 
 | Stage | |
 |---:|---|
-| 8a | `physics.more-shapes`, `physics.sweeps`, `physics.hulls`, `physics.compounds`, `physics.meshes`, `physics.height-fields`, `physics.joints`, `physics.snapshots`, `physics.threads`, `physics.debug-joints` |
+| 8a | `physics.meshes`, `physics.height-fields`, `physics.joints`, `physics.snapshots`, `physics.threads`, `physics.debug-joints` |
 | 8b | `physics.ragdolls`, `physics.cloth`, `physics.vehicles`, `physics.hit-shapes` |
 | 8c | `physics.terrain` |

@@ -1,0 +1,346 @@
+/// Where two shapes with flat sides touch, of which at least one is a hull.
+///
+/// As for boxes, they are apart when some direction shows a gap: the way out of a side, or across an edge of
+/// each. Of all pairs of edges only those count that can be the nearest of both at once, which is so when the
+/// arcs between the sides at both edges cross on a ball of all directions.
+namespace rubra.physics
+
+/// A shape with flat sides, as it lies in memory. A box is a cube of two metres that is stretched.
+priv struct Solid {
+    fours: [Wide]
+    sides: [Side]
+    edges: [Edges]
+    /// Half of the size of a box, and nothing for a hull.
+    stretched: Option<math.Vec3>
+    /// A point well inside, and how far the nearest side is from it.
+    middle: math.Vec3
+    inner: f32
+}
+
+/// A direction that shows how far two solids are apart.
+@derive(Copy)
+priv struct Split { gap: f32, normal: math.Vec3 }
+
+/// The edges at which two solids meet, as the first of them sees both.
+@derive(Copy)
+priv struct Crossing {
+    split: Split
+    from_a: math.Vec3
+    to_a: math.Vec3
+    from_b: math.Vec3
+    to_b: math.Vec3
+    /// Which edges these are, for `touch_edges_again`.
+    which: u32
+}
+
+/// Runs something with a box or a hull as a solid. Nothing else is one.
+priv fn with_solid(shape: Shape, run: Solid -> Touch) -> Touch {
+    match shape {
+        .Box(half) => run(Solid {
+            fours: CUBE
+            sides: CUBE_SIDES
+            edges: CUBE_EDGES
+            stretched: .Some(half)
+            middle: math.Vec3.ZERO
+            inner: std.num.min(half.x, std.num.min(half.y, half.z))
+        })
+        .Hull(hull) => {
+            let made: view Making = hull.made.view()
+            run(Solid {
+                fours: made.fours.view_of()
+                sides: made.sides.view_of()
+                edges: made.edges.view_of()
+                stretched: .None
+                middle: made.middle
+                inner: made.inner
+            })
+        }
+        .Ball(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } | .Compound(_) => no_touch(0.0)
+    }
+}
+
+/// Two solids, seen from the first.
+priv fn touch_solids(a: Shape, b: Shape, b_pose: Pose, reach: f32) -> Touch {
+    with_solid(a, { one => with_solid(b, { other => split_solids(a, one, b, other, b_pose, reach) }) })
+}
+
+priv fn split_solids(a: Shape, one: Solid, b: Shape, other: Solid, b_pose: Pose, reach: f32) -> Touch {
+    let a_pose = as_seen_by(b_pose, HERE)
+    let (a_side, a_gap) = widest_side(one, other, a_pose, reach)
+    if a_gap > reach { return no_touch(a_gap) }
+    let (b_side, b_gap) = widest_side(other, one, b_pose, reach)
+    if b_gap > reach { return no_touch(b_gap) }
+    let is_second = b_gap > a_gap + FACE_LEAD
+    let side_gap = if is_second { b_gap } else { a_gap }
+    let crossing = widest_edges(one, other, a_pose, side_gap)
+    if crossing is .Some(found) && found.split.gap > reach { return no_touch(found.split.gap) }
+    if crossing is .Some(found) && found.split.gap > side_gap + EDGE_LEAD {
+        let near = math.closest_seg_seg(found.from_a, found.to_a, found.from_b, found.to_b)
+        let (gap, normal) = (found.split.gap, found.split.normal)
+        let made = touch_there(Way { gap, normal, on_a: near.point_a, on_b: near.point_b })
+        made.spots[0].feature = found.which
+        return made
+    }
+    if is_second {
+        let normal = outward(b_pose, normal_of_side(other, b_side))
+        let way = Way { gap: b_gap, normal: normal.neg(), ..deepest_way(a, b, b_pose, normal.neg()) }
+        let lies = rim_within(rim_of_side(b, b_side), b_pose)
+        let seen = cut_to(lies, side_rim(a, normal), normal, reach)
+        let .Some(made) = seen else { return touch_there(way) }
+        let turned = flipped(made)
+        for i in 0..turned.count { turned.spots[i].feature += OF_SECOND }
+        return turned
+    }
+    let normal = normal_of_side(one, a_side)
+    let lies = rim_within(side_rim(b, inward(b_pose, normal)), b_pose)
+    cut_to(rim_of_side(a, a_side), lies, normal, reach)
+        ?? touch_there(Way { gap: a_gap, normal, ..deepest_way(a, b, b_pose, normal) })
+}
+
+/// Where a body sees itself.
+priv const HERE: Pose = Pose {
+    x: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    y: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    z: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    position: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+/// Where two shapes come closest to each other in one direction, when the sides there miss each other.
+priv fn deepest_way(a: Shape, b: Shape, b_pose: Pose, normal: math.Vec3) -> Way {
+    let corner = corner_towards(a, 0.0, b, 0.0, b_pose, normal)
+    // The one of the second is on its corner, and that of the first right below.
+    let gap = -corner.between.dot(normal)
+    let on_b = corner.on_a.sub(corner.between)
+    Way { gap, normal, on_a: on_b.sub(normal.scale(gap)), on_b }
+}
+
+priv fn normal_of_side(solid: Solid, i: u64) -> math.Vec3 { solid.sides[i].normal }
+
+priv fn level_of_side(solid: Solid, i: u64) -> f32 {
+    let side = solid.sides[i]
+    if solid.stretched is .Some(half) { half.dot(side.normal.abs()) } else { side.level }
+}
+
+/// All corners of a side by its number.
+priv fn rim_of_side(shape: Shape, i: u64) -> Rim {
+    match shape {
+        .Box(half) => box_rim(half, i / 2, i % 2 == 1)
+        .Hull(hull) => hull_rim(hull.made.view(), i)
+        .Ball(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } | .Compound(_) => NO_RIM
+    }
+}
+
+/// The side of a solid that looks most against `way`, however little that is.
+priv fn side_rim(shape: Shape, way: math.Vec3) -> Rim {
+    match shape {
+        .Box(half) => {
+            let (x, y, z) = (std.f32.abs(way.x), std.f32.abs(way.y), std.f32.abs(way.z))
+            let lead = HARDLY_STRAIGHTER
+            let i: u64 = if x + lead >= y && x + lead >= z { 0 } else if y + lead >= z { 1 } else { 2 }
+            box_rim(half, i, part_of(way, i) > 0.0)
+        }
+        .Hull(hull) => {
+            let made: view Making = hull.made.view()
+            let (best, least) = (0u64, std.f32.INFINITY)
+            for i in 0..made.sides.len() {
+                let straight = made.sides[i].normal.dot(way)
+                if straight < least - HARDLY_STRAIGHTER {
+                    least = straight
+                    best = i
+                }
+            }
+            hull_rim(made, best)
+        }
+        .Ball(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } | .Compound(_) => NO_RIM
+    }
+}
+
+/// The side of the first in front of which the second is furthest away, and how far. It looks no further once
+/// that is beyond `reach`. `pose` is how the second one sees the first.
+priv fn widest_side(one: Solid, other: Solid, pose: Pose, reach: f32) -> (u64, f32) {
+    let (best, most) = (0u64, std.f32.NEG_INFINITY)
+    for i in 0..one.sides.len() {
+        let normal = outward(pose, one.sides[i].normal)
+        let level = level_of_side(one, i) + normal.dot(pose.position)
+        let gap = lowest_in(other, normal) - level
+        if gap > reach { return (i, gap) }
+        // A little better does not count, so that the choice does not flicker.
+        if gap > most + HARDLY {
+            most = gap
+            best = i
+        }
+    }
+    (best, most)
+}
+
+/// How far the nearest corner of a solid goes in a direction.
+priv fn lowest_in(solid: Solid, way: math.Vec3) -> f32 {
+    if solid.stretched is .Some(half) { return -half.dot(way.abs()) }
+    let wide = splat(way)
+    let least = same(std.f32.INFINITY)
+    for corners in solid.fours { least = smaller(least, dot(corners, wide)) }
+    std.simd.f32x4.reduce_min(least)
+}
+
+priv fn splat(v: math.Vec3) -> Wide { Wide { x: same(v.x), y: same(v.y), z: same(v.z) } }
+
+/// Four edges of a solid, with a box stretched to its size.
+@inline
+priv fn edges_in(solid: Solid, i: u64) -> Edges {
+    let edges = solid.edges[i]
+    let .Some(half) = solid.stretched else { return edges }
+    let size = splat(half)
+    let along = Wide {
+        x: std.simd.f32x4.abs(edges.along.x)
+        y: std.simd.f32x4.abs(edges.along.y)
+        z: std.simd.f32x4.abs(edges.along.z)
+    }
+    let long = dot(along, size)
+    Edges { from: each_times(edges.from, size), long: edges.long * long, ..edges }
+}
+
+/// The two edges between which the gap is widest, when that is more than `least`. `pose` is how the second
+/// one sees the first, and all is worked out as the second one sees it.
+priv fn widest_edges(one: Solid, other: Solid, pose: Pose, least: f32) -> Option<Crossing> {
+    let most = same(least)
+    let best_a = [math.Vec3.ZERO; 2]
+    let best_b = [math.Vec3.ZERO; 2]
+    let (best, normal, which) = (least, math.Vec3.ZERO, 0u64)
+    let their_near = near_edges(other, inside_of(one, pose), one.inner, least)
+    if their_near == 0 { return .None }
+    let middle = inward(pose, other.middle.sub(pose.position))
+    for i in 0..one.edges.len() {
+        let edges = edges_in(one, i)
+        let mine = std.simd.boolx4.bitmask(may_be_near(edges, middle, other.inner, best))
+        while mine != 0 {
+            let k = std.u32.trailing_zeros(mine).to_u64()
+            mine = mine & (mine - 1)
+            let long = std.simd.f32x4.lane(edges.long, k)
+            let left = outward(pose, lane_of(edges.left, k))
+            let right = outward(pose, lane_of(edges.right, k))
+            let from = pose.position.add(outward(pose, lane_of(edges.from, k)))
+            let along = outward(pose, lane_of(edges.along, k))
+            let (wide_left, wide_right, wide_along) = (splat(left), splat(right), splat(along))
+            let (wide_from, outwards) = (splat(from), splat(left.add(right)))
+            let near = their_near
+            while near != 0 {
+                let j = std.u64.trailing_zeros(near)
+                near = near & (near - 1)
+                let theirs = edges_in(other, j)
+                let one_side = dot(theirs.left, wide_along)
+                let other_side = dot(theirs.right, wide_along)
+                let my_left = dot(wide_left, theirs.along)
+                let my_right = dot(wide_right, theirs.along)
+                let zero = same(0.0)
+                let crosses = (one_side * other_side < zero) & (my_left * my_right < zero)
+                    & (one_side * my_right < zero)
+                if !std.simd.boolx4.any(crosses) { continue }
+                let across = cross(wide_along, theirs.along)
+                let squared = dot(across, across)
+                let sign = pick(dot(across, outwards) < zero, same(-1.0), same(1.0))
+                let way = minus(theirs.from, wide_from)
+                let safe = larger(squared, same(LEAST_CROSSING))
+                let gap = dot(across, way) * sign / std.simd.f32x4.sqrt(safe)
+                let is_better = crosses & (squared > same(LEAST_CROSSING)) & (gap > most)
+                if !std.simd.boolx4.any(is_better) { continue }
+                let gaps = std.simd.f32x4.to_array(pick(is_better, gap, same(std.f32.NEG_INFINITY)))
+                for lane in 0..4 {
+                    if gaps[lane] <= best { continue }
+                    best = gaps[lane]
+                    which = (i * 4 + k) << EDGE_BITS | j * 4 + lane
+                    let raw = lane_of(across, lane).scale(std.simd.f32x4.lane(sign, lane))
+                    normal = raw.normalize_or_zero()
+                    best_a = [from, from.add(along.scale(long))]
+                    let their_from = lane_of(theirs.from, lane)
+                    let their_way = lane_of(theirs.along, lane).scale(std.simd.f32x4.lane(theirs.long, lane))
+                    best_b = [their_from, their_from.add(their_way)]
+                }
+                most = same(best)
+            }
+        }
+    }
+    if best <= least { return .None }
+    .Some(Crossing {
+        split: Split { gap: best, normal: inward(pose, normal) }
+        from_a: inward(pose, best_a[0].sub(pose.position))
+        to_a: inward(pose, best_a[1].sub(pose.position))
+        from_b: inward(pose, best_b[0].sub(pose.position))
+        to_b: inward(pose, best_b[1].sub(pose.position))
+        which: OF_TWO_EDGES | which.to_u32()
+    })
+}
+
+/// The middle of a solid as another one sees it.
+priv fn inside_of(solid: Solid, pose: Pose) -> math.Vec3 { pose.position.add(outward(pose, solid.middle)) }
+
+/// Which of four edges may show a gap of more than `least` to something around `middle` whose surface is at
+/// least `inner` from there. In every direction between its two sides the middle is no further out from an
+/// edge than so much, and the surface nearer.
+@inline(always)
+priv fn may_be_near(edges: Edges, middle: math.Vec3, inner: f32, least: f32) -> simd<bool, 4> {
+    let away = minus(splat(middle), edges.from)
+    let ahead = larger(dot(edges.left, away), dot(edges.right, away))
+    pick(ahead > same(0.0), ahead * edges.blunt, ahead) > same(least + inner)
+}
+
+/// The same for all edges of a solid, with a bit for each four of them.
+priv fn near_edges(solid: Solid, middle: math.Vec3, inner: f32, least: f32) -> u64 {
+    let near: u64 = 0
+    for i in 0..solid.edges.len() {
+        if std.simd.boolx4.any(may_be_near(edges_in(solid, i), middle, inner, least)) {
+            near = near | 1u64 << i
+        }
+    }
+    near
+}
+
+/// A spot where two edges cross. The numbers of both are below, that of the first by so many bits further up.
+priv const OF_TWO_EDGES: u32 = 0x4000_0000
+priv const EDGE_BITS: u64 = 12
+
+/// Whether two solids still touch with the same two edges as before, as the first one sees them. That is so
+/// when nothing of either is closer than these in the direction across both.
+priv fn touch_edges_again(
+    a: Shape,
+    b: Shape,
+    seen: Pose,
+    before: math.Vec3,
+    which: u32,
+    reach: f32,
+) -> Option<Touch> {
+    let mask = (1u64 << EDGE_BITS) - 1
+    let (from_a, to_a) = edge_by_number(a, which.to_u64() >> EDGE_BITS & mask)
+    let (from_b, to_b) = edge_by_number(b, which.to_u64() & mask)
+    from_b = seen.position.add(outward(seen, from_b))
+    to_b = seen.position.add(outward(seen, to_b))
+    let across = quick_cross(to_a.sub(from_a), to_b.sub(from_b)).try_normalize()
+    let .Some(axis) = across else { return .None }
+    let normal = towards(axis, before)
+    let gap = normal.dot(from_b.sub(from_a))
+    if gap < -HARDLY_IN || gap > reach || normal.dot(before) < SAME_SIDE { return .None }
+    if gap > gap_along(a, b, seen, normal) + AMONG { return .None }
+    let near = math.closest_seg_seg(from_a, to_a, from_b, to_b)
+    let made = touch_there(Way { gap, normal, on_a: near.point_a, on_b: near.point_b })
+    made.spots[0].feature = which
+    .Some(made)
+}
+
+/// Both ends of an edge of a box or a hull.
+priv fn edge_by_number(shape: Shape, i: u64) -> (math.Vec3, math.Vec3) {
+    let (at, lane) = (i / 4, i % 4)
+    match shape {
+        .Box(half) => {
+            let from = lane_of(CUBE_EDGES[at].from, lane).mul(half)
+            (from, from.add(lane_of(CUBE_EDGES[at].along, lane).mul(half).scale(2.0)))
+        }
+        .Hull(hull) => {
+            let made: view Making = hull.made.view()
+            let from = lane_of(made.edges[at].from, lane)
+            let long = std.simd.f32x4.lane(made.edges[at].long, lane)
+            (from, from.add(lane_of(made.edges[at].along, lane).scale(long)))
+        }
+        .Ball(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } | .Compound(_) => {
+            (math.Vec3.ZERO, math.Vec3.ZERO)
+        }
+    }
+}

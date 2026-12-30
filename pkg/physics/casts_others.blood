@@ -1,0 +1,182 @@
+/// Rays to cylinders, tapered capsules and hulls, and how far a point is from those.
+namespace rubra.physics
+
+priv fn ray_to_cylinder(
+    half: f32,
+    radius: f32,
+    from: math.Vec3,
+    along: math.Vec3,
+) -> Option<(f32, math.Vec3)> {
+    if std.f32.abs(from.y) <= half && from.x * from.x + from.z * from.z <= radius * radius {
+        return .Some((0.0, math.Vec3.ZERO))
+    }
+    // Between both ends first.
+    let by = steepness(along.y)
+    let (middle, wide) = (-from.y * by, half * std.f32.abs(by))
+    let (enters, leaves) = (middle - wide, middle + wide)
+    let normal = math.Vec3.Y.scale(-std.f32.copysign(1.0, along.y))
+    // And then within the circle, seen from above.
+    let squared = along.x * along.x + along.z * along.z
+    if squared > 0.0 {
+        let nearest = -(from.x * along.x + from.z * along.z) / squared
+        let (x, z) = (from.x + along.x * nearest, from.z + along.z * nearest)
+        let inner = radius * radius - x * x - z * z
+        if inner < 0.0 { return .None }
+        let reach = std.f32.sqrt(inner / squared)
+        if nearest - reach > enters {
+            enters = nearest - reach
+            let at = from.add(along.scale(enters))
+            normal = math.Vec3.new(at.x, 0.0, at.z).scale(1.0 / radius)
+        }
+        leaves = std.f32.min(leaves, nearest + reach)
+    } else if from.x * from.x + from.z * from.z > radius * radius {
+        return .None
+    }
+    if enters > leaves || enters < 0.0 { return .None }
+    .Some((enters, normal))
+}
+
+priv fn ray_to_hull(hull: Hull, from: math.Vec3, along: math.Vec3) -> Option<(f32, math.Vec3)> {
+    let (enters, leaves) = (std.f32.NEG_INFINITY, std.f32.INFINITY)
+    let normal = math.Vec3.ZERO
+    for side in hull.made.view().sides {
+        let above = side.normal.dot(from) - side.level
+        let steep = side.normal.dot(along)
+        if std.f32.abs(steep) < NO_SLOPE {
+            if above > 0.0 { return .None }
+            continue
+        }
+        let at = -above / steep
+        if steep > 0.0 {
+            leaves = std.f32.min(leaves, at)
+        } else if at > enters {
+            enters = at
+            normal = side.normal
+        }
+    }
+    if enters > leaves || leaves < 0.0 { return .None }
+    if enters <= 0.0 { return .Some((0.0, math.Vec3.ZERO)) }
+    .Some((enters, normal))
+}
+
+/// A ray that comes no closer to a side than this for each metre goes along it.
+priv const NO_SLOPE: f32 = 0.0000001
+
+/// A cone between two balls, whose surface goes on straight into theirs.
+priv fn ray_to_tapered(
+    half: f32,
+    top: f32,
+    bottom: f32,
+    begin: math.Vec3,
+    along: math.Vec3,
+) -> Option<(f32, math.Vec3)> {
+    if out_of_tapered(half, top, bottom, begin).0 <= 0.0 { return .Some((0.0, math.Vec3.ZERO)) }
+    // Seen from the nearest place on the ray, so that what is far away keeps its digits.
+    let before = -begin.dot(along)
+    let from = begin.add(along.scale(before))
+    let best: Option<(f32, math.Vec3)> = .None
+    for (height, radius) in [(half, top), (-half, bottom)] {
+        let off = from.sub(math.Vec3.new(0.0, height, 0.0))
+        let nearest = -off.dot(along)
+        let inner = radius * radius - off.add(along.scale(nearest)).length_sq()
+        if inner < 0.0 { continue }
+        let at = nearest - std.f32.sqrt(inner)
+        best = nearer_hit(best, at, off.add(along.scale(at)).scale(1.0 / radius))
+    }
+    // The cone: all points that are as far from the line, measured straight out of the cone, as it is wide.
+    let slope = (bottom - top) / (2.0 * half)
+    let flat = 1.0 - slope * slope
+    let middle = (top + bottom) / 2.0
+    // |xz|² · flat = (middle - slope · y)², as a polynomial along the ray.
+    let (wide, narrower) = (middle - slope * from.y, -slope * along.y)
+    let a = flat * (along.x * along.x + along.z * along.z) - narrower * narrower
+    let b = flat * (from.x * along.x + from.z * along.z) - wide * narrower
+    let c = flat * (from.x * from.x + from.z * from.z) - wide * wide
+    let inner = b * b - a * c
+    if inner >= 0.0 && std.f32.abs(a) > NO_SLOPE {
+        for sign in [-1.0f32, 1.0] {
+            let at = (-b + sign * std.f32.sqrt(inner)) / a
+            let p = from.add(along.scale(at))
+            let out = math.Vec3.new(p.x, 0.0, p.z).normalize_or_zero().scale(std.f32.sqrt(flat))
+                .add(math.Vec3.Y.scale(slope))
+            // Only between the circles at which it goes on into the balls.
+            let is_between = p.y <= half + top * slope && p.y >= -half + bottom * slope
+            if is_between && middle - slope * p.y > 0.0 && out.dot(along) < 0.0 {
+                best = nearer_hit(best, at, out)
+            }
+        }
+    }
+    let .Some((at, normal)) = best else { return .None }
+    let distance = at + before
+    if distance < 0.0 { .None } else { .Some((distance, normal)) }
+}
+
+priv fn nearer_hit(best: Option<(f32, math.Vec3)>, at: f32, normal: math.Vec3) -> Option<(f32, math.Vec3)> {
+    if best is .Some(known) && known.0 <= at { best } else { .Some((at, normal)) }
+}
+
+/// How far a point is from a shape around the origin, below 0 inside of it, and which way is out.
+priv fn out_of_shape(shape: Shape, p: math.Vec3) -> (f32, math.Vec3) {
+    match shape {
+        .Box(half) => out_of_box(half, p)
+        .Ball(radius) => out_of_round(math.Vec3.ZERO, radius, p)
+        .Capsule { half, radius } => {
+            out_of_round(math.Vec3.new(0.0, std.f32.clamp(p.y, -half, half), 0.0), radius, p)
+        }
+        .Cylinder { half, radius } => out_of_cylinder(half, radius, p)
+        .Tapered { half, top, bottom } => out_of_tapered(half, top, bottom, p)
+        .Hull(hull) => out_of_hull(shape, hull, p)
+        .Compound(_) => (std.f32.INFINITY, math.Vec3.Y)
+    }
+}
+
+priv fn out_of_round(middle: math.Vec3, radius: f32, p: math.Vec3) -> (f32, math.Vec3) {
+    let off = p.sub(middle)
+    let away = off.length()
+    (away - radius, if away > HARDLY { off.scale(1.0 / away) } else { math.Vec3.X })
+}
+
+/// Away from the axis, or any way when it is on it.
+priv fn aside_of(p: math.Vec3) -> math.Vec3 {
+    let aside = math.Vec3.new(p.x, 0.0, p.z)
+    let away = aside.length()
+    if away > HARDLY { aside.scale(1.0 / away) } else { math.Vec3.X }
+}
+
+priv fn out_of_cylinder(half: f32, radius: f32, p: math.Vec3) -> (f32, math.Vec3) {
+    let (out, up) = (aside_of(p), math.Vec3.Y.scale(std.f32.copysign(1.0, p.y)))
+    let aside = std.f32.sqrt(p.x * p.x + p.z * p.z) - radius
+    let above = std.f32.abs(p.y) - half
+    if aside > 0.0 && above > 0.0 {
+        let away = std.f32.sqrt(aside * aside + above * above)
+        return (away, out.scale(aside / away).add(up.scale(above / away)))
+    }
+    if aside > above { (aside, out) } else { (above, up) }
+}
+
+priv fn out_of_tapered(half: f32, top: f32, bottom: f32, p: math.Vec3) -> (f32, math.Vec3) {
+    let slope = (bottom - top) / (2.0 * half)
+    let flat = std.f32.sqrt(std.num.max(1.0 - slope * slope, 0.0))
+    let aside = std.f32.sqrt(p.x * p.x + p.z * p.z)
+    // How far it is along the straight line of the surface, from where that begins.
+    let along = (p.y + half) * flat - aside * slope
+    if along <= 0.0 { return out_of_round(end_of(half, -1.0), bottom, p) }
+    if along >= 2.0 * half * flat { return out_of_round(end_of(half, 1.0), top, p) }
+    let out = aside_of(p).scale(flat).add(math.Vec3.Y.scale(slope))
+    (aside * flat + (p.y + half) * slope - bottom, out)
+}
+
+priv fn out_of_hull(shape: Shape, hull: Hull, p: math.Vec3) -> (f32, math.Vec3) {
+    let (most, out) = (std.f32.NEG_INFINITY, math.Vec3.Y)
+    for side in hull.made.view().sides {
+        let above = side.normal.dot(p) - side.level
+        if above > most {
+            most = above
+            out = side.normal
+        }
+    }
+    if most <= 0.0 { return (most, out) }
+    let way = way_between(shape, .Ball(0.0), Pose { position: p, ..HERE }, std.f32.INFINITY)
+    // Right on the surface even the shortest way says nothing.
+    if way.gap <= 0.0 { (most, out) } else { (way.gap, way.normal) }
+}

@@ -46,15 +46,20 @@ pub fn World.outlines(world: World, visit: Line -> (), looks: Looks = Looks {}) 
     world.each({ entity, body =>
         let colour = colour_of(body, world.sleeps(entity), looks)
         let is_shown = if body.is_area { looks.areas } else { looks.bodies }
-        if is_shown { draw_shape(body.shape, body.position, body.rotation, colour, visit) }
+        if is_shown {
+            each_piece(body.shape, pose_of(body.position, body.rotation), { shape, pose =>
+                draw_shape(shape, pose, colour, visit)
+            })
+        }
         if looks.rooms {
             let room = body.shape.bounds(body.position, body.rotation)
             let half = room.max.sub(room.min).scale(0.5)
-            draw_box(half, room.min.add(half), math.Quat.IDENTITY, looks.room, visit)
+            draw_box(half, Pose { position: room.min.add(half), ..HERE }, looks.room, visit)
         }
         if looks.speeds && body.velocity != math.Vec3.ZERO {
-            let to = body.position.add(body.velocity.scale(SPEED_SECONDS))
-            visit(Line { from: body.position, to, colour })
+            let from = body.middle()
+            let to = from.add(body.velocity.scale(SPEED_SECONDS))
+            visit(Line { from, to, colour })
         }
     })
     if looks.contacts { draw_contacts(world, looks.contact, visit) }
@@ -70,24 +75,19 @@ priv fn colour_of(body: Body, sleeps: bool, looks: Looks) -> rubra.core.Colour {
     }
 }
 
-priv fn draw_shape(
-    shape: Shape,
-    at: math.Vec3,
-    turn: math.Quat,
-    colour: rubra.core.Colour,
-    visit: Line -> (),
-) {
+priv fn draw_shape(shape: Shape, pose: Pose, colour: rubra.core.Colour, visit: Line -> ()) {
+    let at = pose.position
     match shape {
-        .Box(half) => draw_box(half, at, turn, colour, visit)
+        .Box(half) => draw_box(half, pose, colour, visit)
         .Ball(radius) => {
-            let (x, y, z) = arms_of(turn, radius)
+            let (x, y, z) = arms_of(pose, radius)
             draw_arc(at, x, y, 2.0 * HALF_TURN, colour, visit)
             draw_arc(at, y, z, 2.0 * HALF_TURN, colour, visit)
             draw_arc(at, z, x, 2.0 * HALF_TURN, colour, visit)
         }
         .Capsule { half, radius } => {
-            let (x, y, z) = arms_of(turn, radius)
-            let along = turn.mul_vec3(math.Vec3.new(0.0, half, 0.0))
+            let (x, y, z) = arms_of(pose, radius)
+            let along = pose.y.scale(half)
             let (top, bottom) = (at.add(along), at.sub(along))
             for arm in [x, z] {
                 draw_arc(top, arm, y, HALF_TURN, colour, visit)
@@ -98,16 +98,65 @@ priv fn draw_shape(
             draw_arc(top, x, z, 2.0 * HALF_TURN, colour, visit)
             draw_arc(bottom, x, z, 2.0 * HALF_TURN, colour, visit)
         }
+        .Cylinder { half, radius } => {
+            let (x, _, z) = arms_of(pose, radius)
+            let along = pose.y.scale(half)
+            for end in [at.add(along), at.sub(along)] { draw_arc(end, x, z, 2.0 * HALF_TURN, colour, visit) }
+            for arm in [x, z, x.neg(), z.neg()] {
+                visit(Line { from: at.add(along).add(arm), to: at.sub(along).add(arm), colour })
+            }
+        }
+        .Tapered { half, top, bottom } => draw_tapered(half, top, bottom, pose, colour, visit)
+        .Hull(hull) => {
+            for edges in hull.made.view().edges {
+                for k in 0..4 {
+                    let from = lane_of(edges.from, k)
+                    let to = from.add(lane_of(edges.along, k).scale(std.simd.f32x4.lane(edges.long, k)))
+                    visit(Line { from: at.add(outward(pose, from)), to: at.add(outward(pose, to)), colour })
+                }
+            }
+        }
+        // It comes in pieces.
+        .Compound(_) => ()
     }
 }
 
 /// The three axes of a body, so long.
-priv fn arms_of(turn: math.Quat, length: f32) -> (math.Vec3, math.Vec3, math.Vec3) {
-    (
-        turn.mul_vec3(math.Vec3.X.scale(length)),
-        turn.mul_vec3(math.Vec3.Y.scale(length)),
-        turn.mul_vec3(math.Vec3.Z.scale(length)),
-    )
+priv fn arms_of(pose: Pose, length: f32) -> (math.Vec3, math.Vec3, math.Vec3) {
+    (pose.x.scale(length), pose.y.scale(length), pose.z.scale(length))
+}
+
+/// Both balls as far as they are seen, and the lines between them.
+priv fn draw_tapered(
+    half: f32,
+    top: f32,
+    bottom: f32,
+    pose: Pose,
+    colour: rubra.core.Colour,
+    visit: Line -> (),
+) {
+    let slope = (bottom - top) / (2.0 * half)
+    let flat = std.f32.sqrt(std.num.max(1.0 - slope * slope, 0.0))
+    // From straight up to where the straight part begins, and from there on to straight down.
+    let from_top = std.f32.atan2(flat, slope)
+    let (up, down) = (pose.position.add(pose.y.scale(half)), pose.position.sub(pose.y.scale(half)))
+    for arm in [pose.x, pose.z, pose.x.neg(), pose.z.neg()] {
+        draw_arc(up, pose.y.scale(top), arm.scale(top), from_top, colour, visit)
+        draw_arc(down, pose.y.scale(-bottom), arm.scale(bottom), HALF_TURN - from_top, colour, visit)
+        let out = arm.scale(flat).add(pose.y.scale(slope))
+        visit(Line { from: up.add(out.scale(top)), to: down.add(out.scale(bottom)), colour })
+    }
+    for (middle, radius) in [(up, top), (down, bottom)] {
+        let level = middle.add(pose.y.scale(slope * radius))
+        draw_arc(
+            level,
+            pose.x.scale(flat * radius),
+            pose.z.scale(flat * radius),
+            2.0 * HALF_TURN,
+            colour,
+            visit,
+        )
+    }
 }
 
 /// Part of a circle, from one arm over the other.
@@ -131,8 +180,7 @@ priv fn draw_arc(
 
 priv fn draw_box(
     half: math.Vec3,
-    at: math.Vec3,
-    turn: math.Quat,
+    pose: Pose,
     colour: rubra.core.Colour,
     visit: Line -> (),
 ) {
@@ -140,8 +188,8 @@ priv fn draw_box(
     for corner in 0u64..8 {
         for bit in [1u64, 2, 4] {
             if corner & bit != 0 { continue }
-            let from = at.add(turn.mul_vec3(corner_of(half, corner)))
-            let to = at.add(turn.mul_vec3(corner_of(half, corner | bit)))
+            let from = pose.position.add(outward(pose, corner_of(half, corner)))
+            let to = pose.position.add(outward(pose, corner_of(half, corner | bit)))
             visit(Line { from, to, colour })
         }
     }

@@ -40,9 +40,9 @@ A line is ticked when everything in it can be done and a test would fail without
 ## Physics in 3D
 - [x] `physics.bodies` 1: loose, fixed and driven bodies; mass, place, turn and speeds, to read and to change
 - [x] `physics.shapes` 1: ball, box and capsule
-- [ ] `physics.more-shapes` 8a: cylinder and tapered capsule. **Better:** up to four contacts also for cylinders and capsules on flat sides
-- [ ] `physics.hulls` 8a: convex hulls from points or a mesh, wedge, prism, octahedron; 64 corners. **Better:** full faces in contact
-- [ ] `physics.compounds` 8a: 16 shapes in one body. **Better:** a middle of mass of its own, so that lopsided things tip over
+- [x] `physics.more-shapes` 8a: cylinder and tapered capsule. **Better:** up to four contacts also for cylinders and capsules on flat sides
+- [x] `physics.hulls` 8a: convex hulls from points or a mesh, wedge, prism, octahedron; 64 corners. **Better:** full faces in contact
+- [x] `physics.compounds` 8a: 16 shapes in one body. **Better:** a middle of mass of its own, so that lopsided things tip over
 - [ ] `physics.meshes` 8a: ground and walls from triangles, without bumps at the edges between them. **Better:** a floor and two walls at once
 - [ ] `physics.height-fields` 8a: uneven ground from heights
 - [ ] `physics.terrain` 8c: bodies, balls and capsules on the terrain that is drawn. **Better:** whole faces and not only corners
@@ -57,7 +57,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `physics.areas` 1: areas and water that notice who comes and goes. **Better:** nothing is too fast for them
 - [x] `physics.events` 1: contacts that begin, end and hit, with place, strength and material
 - [x] `physics.casts` 1: rays, first hit or all; searches in a box or shape; nearest point
-- [ ] `physics.sweeps` 8a: moving a shape along a line, distance between shapes
+- [x] `physics.sweeps` 8a: moving a shape along a line, distance between shapes
 - [x] `physics.trees` 1: trees for rays, searches and pairs. **Better:** also for moving bodies right after a step, without looking at every one
 - [x] `physics.characters` 1: slopes, steps up and down, jumping late or a little early, growing and ducking, pushing, moving and turning ground, ladders, ice, swimming with lift and
       drag

@@ -16,7 +16,10 @@
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
@@ -77,20 +80,34 @@ struct Thing {
 	bool IsWall() const { return kind == 0; }
 };
 
-static Ref<ConvexShapeSettings> shape_of(const Thing &thing)
+// The corners of every stone, and the boxes of every hammer.
+static std::vector<Vec3> stone_corners;
+static std::vector<Thing> hammer_boxes;
+
+static Ref<ShapeSettings> shape_of(const Thing &thing)
 {
 	Vec3 size = thing.size;
+	Ref<ConvexShapeSettings> shape;
 	switch (thing.kind) {
-	case 2: return new SphereShapeSettings(size.GetX());
-	case 3: return new CapsuleShapeSettings(size.GetX(), size.GetY());
-	default: return new BoxShapeSettings(size);
+	case 2: shape = new SphereShapeSettings(size.GetX()); break;
+	case 3: shape = new CapsuleShapeSettings(size.GetX(), size.GetY()); break;
+	case 4: shape = new CylinderShapeSettings(size.GetX(), size.GetY()); break;
+	case 5: shape = new ConvexHullShapeSettings(stone_corners.data(), int(stone_corners.size())); break;
+	case 6: {
+		Ref<StaticCompoundShapeSettings> hammer = new StaticCompoundShapeSettings;
+		for (const Thing &box : hammer_boxes)
+			hammer->AddShape(box.at, Quat::sIdentity(), shape_of(box));
+		return hammer.GetPtr();
 	}
+	default: shape = new BoxShapeSettings(size); break;
+	}
+	shape->SetDensity(DENSITY);
+	return shape.GetPtr();
 }
 
 static void add(BodyInterface &bodies, std::vector<BodyID> *loose, const Thing &thing)
 {
-	Ref<ConvexShapeSettings> shape = shape_of(thing);
-	shape->SetDensity(DENSITY);
+	Ref<ShapeSettings> shape = shape_of(thing);
 	EMotionType kind = loose ? EMotionType::Dynamic : EMotionType::Static;
 	ObjectLayer layer = loose ? Layers::LOOSE : Layers::FIXED;
 	BodyCreationSettings body(shape->Create().Get(), thing.at, Quat::sIdentity(), kind, layer);
@@ -141,7 +158,15 @@ int main(int count, char **words)
 	std::vector<Thing> things;
 	int kind;
 	for (float x, y, z, a, b, c; scene >> kind >> x >> y >> z >> a >> b >> c;) {
-		if (kind < 0 || kind > 3) {
+		if (kind == 10) {
+			stone_corners.push_back(Vec3(x, y, z));
+			continue;
+		}
+		if (kind == 11) {
+			hammer_boxes.push_back({1, Vec3(x, y, z), Vec3(a, b, c)});
+			continue;
+		}
+		if (kind < 0 || kind > 6) {
 			std::fprintf(stderr, "%d is a kind that is not known\n", kind);
 			return 1;
 		}

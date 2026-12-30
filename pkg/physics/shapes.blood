@@ -5,8 +5,8 @@ namespace rubra.physics
 /// be worked out about how it moves.
 priv const LEAST_SIZE: f32 = 0.0005
 
-/// A shape around its middle.
-@derive(Copy, Eq)
+/// A shape around the place of its body.
+@derive(Eq)
 pub enum Shape {
     /// With this radius.
     Ball(f32)
@@ -14,32 +14,126 @@ pub enum Shape {
     Box(math.Vec3)
     /// A line along `y` that reaches `half` up and down, with `radius` around it.
     Capsule { half: f32, radius: f32 }
+    /// A can that stands along `y` and reaches `half` up and down.
+    Cylinder { half: f32, radius: f32 }
+    /// As a capsule, with one radius at its top and another one at its bottom, such as an arm or a leg.
+    Tapered { half: f32, top: f32, bottom: f32 }
+    /// With flat sides and no dents. See `Hull.around`.
+    Hull(Hull)
+    /// Several shapes that stay together, such as the head and the handle of a hammer.
+    Compound(Vec<Part>)
 }
 
-/// Whether each side is at least a millimetre long.
+/// One of the shapes of a compound. It may be a compound itself.
+@derive(Eq)
+pub struct Part {
+    pub shape: Shape
+    pub position: math.Vec3 = math.Vec3.ZERO
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    /// How dense it is beside the other parts: a head of 10 on a handle of 1 is ten times as heavy for its
+    /// size.
+    pub density: f32 = 1.0
+    /// What it is made of, when that is something else than its body.
+    pub material: Option<Material> = .None
+}
+
+/// Whether each part has a size, so that it can fall and be pushed. Each side is at least a millimetre long.
 pub fn Shape.is_solid(shape: Shape) -> bool {
     match shape {
         .Ball(radius) => radius >= LEAST_SIZE
         .Box(half) => half.x >= LEAST_SIZE && half.y >= LEAST_SIZE && half.z >= LEAST_SIZE
         .Capsule { half, radius } => half >= 0.0 && radius >= LEAST_SIZE
+        .Cylinder { half, radius } => half >= LEAST_SIZE && radius >= LEAST_SIZE
+        .Tapered { half, top, bottom } => {
+            // With one end inside of the other it would be a ball.
+            std.num.min(top, bottom) >= LEAST_SIZE && 2.0 * half > std.f32.abs(top - bottom)
+        }
+        .Hull(hull) => hull.len() > 0
+        .Compound(parts) => {
+            !parts.is_empty() && parts.all { part => part.density > 0.0 && part.shape.is_solid() }
+        }
     }
 }
 
-/// From the middle to the point that is furthest from it.
-pub fn Shape.reach(shape: Shape) -> f32 {
+/// Whether every number about it can be worked with.
+priv fn is_whole(shape: Shape) -> bool {
     match shape {
-        .Ball(radius) => radius
-        .Box(half) => half.length()
-        .Capsule { half, radius } => half + radius
+        .Compound(parts) => {
+            !parts.is_empty() && parts.all { part =>
+                part.position.is_finite() && part.rotation.is_finite() && is_whole(part.shape)
+            }
+        }
+        .Hull(hull) => hull.len() > 0
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } => {
+            std.f32.is_finite(shape.reach())
+        }
     }
 }
 
-/// Cubic metres.
+/// Shows each piece that a shape comes down to and where that is, always in the same order. Only a compound
+/// has more than one.
+priv fn each_piece(shape: Shape, pose: Pose, visit: (Shape, Pose) -> ()) {
+    match shape {
+        .Compound(parts) => {
+            for part in parts {
+                each_piece(part.shape, pose_within(pose, pose_of(part.position, part.rotation)), visit)
+            }
+        }
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } | .Hull(_) => visit(
+            shape,
+            pose,
+        )
+    }
+}
+
+/// From the place of the body to the point that is furthest from it.
+pub fn Shape.reach(shape: Shape) -> f32 { reach_from(shape, math.Vec3.ZERO) }
+
+/// From some point of the body to the one that is furthest from it.
+priv fn reach_from(shape: Shape, point: math.Vec3) -> f32 {
+    let far = point.length()
+    match shape {
+        .Ball(radius) => far + radius
+        .Box(half) => point.abs().add(half).length()
+        .Capsule { half, radius } => far_end(half, point) + radius
+        .Cylinder { half, radius } => {
+            let aside = std.f32.sqrt(point.x * point.x + point.z * point.z) + radius
+            let along = std.f32.abs(point.y) + half
+            std.f32.sqrt(aside * aside + along * along)
+        }
+        .Tapered { half, top, bottom } => {
+            let (up, down) = (math.Vec3.new(0.0, half, 0.0), math.Vec3.new(0.0, -half, 0.0))
+            std.num.max(up.distance(point) + top, down.distance(point) + bottom)
+        }
+        .Hull(hull) => {
+            let most: f32 = 0.0
+            for corner in hull.made.view().corners { most = std.num.max(most, corner.distance(point)) }
+            most
+        }
+        .Compound(parts) => {
+            let most: f32 = 0.0
+            for part in parts {
+                let inside = part.rotation.conjugate().mul_vec3(point.sub(part.position))
+                most = std.num.max(most, reach_from(part.shape, inside))
+            }
+            most
+        }
+    }
+}
+
+/// How far the further end of a line along `y` is from a point.
+priv fn far_end(half: f32, point: math.Vec3) -> f32 {
+    math.Vec3.new(point.x, std.f32.abs(point.y) + half, point.z).length()
+}
+
+/// Cubic metres. In a compound a part counts as often as it is denser than others.
 pub fn Shape.volume(shape: Shape) -> f32 {
     match shape {
         .Ball(radius) => ball_volume(radius)
         .Box(half) => 8.0 * half.x * half.y * half.z
         .Capsule { half, radius } => tube_volume(half, radius) + ball_volume(radius)
+        .Cylinder { half, radius } => tube_volume(half, radius)
+        .Tapered { .. } | .Hull(_) | .Compound(_) => weight_of(shape).volume.to_f32()
     }
 }
 
@@ -47,7 +141,25 @@ priv fn ball_volume(radius: f32) -> f32 { 4.0 / 3.0 * std.f32.PI * radius * radi
 
 priv fn tube_volume(half: f32, radius: f32) -> f32 { std.f32.PI * radius * radius * 2.0 * half }
 
-/// How hard it is to turn around each of its own axes, with `mass` spread evenly.
+/// The point around which it turns when it flies freely, as the body sees it. For balls, boxes, capsules and
+/// cylinders that is the place of the body.
+pub fn Shape.middle(shape: Shape) -> math.Vec3 {
+    match shape {
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } => math.Vec3.ZERO
+        .Tapered { .. } | .Hull(_) | .Compound(_) => weight_of(shape).middle.to_f32()
+    }
+}
+
+/// How the axes are turned around which it spins without wobbling. Only those of hulls and compounds may lie
+/// askew in the body.
+pub fn Shape.axes(shape: Shape) -> math.Quat {
+    match shape {
+        .Hull(_) | .Compound(_) => main_axes(weight_of(shape)).0
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } => math.Quat.IDENTITY
+    }
+}
+
+/// How hard it is to turn around each of its `axes`, with `mass` spread evenly.
 pub fn Shape.inertia(shape: Shape, mass: f32) -> math.Vec3 {
     match shape {
         .Ball(radius) => math.Vec3.splat(0.4 * mass * radius * radius)
@@ -56,6 +168,14 @@ pub fn Shape.inertia(shape: Shape, mass: f32) -> math.Vec3 {
             math.Vec3.new(y + z, x + z, x + y).scale(mass / 3.0)
         }
         .Capsule { half, radius } => capsule_inertia(half, radius, mass)
+        .Cylinder { half, radius } => {
+            let across = mass * (radius * radius / 4.0 + half * half / 3.0)
+            math.Vec3.new(across, mass * radius * radius / 2.0, across)
+        }
+        .Tapered { .. } | .Hull(_) | .Compound(_) => {
+            let weight = weight_of(shape)
+            main_axes(weight).1.scale(mass.to_f64() / weight.volume).to_f32()
+        }
     }
 }
 
@@ -73,29 +193,105 @@ priv fn capsule_inertia(half: f32, radius: f32, mass: f32) -> math.Vec3 {
     math.Vec3.new(across, along, across)
 }
 
+priv fn weight_of(shape: Shape) -> Weight {
+    match shape {
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } => {
+            let volume = shape.volume()
+            let own = math.DVec3.from_f32(shape.inertia(volume))
+            Weight { volume: volume.to_f64(), own, ..NO_WEIGHT }
+        }
+        .Tapered { half, top, bottom } => tapered_weight(half.to_f64(), top.to_f64(), bottom.to_f64())
+        .Hull(hull) => hull.made.view().weight
+        .Compound(parts) => {
+            let all = NO_WEIGHT
+            for part in parts {
+                let own = weight_within(weight_of(part.shape), part.position, part.rotation, part.density)
+                all = both_weights(all, own)
+            }
+            all
+        }
+    }
+}
+
+/// The bottom of one ball, a cone that touches both, and the top of the other ball.
+priv fn tapered_weight(half: f64, top: f64, bottom: f64) -> Weight {
+    let slope = (bottom - top) / (2.0 * half)
+    let low = -half + bottom * slope
+    let high = half + top * slope
+    let flat = std.f64.sqrt(1.0 - slope * slope)
+    let pieces = [(-half - bottom, low), (low, high), (high, half + top)]
+    round_weight(pieces, { piece, y =>
+        if piece == 0 {
+            std.f64.sqrt(std.num.max(bottom * bottom - (y + half) * (y + half), 0.0))
+        } else if piece == 1 {
+            flat * (bottom + (top - bottom) * (y - low) / (high - low))
+        } else {
+            std.f64.sqrt(std.num.max(top * top - (y - half) * (y - half), 0.0))
+        }
+    })
+}
+
 /// The box around a shape that is turned and placed.
 pub fn Shape.bounds(shape: Shape, position: math.Vec3, rotation: math.Quat) -> math.Aabb {
+    bounds_of(shape, pose_of(position, rotation))
+}
+
+priv fn bounds_of(shape: Shape, pose: Pose) -> math.Aabb {
     let half = match shape {
         .Ball(radius) => math.Vec3.splat(radius)
         .Box(half) => {
-            let m = rotation.to_mat3()
-            let (x, y, z) = (m.x_axis.abs(), m.y_axis.abs(), m.z_axis.abs())
-            x.scale(half.x).add(y.scale(half.y)).add(z.scale(half.z))
+            let x = pose.x.abs().scale(half.x)
+            let y = pose.y.abs().scale(half.y)
+            x.add(y).add(pose.z.abs().scale(half.z))
         }
-        .Capsule { half, radius } => {
-            rotation.mul_vec3(math.Vec3.new(0.0, half, 0.0)).abs().add(math.Vec3.splat(radius))
+        .Capsule { half, radius } => pose.y.abs().scale(half).add(math.Vec3.splat(radius))
+        .Cylinder { half, radius } => {
+            let y = pose.y
+            let aside = math.Vec3.new(beside_axis(y.x), beside_axis(y.y), beside_axis(y.z))
+            y.abs().scale(half).add(aside.scale(radius))
+        }
+        .Tapered { half, top, bottom } => {
+            let (one, other) = (pose.y.scale(half), pose.y.scale(-half))
+            let (wide, narrow) = (math.Vec3.splat(top), math.Vec3.splat(bottom))
+            return math.Aabb {
+                min: pose.position.add(one.sub(wide).min(other.sub(narrow)))
+                max: pose.position.add(one.add(wide).max(other.add(narrow)))
+            }
+        }
+        .Hull(hull) => return hull_bounds(hull, pose)
+        .Compound(_) => {
+            let far = math.Vec3.splat(std.f32.INFINITY)
+            let all = math.Aabb { min: far, max: far.neg() }
+            each_piece(shape, pose, { piece, own =>
+                let around = bounds_of(piece, own)
+                all = math.Aabb { min: all.min.min(around.min), max: all.max.max(around.max) }
+            })
+            return all
         }
     }
-    math.Aabb { min: position.sub(half), max: position.add(half) }
+    math.Aabb { min: pose.position.sub(half), max: pose.position.add(half) }
 }
 
-priv fn is_box(shape: Shape) -> bool { shape is .Box(_) }
+/// How much of a circle across an axis reaches in a direction, of which this much goes along the axis.
+priv fn beside_axis(along: f32) -> f32 { std.f32.sqrt(std.num.max(1.0 - along * along, 0.0)) }
+
+priv fn hull_bounds(hull: Hull, pose: Pose) -> math.Aabb {
+    let (low, high) = (math.Vec3.splat(std.f32.INFINITY), math.Vec3.splat(std.f32.NEG_INFINITY))
+    for corner in hull.made.view().corners {
+        let at = outward(pose, corner)
+        low = low.min(at)
+        high = high.max(at)
+    }
+    math.Aabb { min: pose.position.add(low), max: pose.position.add(high) }
+}
 
 /// The radius of something round, or 0.
+@inline(always)
 priv fn roundness(shape: Shape) -> f32 {
     match shape {
-        .Ball(radius) => radius
-        .Box(_) => 0.0
-        .Capsule { radius, .. } => radius
+        .Ball(radius) | .Capsule { radius, .. } | .Cylinder { radius, .. } => radius
+        .Tapered { top, bottom, .. } => std.num.max(top, bottom)
+        // Whoever has a compound asks its pieces.
+        .Box(_) | .Hull(_) | .Compound(_) => 0.0
     }
 }

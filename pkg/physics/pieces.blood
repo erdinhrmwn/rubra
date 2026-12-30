@@ -1,0 +1,346 @@
+/// The pieces of bodies that are made of several shapes. Two bodies stay one pair, and each two of their
+/// pieces that touch have a patch of their own.
+namespace rubra.physics
+
+/// One of the shapes of a compound, as the world keeps it.
+priv struct Piece {
+    shape: Shape
+    /// Where it is, as its body sees it.
+    pose: Pose
+    /// From its own place to its furthest point.
+    reach: f32
+    material: Material
+    friction: f32
+    bounce: f32
+}
+
+/// Two pieces that touch in this step, and after how many seconds. `old` is the patch that they had, or
+/// `NONE`, and whether that still says how they do.
+@derive(Copy)
+priv struct PieceTouch { a: u32, b: u32, old: u32, still_fits: bool, touch: Touch, when: f32 }
+
+/// Works out the pieces of a body anew. One of a single shape has none.
+priv fn make_pieces(mut world: World, slot: u64) {
+    let made: Vec<Piece> = []
+    if world.bodies[slot].shape is .Compound(parts) {
+        collect_pieces(mut made, world, world.bodies[slot], parts, .None, HERE)
+    }
+    world.pieces[slot] = move made
+}
+
+priv fn collect_pieces(
+    mut made: Vec<Piece>,
+    world: World,
+    body: Body,
+    parts: Vec<Part>,
+    like: Option<Material>,
+    pose: Pose,
+) {
+    for part in parts {
+        let own = pose_within(pose, pose_of(part.position, part.rotation))
+        let of = if part.material.is_some() { part.material } else { like }
+        if part.shape is .Compound(inner) {
+            collect_pieces(mut made, world, body, inner, of, own)
+            continue
+        }
+        let (material, friction, bounce) = if of is .Some(material) {
+            let surface = world.surfaces.of(material)
+            (material, surface.friction, surface.bounce)
+        } else {
+            (body.material, body.friction, body.bounce)
+        }
+        let reach = part.shape.reach()
+        made.push(Piece { shape: part.shape.clone(), pose: own, reach, material, friction, bounce })
+    }
+}
+
+/// The shape of a piece, or that of the whole body for `NONE`.
+@inline(always)
+priv fn shape_at(world: World, slot: u64, piece: u32) -> view Shape from { world } {
+    if piece == NONE { return world.bodies[slot].shape }
+    let own: view Vec<Piece> = world.pieces[slot]
+    own[piece.to_u64()].shape
+}
+
+@inline(always)
+priv fn pose_at(world: World, slot: u64, piece: u32) -> Pose {
+    if piece == NONE { return world.states[slot].pose }
+    pose_within(world.states[slot].pose, world.pieces[slot][piece.to_u64()].pose)
+}
+
+/// What a body is made of at a piece: the material, how well it holds, and how much it bounces.
+@inline(always)
+priv fn surface_at(world: World, slot: u64, piece: u32) -> (Material, f32, f32) {
+    if piece == NONE {
+        let body: view Body = world.bodies[slot]
+        return (body.material, body.friction, body.bounce)
+    }
+    let own: view Piece = world.pieces[slot][piece.to_u64()]
+    (own.material, own.friction, own.bounce)
+}
+
+/// Shows each piece of a body where it is now, with its number. A single shape is number 0.
+priv fn each_piece_of(world: World, slot: u64, visit: (Shape, Pose, u32) -> ()) {
+    let count = world.pieces[slot].len()
+    if count == 0 {
+        visit(world.bodies[slot].shape, world.states[slot].pose, 0)
+        return
+    }
+    for i in 0..count {
+        let piece = i.to_u32()
+        visit(world.pieces[slot][i].shape, pose_at(world, slot, piece), piece)
+    }
+}
+
+/// How many pieces a body has to be looked at, and the name of each of them.
+priv fn piece_names(world: World, slot: u64) -> u64 { std.num.max(world.pieces[slot].len(), 1) }
+
+priv fn piece_name(world: World, slot: u64, i: u64) -> u32 {
+    if world.pieces[slot].is_empty() { NONE } else { i.to_u32() }
+}
+
+/// Finds out how the pieces of two bodies touch, of which at least one has several.
+priv fn meet_pieces(mut world: World, at: u64, seconds: f32) {
+    let link = world.links[at]
+    let (a, b) = (link.a.to_u64(), link.b.to_u64())
+    let ways = world.states[a].way + world.states[b].way
+    if link.patch == NONE {
+        if world.states[a].way_ahead + world.states[b].way_ahead < link.apart_until { return }
+        if keeps_apart(world, link, seconds) { return }
+    } else {
+        let patch: view Patch = world.patches[link.patch.to_u64()]
+        if patch.epoch_a == world.states[a].epoch && patch.epoch_b == world.states[b].epoch {
+            poke(mut world, a, b)
+            return
+        }
+    }
+    let found = std.mem.take(mut world.touching)
+    found.clear()
+    let poses = std.mem.take(mut world.their_poses)
+    poses.clear()
+    for j in 0..piece_names(world, b) { poses.push(pose_at(world, b, piece_name(world, b, j))) }
+    let apart = find_piece_touches(mut found, world, link, poses, seconds)
+    world.their_poses = move poses
+    take_over(mut world, at, found)
+    if world.links[at].patch == NONE {
+        world.links[at].apart_until = ways + apart.to_f64()
+        remember_apart(mut world, at, apart, math.Vec3.ZERO)
+    } else {
+        poke(mut world, a, b)
+    }
+    world.touching = move found
+}
+
+/// Collects how all pairs of pieces touch, and returns how far those are apart at least that do not.
+/// `their_poses` has where the pieces of the second body are.
+priv fn find_piece_touches(
+    mut found: Vec<PieceTouch>,
+    world: World,
+    link: Link,
+    their_poses: Vec<Pose>,
+    seconds: f32,
+) -> f32 {
+    let (a, b) = (link.a.to_u64(), link.b.to_u64())
+    let near = REACH + ways_ahead(world, a, b)
+    let least = std.f32.INFINITY
+    let (their_middle, their_reach) = (world.states[b].middle, world.states[b].reach)
+    for i in 0..piece_names(world, a) {
+        let one = piece_name(world, a, i)
+        let one_pose = pose_at(world, a, one)
+        let far = far_from_ball(shape_at(world, a, one), one_pose, their_middle) - their_reach
+        if far > near {
+            least = std.num.min(least, far)
+            continue
+        }
+        let (middle, reach) = ball_around(world, a, one)
+        for j in 0..piece_names(world, b) {
+            let other = piece_name(world, b, j)
+            let two_pose: view Pose = their_poses[j]
+            let is_whole = other == NONE
+            let at = if is_whole { their_middle } else { two_pose.position }
+            let size = if is_whole { their_reach } else { world.pieces[b][j].reach }
+            let gap = far_from_ball(shape_at(world, a, one), one_pose, at) - size
+            if gap <= near {
+                gap = far_from_ball(shape_at(world, b, other), two_pose, middle) - reach
+            }
+            if gap > near {
+                least = std.num.min(least, gap)
+                continue
+            }
+            let before = if link.patch == NONE { NONE } else { patch_between(world, link.patch, one, other) }
+            if before != NONE && still_fits(world, world.patches[before.to_u64()]) {
+                let touch = no_touch(0.0)
+                found.push(PieceTouch { a: one, b: other, old: before, still_fits: true, touch, when: 0.0 })
+                continue
+            }
+            let (touch, when) =
+                find_touch(world, a, one, one_pose, b, other, two_pose, before, math.Vec3.ZERO, seconds)
+            if touch.count == 0 {
+                least = std.num.min(least, touch.apart)
+            } else if slips_through(world, a, b, touch) {
+                least = 0.0
+            } else {
+                found.push(PieceTouch { a: one, b: other, old: before, still_fits: false, touch, when })
+            }
+        }
+    }
+    least
+}
+
+/// How far a point is from a shape, or somewhat less for those where that takes long.
+@inline
+priv fn far_from_ball(shape: Shape, pose: Pose, point: math.Vec3) -> f32 {
+    let p = inward(pose, point.sub(pose.position))
+    let half = match shape {
+        .Box(half) => half
+        .Ball(radius) => math.Vec3.splat(radius)
+        .Capsule { half, radius } => math.Vec3.new(radius, half + radius, radius)
+        .Cylinder { half, radius } => math.Vec3.new(radius, half, radius)
+        .Tapered { half, top, bottom } => {
+            let wide = std.num.max(top, bottom)
+            math.Vec3.new(wide, half + wide, wide)
+        }
+        .Hull(hull) => return p.sub(hull.made.view().middle).length() - hull.made.view().outer
+        .Compound(_) => return std.f32.NEG_INFINITY
+    }
+    math.Vec3 { x: beyond(p.x, half.x), y: beyond(p.y, half.y), z: beyond(p.z, half.z) }.length()
+}
+
+/// A ball around a piece, or around a whole body.
+priv fn ball_around(world: World, slot: u64, piece: u32) -> (math.Vec3, f32) {
+    if piece == NONE { return (world.states[slot].middle, world.states[slot].reach) }
+    let own: view Piece = world.pieces[slot][piece.to_u64()]
+    let pose: view Pose = world.states[slot].pose
+    (pose.position.add(outward(pose, own.pose.position)), own.reach)
+}
+
+/// Gives a pair the patches of what was found. Two pieces that touched before go on with theirs.
+priv fn take_over(mut world: World, at: u64, found: Vec<PieceTouch>) {
+    let (a, b) = (world.links[at].a.to_u64(), world.links[at].b.to_u64())
+    let old = world.links[at].patch
+    // In the order in which the pieces stand, wherever their patches are.
+    let chain = std.mem.take(mut world.chain)
+    chain.clear()
+    for one in found {
+        let known = one.old
+        if one.still_fits {
+            world.patches[known.to_u64()].epoch_a = world.states[a].epoch
+            world.patches[known.to_u64()].epoch_b = world.states[b].epoch
+            chain.push(known)
+            continue
+        }
+        let patch = patch_of(world, a, one.a, b, one.b, one.touch, one.when)
+        if known == NONE {
+            chain.push(keep_patch(mut world, patch))
+            world.is_seated = false
+            continue
+        }
+        let before = world.patches[known.to_u64()]
+        remember(mut patch, before)
+        // The old chain is walked once more below.
+        world.patches[known.to_u64()] = Patch { next: before.next, ..patch }
+        chain.push(known)
+    }
+    let walk = old
+    while walk != NONE {
+        let after = world.patches[walk.to_u64()].next
+        if !chain.contains(walk) { part_pieces(mut world, walk) }
+        walk = after
+    }
+    for i in 0..chain.len() {
+        world.patches[chain[i].to_u64()].next = if i + 1 < chain.len() { chain[i + 1] } else { NONE }
+    }
+    world.links[at].patch = if chain.is_empty() { NONE } else { chain[0] }
+    world.chain = move chain
+}
+
+/// The patch of two pieces among those of a pair, or `NONE`.
+priv fn patch_between(world: World, first: u32, a: u32, b: u32) -> u32 {
+    let walk = first
+    while walk != NONE {
+        let patch: view Patch = world.patches[walk.to_u64()]
+        if patch.piece_a == a && patch.piece_b == b { return walk }
+        walk = patch.next
+    }
+    NONE
+}
+
+/// Two pieces no longer touch. Whether their bodies still do is only known at the end of the step.
+priv fn part_pieces(mut world: World, at: u32) {
+    if world.patches[at.to_u64()].touches {
+        let parting = meeting_of(world, at.to_u64(), 0.0)
+        world.partings.push(parting)
+    }
+    free_patch(mut world, at)
+}
+
+/// Tells which bodies of several pieces met or parted. That goes by bodies and not by their pieces, or
+/// whoever rolls along would meet the ground anew with each of them.
+priv fn tell_pieces(mut world: World) {
+    if world.several == 0 { return }
+    for i in 0..world.links.len() {
+        let link = world.links[i]
+        if !link.has_pieces || link.is_visit { continue }
+        let (now, hardest) = (NONE, -1.0f32)
+        let walk = link.patch
+        while walk != NONE {
+            let patch: view Patch = world.patches[walk.to_u64()]
+            // Without one that met in this step any will do.
+            if patch.touches && patch.met_at > hardest {
+                hardest = patch.met_at
+                now = walk
+            }
+            walk = patch.next
+        }
+        let is_touching = now != NONE
+        if is_touching && hardest > 0.0 {
+            let meeting = meeting_of(world, now.to_u64(), hardest)
+            if !link.touches { world.began.push(meeting) }
+            if hardest >= HIT_SPEED { world.hits.push(meeting) }
+        } else if is_touching && !link.touches {
+            let meeting = meeting_of(world, now.to_u64(), 0.0)
+            world.began.push(meeting)
+        }
+        if link.touches && !is_touching { tell_parting(mut world, link) }
+        world.links[i].touches = is_touching
+        forget_speeds(mut world, link.patch)
+    }
+    world.partings.clear()
+}
+
+/// Every one that met is told once how fast.
+priv fn forget_speeds(mut world: World, first: u32) {
+    let walk = first
+    while walk != NONE {
+        world.patches[walk.to_u64()].met_at = 0.0
+        walk = world.patches[walk.to_u64()].next
+    }
+}
+
+priv fn tell_parting(mut world: World, link: Link) {
+    let (a, b) = (world.owners[link.a.to_u64()], world.owners[link.b.to_u64()])
+    for i in 0..world.partings.len() {
+        let parting = world.partings[i]
+        if parting.a != a || parting.b != b { continue }
+        world.ended.push(parting)
+        return
+    }
+}
+
+/// Two bodies are no longer near each other, or one of them is gone.
+priv fn part_link(mut world: World, link: Link) {
+    if link.memory != NONE { world.free_memories.push(link.memory) }
+    if !link.has_pieces { return part(mut world, link.patch) }
+    let is_told = !link.touches
+    let walk = link.patch
+    while walk != NONE {
+        let after = world.patches[walk.to_u64()].next
+        if !is_told && world.patches[walk.to_u64()].touches {
+            let parting = meeting_of(world, walk.to_u64(), 0.0)
+            world.ended.push(parting)
+            is_told = true
+        }
+        free_patch(mut world, walk)
+        walk = after
+    }
+}

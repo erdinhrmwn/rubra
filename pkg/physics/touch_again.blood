@@ -1,0 +1,115 @@
+/// Whether two shapes still touch as they did a step ago, which is much quicker to see than how they touch.
+///
+/// A direction between two shapes without dents is the right one when a point of each lies straight above the
+/// other in it, and nothing of either is closer than those two. So the way out of the side that they rested
+/// on is tried first, and what lies on each other there tells whether it still is right.
+namespace rubra.physics
+
+/// Deeper than this, another way out may have become shorter.
+priv const HARDLY_IN: f32 = 0.03
+/// The side has to look as it did, as the cosine of the angle.
+priv const SAME_SIDE: f32 = 0.98
+/// So much further than the nearest points a spot may be, and still be among them.
+priv const AMONG: f32 = 0.0005
+
+/// How two shapes touch, if it is with the same side or the same edges as before, when the way from the first
+/// to the second was `before` and `feature` what the first of the spots came from. Nothing when that has to
+/// be found out from the beginning.
+priv fn touch_again(
+    a: Shape,
+    a_pose: Pose,
+    b: Shape,
+    b_pose: Pose,
+    before: math.Vec3,
+    feature: u32,
+    reach: f32,
+) -> Option<Touch> {
+    let (seen, way) = (as_seen_by(a_pose, b_pose), inward(a_pose, before))
+    if feature & OF_TWO_EDGES != 0 {
+        let crossing = touch_edges_again(a, b, seen, way, feature, reach)
+        let .Some(made) = crossing else { return .None }
+        return .Some(out_of(a_pose, made))
+    }
+    let deepest = std.f32.NEG_INFINITY
+    let found = on_flat(a, b, seen, way, deepest, reach)
+    let .Some(made) = found else { return .None }
+    .Some(out_of(a_pose, made))
+}
+
+/// The same as the first one sees it. One of the two has a flat side that looks about in that direction, in
+/// which they are at least `least` apart.
+priv fn on_flat(a: Shape, b: Shape, seen: Pose, normal: math.Vec3, least: f32, reach: f32) -> Option<Touch> {
+    let back = inward(seen, normal.neg())
+    let my_out = flat_towards(a, normal)
+    let their_out = flat_towards(b, back)
+    let (my_gap, their_gap) = (std.f32.NEG_INFINITY, std.f32.NEG_INFINITY)
+    if my_out is .Some(out) { my_gap = gap_along(a, b, seen, out) }
+    if their_out is .Some(out) { their_gap = gap_along(a, b, seen, outward(seen, out).neg()) }
+    let is_second = their_gap > my_gap + FACE_LEAD
+    let gap = if is_second { their_gap } else { my_gap }
+    if gap < -HARDLY_IN || gap < least { return .None }
+
+    // What lies on it does so in the direction of the side, which may not be quite the one that was asked
+    // about.
+    if is_second && their_out is .Some(out) {
+        let way = outward(seen, out)
+        if gap > reach { return .Some(no_touch_that_way(gap, way.neg())) }
+        let theirs = rim_within(rim_towards(b, out), seen)
+        let .Some(made) = cut_to(theirs, rim_towards(a, way), way, reach) else { return .None }
+        if nearest_gap(made) > gap + AMONG { return .None }
+        let turned = flipped(made)
+        for i in 0..turned.count { turned.spots[i].feature += OF_SECOND }
+        return .Some(turned)
+    }
+    let .Some(out) = my_out else { return .None }
+    if gap > reach { return .Some(no_touch_that_way(gap, out)) }
+    let lies = rim_within(rim_towards(b, inward(seen, out.neg())), seen)
+    let .Some(made) = cut_to(rim_towards(a, out), lies, out, reach) else { return .None }
+    if nearest_gap(made) > gap + AMONG { .None } else { .Some(made) }
+}
+
+/// The way out of the flat side of a shape that looks in a direction, when it has one that does.
+priv fn flat_towards(shape: Shape, way: math.Vec3) -> Option<math.Vec3> {
+    match shape {
+        .Box(_) => {
+            for axis in [math.Vec3.X, math.Vec3.Y, math.Vec3.Z] {
+                if std.f32.abs(way.dot(axis)) > SAME_SIDE { return .Some(towards(axis, way)) }
+            }
+            .None
+        }
+        .Cylinder { .. } => {
+            if std.f32.abs(way.y) > SAME_SIDE { .Some(towards(math.Vec3.Y, way)) } else { .None }
+        }
+        .Hull(hull) => {
+            let made: view Making = hull.made.view()
+            let (best, most) = (0u64, SAME_SIDE)
+            for i in 0..made.sides.len() {
+                let straight = made.sides[i].normal.dot(way)
+                if straight > most {
+                    most = straight
+                    best = i + 1
+                }
+            }
+            if best == 0 { .None } else { .Some(made.sides[best - 1].normal) }
+        }
+        .Ball(_) | .Capsule { .. } | .Tapered { .. } | .Compound(_) => .None
+    }
+}
+
+/// How far two shapes are apart in one direction, as the first one sees it.
+@inline(always)
+priv fn gap_along(a: Shape, b: Shape, b_pose: Pose, way: math.Vec3) -> f32 {
+    -corner_towards(a, 0.0, b, 0.0, b_pose, way).between.dot(way)
+}
+
+/// Whether finding out how two shapes touch takes long enough to try the old way first.
+@inline(always)
+priv fn is_slow_pair(a: Shape, b: Shape) -> bool { is_slow(a) || is_slow(b) }
+
+@inline(always)
+priv fn is_slow(shape: Shape) -> bool {
+    match shape {
+        .Cylinder { .. } | .Tapered { .. } | .Hull(_) => true
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Compound(_) => false
+    }
+}

@@ -33,6 +33,9 @@ priv fn no_touch(apart: f32) -> Touch {
     Touch { normal: math.Vec3.Y, across: math.Vec3.X, middle: zero, spots: [NO_SPOT; 4], count: 0, apart }
 }
 
+/// The same, and the direction in which they are.
+priv fn no_touch_that_way(apart: f32, normal: math.Vec3) -> Touch { Touch { normal, ..no_touch(apart) } }
+
 priv fn pose_of(position: math.Vec3, rotation: math.Quat) -> Pose {
     let m = rotation.to_mat3()
     Pose { x: m.x_axis, y: m.y_axis, z: m.z_axis, position }
@@ -54,17 +57,96 @@ priv fn axis_in(pose: Pose, i: u64) -> math.Vec3 {
     if i == 0 { pose.x } else if i == 1 { pose.y } else { pose.z }
 }
 
-/// Where `a` and `b` touch, or will when they come closer by `reach`.
-priv fn touch(a: Shape, a_pose: Pose, b: Shape, b_pose: Pose, reach: f32) -> Touch {
+/// Where `a` and `b` touch, or will when they come closer by `reach`. Both have only one piece. `start` is
+/// about the way from one to the other, if that is known, and makes it quicker.
+priv fn touch(
+    a: Shape,
+    a_pose: Pose,
+    b: Shape,
+    b_pose: Pose,
+    reach: f32,
+    start: math.Vec3 = math.Vec3.ZERO,
+) -> Touch {
     match a {
         .Box(half) => match b {
-            .Box(other) => touch_boxes(half, a_pose, other, b_pose, reach)
-            .Ball(_) | .Capsule { .. } => touch_box_and_round(half, a_pose, b, b_pose, reach)
+            .Box(other) => return touch_boxes(half, a_pose, other, b_pose, reach)
+            .Hull(_) => return out_of(a_pose, touch_solids(a, b, as_seen_by(a_pose, b_pose), reach))
+            .Ball(_) | .Capsule { .. } => {
+                if round_of(b) is .Some(round) {
+                    return touch_box_and_round(half, a_pose, round, b_pose, reach)
+                }
+            }
+            .Cylinder { .. } | .Tapered { .. } | .Compound(_) => ()
         }
-        .Ball(_) | .Capsule { .. } => match b {
-            .Box(half) => flipped(touch_box_and_round(half, b_pose, a, a_pose, reach))
-            .Ball(_) | .Capsule { .. } => touch_round(a, a_pose, b, b_pose, reach)
+        .Hull(_) => match b {
+            .Box(_) | .Hull(_) => return out_of(a_pose, touch_solids(a, b, as_seen_by(a_pose, b_pose), reach))
+            .Ball(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } | .Compound(_) => ()
         }
+        .Ball(_) | .Capsule { .. } => {
+            if round_of(a) is .Some(one) {
+                if b is .Box(half) { return flipped(touch_box_and_round(half, b_pose, one, a_pose, reach)) }
+                if round_of(b) is .Some(other) { return touch_round(one, a_pose, other, b_pose, reach) }
+            }
+        }
+        .Cylinder { .. } | .Tapered { .. } | .Compound(_) => ()
+    }
+    touch_others(a, a_pose, b, b_pose, reach, start)
+}
+
+/// A line along `y` with a radius around it. That of a ball has no length.
+@derive(Copy)
+priv struct Round { half: f32, radius: f32 }
+
+@inline(always)
+priv fn round_of(shape: Shape) -> Option<Round> {
+    match shape {
+        .Ball(radius) => .Some(Round { half: 0.0, radius })
+        .Capsule { half, radius } => .Some(Round { half, radius })
+        .Box(_) | .Cylinder { .. } | .Tapered { .. } | .Hull(_) | .Compound(_) => .None
+    }
+}
+
+/// Any two shapes, by the shortest way between them and what they have to lie on each other with there.
+priv fn touch_others(
+    a: Shape,
+    a_pose: Pose,
+    b: Shape,
+    b_pose: Pose,
+    reach: f32,
+    start: math.Vec3,
+) -> Touch {
+    let seen = as_seen_by(a_pose, b_pose)
+    let rough = way_inside(a, b, seen, Aim { reach, near_enough: ROUGHLY, start: inward(a_pose, start) })
+    if rough.gap > reach { return no_touch_that_way(rough.gap, outward(a_pose, rough.normal)) }
+    out_of(a_pose, touch_by(a, b, seen, rough, reach))
+}
+
+/// How two shapes touch between which the shortest way is known, as the first one sees it. Where the rim of a
+/// cylinder meets another edge that may be some millimetres too early, as its inside is a little round.
+priv fn touch_by(a: Shape, b: Shape, seen: Pose, way: Way, reach: f32) -> Touch {
+    // Mostly one lies with something flat on the other.
+    if on_flat(a, b, seen, way.normal, way.gap - AMONG, reach) is .Some(found) { return found }
+
+    with_deepest(lie_there(a, b, seen, way, reach), way)
+}
+
+/// How exact the direction between two shapes is worked out for a contact, as part of the way.
+priv const ROUGHLY: f32 = 0.0005
+
+/// The spots at which two shapes lie on each other in the direction of `way`, as the first one sees them.
+priv fn lie_there(a: Shape, b: Shape, seen: Pose, way: Way, reach: f32) -> Touch {
+    let mine = rim_towards(a, way.normal)
+    let theirs = rim_within(rim_towards(b, inward(seen, way.normal.neg())), seen)
+    lay_on(mine, theirs, way, reach)
+}
+
+/// What a body sees, as the world sees it.
+priv fn out_of(pose: Pose, touch: Touch) -> Touch {
+    Touch {
+        normal: outward(pose, touch.normal)
+        across: outward(pose, touch.across)
+        middle: pose.position.add(outward(pose, touch.middle))
+        ..touch
     }
 }
 
@@ -100,20 +182,15 @@ priv fn touch_at(normal: math.Vec3, spots: [(math.Vec3, f32, u32); 2], count: u6
     made
 }
 
-/// The line inside of something round. A ball has one without a length.
-priv fn core_line(shape: Shape, pose: Pose) -> (math.Vec3, math.Vec3, f32) {
-    match shape {
-        .Ball(radius) => (pose.position, pose.position, radius)
-        .Capsule { half, radius } => {
-            let along = pose.y.scale(half)
-            (pose.position.sub(along), pose.position.add(along), radius)
-        }
-        .Box(_) => (pose.position, pose.position, 0.0)
-    }
+/// Both ends of the line inside of something round.
+@inline(always)
+priv fn core_line(round: Round, pose: Pose) -> (math.Vec3, math.Vec3, f32) {
+    let along = pose.y.scale(round.half)
+    (pose.position.sub(along), pose.position.add(along), round.radius)
 }
 
 /// Balls and capsules with each other.
-priv fn touch_round(a: Shape, a_pose: Pose, b: Shape, b_pose: Pose, reach: f32) -> Touch {
+priv fn touch_round(a: Round, a_pose: Pose, b: Round, b_pose: Pose, reach: f32) -> Touch {
     let (a0, a1, a_radius) = core_line(a, a_pose)
     let (b0, b1, b_radius) = core_line(b, b_pose)
     let near = math.closest_seg_seg(a0, a1, b0, b1)
@@ -226,11 +303,11 @@ priv fn slope_at(half: math.Vec3, from: math.Vec3, line: math.Vec3, part: f32) -
 }
 
 /// A box with a ball or a capsule.
-priv fn touch_box_and_round(half: math.Vec3, box: Pose, round: Shape, pose: Pose, reach: f32) -> Touch {
+priv fn touch_box_and_round(half: math.Vec3, box: Pose, round: Round, pose: Pose, reach: f32) -> Touch {
     let (end0, end1, radius) = core_line(round, pose)
     let from = inward(box, end0.sub(box.position))
     let to = inward(box, end1.sub(box.position))
-    let is_line = end0 != end1
+    let is_line = round.half > 0.0
     let nearest = if is_line { nearest_to_box(half, from, to.sub(from)) } else { from }
     let (away, out) = out_of_box(half, nearest)
     if away - radius > reach { return no_touch(away - radius) }

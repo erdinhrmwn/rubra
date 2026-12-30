@@ -1,0 +1,174 @@
+/// Searches: who is around a place, in a box, or in the way of a shape that stands somewhere.
+namespace rubra.physics
+
+/// Shows everyone whose box touches `area`, which is quick and a little generous.
+pub fn World.in_box(
+    world: World,
+    area: math.Aabb,
+    visit: rubra.core.Entity -> (),
+    search: Search = Search {},
+) {
+    each_in_box(world.tree, area, { slot =>
+        let at = slot.to_u64()
+        if !is_seen(search, world.owners[at], world.bodies[at]) { return }
+        let bounds = bounds_of(world.bodies[at].shape, world.states[at].pose)
+        if bounds.intersects(area) { visit(world.owners[at]) }
+    })
+}
+
+/// Shows everyone who overlaps a shape at `position`, with the way out and how deep it is.
+pub fn World.in_shape(
+    world: World,
+    shape: Shape,
+    position: math.Vec3,
+    rotation: math.Quat,
+    visit: Overlap -> (),
+    search: Search = Search {},
+) {
+    let pose = pose_of(position, rotation)
+    each_in_box(world.tree, bounds_of(shape, pose), { slot =>
+        let at = slot.to_u64()
+        let body: view Body = world.bodies[at]
+        if !is_seen(search, world.owners[at], body) { return }
+        let (found, part) = deepest_touch(world, at, shape, pose, 0.0)
+        if found.count == 0 { return }
+        visit(Overlap {
+            entity: world.owners[at]
+            at: found.middle
+            normal: found.normal
+            depth: -nearest_gap(found)
+            material: surface_at(world, at, part).0
+            layers: body.filter.layers
+            part: number_of_piece(part)
+        })
+    })
+}
+
+/// How a body and a shape touch where they overlap the most, and with which piece. Without a spot it says how
+/// far they are apart at least.
+priv fn deepest_touch(world: World, slot: u64, shape: Shape, pose: Pose, reach: f32) -> (Touch, u32) {
+    if world.pieces[slot].is_empty() && !(shape is .Compound(_)) {
+        return (touch(world.bodies[slot].shape, world.states[slot].pose, shape, pose, reach), NONE)
+    }
+    let best = no_touch(std.f32.INFINITY)
+    let part = NONE
+    each_piece_of(world, slot, { own, own_pose, piece =>
+        each_piece(shape, pose, { other, other_pose =>
+            let found = touch(own, own_pose, other, other_pose, reach)
+            let is_better = if found.count == 0 {
+                best.count == 0 && found.apart < best.apart
+            } else {
+                best.count == 0 || nearest_gap(found) < nearest_gap(best)
+            }
+            if !is_better { return }
+            best = found
+            part = piece
+        })
+    })
+    (best, if world.pieces[slot].is_empty() { NONE } else { part })
+}
+
+/// Shows everyone within `radius` of a place, such as around an explosion.
+pub fn World.around(
+    world: World,
+    middle: math.Vec3,
+    radius: f32,
+    visit: Nearest -> (),
+    search: Search = Search {},
+) {
+    let half = math.Vec3.splat(radius)
+    let area = math.Aabb { min: middle.sub(half), max: middle.add(half) }
+    each_in_box(world.tree, area, { slot =>
+        let at = slot.to_u64()
+        if !is_seen(search, world.owners[at], world.bodies[at]) { return }
+        let found = nearest_on(world, at, middle)
+        if found.distance <= radius { visit(found) }
+    })
+}
+
+/// The place on any body that is nearest to `point`, within `far` metres.
+pub fn World.nearest(
+    world: World,
+    point: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Nearest> {
+    let best: Option<Nearest> = .None
+    world.around(point, far, { found =>
+        let is_better = if best is .Some(known) { found.distance < known.distance } else { true }
+        if is_better { best = .Some(found) }
+    }, search)
+    best
+}
+
+priv fn nearest_on(world: World, slot: u64, point: math.Vec3) -> Nearest {
+    let best = Nearest {
+        entity: world.owners[slot]
+        at: point
+        normal: math.Vec3.Y
+        distance: std.f32.INFINITY
+        material: world.bodies[slot].material
+        layers: world.bodies[slot].filter.layers
+        part: 0
+    }
+    each_piece_of(world, slot, { shape, pose, piece =>
+        let p = inward(pose, point.sub(pose.position))
+        let (distance, out) = out_of_shape(shape, p)
+        if distance >= best.distance { return }
+        best.distance = distance
+        best.at = pose.position.add(outward(pose, p.sub(out.scale(distance))))
+        best.normal = outward(pose, out)
+        best.part = piece
+    })
+    if !world.pieces[slot].is_empty() { best.material = surface_at(world, slot, best.part).0 }
+    best
+}
+
+/// The place on any body that is nearest to a shape that stands at `position`, within `far` metres. How far
+/// apart two things are, for whoever has to keep a distance.
+pub fn World.nearest_to(
+    world: World,
+    shape: Shape,
+    position: math.Vec3,
+    rotation: math.Quat,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Nearest> {
+    let pose = pose_of(position, rotation)
+    let best: Option<Nearest> = .None
+    each_in_box(world.tree, swept(bounds_of(shape, pose), math.Vec3.ZERO, far), { slot =>
+        let at = slot.to_u64()
+        if !is_seen(search, world.owners[at], world.bodies[at]) { return }
+        each_piece_of(world, at, { own, own_pose, piece =>
+            each_piece(shape, pose, { other, other_pose =>
+                let way = way_between(own, other, as_seen_by(own_pose, other_pose), far)
+                if way.gap > far { return }
+                if best is .Some(known) && known.distance <= way.gap { return }
+                let part = if world.pieces[at].is_empty() { NONE } else { piece }
+                best = .Some(Nearest {
+                    entity: world.owners[at]
+                    at: own_pose.position.add(outward(own_pose, way.on_a))
+                    normal: outward(own_pose, way.normal)
+                    distance: way.gap
+                    material: surface_at(world, at, part).0
+                    layers: world.bodies[at].filter.layers
+                    part: piece
+                })
+            })
+        })
+    })
+    best
+}
+
+/// What is at a point, as the layers of everything there together: 0 for air, `WATER` in water, and so on.
+///
+///     let swims = world.contents(eyes) & rubra.physics.WATER != 0
+pub fn World.contents(
+    world: World,
+    point: math.Vec3,
+    search: Search = Search { sees_ghosts: true },
+) -> u32 {
+    let all: u32 = 0
+    world.around(point, 0.0, { found => all = all | found.layers }, search)
+    all
+}

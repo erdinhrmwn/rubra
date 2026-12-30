@@ -1,0 +1,380 @@
+/// Every shape there is: how heavy it is, how it stands, and how rays and searches see it.
+namespace rubra.physics
+
+/// One of each that has only one piece, all about as large.
+priv fn every_shape() -> Vec<Shape> {
+    [
+        Shape.Ball(0.5)
+        .Box(vec(0.4, 0.6, 0.3))
+        .Capsule { half: 0.5, radius: 0.3 }
+        .Cylinder { half: 0.5, radius: 0.4 }
+        .Tapered { half: 0.4, top: 0.2, bottom: 0.4 }
+        .Hull(Hull.octahedron(0.6))
+        .Hull(Hull.prism(7, 0.5, 0.4))
+        .Hull(Hull.wedge(vec(0.5, 0.3, 0.6)))
+    ]
+}
+
+priv fn hammer() -> Shape {
+    let head = Part { shape: .Box(vec(0.3, 0.1, 0.1)), position: math.Vec3.Y.scale(0.5), density: 8.0 }
+    let handle = Part { shape: .Cylinder { half: 0.5, radius: 0.04 } }
+    .Compound([handle, head])
+}
+
+priv fn some_turn(mut chance: rubra.core.Random) -> math.Quat {
+    math.Quat.from_euler(
+        .Xyz,
+        chance.between(-3.0, 3.0),
+        chance.between(-1.5, 1.5),
+        chance.between(-3.0, 3.0),
+    )
+}
+
+test "physics.more-shapes: what a shape weighs and how it turns is what thousands of points in it say" {
+    let chance = rubra.core.Random.new(3)
+    let shapes = every_shape()
+    shapes.push(hammer())
+    for shape in shapes {
+        let reach = shape.reach()
+        let around = shape.bounds(math.Vec3.ZERO, math.Quat.IDENTITY)
+        let wide = around.max.sub(around.min)
+        let sum = math.DVec3.ZERO
+        let points: Vec<(math.DVec3, f64)> = []
+        let looks: u64 = 60000
+        for _ in 0..looks {
+            let p = around.min.add(wide.mul(random_place(mut chance, 0.5).add(math.Vec3.splat(0.5))))
+            each_piece(shape, HERE, { piece, pose =>
+                if out_of_shape(piece, inward(pose, p.sub(pose.position))).0 > 0.0 { return }
+                let dense: f64 = if piece is .Box(half) && half.y == 0.1 { 8.0 } else { 1.0 }
+                points.push((math.DVec3.from_f32(p), dense))
+            })
+        }
+        let mass: f64 = 0.0
+        for (p, dense) in points {
+            mass += dense
+            sum = sum.add(p.scale(dense))
+        }
+        let middle = sum.scale(1.0 / mass)
+        let volume = mass * (wide.x * wide.y * wide.z).to_f64() / looks.to_f64()
+        assert std.f64.abs(volume - shape.volume().to_f64()) < volume * 0.06
+        assert middle.to_f32().distance(shape.middle()) < 0.02 * reach
+        // Around its own axes, one after the other.
+        let axes = pose_of(math.Vec3.ZERO, shape.axes())
+        let wanted = shape.inertia(1.0)
+        let own = math.Vec3.ZERO
+        for (p, dense) in points {
+            let d = inward(axes, p.sub(middle).to_f32())
+            let part = (dense / mass).to_f32()
+            own = own.add(
+                vec(d.y * d.y + d.z * d.z, d.x * d.x + d.z * d.z, d.x * d.x + d.y * d.y).scale(part),
+            )
+        }
+        assert own.distance(wanted) < 0.05 * wanted.length()
+    }
+}
+
+test "physics.more-shapes: a ray meets each shape right where its surface is" {
+    let chance = rubra.core.Random.new(4)
+    for shape in every_shape() {
+        let (hits, misses): (u64, u64) = (0, 0)
+        for i in 0..1500 {
+            // From near and from far away.
+            let far: f32 = if i % 3 == 0 { 200.0 } else { 2.0 }
+            let from = random_place(mut chance, 1.0).normalize_or_zero().scale(far)
+            let goal = random_place(mut chance, 0.8)
+            let along = goal.sub(from).normalize_or_zero()
+            // Going on by how far it still is never goes through.
+            let come: f32 = 0.0
+            let gap = out_of_shape(shape, from).0
+            for _ in 0..400 {
+                if gap < 0.0001 || come > far * 2.0 { break }
+                come += gap
+                gap = out_of_shape(shape, from.add(along.scale(come))).0
+            }
+            let found = ray_to_shape(shape, from, along)
+            if found is .Some((distance, normal)) {
+                hits += 1
+                let at = from.add(along.scale(distance))
+                assert abs(out_of_shape(shape, at).0) < 0.0005
+                assert normal.dot(along) < 0.001 && abs(normal.length() - 1.0) < 0.001
+                assert come > far * 2.0 || distance - come < 0.02
+            } else {
+                misses += 1
+                assert gap > 0.0
+            }
+        }
+        assert hits > 300 && misses > 100
+        assert ray_to_shape(shape, math.Vec3.ZERO, math.Vec3.X) == .Some((0.0, math.Vec3.ZERO))
+    }
+}
+
+test "physics.sweeps: how far a point is from a shape is what the search for the shortest way says" {
+    let chance = rubra.core.Random.new(5)
+    for shape in every_shape() {
+        for _ in 0..500 {
+            let p = random_place(mut chance, 1.5)
+            let (distance, out) = out_of_shape(shape, p)
+            if distance < 0.01 { continue }
+            let way = way_between(shape, .Ball(0.0), Pose { position: p, ..HERE }, std.f32.INFINITY)
+            assert abs(way.gap - distance) < 0.0005 && way.normal.dot(out) > 0.999
+            assert way.on_a.add(way.normal.scale(way.gap)).distance(p) < 0.002
+        }
+    }
+}
+
+test "physics.more-shapes: every shape comes to rest on the ground, and lies still" {
+    let chance = rubra.core.Random.new(6)
+    let shapes = every_shape()
+    shapes.push(hammer())
+    for shape in shapes {
+        for _ in 0..3 {
+            let s = on_ground()
+            let body = Body.loose(shape.clone(), vec(0.0, 1.2, 0.0), 600.0)
+            let e = put_in(mut s, Body { rotation: some_turn(mut chance), spin_drag: 0.3, ..body })
+            play(mut s, 900)
+            let lies = of(s, e)
+            let lowest = lies.bounds().min.y
+            assert abs(lowest) < 0.012 && s.world.sleeps(e)
+        }
+    }
+}
+
+test "physics.more-shapes: a can stands on four spots and lies on two, and ten of them stand on each other" {
+    let s = on_ground()
+    let can = Shape.Cylinder { half: 0.5, radius: 0.4 }
+    let stands = put_in(mut s, Body.loose(can.clone(), vec(0.0, 0.5, 0.0), 500.0))
+    let on_side = math.Quat.from_rotation_z(std.f32.PI / 2.0)
+    let lies = put_in(mut s, Body { rotation: on_side, ..Body.loose(can.clone(), vec(4.0, 0.4, 0.0), 500.0) })
+    play(mut s, 30)
+    let (one, other): (u64, u64) = (0, 0)
+    s.world.contacts({ contact =>
+        if contact.b == stands { one += 1 }
+        if contact.b == lies { other += 1 }
+    })
+    assert one == 4 && other == 2
+
+    let tower = on_ground()
+    let all: Vec<rubra.core.Entity> = []
+    for i in 0..10 {
+        all.push(put_in(mut tower, Body.loose(can.clone(), vec(0.0, 0.5 + i.to_f32(), 0.0), 500.0)))
+    }
+    play(mut tower, 1200)
+    for i in 0..10 {
+        let place = of(tower, all[i]).position
+        assert abs(place.x) < 0.02 && abs(place.z) < 0.02 && abs(place.y - 0.5 - i.to_f32()) < 0.04
+    }
+}
+
+test "physics.more-shapes: a can rolls down a ramp round and evenly" {
+    let s = empty_scene()
+    let lean = math.Quat.from_rotation_z(-0.2)
+    let _ = put_in(mut s, Body { rotation: lean, ..Body.fixed(.Box(vec(50.0, 1.0, 5.0)), math.Vec3.ZERO) })
+    let up = lean.mul_vec3(math.Vec3.Y)
+    let on_side = math.Quat.from_rotation_x(std.f32.PI / 2.0)
+    let can = Body.loose(.Cylinder { half: 0.5, radius: 0.4 }, up.scale(1.4), 500.0)
+    let e = put_in(mut s, Body { rotation: on_side, ..can })
+    play(mut s, 120)
+    // Rolling takes a third of what it falls by.
+    let wanted = 9.81 * std.f32.sin(0.2) * 2.0 / 1.5
+    let speed = of(s, e).velocity.length()
+    assert abs(speed - wanted) < 0.03 * wanted
+    assert abs(of(s, e).spin.z + speed / 0.4) < 0.1
+}
+
+test "physics.hulls: a hull like a box touches as that box does" {
+    let chance = rubra.core.Random.new(7)
+    let (half, other_half) = (vec(0.4, 0.6, 0.3), vec(0.5, 0.2, 0.7))
+    let corners: Vec<math.Vec3> = []
+    for i in 0u64..8 { corners.push(corner_of(half, i)) }
+    let .Some(made) = Hull.around(corners) else { return assert false }
+    let (hull, box, other) = (Shape.Hull(move made), Shape.Box(half), Shape.Box(other_half))
+    let touching: u64 = 0
+    for _ in 0..4000 {
+        let a = pose_of(math.Vec3.ZERO, some_turn(mut chance))
+        let b = pose_of(random_place(mut chance, 0.9), some_turn(mut chance))
+        let (one, two) = (touch(hull, a, other, b, 0.02), touch(box, a, other, b, 0.02))
+        assert (one.count > 0) == (two.count > 0)
+        if one.count == 0 { continue }
+        touching += 1
+        // Of two ways that are as short either will do.
+        assert abs(nearest_gap(one) - nearest_gap(two)) < 0.006
+        if one.normal.dot(two.normal) > 0.999 { assert one.count == two.count }
+    }
+    assert touching > 1000
+}
+
+test "physics.hulls: a whole side rests on a whole side, and a wall of stones stands" {
+    let s = on_ground()
+    let brick = Shape.Hull(Hull.prism(6, 0.5, 0.25))
+    let all: Vec<rubra.core.Entity> = []
+    for i in 0..12 {
+        all.push(put_in(mut s, Body.loose(brick.clone(), vec(0.0, 0.25 + i.to_f32() * 0.5, 0.0), 800.0)))
+    }
+    play(mut s, 60)
+    s.world.contacts({ contact =>
+        assert contact.normal.y > 0.999
+    })
+    assert s.world.numbers().contacts == 48
+    play(mut s, 1200)
+    for i in 0..12 {
+        let place = of(s, all[i]).position
+        assert abs(place.x) < 0.02 && abs(place.z) < 0.02 && abs(place.y - 0.25 - i.to_f32() * 0.5) < 0.05
+    }
+}
+
+test "physics.hulls: more points than it may have corners still make a hull that holds nearly all" {
+    let chance = rubra.core.Random.new(9)
+    let points = [ random_place(mut chance, 1.0).normalize_or_zero() for _ in 0..3000 ]
+    let .Some(hull) = Hull.around(points) else { return assert false }
+    assert hull.len() == MOST_HULL_CORNERS
+    let volume = Shape.Hull(hull.clone()).volume()
+    assert volume > 0.85 * ball_volume(1.0) && volume < ball_volume(1.0)
+    for i in 0..hull.len() { assert points.contains(hull.corner(i)) }
+    // Nothing without a size is one.
+    assert Hull.around([math.Vec3.X, math.Vec3.Y, math.Vec3.ZERO].to_vec()).is_none()
+    assert Hull.around([ vec(i.to_f32(), (i * i).to_f32(), 0.0) for i in 0..20 ]).is_none()
+    assert Hull.around([ math.Vec3.ONE for _ in 0..20 ]).is_none()
+}
+
+test "physics.hulls: every side can be seen, against the clock from outside" {
+    let hull = Hull.prism(5, 1.0, 0.5)
+    let (sides, area): (u64, f32) = (0, 0.0)
+    hull.each_side({ normal, corners =>
+        sides += 1
+        let sum = math.Vec3.ZERO
+        for i in 1..corners.len() - 1 {
+            sum = sum.add(corners[i].sub(corners[0]).cross(corners[i + 1].sub(corners[0])))
+        }
+        assert sum.normalize_or_zero().dot(normal) > 0.999
+        area += sum.length() / 2.0
+    })
+    let side = 2.0 * std.f32.sin(std.f32.PI / 5.0)
+    let end = 2.5 * std.f32.sin(2.0 * std.f32.PI / 5.0)
+    assert sides == 7 && hull.sides() == 7 && abs(area - 5.0 * side - 2.0 * end) < 0.001
+}
+
+test "physics.compounds: a hammer turns around the middle of its mass, which is in its head" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec3.ZERO
+    let shape = hammer()
+    assert shape.middle().y > 0.35
+    let e = put_in(
+        mut s,
+        Body { spin: vec(0.0, 0.0, 3.0), ..Body.loose(shape.clone(), vec(1.0, 2.0, 3.0), 500.0) },
+    )
+    let before = of(s, e).middle()
+    play(mut s, 100)
+    let after = of(s, e)
+    assert after.middle().distance(before) < 0.001 && after.position.distance(vec(1.0, 2.0, 3.0)) > 0.2
+    // A push there only moves it, and one on the end of its handle turns it.
+    assert s.world.edit(e, { mut b => b.spin = math.Vec3.ZERO })
+    let _ = s.world.push_at(e, math.Vec3.X, of(s, e).middle())
+    assert of(s, e).spin.length() < 0.0001
+    let _ = s.world.push_at(e, math.Vec3.X, of(s, e).position)
+    assert of(s, e).spin.length() > 0.01
+}
+
+test "physics.compounds: what is heavier on one side tips over, and what is not stands" {
+    for (dense, falls) in [(1.0f32, false), (12.0, true)] {
+        let s = on_ground()
+        let foot = Part { shape: .Box(vec(0.2, 0.5, 0.2)) }
+        let arm = Part { shape: .Box(vec(0.25, 0.1, 0.1)), position: vec(0.45, 0.4, 0.0), density: dense }
+        let e = put_in(mut s, Body.loose(.Compound([foot, arm]), vec(0.0, 0.5, 0.0), 500.0))
+        play(mut s, 240)
+        let up = of(s, e).rotation.mul_vec3(math.Vec3.Y).y
+        assert (up < 0.7) == falls
+    }
+}
+
+test "physics.compounds: a table meets the floor once, stands on all four legs, and says which part was hit" {
+    let s = on_ground()
+    let wood = Material.WOOD
+    let top = Shape.Box(vec(1.0, 0.05, 0.6))
+    let parts: Vec<Part> = [Part { shape: top, position: math.Vec3.Y.scale(0.75), material: .Some(wood) }]
+    for (x, z) in [(-0.9f32, -0.5f32), (0.9, -0.5), (-0.9, 0.5), (0.9, 0.5)] {
+        parts.push(Part { shape: .Box(vec(0.05, 0.35, 0.05)), position: vec(x, 0.35, z) })
+    }
+    let table = put_in(mut s, Body.loose(.Compound(move parts), vec(0.0, 0.3, 0.0), 500.0))
+    let (began, ended, hits): (u64, u64, u64) = (0, 0, 0)
+    for _ in 0..240 {
+        s.world.step(STEP)
+        began += s.world.began.len()
+        ended += s.world.ended.len()
+        hits += s.world.hits.len()
+    }
+    assert began == 1 && ended == 0 && hits >= 1
+    let spots: u64 = 0
+    s.world.contacts({ _ => spots += 1 })
+    assert spots == 16 && abs(of(s, table).position.y) < 0.01
+    let seen = s.world.raycast(vec(0.3, 5.0, 0.0), math.Vec3.NEG_Y)
+    let .Some(on_top) = seen else { return assert false }
+    assert on_top.part == 0 && on_top.material == wood && abs(on_top.at.y - 0.8) < 0.01
+    let .Some(leg) = s.world.raycast(vec(0.9, 0.3, 5.0), math.Vec3.NEG_Z) else { return assert false }
+    assert leg.part > 2 && leg.material == Material.PLAIN
+    // Beneath the table there is room.
+    let ball = Shape.Ball(0.25)
+    assert s.world.sweep(ball, vec(0.0, 0.3, 5.0), math.Quat.IDENTITY, math.Vec3.NEG_Z, 10.0).is_none()
+    let gone = s.world.remove(table)
+    play(mut s, 1)
+    assert gone && s.world.ended.len() == 1
+}
+
+test "physics.compounds: whoever rolls along on its corners meets the ground only once" {
+    let s = on_ground()
+    let parts: Vec<Part> = []
+    for i in 0..8 {
+        let angle = i.to_f32() * std.f32.PI / 4.0
+        parts.push(
+            Part { shape: .Ball(0.2), position: vec(std.f32.cos(angle), std.f32.sin(angle), 0.0).scale(0.4) },
+        )
+    }
+    let velocity = vec(2.0, 0.0, 0.0)
+    let wheel = Body.loose(.Compound(move parts), vec(0.0, 0.6, 0.0), 500.0)
+    let _ = put_in(mut s, Body { velocity, spin: vec(0.0, 0.0, -2.0 / 0.6), ..wheel })
+    let (began, ended): (u64, u64) = (0, 0)
+    for _ in 0..120 {
+        s.world.step(STEP)
+        began += s.world.began.len()
+        ended += s.world.ended.len()
+    }
+    assert began >= 1 && began <= ended + 1 && ended <= 3
+}
+
+test "physics.sweeps: a shape is as far from the nearest thing as it can be moved towards it" {
+    let chance = rubra.core.Random.new(10)
+    let shapes = every_shape()
+    shapes.push(hammer())
+    for i in 0..400 {
+        let (one, other) = (shapes[i % shapes.len()].clone(), shapes[i / shapes.len() % shapes.len()].clone())
+        let s = empty_scene()
+        let turn = some_turn(mut chance)
+        let e = put_in(
+            mut s,
+            Body { rotation: some_turn(mut chance), ..Body.fixed(other.clone(), math.Vec3.ZERO) },
+        )
+        let from = random_place(mut chance, 1.0).normalize_or_zero().scale(3.0)
+        let .Some(near) = s.world.nearest_to(one, from, turn, 10.0) else { return assert false }
+        assert near.entity == e && near.distance > 0.5
+        assert s.world.nearest_to(one, from, turn, near.distance - 0.01).is_none()
+        // Straight along the shortest way it gets just as far.
+        let hit = s.world.sweep(one, from, turn, near.normal.neg(), 10.0)
+        let .Some(found) = hit else { return assert false }
+        assert abs(found.distance - near.distance) < 0.003
+        let there = from.sub(near.normal.scale(near.distance + 0.02))
+        let overlaps: u64 = 0
+        s.world.in_shape(one, there, turn, { _ => overlaps += 1 })
+        assert overlaps == 1
+    }
+}
+
+test "physics.sweeps: everything that a shape goes through is in the list once, the nearest first" {
+    let s = empty_scene()
+    let (far, near) = (
+        put_in(mut s, Body.fixed(hammer(), vec(8.0, 0.0, 0.0))),
+        put_in(mut s, Body.fixed(.Box(math.Vec3.splat(0.5)), vec(4.0, 0.0, 0.0))),
+    )
+    let hits: Vec<Hit> = []
+    s.world.sweep_all(mut hits, .Ball(0.4), math.Vec3.ZERO, math.Quat.IDENTITY, math.Vec3.X, 20.0)
+    assert hits.len() == 2 && hits[0].entity == near && hits[1].entity == far
+    assert abs(hits[0].distance - 3.1) < 0.002
+}

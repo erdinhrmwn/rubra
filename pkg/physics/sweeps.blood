@@ -16,13 +16,49 @@ pub fn World.sweep(
     let .Some(along) = direction.try_normalize() else { return .None }
     let pose = pose_of(from, rotation)
     let best: Option<Hit> = .None
+    each_piece(shape, pose, { moved, here =>
+        each_in_box(world.tree, swept(bounds_of(moved, here), along.scale(far), 0.0), { slot =>
+            let at = slot.to_u64()
+            if !is_seen(search, world.owners[at], world.bodies[at]) { return }
+            for i in 0..piece_names(world, at) {
+                let most = if best is .Some(known) { known.distance } else { far }
+                let piece = piece_name(world, at, i)
+                if sweep_to(world, at, piece, moved, here, along, most) is .Some(hit) { best = .Some(hit) }
+            }
+        })
+    })
+    best
+}
+
+/// Everything that a shape hits when it is moved like that and goes through it all, the nearest first, into
+/// `hits`, which is emptied before. Each body is in it once.
+pub fn World.sweep_all(
+    world: World,
+    mut hits: Vec<Hit>,
+    shape: Shape,
+    from: math.Vec3,
+    rotation: math.Quat,
+    direction: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) {
+    hits.clear()
+    let .Some(along) = direction.try_normalize() else { return }
+    let pose = pose_of(from, rotation)
     each_in_box(world.tree, swept(bounds_of(shape, pose), along.scale(far), 0.0), { slot =>
         let at = slot.to_u64()
         if !is_seen(search, world.owners[at], world.bodies[at]) { return }
-        let most = if best is .Some(known) { known.distance } else { far }
-        if sweep_to(world, at, shape, pose, along, most) is .Some(hit) { best = .Some(hit) }
+        let best: Option<Hit> = .None
+        each_piece(shape, pose, { moved, here =>
+            for i in 0..piece_names(world, at) {
+                let most = if best is .Some(known) { known.distance } else { far }
+                let piece = piece_name(world, at, i)
+                if sweep_to(world, at, piece, moved, here, along, most) is .Some(hit) { best = .Some(hit) }
+            }
+        })
+        if best is .Some(hit) { hits.push(hit) }
     })
-    best
+    sort_hits(mut hits)
 }
 
 /// Finds the place where the two touch from how fast they came closer so far.
@@ -33,21 +69,21 @@ pub fn World.sweep(
 priv fn sweep_to(
     world: World,
     slot: u64,
+    piece: u32,
     shape: Shape,
     pose: Pose,
     along: math.Vec3,
     far: f32,
 ) -> Option<Hit> {
-    let body: view Body = world.bodies[slot]
-    let still = world.states[slot].pose
+    let (own, still) = (shape_at(world, slot, piece), pose_at(world, slot, piece))
     let come: f32 = 0.0
     let before: Option<(f32, f32)> = .None
     for _ in 0..MOST_MOVES {
         let here = Pose { position: pose.position.add(along.scale(come)), ..pose }
-        let gap = gap_between(body.shape, still, shape, here)
+        let gap = gap_between(own, still, shape, here)
         if gap <= CLOSE {
-            let found = touch(body.shape, still, shape, here, CLOSE)
-            if found.count > 0 { return hit_after(world, slot, found, along, come) }
+            let found = touch(own, still, shape, here, CLOSE)
+            if found.count > 0 { return hit_after(world, slot, piece, found, along, come) }
         }
         let next = if before is .Some(last) {
             let nearer = (last.1 - gap) / (come - last.0)
@@ -64,7 +100,14 @@ priv fn sweep_to(
     .None
 }
 
-priv fn hit_after(world: World, slot: u64, found: Touch, along: math.Vec3, come: f32) -> Option<Hit> {
+priv fn hit_after(
+    world: World,
+    slot: u64,
+    piece: u32,
+    found: Touch,
+    along: math.Vec3,
+    come: f32,
+) -> Option<Hit> {
     // Whatever it touches from the start and leaves behind is not in its way.
     if found.normal.dot(along) >= 0.0 { return .None }
     let body: view Body = world.bodies[slot]
@@ -73,9 +116,10 @@ priv fn hit_after(world: World, slot: u64, found: Touch, along: math.Vec3, come:
         distance: come
         at: found.middle
         normal: found.normal
-        material: body.material
+        material: surface_at(world, slot, piece).0
         layers: body.filter.layers
         tag: body.tag
+        part: number_of_piece(piece)
         is_inside: come == 0.0 && nearest_gap(found) < -CLOSE
     })
 }
@@ -84,8 +128,19 @@ priv fn hit_after(world: World, slot: u64, found: Touch, along: math.Vec3, come:
 /// says, and exactly when it says 0.
 priv fn gap_between(a: Shape, a_pose: Pose, b: Shape, b_pose: Pose) -> f32 {
     if a is .Box(a_half) && b is .Box(b_half) { return gap_between_boxes(a_half, a_pose, b_half, b_pose) }
+    if !is_simple(a) || !is_simple(b) {
+        return way_between(a, b, as_seen_by(a_pose, b_pose), std.f32.INFINITY).gap
+    }
     // No reach at all is ever enough, so there is always only the gap.
     touch(a, a_pose, b, b_pose, std.f32.NEG_INFINITY).apart
+}
+
+/// Balls, boxes and capsules say exactly how far they are apart.
+priv fn is_simple(shape: Shape) -> bool {
+    match shape {
+        .Ball(_) | .Box(_) | .Capsule { .. } => true
+        .Cylinder { .. } | .Tapered { .. } | .Hull(_) | .Compound(_) => false
+    }
 }
 
 /// The largest gap in any of the fifteen directions of `touch_boxes`, which settles for one that is nearly as
