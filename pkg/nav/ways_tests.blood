@@ -1,0 +1,184 @@
+/// Ways, rays and slides, against a slow search of the same ground.
+namespace rubra.nav
+
+/// A yard with blocks in it.
+priv fn yard() -> World {
+    let world = World {}
+    add_ground(mut world, 0.0, 0.0, 16.0, 12.0)
+    for (x, z, wide, deep) in [
+        (3.0f32, 2.0f32, 2.0f32, 5.0f32)
+        (8.0, 6.0, 1.0, 6.0)
+        (10.0, 2.0, 4.0, 1.5)
+        (6.0, 1.0, 1.0, 1.0)
+    ] {
+        add_box(mut world, point(x, 0.0, z), point(x + wide, 3.0, z + deep))
+    }
+    world
+}
+
+/// Whether there is floor at the height of the yard, and not only on a roof.
+priv fn is_ground(map: Map, x: f32, z: f32) -> bool { map.height_at(point(x, 0.0, z)) == .Some(0.0) }
+
+/// Whether there is floor at a place or a hair beside it, so that a line along an edge counts.
+priv fn is_free(map: Map, x: f32, z: f32) -> bool {
+    for (dx, dz) in [(0.002f32, 0.002f32), (-0.002, 0.002), (0.002, -0.002), (-0.002, -0.002)] {
+        if is_ground(map, x + dx, z + dz) { return true }
+    }
+    false
+}
+
+priv fn is_clear(map: Map, a: math.Vec3, b: math.Vec3) -> bool {
+    let steps = (a.distance(b) / 0.03).to_u64() + 1
+    for i in 0..=steps {
+        let at = a.lerp(b, i.to_f32() / steps.to_f32())
+        if !is_free(map, at.x, at.z) { return false }
+    }
+    true
+}
+
+/// The corners of cells around which a shortest way can bend: those with floor on three sides.
+priv fn bends(map: Map) -> Vec<math.Vec3> {
+    let cell = map.ground.cell
+    let found: Vec<math.Vec3> = []
+    for k in 1..map.ground.down {
+        for i in 1..map.ground.across {
+            let x = map.ground.low_x + i.to_f32() * cell
+            let z = map.ground.low_z + k.to_f32() * cell
+            let floors: u64 = 0
+            for (dx, dz) in [(0.5f32, 0.5f32), (-0.5, 0.5), (0.5, -0.5), (-0.5, -0.5)] {
+                if is_ground(map, x + dx * cell, z + dz * cell) { floors += 1 }
+            }
+            if floors == 3 { found.push(point(x, 0.0, z)) }
+        }
+    }
+    found
+}
+
+/// The length of the shortest way that bends only at such corners.
+priv fn shortest(map: Map, corners: Vec<math.Vec3>, from: math.Vec3, to: math.Vec3) -> f32 {
+    let places: Vec<math.Vec3> = [from, to]
+    for corner in corners { places.push(corner) }
+    let far = Vec.filled(places.len(), std.f32.INFINITY)
+    let done = Vec.filled(places.len(), false)
+    far[0] = 0.0
+    loop () {
+        let next: Option<u64> = .None
+        let least = std.f32.INFINITY
+        for i in 0..places.len() {
+            if !done[i] && far[i] < least {
+                least = far[i]
+                next = .Some(i)
+            }
+        }
+        let .Some(at) = next else { return far[1] }
+        if at == 1 { return far[1] }
+        done[at] = true
+        for i in 0..places.len() {
+            let total = least + places[at].distance(places[i])
+            if done[i] || total >= far[i] { continue }
+            if is_clear(map, places[at], places[i]) { far[i] = total }
+        }
+        continue()
+    }
+}
+
+priv fn length_of(points: Vec<math.Vec3>) -> f32 {
+    let sum: f32 = 0.0
+    for i in 1..points.len() { sum += points[i - 1].distance(points[i]) }
+    sum
+}
+
+test "nav.path: a way is at most 3% longer than the shortest there is, and all of it is on the map" {
+    let map = map_of(yard())?
+    let corners = bends(map)
+    let finder = Finder.new()
+    let way = Way {}
+    let state: u64 = 21
+    let tried: u64 = 0
+    let worst: f32 = 1.0
+    while tried < 60 {
+        let from = point(
+            (chance(mut state) % 160).to_f32() / 10.0,
+            0.0,
+            (chance(mut state) % 120).to_f32() / 10.0,
+        )
+        let to = point(
+            (chance(mut state) % 160).to_f32() / 10.0,
+            0.0,
+            (chance(mut state) % 120).to_f32() / 10.0,
+        )
+        if !is_ground(map, from.x, from.z) || !is_ground(map, to.x, to.z) { continue }
+        tried += 1
+        assert finder.find(map, from, to, mut way, Costs.new())
+        assert way.reached && way.points[0] == from
+        for i in 1..way.points.len() { assert is_clear(map, way.points[i - 1], way.points[i]) }
+        assert way.points[way.points.len() - 1].distance(to) < 0.001
+        let best = shortest(map, corners, from, to)
+        if best > 0.1 { worst = std.num.max(worst, length_of(way.points) / best) }
+    }
+    assert worst <= 1.03
+}
+
+test "nav.path: costs make a way go around mud, and a forbidden kind is not entered" {
+    let world = World {}
+    add_ground(mut world, 0.0, 0.0, 12.0, 8.0)
+    let map = map_of(world)?
+    let mud = Area { low: point(4.0, -0.1, 0.0), high: point(7.0, 0.1, 6.0) }
+    map.set_kind(mud, 1u8)
+    let finder = Finder.new()
+    let way = Way {}
+    let (from, to) = (point(1.0, 0.0, 2.0), point(11.0, 0.0, 2.0))
+    let how = Costs.new()
+    assert finder.find(map, from, to, mut way, how) && std.f32.abs(way.cost - 10.0) < 0.01
+    how.set(1u8, 5.0)
+    assert finder.find(map, from, to, mut way, how)
+    assert way.points.len() > 2 && way.cost > 11.0 && way.cost < 17.0
+    how.set(1u8, 0.0)
+    assert finder.find(map, from, to, mut way, how) && way.reached
+    for i in 1..way.points.len() {
+        let middle = way.points[i - 1].lerp(way.points[i], 0.5)
+        assert !(middle.x > 4.1 && middle.x < 6.9 && middle.z < 5.9)
+    }
+}
+
+test "nav.path: a blocked door ends the way before it, and a place beside the map counts as the nearest" {
+    let map = map_of(rooms(1.0))?
+    let finder = Finder.new()
+    let way = Way {}
+    let (from, to) = (point(2.0, 0.0, 1.0), point(8.0, 0.0, 5.0))
+    assert finder.find(map, from, to, mut way, Costs.new()) && way.reached
+    map.block(Area { low: point(4.9, 0.0, 2.5), high: point(5.1, 2.0, 3.5) })
+    assert finder.find(map, from, to, mut way, Costs.new()) && !way.reached
+    let end = way.points[way.points.len() - 1]
+    assert end.x < 5.0 && end.distance(to) < 4.0
+
+    assert finder.find(map, point(-3.0, 0.0, 1.0), point(2.0, 0.0, 9.0), mut way, Costs.new())
+    assert way.reached && way.points[0].x > 0.2 && way.points[way.points.len() - 1].z < 5.8
+}
+
+test "nav.path: a ray goes as far as one can walk straight, and a slide goes on along the wall" {
+    let map = map_of(rooms(1.0))?
+    let from = point(2.0, 0.0, 1.0)
+    let .Some(free) = map.ray(from, point(4.0, 0.0, 5.0)) else { assert false; return }
+    assert free.wall.is_none() && free.point.distance(point(4.0, 0.0, 5.0)) < 0.001
+    let .Some(stopped) = map.ray(from, point(8.0, 0.0, 1.0)) else { assert false; return }
+    assert stopped.wall == .Some(math.Vec3.NEG_X) && stopped.point.x > 4.4 && stopped.point.x < 4.71
+    let .Some(door) = map.ray(point(2.0, 0.0, 3.0), point(8.0, 0.0, 3.0)) else { assert false; return }
+    assert door.wall.is_none()
+    let .Some(slid) = map.slide(from, point(8.0, 0.0, 2.0)) else { assert false; return }
+    assert slid.x > 4.4 && slid.x < 4.71 && std.f32.abs(slid.z - 2.0) < 0.02
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_again(mut finder: Finder, map: Map, mut way: Way, how: Costs) -> bool {
+    finder.find(map, point(1.0, 0.0, 1.0), point(15.0, 0.0, 11.0), mut way, how)
+}
+
+test "nav.path: the second search asks for no memory" {
+    let map = map_of(yard())?
+    let finder = Finder.new()
+    let way = Way {}
+    let how = Costs.new()
+    assert finder.find(map, point(1.0, 0.0, 1.0), point(15.0, 0.0, 11.0), mut way, how)
+    assert find_again(mut finder, map, mut way, how) && way.reached
+}

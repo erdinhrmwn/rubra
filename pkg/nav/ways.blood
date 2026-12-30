@@ -1,0 +1,244 @@
+/// Ways over a map: which rectangles to go through.
+namespace rubra.nav
+
+/// Where a way may cross a portal while rectangles are chosen: its ends and three places between. The corners
+/// are cut afterwards, so this only has to choose well.
+priv const PLACES: u64 = 5
+
+/// What each kind of ground costs to cross, as a factor on the length.
+pub struct Costs { priv factors: Vec<f32> }
+
+/// Every kind costs its length.
+pub fn Costs.new() -> Costs { Costs { factors: [] } }
+
+/// Says what a kind costs for each metre: 3 for mud that one wades through, 0 where nobody may go.
+pub fn Costs.set(mut costs: Costs, kind: u8, factor: f32) requires factor >= 0.0 && factor < 1.0e6 {
+    while costs.factors.len() <= kind.to_u64() { costs.factors.push(1.0) }
+    costs.factors[kind.to_u64()] = factor
+}
+
+priv fn factor_of(costs: Costs, kind: u8) -> f32 {
+    if kind.to_u64() >= costs.factors.len() { return 1.0 }
+    costs.factors[kind.to_u64()]
+}
+
+/// The smallest factor that is not zero, for a guess that is never too high.
+priv fn cheapest(costs: Costs) -> f32 {
+    let least: f32 = 1.0
+    for factor in costs.factors {
+        if factor > 0.0 { least = std.num.min(least, factor) }
+    }
+    least
+}
+
+/// A way to walk.
+pub struct Way {
+    /// From where one is to where one gets, corner by corner.
+    pub points: Vec<math.Vec3> = []
+    /// Whether it ends where it was meant to. When not, it ends as close to there as one can come.
+    pub reached: bool = false
+    /// Its length, each metre times the factor of its ground.
+    pub cost: f32 = 0.0
+}
+
+/// What a search needs. Kept and used again, so that the next search asks for no memory.
+pub struct Finder {
+    /// For each place on each portal: the cost to there, the place before, and which search noted it.
+    priv prices: Vec<f32>
+    priv before: Vec<u32>
+    priv seen: Vec<u32>
+    priv search: u32
+    priv next: std.BinaryHeap<std.Reverse<(u64, u32)>>
+    /// The portals that the way goes through, from the first.
+    priv through: Vec<u32>
+    /// Where the way goes through each of them.
+    priv crossings: Vec<math.Vec3>
+}
+
+/// A finder. It grows with the largest map that it has seen.
+pub fn Finder.new() -> Finder {
+    let next = std.BinaryHeap.new()
+    Finder { prices: [], before: [], seen: [], search: 0, next, through: [], crossings: [] }
+}
+
+/// The number of the place where a search begins.
+priv const START: u32 = 4_294_967_295
+
+/// One search and how close it has come.
+priv struct Aim {
+    goal: math.Vec3
+    goal_rect: u32
+    guess: f32
+    /// The price of the best way to the goal so far, and the place that it goes on from.
+    best: f32
+    last: u32
+    /// The place that was closest to the goal, for when it cannot be reached.
+    closest: f32
+    nearest: u32
+}
+
+/// Writes the way from `from` to `to` into `way`. Both are moved onto the map first. False when there is no
+/// map to walk on, and nothing is in the way then. Whether it gets all the way is in `way.reached`.
+pub fn Finder.find(
+    mut finder: Finder,
+    map: Map,
+    from: math.Vec3,
+    to: math.Vec3,
+    mut way: Way,
+    how: Costs,
+) -> bool {
+    way.points.clear()
+    way.reached = false
+    way.cost = 0.0
+    let .Some(start) = spot_of(map, from) else { return false }
+    let .Some(goal) = spot_of(map, to) else { return false }
+
+    start_search(mut finder, map.portals.len() * PLACES)
+    let guess = cheapest(how)
+    let aim = Aim {
+        goal: goal.point
+        goal_rect: goal.rect
+        guess
+        best: std.f32.INFINITY
+        last: START
+        closest: start.point.distance(goal.point)
+        nearest: START
+    }
+    go_on(mut finder, map, how, start.rect, start.point, 0.0, START, mut aim)
+    while finder.next.pop() is .Some(entry) {
+        let (hoped, place) = std.Reverse.into_inner(entry)
+        if hoped >= rank(aim.best) { break }
+        let at = place.to_u64()
+        let price = finder.prices[at]
+        let point = place_of(map, at)
+        if hoped > rank(price + point.distance(aim.goal) * guess) { continue }
+        go_on(mut finder, map, how, map.portals[at / PLACES].into, point, price, place, mut aim)
+    }
+
+    way.reached = aim.best < std.f32.INFINITY
+    let end_point = if way.reached { goal.point } else if aim.nearest == START {
+        within(map, map.rects[start.rect.to_u64()], goal.point)
+    } else {
+        place_of(map, aim.nearest.to_u64())
+    }
+    go_back(mut finder, if way.reached { aim.last } else { aim.nearest })
+    straighten(map, finder.through, start.point, end_point, mut way.points, mut finder.crossings)
+    way.cost = price_of_way(map, how, finder.through, finder.crossings, start, end_point)
+    true
+}
+
+/// The length of the way, each stretch times the factor of the rectangle that it crosses.
+priv fn price_of_way(
+    map: Map,
+    how: Costs,
+    through: Vec<u32>,
+    crossings: Vec<math.Vec3>,
+    start: Spot,
+    end: math.Vec3,
+) -> f32 {
+    let sum: f32 = 0.0
+    let at = start.point
+    let number = start.rect
+    for i in 0..through.len() {
+        let factor = factor_of(how, map.rects[number.to_u64()].kind)
+        sum += at.distance(crossings[i]) * (if factor > 0.0 { factor } else { 1.0 })
+        at = crossings[i]
+        number = map.portals[through[i].to_u64()].into
+    }
+    let factor = factor_of(how, map.rects[number.to_u64()].kind)
+    sum + at.distance(end) * (if factor > 0.0 { factor } else { 1.0 })
+}
+
+priv fn start_search(mut finder: Finder, count: u64) {
+    while finder.seen.len() < count {
+        finder.prices.push(0.0)
+        finder.before.push(0)
+        finder.seen.push(0)
+    }
+    if finder.search == std.u32.MAX {
+        for i in 0..finder.seen.len() { finder.seen[i] = 0 }
+        finder.search = 0
+    }
+    finder.search += 1
+    finder.next.clear()
+}
+
+/// A price as a whole number that sorts the same way, in millimetres.
+priv fn rank(price: f32) -> u64 {
+    if price >= 1.0e15 { return std.u64.MAX }
+    (price * 1000.0).to_u64()
+}
+
+/// A place on a portal, from its left end to its right.
+priv fn place_of(map: Map, place: u64) -> math.Vec3 {
+    let portal = map.portals[place / PLACES]
+    let share = (place % PLACES).to_f32() / (PLACES - 1).to_f32()
+    portal.left.lerp(portal.right, share)
+}
+
+/// The point of a rectangle that is closest to another, as seen from above.
+priv fn within(map: Map, rect: Rect, point: math.Vec3) -> math.Vec3 {
+    let (low, high) = bounds_of(map, rect)
+    let x = std.f32.clamp(point.x, low.x, high.x)
+    let z = std.f32.clamp(point.z, low.z, high.z)
+    lifted(map, rect, x, z)
+}
+
+/// Looks at all that can be got to in a straight line through one rectangle.
+priv fn go_on(
+    mut finder: Finder,
+    map: Map,
+    how: Costs,
+    number: u32,
+    from: math.Vec3,
+    price: f32,
+    place: u32,
+    mut aim: Aim,
+) {
+    let rect = map.rects[number.to_u64()]
+    let factor = factor_of(how, rect.kind)
+    // One can always leave a kind that is forbidden, when one is in it from the start.
+    let step = if factor > 0.0 { factor } else { 1.0 }
+    if number == aim.goal_rect && factor > 0.0 {
+        let total = price + from.distance(aim.goal) * factor
+        if total < aim.best {
+            aim.best = total
+            aim.last = place
+        }
+    }
+    for i in rect.opens..rect.ends {
+        let portal = map.portals[i.to_u64()]
+        if factor_of(how, map.rects[portal.into.to_u64()].kind) <= 0.0 { continue }
+        for k in 0..PLACES {
+            let other = i.to_u64() * PLACES + k
+            let point = place_of(map, other)
+            let total = price + from.distance(point) * step
+            if finder.seen[other] == finder.search && finder.prices[other] <= total { continue }
+            finder.seen[other] = finder.search
+            finder.prices[other] = total
+            finder.before[other] = place
+            let left = point.distance(aim.goal)
+            if left < aim.closest {
+                aim.closest = left
+                aim.nearest = other.to_u32()
+            }
+            finder.next.push(std.Reverse.new((rank(total + left * aim.guess), other.to_u32())))
+        }
+    }
+}
+
+/// Lists the portals that lead to a place, from the first.
+priv fn go_back(mut finder: Finder, last: u32) {
+    finder.through.clear()
+    let at = last
+    while at != START {
+        finder.through.push((at.to_u64() / PLACES).to_u32())
+        at = finder.before[at.to_u64()]
+    }
+    let count = finder.through.len()
+    for i in 0..count / 2 {
+        let first = finder.through[i]
+        finder.through[i] = finder.through[count - 1 - i]
+        finder.through[count - 1 - i] = first
+    }
+}

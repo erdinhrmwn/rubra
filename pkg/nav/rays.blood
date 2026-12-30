@@ -1,0 +1,97 @@
+/// Straight lines over a map: how far one gets, and going along what is in the way.
+namespace rubra.nav
+
+/// How often a slide turns along another wall in one go.
+priv const TURNS: u64 = 3
+
+/// How far one gets in a straight line.
+@derive(Copy)
+pub struct Reach {
+    /// Where one ends up.
+    pub point: math.Vec3
+    /// The wall or edge that stopped one, as the direction away from it. Nothing when one got there.
+    pub wall: Option<math.Vec3>
+}
+
+/// Goes from `from` straight towards `to` for as long as there is floor. Heights follow the floors, so only
+/// where `to` is on the ground counts. Nothing when there is nowhere to walk.
+pub fn Map.ray(map: Map, from: math.Vec3, to: math.Vec3) -> Option<Reach> {
+    let .Some(start) = spot_of(map, from) else { return .None }
+    if !to.is_finite() { return .None }
+
+    .Some(walk_line(map, start.rect, start.point, to))
+}
+
+priv fn walk_line(map: Map, first: u32, from: math.Vec3, to: math.Vec3) -> Reach {
+    let number = first
+    let slack = map.ground.cell * 0.001
+    let dx = to.x - from.x
+    let dz = to.z - from.z
+    // No line goes through more rectangles than there are.
+    for _ in 0..=map.rects.len() {
+        let rect = map.rects[number.to_u64()]
+        let (low, high) = bounds_of(map, rect)
+        // The share of the line at which it leaves through a side along x and along z.
+        let out_x = if dx > 0.0 { (high.x - from.x) / dx } else if dx < 0.0 { (low.x - from.x) / dx } else {
+            std.f32.INFINITY
+        }
+        let out_z = if dz > 0.0 { (high.z - from.z) / dz } else if dz < 0.0 { (low.z - from.z) / dz } else {
+            std.f32.INFINITY
+        }
+        let out = std.num.min(out_x, out_z)
+        if out >= 1.0 { return Reach { point: lifted(map, rect, to.x, to.z), wall: .None } }
+
+        let x = from.x + dx * out
+        let z = from.z + dz * out
+        let through_x = out_x <= out_z
+        let next = beside(map, rect, x, z, through_x, slack)
+        let .Some(into) = next else {
+            let away = if through_x {
+                math.Vec3 { x: if dx > 0.0 { -1.0 } else { 1.0 }, y: 0.0, z: 0.0 }
+            } else {
+                math.Vec3 { x: 0.0, y: 0.0, z: if dz > 0.0 { -1.0 } else { 1.0 } }
+            }
+            return Reach { point: lifted(map, rect, x, z), wall: .Some(away) }
+        }
+        number = into
+    }
+    Reach { point: from, wall: .None }
+}
+
+/// The rectangle behind a portal that the line leaves through, at these places on the ground.
+priv fn beside(map: Map, rect: Rect, x: f32, z: f32, through_x: bool, slack: f32) -> Option<u32> {
+    for i in rect.opens..rect.ends {
+        let portal = map.portals[i.to_u64()]
+        let (a, b) = (portal.left, portal.right)
+        let is_on = if through_x {
+            std.f32.abs(a.x - x) <= slack && std.f32.abs(b.x - x) <= slack
+                && z >= std.num.min(a.z, b.z) - slack && z <= std.num.max(a.z, b.z) + slack
+        } else {
+            std.f32.abs(a.z - z) <= slack && std.f32.abs(b.z - z) <= slack
+                && x >= std.num.min(a.x, b.x) - slack && x <= std.num.max(a.x, b.x) + slack
+        }
+        if is_on { return .Some(portal.into) }
+    }
+    .None
+}
+
+/// Like `ray`, but goes on along what is in the way, as a character does who is pushed against a wall.
+pub fn Map.slide(map: Map, from: math.Vec3, to: math.Vec3) -> Option<math.Vec3> {
+    let .Some(start) = spot_of(map, from) else { return .None }
+    if !to.is_finite() { return .None }
+
+    let at = start
+    let target = to
+    for _ in 0..TURNS {
+        let reach = walk_line(map, at.rect, at.point, target)
+        let .Some(wall) = reach.wall else { return .Some(reach.point) }
+        let rest = target.sub(reach.point)
+        let along = rest.sub(wall.scale(rest.dot(wall)))
+        // Off the wall by a hair, so that the next line starts inside.
+        let off = reach.point.add(wall.scale(map.ground.cell * 0.002))
+        let .Some(spot) = spot_of(map, off) else { return .Some(reach.point) }
+        at = spot
+        target = spot.point.add(math.Vec3 { x: along.x, y: 0.0, z: along.z })
+    }
+    .Some(at.point)
+}

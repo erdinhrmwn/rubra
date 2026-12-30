@@ -353,6 +353,37 @@ pub fn Map.unblock(mut map: Map, area: Area)
 
 Opens what `block` closed.
 
+## Reach
+
+```blood
+@derive(Copy)
+pub struct Reach {
+    /// Where one ends up.
+    pub point: math.Vec3
+    /// The wall or edge that stopped one, as the direction away from it. Nothing when one got there.
+    pub wall: Option<math.Vec3>
+}
+```
+
+How far one gets in a straight line.
+
+## Map.ray
+
+```blood
+pub fn Map.ray(map: Map, from: math.Vec3, to: math.Vec3) -> Option<Reach>
+```
+
+Goes from `from` straight towards `to` for as long as there is floor. Heights follow the floors, so only
+where `to` is on the ground counts. Nothing when there is nowhere to walk.
+
+## Map.slide
+
+```blood
+pub fn Map.slide(map: Map, from: math.Vec3, to: math.Vec3) -> Option<math.Vec3>
+```
+
+Like `ray`, but goes on along what is in the way, as a character does who is pushed against a wall.
+
 ## limit
 
 ```blood
@@ -418,3 +449,75 @@ pub fn dodge(
 ```
 
 Away from where somebody who moves will be.
+
+## Costs
+
+```blood
+pub struct Costs { priv factors: Vec<f32> }
+```
+
+What each kind of ground costs to cross, as a factor on the length.
+
+## Costs.new
+
+```blood
+pub fn Costs.new() -> Costs
+```
+
+Every kind costs its length.
+
+## Costs.set
+
+```blood
+pub fn Costs.set(mut costs: Costs, kind: u8, factor: f32) requires factor >= 0.0 && factor < 1.0e6
+```
+
+Says what a kind costs for each metre: 3 for mud that one wades through, 0 where nobody may go.
+
+## Way
+
+```blood
+pub struct Way {
+    /// From where one is to where one gets, corner by corner.
+    pub points: Vec<math.Vec3> = []
+    /// Whether it ends where it was meant to. When not, it ends as close to there as one can come.
+    pub reached: bool = false
+    /// Its length, each metre times the factor of its ground.
+    pub cost: f32 = 0.0
+}
+```
+
+A way to walk.
+
+## Finder
+
+```blood
+pub struct Finder {
+}
+```
+
+What a search needs. Kept and used again, so that the next search asks for no memory.
+
+## Finder.new
+
+```blood
+pub fn Finder.new() -> Finder
+```
+
+A finder. It grows with the largest map that it has seen.
+
+## Finder.find
+
+```blood
+pub fn Finder.find(
+    mut finder: Finder,
+    map: Map,
+    from: math.Vec3,
+    to: math.Vec3,
+    mut way: Way,
+    how: Costs,
+) -> bool
+```
+
+Writes the way from `from` to `to` into `way`. Both are moved onto the map first. False when there is no
+map to walk on, and nothing is in the way then. Whether it gets all the way is in `way.reached`.
