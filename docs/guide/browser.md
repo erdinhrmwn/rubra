@@ -67,7 +67,7 @@ The hero is in the middle of the picture, so it runs to where the finger is. Key
 
 Nobody has tried it on a real phone yet, so do not promise that it works there. Chrome can play one: open the developer tools with Option, Command and I, and press the button with the phone and the tablet. The mouse is a finger then.
 
-The menus of [`rubra.game`](../../pkg/game/README.md) know fingers already. Their "Quit" cannot close a page. The game ends, and the page offers to play it again.
+The menus of [`rubra.game`](../../pkg/game/README.md) know fingers already. Their "Quit" cannot close a page: the game ends, and the page offers to play it again. A game from [Begin](begin.md) can leave the button out there, and keep it on the Mac: write `game.play.can_quit = rubra.macos.CAN_QUIT` above the loop.
 
 ## Give it to others
 

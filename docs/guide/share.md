@@ -16,7 +16,7 @@ An `.app`, which is what a Mac calls a program with everything that belongs to i
 
 | Goes along | Stays here |
 |---|---|
-| The program, and every file in the folder of the game: `levels/`, `models/`, `sounds/`, your list of licences | Files that end with `.blood`, `package.lock`, folders called `testdata`, and whatever begins with a dot |
+| The program, and every file in the folder of the game: `levels/`, `models/`, `sounds/`, your list of licences | Files that end with `.blood`, the `README.md` of the game, `package.lock`, folders called `testdata`, and whatever begins with a dot |
 
 The command lists what went along. Look through that list. A picture that you only tried out is in there as well, and with it whatever its licence says.
 
