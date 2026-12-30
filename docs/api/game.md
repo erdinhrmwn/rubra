@@ -3,6 +3,23 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/game/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Play.name_act
+
+```blood
+pub fn Play.name_act<A: Copy + Eq>(mut play: Play<A>, act: A, name: str)
+```
+
+Puts an act onto the page for keys, by a name for the player. Its keys are kept under this name as well.
+Acts that are left out keep their usual keys.
+
+## Play.called
+
+```blood
+pub fn Play.called<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: A) -> str
+```
+
+What to press for an act, as it is called on the device that was used last, such as for a hint.
+
 ## Assets
 
 ```blood
@@ -225,6 +242,310 @@ pub fn Developer.end(mut developer: Developer, mut sheet: rubra.draw2d.Sheet) ne
 
 Ends a frame, and writes the graph into the upper right corner when it is shown. Each column is a frame,
 and its colours are the parts. The lines are where 120 and 60 frames a second would be missed.
+
+## Page
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum Page { Playing, First, Paused, Settings, Keys, Own(u64) }
+```
+
+What is open. `Own` are pages of the game, with numbers that it gives them.
+
+## Wish
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum Wish {
+    Nothing
+    /// The game begins, the first time or once more. Make everything as it is at the beginning.
+    Start
+    Quit
+}
+```
+
+What the player wants from the game.
+
+## Leads
+
+```blood
+@derive(Copy, Eq)
+pub enum Leads {
+    To(Page)
+    /// `Play.was_chosen` says so for one frame, and the menu stays open.
+    Tells(u64)
+}
+```
+
+What happens when an entry of the game in a ready menu is pressed.
+
+## Play
+
+```blood
+pub struct Play<A> {
+    /// Stands above the first menu.
+    pub title: str
+    /// Seconds that went by for the game: 0 while a menu is open.
+    pub seconds: f32
+    /// What the player has set. It is kept as soon as it is another one, also when the game changes it.
+    pub settings: Settings
+    /// Which keys cause what. They are as the player wants them.
+    pub controls: rubra.input.Controls<A>
+    /// The widgets of the menus. Pages of the game are made with them, and `ui.looks` changes all pages.
+    pub ui: rubra.ui.Ui
+    /// What "Play" opens in the first menu. Another page than `Playing` is one of the game, such as to choose
+    /// a level.
+    pub plays: Page
+    /// Whether there is a "Quit". A page in a browser cannot end itself.
+    pub can_quit: bool
+    /// Which volumes the player can set. A game without wind and water leaves `Surroundings` out.
+    pub volumes: Vec<rubra.audio.Bus>
+    /// What went wrong with reading or keeping the settings, for the player. It stands on their page.
+    pub problem: str
+}
+```
+
+The menus of a game, its settings, and its keys. Keep one, and give it the input first in each frame.
+
+```blood
+match play.begin(mut window.input, mut window.sheet, window.seconds) {
+    .Start => { level = first_level() }
+    .Quit => { window.quit() }
+    .Nothing => {}
+}
+level.advance(play.seconds)
+```
+
+## Play.new
+
+```blood
+pub fn Play.new<A: Copy + Eq>(
+    title: str,
+    move controls: rubra.input.Controls<A>,
+) -> Play<A> needs { rubra.core.Files }
+```
+
+Menus that begin with the first one, and the settings as they were the last time. `controls` have the
+usual keys, to which the player can go back.
+
+```blood
+let play = rubra.game.Play.new("Hop", move controls)
+play.name_act(.Jump, "Jump")
+```
+
+## Play.add_entry
+
+```blood
+pub fn Play.add_entry<A>(mut play: Play<A>, page: Page, text: str, leads: Leads)
+requires page is .First | .Paused | .Settings
+```
+
+Adds an entry of the game to a ready menu: the first one, the pause or the settings.
+
+```blood
+play.add_entry(.Paused, "Levels", .To(.Own(LEVELS)))
+play.add_entry(.Paused, "Save", .Tells(SAVE))
+```
+
+## Play.was_chosen
+
+```blood
+pub fn Play.was_chosen<A>(play: Play<A>, number: u64) -> bool
+```
+
+Whether an entry was pressed in this frame that tells this number.
+
+## Play.page
+
+```blood
+pub fn Play.page<A>(play: Play<A>) -> Page
+```
+
+What is open now.
+
+## Play.is_playing
+
+```blood
+pub fn Play.is_playing<A>(play: Play<A>) -> bool
+```
+
+Whether no menu is open, so that the game goes on. What the game writes over its picture, such as points,
+would lie over a menu, so leave it out then.
+
+## Play.open
+
+```blood
+pub fn Play.open<A>(mut play: Play<A>, page: Page)
+```
+
+Opens a page, or closes all with `.Playing`. From a page of the game, Escape leads back to the menu that
+it was opened from. When it was opened while the game went on there is none, so ask `ui.went_back` when
+Escape shall close it.
+
+```blood
+if level.is_won() { play.open(.Own(WON)) }
+```
+
+## Play.pause
+
+```blood
+pub fn Play.pause<A>(mut play: Play<A>)
+```
+
+Pauses the game, if no menu is open. Do it when the window is no longer in front:
+
+```blood
+if !window.is_in_front { play.pause() }
+```
+
+## Play.go_back
+
+```blood
+pub fn Play.go_back<A>(mut play: Play<A>)
+```
+
+Goes back to the page before this one, or into the game when there is none.
+
+## Play.begin
+
+```blood
+pub fn Play.begin<A: Copy + Eq>(
+    mut play: Play<A>,
+    mut input: rubra.input.Input,
+    mut sheet: rubra.draw2d.Sheet,
+    seconds: f32,
+) -> Wish needs { rubra.core.Files }
+```
+
+Begins a frame: shows the menu that is open, takes out of the input what is meant for it, and says what
+the player wants. Do it before the game looks at the input.
+
+## Play.shows
+
+```blood
+pub fn Play.shows<A>(play: Play<A>, number: u64) -> bool
+```
+
+Whether the game shall ask for the widgets of one of its pages now. End it with `end_page`.
+
+```blood
+if play.shows(LEVELS) {
+    play.ui.window("Choose a level", 320.0)
+    if play.ui.button("The meadow") { play.open(.Playing) }
+    play.end_page(mut window.sheet)
+}
+```
+
+## Play.end_page
+
+```blood
+pub fn Play.end_page<A>(mut play: Play<A>, mut sheet: rubra.draw2d.Sheet) requires play.shown.is_some()
+```
+
+Ends a page of the game, and draws it. Escape goes back from it, if it was opened from another page.
+
+## Play.pressed
+
+```blood
+pub fn Play.pressed<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: A) -> bool
+```
+
+Whether an act began since the last frame. It keeps quiet while a menu is open, as the others here do.
+
+## Play.held
+
+```blood
+pub fn Play.held<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: A) -> bool
+```
+
+Whether an act is held.
+
+## Play.released
+
+```blood
+pub fn Play.released<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: A) -> bool
+```
+
+Whether an act ended since the last frame.
+
+## Play.way
+
+```blood
+pub fn Play.way<A: Copy + Eq>(
+    play: Play<A>,
+    input: rubra.input.Input,
+    left: A,
+    right: A,
+    up: A,
+    down: A,
+) -> math.Vec2
+```
+
+Where four acts point together, and the left stick with them, no longer than 1. `y` is above 0 for up.
+
+## SETTINGS
+
+```blood
+pub const SETTINGS: str = "settings"
+```
+
+The settings are kept under this name, beside the saves of the game.
+
+## Settings
+
+```blood
+@derive(std.Json, Eq)
+pub struct Settings {
+    /// From 0 to 1: everything together, and its parts.
+    pub volume: f32 = 1.0
+    pub music: f32 = 1.0
+    pub effects: f32 = 1.0
+    pub surroundings: f32 = 1.0
+    /// How many times as large as usual, from 1 to 2.
+    pub text_size: f32 = 1.0
+    pub is_full_screen: bool = false
+    /// Keys and buttons that the player has changed. It is empty as long as all are the usual ones.
+    pub keys: Vec<ActKeys> = []
+    /// Those for the pause.
+    pub pause: Vec<str> = []
+}
+```
+
+Volumes, size of the text, full screen and keys.
+
+## ActKeys
+
+```blood
+@derive(std.Json, Eq)
+pub struct ActKeys { pub act: str, pub keys: Vec<str> }
+```
+
+Keys and buttons of an act, by the names that `Source.name` of `rubra.input` gives them.
+
+## Play.set_volumes
+
+```blood
+pub fn Play.set_volumes<A>(mut play: Play<A>, mut mixer: rubra.audio.Mixer)
+```
+
+Makes everything as loud as the player wants it. Do it in each frame: the mixer is only told what is new.
+
+```blood
+play.set_volumes(mut window.mixer)
+```
+
+## Play.wants_full_screen
+
+```blood
+pub fn Play.wants_full_screen<A>(mut play: Play<A>) -> Option<bool>
+```
+
+Whether the window shall fill the screen or no longer do so, once after each change. Only the window can
+do that:
+
+```blood
+if play.wants_full_screen() is .Some(yes) { window.set_full_screen(yes) }
+```
 
 ## Watch
 

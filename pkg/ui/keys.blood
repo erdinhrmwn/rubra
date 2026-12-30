@@ -30,14 +30,18 @@ priv struct Keys {
     is_known: bool = false
     /// Whether it has to come into view.
     shall_show: bool = false
-    /// Seconds that it is chosen, and that a press is still seen.
+    /// Seconds that it is chosen.
     seconds: f32 = 0.0
+    /// What was pressed last with keys, and for how many seconds that is still seen.
+    pressed: u64 = 0
     flash: f32 = 0.0
     /// What was chosen behind windows and popups, the outermost one first.
     left: [u64; 8] = [0; 8]
     left_count: u64 = 0
-    /// Where a stick or cross points, and seconds up to the next step.
+    /// Where a stick or cross points, the arrow that is held, by its place in `POINTING`, and seconds up to
+    /// the next step.
     way: Option<Way> = .None
+    arrow: u64 = NONE
     next_step: f32 = 0.0
     /// Buttons of gamepads that were pressed here and are still down.
     pads: [[bool; 6]; 4] = [[false; 6]; 4]
@@ -61,12 +65,12 @@ priv const POINTING: [(rubra.input.Key, Way); 8] = [
     (.Left, .Left), (.A, .Left), (.Right, .Right), (.D, .Right)
 ]
 
-/// Looks at keys and gamepads, and notes what they did to what was seen last.
-priv fn use_keys(mut ui: Ui, input: rubra.input.Input, seconds: f32, mut taken: Taken) {
+/// Looks at keys and gamepads, notes what they did to what was seen last, and takes that out of the input.
+priv fn use_keys(mut ui: Ui, mut input: rubra.input.Input, seconds: f32) {
     let has_choice = ui.before.any({ item => item.is_choosable && item.rank >= ui.lowest })
     let is_shortcut = input.command() || input.control() || input.alt()
     let are_ours = (has_choice || ui.lowest > 0) && !input.is_writing
-    // A window or popup leaves with Escape. Beside a panel the game gets the key unless it asked for it.
+    // Escape is only taken for somebody who wants to know, as the game may open or close something with it.
     let takes_back = are_ours && (ui.keys.is_back_wanted || ui.popup.is_some())
     ui.keys.are_ours = are_ours
     ui.keys.is_back_wanted = false
@@ -74,28 +78,24 @@ priv fn use_keys(mut ui: Ui, input: rubra.input.Input, seconds: f32, mut taken: 
     ui.keys.flash = std.f32.max(ui.keys.flash - seconds, 0.0)
 
     if !are_ours && opens_with_keys(input) { ui.keys.has_ring = true }
-    let does_press = false
-    let goes_back = false
-    if are_ours && !is_shortcut {
-        for (key, way) in POINTING {
-            if input.was_repeated(key) { go(mut ui, way) }
-        }
+    let is_ours = are_ours && !is_shortcut
+    let (does_press, goes_back) = use_pads(mut ui, mut input, are_ours, takes_back, seconds)
+    if is_ours {
         if input.was_repeated(.Tab) { go_on(mut ui, input.shift()) }
         page_with_keys(mut ui, input)
-        does_press = input.was_pressed(.Enter) || input.was_pressed(.Space)
-        goes_back = takes_back && input.was_pressed(.Escape)
+        does_press = does_press || input.was_pressed(.Enter) || input.was_pressed(.Space)
+        goes_back = goes_back || takes_back && input.was_pressed(.Escape)
     }
-    let by_pad = use_pads(mut ui, input, are_ours, takes_back, seconds, mut taken, mut goes_back)
-    if does_press || by_pad { press_chosen(mut ui) }
+    point_with_keys(mut ui, input, is_ours, seconds)
+    if does_press { press_chosen(mut ui) }
     if goes_back { go_back(mut ui) }
 
-    let is_ours = are_ours && !is_shortcut
-    ui.keys.enter = take_held(input, .Enter, is_ours, ui.keys.enter, mut taken)
-    ui.keys.space = take_held(input, .Space, is_ours, ui.keys.space, mut taken)
-    ui.keys.escape = take_held(input, .Escape, takes_back && !is_shortcut, ui.keys.escape, mut taken)
+    ui.keys.enter = take_held(mut input, .Enter, is_ours, ui.keys.enter)
+    ui.keys.space = take_held(mut input, .Space, is_ours, ui.keys.space)
+    ui.keys.escape = take_held(mut input, .Escape, takes_back && !is_shortcut, ui.keys.escape)
     if !is_ours { return }
-    for (key, _) in POINTING { hide(mut taken, key) }
-    for key in OTHER_KEYS { hide(mut taken, key) }
+    for (key, _) in POINTING { input.take_key(key) }
+    for key in OTHER_KEYS { input.take_key(key) }
 }
 
 /// Whether the player pressed something that a menu may be opened with, which then shows what is chosen.
@@ -111,18 +111,18 @@ priv fn opens_with_keys(input: rubra.input.Input) -> bool {
 /// Other keys that move between widgets, and are of no use to a game meanwhile.
 priv const OTHER_KEYS: [rubra.input.Key; 5] = [.Tab, .PageUp, .PageDown, .Home, .End]
 
-/// Keeps what happens to a key from the game, from when it goes down for a widget until it is up again. That
-/// it is held is still seen, as nobody could tell otherwise when it comes up.
+/// Keeps a key from the game, from when it goes down for a widget until it is up again, also when the menu is
+/// gone by then. Says whether it is still down.
 priv fn take_held(
-    input: rubra.input.Input,
+    mut input: rubra.input.Input,
     key: rubra.input.Key,
     is_ours: bool,
     was_ours: bool,
-    mut taken: Taken,
 ) -> bool {
     let is_mine = was_ours || is_ours && input.was_pressed(key)
-    if is_mine { silence(mut taken, key) }
-    is_mine && input.is_down(key)
+    let is_held = is_mine && input.is_down(key)
+    if is_mine { input.take_key(key) }
+    is_held
 }
 
 /// Scrolls what is chosen by a page, or to one of its ends.
@@ -145,17 +145,16 @@ priv fn scroll_of_chosen(ui: Ui) -> u64 {
     part
 }
 
-/// Looks at all gamepads. Says whether the lower button was pressed, and sets `goes_back` for the right one.
+/// Looks at all gamepads, and takes what widgets need. Says whether the lower button was pressed, and whether
+/// the right one was.
 priv fn use_pads(
     mut ui: Ui,
-    input: rubra.input.Input,
+    mut input: rubra.input.Input,
     are_ours: bool,
     takes_back: bool,
     seconds: f32,
-    mut taken: Taken,
-    mut goes_back: bool,
-) -> bool {
-    let does_press = false
+) -> (bool, bool) {
+    let (does_press, goes_back) = (false, false)
     let way: Option<Way> = .None
     for number in 0..rubra.input.PADS {
         let .Some(pad) = input.pad(number) else {
@@ -163,27 +162,28 @@ priv fn use_pads(
             continue
         }
         for i in 0..PAD_BUTTONS.len() {
-            let is_down = pad.is_down(PAD_BUTTONS[i])
             let was_ours = ui.keys.pads[number][i]
             let is_wanted = are_ours && (i != EAST || takes_back)
-            // A gamepad tells anew in each frame what is down, so what is hidden seems to be pressed again.
-            let is_new = pad.was_pressed(PAD_BUTTONS[i]) && !was_ours && is_wanted
-            if is_new && i == SOUTH { does_press = true }
-            if is_new && i == EAST { goes_back = true }
-            let is_mine = is_down && (was_ours || is_wanted)
-            ui.keys.pads[number][i] = is_mine
-            taken.pads[number][i] = is_mine || was_ours || is_new
+            if is_wanted && pad.was_pressed(PAD_BUTTONS[i]) {
+                if i == SOUTH { does_press = true }
+                if i == EAST { goes_back = true }
+            }
+            // It stays taken until it is up, also when the menu is gone by then.
+            if was_ours || is_wanted { input.take_button(number, PAD_BUTTONS[i]) }
+            ui.keys.pads[number][i] = (was_ours || is_wanted) && pad.is_down(PAD_BUTTONS[i])
         }
-        if !are_ours { continue }
-        taken.sticks[number] = true
         if way.is_none() { way = way_of_pad(pad, ui.keys.way) }
-        if std.f32.abs(pad.right.y) > 0.0 {
-            taken.right_sticks[number] = scroll_of_chosen(ui) != NONE
-            scroll_by(mut ui, scroll_of_chosen(ui), -pad.right.y * SCROLL_BY_STICK * ui.size * seconds)
-        }
+        if !are_ours { continue }
+        input.take_stick(number)
+        let part = scroll_of_chosen(ui)
+        if part == NONE { continue }
+        scroll_by(mut ui, part, -pad.right.y * SCROLL_BY_STICK * ui.size * seconds)
+        input.take_stick(number, true)
     }
-    repeat_way(mut ui, way, seconds)
-    does_press
+    let is_new = way != ui.keys.way
+    ui.keys.way = way
+    if way is .Some(there) { keep_going(mut ui, there, is_new, are_ours, seconds) }
+    (does_press, goes_back)
 }
 
 /// Where the cross or the left stick points, if it is far enough from the middle.
@@ -200,15 +200,35 @@ priv fn way_of_pad(pad: rubra.input.Pad, before: Option<Way>) -> Option<Way> {
     .Some(if y > 0.0 { .Up } else { .Down })
 }
 
-/// Goes one step when a stick or cross begins to point somewhere, and on and on after a while.
-priv fn repeat_way(mut ui: Ui, way: Option<Way>, seconds: f32) {
-    let is_new = way != ui.keys.way
-    ui.keys.way = way
-    let .Some(there) = way else { return }
+/// Goes by the arrow that went down last, for as long as it is held.
+priv fn point_with_keys(mut ui: Ui, input: rubra.input.Input, is_ours: bool, seconds: f32) {
+    let is_new = false
+    for i in 0..POINTING.len() {
+        if !input.was_pressed(POINTING[i].0) { continue }
+        ui.keys.arrow = i
+        is_new = true
+        keep_going(mut ui, POINTING[i].1, true, is_ours, seconds)
+    }
+    if ui.keys.arrow == NONE { return }
+    let (key, way) = POINTING[ui.keys.arrow]
+    if !input.is_down(key) {
+        ui.keys.arrow = NONE
+    } else if !is_new {
+        keep_going(mut ui, way, false, is_ours, seconds)
+    }
+}
+
+/// Goes one step when something begins to point somewhere, and on and on after a while. What was held
+/// already when a menu opened does nothing there.
+priv fn keep_going(mut ui: Ui, way: Way, is_new: bool, is_ours: bool, seconds: f32) {
+    if !is_ours {
+        ui.keys.next_step = std.f32.INFINITY
+        return
+    }
     ui.keys.next_step -= seconds
     if !is_new && ui.keys.next_step > 0.0 { return }
     ui.keys.next_step = if is_new { UNTIL_REPEAT } else { BETWEEN_REPEATS }
-    go(mut ui, there)
+    go(mut ui, way)
 }
 
 /// Shows the ring, and says whether it was not known before where the keys are. The first press only tells
@@ -270,6 +290,7 @@ priv fn press_chosen(mut ui: Ui) {
     let at = find_mark(ui.before, ui.keys.chosen)
     if at == NONE || !(ui.before[at].kind is .Button | .Checkbox) { return }
     ui.happened.pressed = .Some(ui.keys.chosen)
+    ui.keys.pressed = ui.keys.chosen
     ui.keys.flash = FLASH
 }
 

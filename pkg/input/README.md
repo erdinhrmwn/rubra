@@ -99,6 +99,21 @@ match gestures.watch(input, 1.0 / 60.0) {
 
 The mouse works like a finger here.
 
+### Keep something from everybody else
+
+Whoever uses a key, such as a menu, can take it out of the input. For all who look later in the same frame it seems not to be touched:
+
+<!-- at hand: mut input: rubra.input.Input, mut is_paused: bool -->
+```blood
+if input.was_pressed(.Escape) {
+    is_paused = true
+    input.take_key(.Escape)
+}
+```
+
+`take_click`, `take_finger`, `take_button` and `take_stick` do the same for the other devices, and `take_all` for everything. The next frame knows again what is held, so take it again until it comes up. The widgets of
+[`rubra.ui`](../ui/README.md) do all that by themselves.
+
 ### Press keys in a test
 
 `press`, `release`, `click`, `move_mouse`, `scroll`, `type_text`, `set_pad`, `hold_pad`, `touch` and `lift` do what a player would do, and `begin` begins the next frame.

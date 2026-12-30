@@ -1,0 +1,182 @@
+/// Keys that a player changes: what causes each act of a game, and the pause.
+namespace rubra.game
+
+/// Seconds in which a new key has to be pressed. After that everything stays as it was, as any key at all may
+/// be meant, and none is left to say no with.
+priv const WAITING: f32 = 5.0
+
+/// An act of the game, and what the player calls it.
+priv struct Named<A> { act: A, name: str }
+
+/// A line of the page for keys that waits for one.
+@derive(Copy)
+priv struct Waiting { line: u64, seconds: f32 }
+
+/// Puts an act onto the page for keys, by a name for the player. Its keys are kept under this name as well.
+/// Acts that are left out keep their usual keys.
+pub fn Play.name_act<A: Copy + Eq>(mut play: Play<A>, act: A, name: str) {
+    play.acts.push(Named { act, name: name.clone() })
+    let line = play.acts.len() - 1
+    for one in play.settings.keys {
+        if one.act != name { continue }
+        let sources = sources_named(one.keys)
+        // One without any would be lost to the player.
+        if !sources.is_empty() { set_sources(mut play, line, sources) }
+    }
+}
+
+/// What to press for an act, as it is called on the device that was used last, such as for a hint.
+pub fn Play.called<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: A) -> str {
+    play.controls.called(input, act)
+}
+
+priv fn usual_pause() -> rubra.input.Controls<u64> {
+    let pausing: rubra.input.Controls<u64> = rubra.input.Controls.new()
+    pausing.bind(PAUSE, .Key(.Escape))
+    pausing.bind(PAUSE, .Button(.Start))
+    pausing
+}
+
+priv fn recall_pause<A: Copy + Eq>(mut play: Play<A>) {
+    let sources = sources_named(play.settings.pause)
+    if !sources.is_empty() { set_sources(mut play, play.acts.len(), sources) }
+}
+
+priv fn sources_named(names: Vec<str>) -> Vec<rubra.input.Source> {
+    let sources: Vec<rubra.input.Source> = []
+    for name in names {
+        if rubra.input.source_named(name) is .Some(source) { sources.push(source) }
+    }
+    sources
+}
+
+// The lines of the page are the acts in their order, and behind them the pause.
+
+priv fn name_in_line<A>(play: Play<A>, line: u64) -> str {
+    if line < play.acts.len() { play.acts[line].name.clone() } else { "Pause" }
+}
+
+priv fn sources_in<A: Copy + Eq>(play: Play<A>, line: u64) -> Vec<rubra.input.Source> {
+    if line < play.acts.len() { return play.controls.sources(play.acts[line].act) }
+    play.pausing.sources(PAUSE)
+}
+
+priv fn set_sources<A: Copy + Eq>(mut play: Play<A>, line: u64, sources: Vec<rubra.input.Source>) {
+    if line == play.acts.len() {
+        play.pausing.unbind(PAUSE)
+        for source in sources { play.pausing.bind(PAUSE, source) }
+        return
+    }
+    let act = play.acts[line].act
+    play.controls.unbind(act)
+    for source in sources { play.controls.bind(act, source) }
+}
+
+/// Everything goes back to the usual keys.
+priv fn use_usual_keys<A: Copy + Eq>(mut play: Play<A>) {
+    play.controls = play.usual.clone()
+    play.pausing = usual_pause()
+    play.settings.keys = []
+    play.settings.pause = []
+}
+
+/// Notes the keys of all lines in the settings.
+priv fn note_keys<A: Copy + Eq>(mut play: Play<A>) {
+    let keys: Vec<ActKeys> = []
+    for line in 0..play.acts.len() {
+        keys.push(ActKeys { act: name_in_line(play, line), keys: names_in(play, line) })
+    }
+    play.settings.keys = move keys
+    play.settings.pause = names_in(play, play.acts.len())
+}
+
+priv fn names_in<A: Copy + Eq>(play: Play<A>, line: u64) -> Vec<str> {
+    [ source.name() for source in sources_in(play, line) ]
+}
+
+/// Looks for whatever the player presses, and hides it from everything else.
+priv fn wait_for_key<A: Copy + Eq>(mut play: Play<A>, mut input: rubra.input.Input, seconds: f32) {
+    let .Some(waiting) = play.waiting else { return }
+    let source = input.source()
+    // With these the system does something itself, such as closing the window.
+    if source is .Some(.Key(.LeftCommand | .RightCommand)) { source = .None }
+    if source is .Some(new) {
+        play.told = give_source(mut play, mut input, waiting.line, new)
+        play.told_in = waiting.line
+        play.waiting = .None
+    } else {
+        let left = waiting.seconds - seconds
+        play.waiting = if left > 0.0 { .Some(Waiting { seconds: left, ..waiting }) } else { .None }
+    }
+    input.take_all()
+}
+
+priv fn is_on_pad(source: rubra.input.Source) -> bool { source is .Button(_) }
+
+/// Gives a line what the player pressed, in the place of what it had on that kind of device. Whoever had it
+/// before gets the old one for it, so that nothing is left without. Says what the player should know.
+priv fn give_source<A: Copy + Eq>(
+    mut play: Play<A>,
+    mut input: rubra.input.Input,
+    line: u64,
+    new: rubra.input.Source,
+) -> str {
+    let own = sources_in(play, line)
+    if own.contains(new) { return "" }
+    let old = first_on(own, is_on_pad(new))
+    let pause = play.acts.len()
+    if old.is_none() && sources_in(play, pause).contains(new) {
+        return "${called_now(mut input, new)} has to stay with Pause."
+    }
+
+    let told = ""
+    for other in 0..=pause {
+        let sources = sources_in(play, other)
+        if other == line || !sources.contains(new) { continue }
+        sources.retain({ source => source != new })
+        let is_without = first_on(sources, is_on_pad(new)).is_none()
+        let has = names_now(mut input, sources)
+        if is_without && old is .Some(given) {
+            sources.push(given)
+            has = called_now(mut input, given)
+        }
+        set_sources(mut play, other, sources)
+        told = "$told${called_now(mut input, new)} was used for ${name_in_line(play, other)}, "
+        told.push("which has $has now. ")
+    }
+    own.retain({ source => is_on_pad(source) != is_on_pad(new) })
+    own.push(new)
+    set_sources(mut play, line, own)
+    note_keys(mut play)
+    told.trim()
+}
+
+priv fn first_on(sources: Vec<rubra.input.Source>, on_pad: bool) -> Option<rubra.input.Source> {
+    for source in sources {
+        if is_on_pad(source) == on_pad { return .Some(source) }
+    }
+    .None
+}
+
+/// What stands on a key or a button, for a gamepad as its maker writes it.
+priv fn called_now(mut input: rubra.input.Input, source: rubra.input.Source) -> str {
+    let one: rubra.input.Controls<u64> = rubra.input.Controls.new()
+    one.bind(PAUSE, source)
+    let was_on_pad = input.is_on_pad
+    input.is_on_pad = is_on_pad(source)
+    let name = one.called(input, PAUSE)
+    input.is_on_pad = was_on_pad
+    // A key has an A on it as well.
+    if is_on_pad(source) { "Pad $name" } else { name }
+}
+
+priv fn names_now(mut input: rubra.input.Input, sources: Vec<rubra.input.Source>) -> str {
+    if sources.is_empty() { return "none" }
+    let names: Vec<str> = []
+    for on_pad in [false, true] {
+        for source in sources {
+            if is_on_pad(source) == on_pad { names.push(called_now(mut input, source)) }
+        }
+    }
+    std.text.join(names, ", ")
+}

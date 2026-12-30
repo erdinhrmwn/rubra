@@ -1,16 +1,15 @@
 # rubra.game
 
-> **Only the files are built yet.** The rest comes in stage 6. The page follows [the outline for packages](../../docs/package-page.md), and grows with the package.
-
-Does what each game needs and no player notices until it is missing: a first menu, a pause, settings that are remembered, keys that can be changed, and saved games.
+Does what each game needs and no player notices until it is missing: a first menu, a pause, settings that are remembered, keys that can be changed, and files by their name.
 
 **When to leave it out:** A game that puts its packages together by itself, or needs only one of them.
 
 ## Smallest example
 
-A whole game with menus, a pause and settings: a ball that hops when Space is pressed. It was compiled against a stand-in, and is marked as text until the package is there.
+A whole game with menus, a pause and settings: a ball that hops when Space is pressed.
 
-```text
+<!-- opens a window -->
+```blood
 namespace hop
 
 @derive(Copy, Eq)
@@ -24,6 +23,7 @@ pub fn main() -> u8 {
         let controls: rubra.input.Controls<Act> = rubra.input.Controls.new()
         controls.bind(.Jump, .Key(.Space))
         let play = rubra.game.Play.new("Hop", move controls)
+        play.name_act(.Jump, "Jump")
         let yard = new_yard()
         let camera = rubra.camera.Camera.new()
         while window.next_frame() {
@@ -32,6 +32,7 @@ pub fn main() -> u8 {
                 .Quit => { window.quit() }
                 .Nothing => {}
             }
+            if play.wants_full_screen() is .Some(yes) { window.set_full_screen(yes) }
             if play.pressed(window.input, .Jump) { yard.stage.push(yard.ball, math.Vec3.new(0.0, 6.0, 0.0)) }
             yard.stage.advance(play.seconds)
             camera.follow(yard.stage.position(yard.ball) ?? math.Vec3.ZERO, play.seconds)
@@ -53,6 +54,101 @@ priv fn new_yard() -> Yard {
 ```
 
 ## What it can do
+
+### Have menus around a game
+
+`Play` begins with the first menu. `begin` shows the page that is open, and says what the player wants from the game: `.Start` for the first time and after "Start again", and `.Quit`. Escape or Start on a gamepad open the pause.
+Everything works with a mouse, with keys alone, with a gamepad alone and with a finger.
+
+- **`play.seconds` is the time for the game.** It is 0 while a menu is open, so a game that uses it can be paused without another line.
+- **While a ready menu is open, the input after `begin` is empty.** The key or button that closes it is hidden until it is up, so "Continue" with the lower button is no jump.
+- **`play.pressed`, `held`, `released` and `way`** ask for acts by the keys that the player has chosen. `play.called` says what to press, for a hint.
+- **What the game writes on the sheet lies over the menu**, as it comes later. So leave it out unless `play.is_playing()`.
+
+Three things only the window knows, in one line each. The loop of a game has them behind `begin`:
+
+<!-- at hand: mut play: rubra.game.Play<u8>, mut window: rubra.macos.Window; needs: rubra.macos.Host -->
+```blood
+play.set_volumes(mut window.mixer)
+if play.wants_full_screen() is .Some(yes) { window.set_full_screen(yes) }
+if !window.is_in_front { play.pause() }
+```
+
+A game that shall go on while its window is in the back leaves the last one out.
+
+### Put pages of your own among them
+
+A page of the game has a number. `shows` says when its widgets are asked for, which are those of [`rubra.ui`](../ui/README.md).
+
+<!-- at hand: mut play: rubra.game.Play<u8>, mut sheet: rubra.draw2d.Sheet, open_levels: u64, mut level: u64, is_won: bool -->
+```blood
+let levels: u64 = 1
+let won: u64 = 2
+if is_won && play.is_playing() { play.open(.Own(won)) }
+
+if play.shows(levels) {
+    play.ui.window("Choose a level", 320.0)
+    for i in 1..=3u64 {
+        // Those that are locked are seen, and cannot be pressed.
+        play.ui.is_off = i > open_levels
+        if play.ui.button("Level $i") {
+            level = i
+            play.open(.Playing)
+        }
+    }
+    play.end_page(mut sheet)
+}
+if play.shows(won) {
+    play.ui.window("All balls picked up", 320.0)
+    if play.ui.button("Next") {
+        level += 1
+        play.open(.Playing)
+    }
+    if play.ui.button("Levels") { play.open(.Own(levels)) }
+    play.end_page(mut sheet)
+}
+```
+
+Escape leads back from a page to the menu that it was opened from. One that was opened while the game went on, as the second one here, has nothing behind it, and stays.
+
+What leads to such a page is an entry in a ready menu. It can also tell the game something:
+
+<!-- at hand: mut play: rubra.game.Play<u8>, mut saves: u64 -->
+```blood
+let (levels, save): (u64, u64) = (1, 2)
+play.plays = .Own(levels)
+play.add_entry(.Paused, "Levels", .To(.Own(levels)))
+play.add_entry(.Paused, "Save", .Tells(save))
+// In each frame, behind `begin`:
+if play.was_chosen(save) { saves += 1 }
+```
+
+`play.plays` is what "Play" opens. With a page there, the game begins when that says `play.open(.Playing)`, and not with `.Start`.
+
+### Let players change the keys
+
+Each act with a name has a line on the page for keys, with the pause as the last one. A player chooses it and presses whatever shall do it from now on: any key, a button of the mouse or of a gamepad.
+
+- **It takes the place of what the act had on that kind of device.** So another key leaves the button of the gamepad as it is.
+- **What is taken already changes places,** and the page says so: "E was used for Use, which has Space now." Nothing is left without a key.
+- **Escape and Enter can be chosen as well.** Menus go on working with them, and the pause gets the old key of the act. Therefore no key means "no": who presses nothing for five seconds keeps the old one.
+- **"Usual keys"** brings back what the game had bound when it called `Play.new`.
+
+### Remember settings
+
+Volume for everything, music, effects and surroundings, the size of the text, full screen and keys are kept through `rubra.core.Files` as soon as they are changed, or when a slider is let go. `Play.new` has them again the
+next time.
+
+<!-- at hand: mut play: rubra.game.Play<u8> -->
+```blood
+play.volumes = [.All, .Music, .Effects]
+play.ui.looks = rubra.ui.Looks.LIGHT
+let is_loud = play.settings.volume > 0.5
+play.settings.text_size = 1.2
+```
+
+What the game itself changes in `play.settings` is kept as well. Settings that are damaged or come from a newer version are replaced by the usual ones, nonsense in them is brought back into its range, and the page for settings says what
+happened. The size of the text is that of all of `play.ui`, also on pages of the game.
 
 ### Load what the game brings along
 
@@ -114,28 +210,32 @@ developer.end(mut window.sheet)
 
 `DeveloperKeys` takes other keys. `developer.average("rules")` gives the time of a part for a test.
 
-## How it is meant
+## Limits
 
-- **It knows no stage**, neither the one for 3D nor the flat one, so both kinds of games can have it.
-- **The window stays with the package of the system.** `rubra.game` gets its input, sheet and picture, and knows no system. So the game is the same everywhere, and only `main` differs: under 20 lines for each
-  system, when the rest is in a function of its own.
-- **A game for a browser has to be divided like that**, as [a page has no loop](../web/README.md#how-it-is-meant). The example above keeps its loop, which is shorter, and stays on the Mac. From 6a on
-  `rubra new` begins a game that is divided: a struct with all that it remembers, a function for one frame, and `main`.
-- **`play.seconds` is the time for the game.** It is 0 while a menu is open and less in slow motion, so a game that uses it can be paused without another line.
-- **`.Start` comes when a game begins**, the first time and after "Start again".
-- **`play.pressed` keeps quiet while a menu is open.** Keys that were changed in the settings are in there already.
-- **Volume, size of the text, full screen and keys** are saved as soon as they are changed, and there again the next time. What only the window can do, such as full screen, `main` hands on in one line.
-- **Saved games** are packed by [`rubra.saves`](../saves/README.md). `rubra.core` gets a service for files, so that a test can keep them in memory.
-- **Files of the game come by their name**, such as `"models/crate.glb"`, from the folder beside the program, the inside of an `.app` or the page of a browser. The game does not know which. A name
-  that begins with `/`, or has `..` or `:` in it, is refused, so that a level from a stranger reaches nothing else.
-- **What is missing does not end the game.** A grey crate, a checked picture or silence stands in, and the message has the name of the file and what was wrong with it. A game can ask for the reason, and stop.
-- **What developers need** comes in 6c: single steps, slow motion and the graph of times. A game that is given away can leave it out.
+- What lies on the sheet by itself, such as points and clocks, is not made larger with the text. Multiply its size by `play.settings.text_size`.
+- When the player fills the screen with the button of the system, the box in the settings does not notice.
+- Sticks cannot be given to an act, only buttons can. The Command keys stay with the system.
+- A key that causes two acts on purpose is one for each: giving another one to the first leaves the second as it is.
+- Two games with the same folder for data share their settings, which lie there as `settings`. That name is in `rubra.saves.names` too.
+- The menus are in English, until languages come with `ui.languages`.
+- Tried in tests and in pictures of the CPU, and not yet by hand in a window.
 
-**Needs, once complete:** [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.saves`](../saves/README.md), [`rubra.audio`](../audio/README.md), [`rubra.draw`](../draw/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.model`](../model/README.md), [`rubra.ui`](../ui/README.md).
+## How fast it is
+
+Not measured yet. While a game is played, its menus ask for no memory.
+
+## What it needs
+
+[`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.ui`](../ui/README.md), [`rubra.saves`](../saves/README.md), [`rubra.audio`](../audio/README.md), [`rubra.draw`](../draw/README.md),
+[`rubra.draw2d`](../draw2d/README.md) and [`rubra.model`](../model/README.md). Of Blood's own packages: `math`. It knows no stage, neither the one for 3D nor the flat one, and no system.
+
+## What is still to come
+
+- **A game for a browser has to be divided,** as [a page has no loop](../web/README.md#how-it-is-meant). `rubra new` will begin a game that is: a struct with all that it remembers, a function for one frame, and `main`.
 
 ## What is missing
 
-Everything. Each name is a line of [PARITY.md](../../PARITY.md).
+Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|

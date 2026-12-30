@@ -242,8 +242,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.assets` 6a: models, pictures, sounds, fonts and levels by their name in the folder of the game, in one line and the same on every system. Also a glTF with files beside it. What is missing or
       damaged is named, and something plain stands in for it, so that the game goes on
 - [x] `game.saves` 6a: saved games that survive a crash while writing, fall back to the one before, and know their version
-- [ ] `game.settings` 6a: volumes, text size, full screen and keys that are remembered
-- [ ] `game.menus` 6a: ready menus for start, pause, settings and keys, with pages of the game's own among them
+- [x] `game.settings` 6a: volumes, text size, full screen and keys that are remembered
+- [x] `game.menus` 6a: ready menus for start, pause, settings and keys, with pages of the game's own among them
 - [x] `game.sheet` 4: text, bars and pictures over the game, in a few words
 - [x] `game.developer` 6c: for whoever makes the game: pause, single steps, slow motion, and how long each part of a frame took, as a graph
 - [ ] `game.feet` 8: feet that stand on slopes and stairs, with hips that follow

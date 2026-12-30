@@ -280,7 +280,11 @@ left one is heavy and slow, and the right one light and quick.
 
 ```blood
 @derive(Copy, Eq)
-pub struct Finger { pub number: u64, pub place: math.Vec2, pub way: math.Vec2 }
+pub struct Finger {
+    pub number: u64
+    pub place: math.Vec2
+    pub way: math.Vec2
+}
 ```
 
 A finger on the screen. It keeps its number until it is lifted.
@@ -659,10 +663,7 @@ A finger touches the screen, or moves on it.
 ## Input.lift
 
 ```blood
-pub fn Input.lift(
-    mut input: Input,
-    number: u64,
-) { input.fingers.retain(
+pub fn Input.lift(mut input: Input, number: u64)
 ```
 
 A finger is lifted.
@@ -790,3 +791,58 @@ pub fn key_named(name: str) -> Option<Key>
 ```
 
 The key with this name, for settings that were kept as text.
+
+## Input.take_key
+
+```blood
+pub fn Input.take_key(mut input: Input, key: Key)
+```
+
+Takes a key: it seems not to be held, and nothing happened to it.
+
+```blood
+if input.was_pressed(.Escape) {
+    is_paused = true
+    input.take_key(.Escape)
+}
+```
+
+## Input.take_click
+
+```blood
+pub fn Input.take_click(mut input: Input, button: MouseButton)
+```
+
+Takes a button of the mouse. The way and the wheel can be set to nothing by hand.
+
+## Input.take_finger
+
+```blood
+pub fn Input.take_finger(mut input: Input, number: u64)
+```
+
+Takes a finger, as if it did not touch the screen.
+
+## Input.take_button
+
+```blood
+pub fn Input.take_button(mut input: Input, number: u64, button: PadButton) requires number < PADS
+```
+
+Takes a button of a gamepad.
+
+## Input.take_stick
+
+```blood
+pub fn Input.take_stick(mut input: Input, number: u64, is_right: bool = false) requires number < PADS
+```
+
+Takes the left stick of a gamepad, or the right one, as if it stood in the middle.
+
+## Input.take_all
+
+```blood
+pub fn Input.take_all(mut input: Input)
+```
+
+Takes everything, as if nobody touched anything: for a page that waits for whatever key comes.

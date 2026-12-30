@@ -93,7 +93,7 @@ Text needs 4.5, and lines and signs 3.
 ```blood
 @derive(Copy, Eq)
 pub enum Shows {
-    /// How far it is, from 0% to 100%.
+    /// 0.5 is 50%, and 1.2 is 120%.
     Percent
     /// Its number, with so many digits behind the point.
     Number(u8)
@@ -398,9 +398,9 @@ Ends the frame: gives everything its place, and draws it on top of what is on th
 pub fn Ui.has_pointer(ui: Ui) -> bool
 ```
 
-Whether the pointer or a finger is used by widgets now, or a window lies over the game. What was clicked
-is taken out of the input, but what is held down is still seen there, as `Input.is_clicking` and
-`fingers`. A game that shoots for as long as a button is held asks this first.
+Whether the pointer or a finger is used by widgets now, or a window lies over the game. What they use is
+taken out of the input, so a game only needs this to do something else meanwhile, such as hiding what it
+shows under the pointer.
 
 ## Ui.has_keys
 
@@ -408,8 +408,7 @@ is taken out of the input, but what is held down is still seen there, as `Input.
 pub fn Ui.has_keys(ui: Ui) -> bool
 ```
 
-Whether keys and gamepads move between widgets now. Arrows and sticks are taken out of the input then.
-Only Enter and Space can still be seen as held down while they press something.
+Whether keys and gamepads move between widgets now. What they use is taken out of the input then.
 
 ## Ui.went_back
 
@@ -441,6 +440,15 @@ pub fn Ui.is_held(ui: Ui) -> bool
 ```
 
 Whether the player holds the widget that was asked for last, such as a slider.
+
+## Ui.is_anything_held
+
+```blood
+pub fn Ui.is_anything_held(ui: Ui) -> bool
+```
+
+Whether the player holds anything that changes something for as long as that: a knob, a button, an arrow.
+A game saves its settings when that is over, and not in each frame of it.
 
 ## Ui.is_chosen
 

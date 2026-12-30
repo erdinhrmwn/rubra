@@ -1,0 +1,287 @@
+/// The menus around a game: the first one, a pause, settings and keys, with pages of the game among them.
+namespace rubra.game
+
+/// The number of the pause among `Play.pausing`, which has no other.
+priv const PAUSE: u64 = 0
+
+/// What is open. `Own` are pages of the game, with numbers that it gives them.
+@derive(Copy, Eq, Show)
+pub enum Page { Playing, First, Paused, Settings, Keys, Own(u64) }
+
+/// What the player wants from the game.
+@derive(Copy, Eq, Show)
+pub enum Wish {
+    Nothing
+    /// The game begins, the first time or once more. Make everything as it is at the beginning.
+    Start
+    Quit
+}
+
+/// What happens when an entry of the game in a ready menu is pressed.
+@derive(Copy, Eq)
+pub enum Leads {
+    To(Page)
+    /// `Play.was_chosen` says so for one frame, and the menu stays open.
+    Tells(u64)
+}
+
+/// The menus of a game, its settings, and its keys. Keep one, and give it the input first in each frame.
+///
+///     match play.begin(mut window.input, mut window.sheet, window.seconds) {
+///         .Start => { level = first_level() }
+///         .Quit => { window.quit() }
+///         .Nothing => {}
+///     }
+///     level.advance(play.seconds)
+pub struct Play<A> {
+    /// Stands above the first menu.
+    pub title: str
+    /// Seconds that went by for the game: 0 while a menu is open.
+    pub seconds: f32
+    /// What the player has set. It is kept as soon as it is another one, also when the game changes it.
+    pub settings: Settings
+    /// Which keys cause what. They are as the player wants them.
+    pub controls: rubra.input.Controls<A>
+    /// The widgets of the menus. Pages of the game are made with them, and `ui.looks` changes all pages.
+    pub ui: rubra.ui.Ui
+    /// What "Play" opens in the first menu. Another page than `Playing` is one of the game, such as to choose
+    /// a level.
+    pub plays: Page
+    /// Whether there is a "Quit". A page in a browser cannot end itself.
+    pub can_quit: bool
+    /// Which volumes the player can set. A game without wind and water leaves `Surroundings` out.
+    pub volumes: Vec<rubra.audio.Bus>
+    /// What went wrong with reading or keeping the settings, for the player. It stands on their page.
+    pub problem: str
+    priv page: Page
+    /// Where one goes back to, the closest one last.
+    priv behind: Vec<Behind>
+    /// The button that was pressed last, and the one where keys go on after going back.
+    priv pressed_last: str
+    priv returns_to: str
+    priv entries: Vec<Entry>
+    priv chosen: Option<u64>
+    /// Whether the pause was opened with its key in this frame, which does not close it again.
+    priv pauses_now: bool
+    /// The page of the game that is being asked for, up to `end_page`.
+    priv shown: Option<u64>
+    priv acts: Vec<Named<A>>
+    priv usual: rubra.input.Controls<A>
+    priv pausing: rubra.input.Controls<u64>
+    priv waiting: Option<Waiting>
+    /// What became of the last key that was changed, and in which line of the page that stands.
+    priv told: str
+    priv told_in: u64
+    /// The settings that were kept last, and what the mixer and the window were told of them.
+    priv kept: Settings
+    priv heard: Option<[f32; 4]>
+    priv fills_screen: bool
+}
+
+/// A page to go back to, and the button on it that led away.
+priv struct Behind { page: Page, by: str }
+
+/// An entry of the game in a ready menu.
+priv struct Entry { page: Page, text: str, leads: Leads }
+
+/// Menus that begin with the first one, and the settings as they were the last time. `controls` have the
+/// usual keys, to which the player can go back.
+///
+///     let play = rubra.game.Play.new("Hop", move controls)
+///     play.name_act(.Jump, "Jump")
+pub fn Play.new<A: Copy + Eq>(
+    title: str,
+    move controls: rubra.input.Controls<A>,
+) -> Play<A> needs { rubra.core.Files } {
+    let (settings, problem) = load_settings()
+    let play = Play {
+        title: title.clone()
+        seconds: 0.0
+        settings: settings.clone()
+        controls: controls.clone()
+        ui: rubra.ui.Ui.new()
+        plays: .Playing
+        can_quit: true
+        volumes: [.All, .Music, .Effects, .Surroundings]
+        problem
+        page: .First
+        behind: []
+        pressed_last: ""
+        returns_to: ""
+        entries: []
+        chosen: .None
+        pauses_now: false
+        shown: .None
+        acts: []
+        usual: move controls
+        pausing: usual_pause()
+        waiting: .None
+        told: ""
+        told_in: 0
+        kept: move settings
+        heard: .None
+        fills_screen: false
+    }
+    recall_pause(mut play)
+    play
+}
+
+/// Adds an entry of the game to a ready menu: the first one, the pause or the settings.
+///
+///     play.add_entry(.Paused, "Levels", .To(.Own(LEVELS)))
+///     play.add_entry(.Paused, "Save", .Tells(SAVE))
+pub fn Play.add_entry<A>(mut play: Play<A>, page: Page, text: str, leads: Leads)
+requires page is .First | .Paused | .Settings {
+    play.entries.push(Entry { page, text: text.clone(), leads })
+}
+
+/// Whether an entry was pressed in this frame that tells this number.
+pub fn Play.was_chosen<A>(play: Play<A>, number: u64) -> bool { play.chosen == Option<u64>.Some(number) }
+
+/// What is open now.
+pub fn Play.page<A>(play: Play<A>) -> Page { play.page }
+
+/// Whether no menu is open, so that the game goes on. What the game writes over its picture, such as points,
+/// would lie over a menu, so leave it out then.
+pub fn Play.is_playing<A>(play: Play<A>) -> bool { play.page == .Playing }
+
+/// Opens a page, or closes all with `.Playing`. From a page of the game, Escape leads back to the menu that
+/// it was opened from. When it was opened while the game went on there is none, so ask `ui.went_back` when
+/// Escape shall close it.
+///
+///     if level.is_won() { play.open(.Own(WON)) }
+pub fn Play.open<A>(mut play: Play<A>, page: Page) {
+    if page == play.page { return }
+    let by = std.mem.take(mut play.pressed_last)
+    let is_known = play.behind.find_index({ one => one.page == page })
+    if page is .Playing | .First | .Paused || play.page == .Playing {
+        play.behind.clear()
+    } else if is_known is .Some(at) {
+        play.behind.truncate(at)
+    } else {
+        play.behind.push(Behind { page: play.page, by })
+    }
+    turn_to(mut play, page, "")
+}
+
+/// Pauses the game, if no menu is open. Do it when the window is no longer in front:
+///
+///     if !window.is_in_front { play.pause() }
+pub fn Play.pause<A>(mut play: Play<A>) {
+    if play.page == .Playing { play.open(.Paused) }
+}
+
+/// Goes back to the page before this one, or into the game when there is none.
+pub fn Play.go_back<A>(mut play: Play<A>) {
+    let count = play.behind.len()
+    if count == 0 {
+        play.open(.Playing)
+        return
+    }
+    let (page, by) = (play.behind[count - 1].page, play.behind[count - 1].by.clone())
+    play.behind.truncate(count - 1)
+    turn_to(mut play, page, by)
+}
+
+priv fn turn_to<A>(mut play: Play<A>, page: Page, returns_to: str) {
+    play.page = page
+    play.returns_to = returns_to.clone()
+    play.waiting = .None
+    play.told = ""
+}
+
+/// Begins a frame: shows the menu that is open, takes out of the input what is meant for it, and says what
+/// the player wants. Do it before the game looks at the input.
+pub fn Play.begin<A: Copy + Eq>(
+    mut play: Play<A>,
+    mut input: rubra.input.Input,
+    mut sheet: rubra.draw2d.Sheet,
+    seconds: f32,
+) -> Wish needs { rubra.core.Files } {
+    if play.shown is .Some(number) {
+        dbg("rubra.game: page $number of the game is open: ask shows($number), and end it with end_page")
+        assert false
+    }
+    play.chosen = .None
+    let was_playing = play.page == .Playing
+    if play.waiting.is_some() { wait_for_key(mut play, mut input, seconds) }
+    turn_pause(mut play, mut input)
+    // A slider that makes itself larger would run away from under the pointer.
+    if !play.ui.is_anything_held() { play.ui.size = play.settings.text_size }
+
+    play.ui.begin(mut input, sheet, seconds)
+    let wish: Wish = .Nothing
+    match play.page {
+        .Playing => play.ui.end(mut sheet)
+        .Own(number) => { play.shown = .Some(number) }
+        .First | .Paused | .Settings | .Keys => {
+            wish = show_page(mut play, mut input)
+            play.ui.end(mut sheet)
+            input.take_all()
+        }
+    }
+    if !play.ui.is_anything_held() { keep_settings(mut play) }
+    play.seconds = if was_playing && play.page == .Playing { seconds } else { 0.0 }
+    wish
+}
+
+/// Opens the pause with its key, and closes it with Start, which nothing in a menu needs.
+priv fn turn_pause<A>(mut play: Play<A>, mut input: rubra.input.Input) {
+    play.pauses_now = play.page == .Playing && play.pausing.pressed(input, PAUSE)
+    if play.pauses_now {
+        play.open(.Paused)
+        return
+    }
+    if play.page != .Paused { return }
+    for number in 0..rubra.input.PADS {
+        if !(input.pad(number) is .Some(pad) && pad.was_pressed(.Start)) { continue }
+        input.take_button(number, .Start)
+        play.open(.Playing)
+        return
+    }
+}
+
+/// Whether the game shall ask for the widgets of one of its pages now. End it with `end_page`.
+///
+///     if play.shows(LEVELS) {
+///         play.ui.window("Choose a level", 320.0)
+///         if play.ui.button("The meadow") { play.open(.Playing) }
+///         play.end_page(mut window.sheet)
+///     }
+pub fn Play.shows<A>(play: Play<A>, number: u64) -> bool { play.shown == Option<u64>.Some(number) }
+
+/// Ends a page of the game, and draws it. Escape goes back from it, if it was opened from another page.
+pub fn Play.end_page<A>(mut play: Play<A>, mut sheet: rubra.draw2d.Sheet) requires play.shown.is_some() {
+    let is_open = play.shown is .Some(number) && play.page == Page.Own(number)
+    if is_open && !play.behind.is_empty() && play.ui.went_back() { play.go_back() }
+    play.ui.end(mut sheet)
+    play.shown = .None
+}
+
+/// Whether an act began since the last frame. It keeps quiet while a menu is open, as the others here do.
+pub fn Play.pressed<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: A) -> bool {
+    play.is_playing() && play.controls.pressed(input, act)
+}
+
+/// Whether an act is held.
+pub fn Play.held<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: A) -> bool {
+    play.is_playing() && play.controls.held(input, act)
+}
+
+/// Whether an act ended since the last frame.
+pub fn Play.released<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: A) -> bool {
+    play.is_playing() && play.controls.released(input, act)
+}
+
+/// Where four acts point together, and the left stick with them, no longer than 1. `y` is above 0 for up.
+pub fn Play.way<A: Copy + Eq>(
+    play: Play<A>,
+    input: rubra.input.Input,
+    left: A,
+    right: A,
+    up: A,
+    down: A,
+) -> math.Vec2 {
+    if !play.is_playing() { return math.Vec2.ZERO }
+    play.controls.way(input, left, right, up, down)
+}

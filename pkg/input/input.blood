@@ -38,6 +38,10 @@ pub struct Input {
     priv rumbles: [Option<Rumble>; 4]
     priv dead_zone: f32
     priv fingers: Vec<Finger>
+    /// What was taken in this frame, and the fingers that are left.
+    priv taken: KeySet
+    priv clicks_taken: u32
+    priv fingers_left: Vec<Finger>
 }
 
 /// Nothing is pressed.
@@ -63,24 +67,32 @@ pub fn Input.new() -> Input {
         rumbles: [.None, .None, .None, .None]
         dead_zone: USUAL_DEAD_ZONE
         fingers: []
+        taken: KeySet {}
+        clicks_taken: 0
+        fingers_left: []
     }
 }
 
 /// Whether a key is down now.
-pub fn Input.is_down(input: Input, key: Key) -> bool { has_key(input.down, key) }
+pub fn Input.is_down(input: Input, key: Key) -> bool { is_left(input, input.down, key) }
 
 /// Whether a key went down since the last frame. Holding it counts once.
-pub fn Input.was_pressed(input: Input, key: Key) -> bool { has_key(input.pressed, key) }
+pub fn Input.was_pressed(input: Input, key: Key) -> bool { is_left(input, input.pressed, key) }
 
 /// Whether a key was let go since the last frame.
-pub fn Input.was_released(input: Input, key: Key) -> bool { has_key(input.released, key) }
+pub fn Input.was_released(input: Input, key: Key) -> bool { is_left(input, input.released, key) }
 
 /// Whether a key was pressed, or is held for so long that it counts again, as when a list is gone through.
 pub fn Input.was_repeated(
     input: Input,
     key: Key,
 ) -> bool {
-    has_key(input.pressed, key) || has_key(input.repeated, key)
+    is_left(input, input.pressed, key) || is_left(input, input.repeated, key)
+}
+
+/// Whether something happened to a key, and nobody has taken it.
+priv fn is_left(input: Input, set: KeySet, key: Key) -> bool {
+    has_key(set, key) && !has_key(input.taken, key)
 }
 
 /// Whether one of both Shift keys is down.
@@ -136,14 +148,23 @@ priv fn mouse_bit(button: MouseButton) -> u32 {
 
 /// Whether a button of the mouse is down now.
 pub fn Input.is_clicking(input: Input, button: MouseButton) -> bool {
-    input.clicks_down & mouse_bit(button) != 0
+    is_click_left(input, input.clicks_down, button)
+}
+
+/// Whether something happened to a button of the mouse, and nobody has taken it.
+priv fn is_click_left(input: Input, clicks: u32, button: MouseButton) -> bool {
+    clicks & ~input.clicks_taken & mouse_bit(button) != 0
 }
 
 /// Whether a button of the mouse went down since the last frame.
-pub fn Input.was_clicked(input: Input, button: MouseButton) -> bool { input.clicked & mouse_bit(button) != 0 }
+pub fn Input.was_clicked(input: Input, button: MouseButton) -> bool {
+    is_click_left(input, input.clicked, button)
+}
 
 /// Whether a button of the mouse was let go since the last frame.
-pub fn Input.was_let_go(input: Input, button: MouseButton) -> bool { input.let_go & mouse_bit(button) != 0 }
+pub fn Input.was_let_go(input: Input, button: MouseButton) -> bool {
+    is_click_left(input, input.let_go, button)
+}
 
 /// A gamepad by its number, from 0 to 3, or nothing when none is there. It keeps its number while it is.
 pub fn Input.pad(
@@ -173,7 +194,7 @@ pub fn Input.set_dead_zone(mut input: Input, zone: f32) requires zone >= 0.0 && 
 }
 
 /// All fingers that touch the screen, in the order in which they came.
-pub fn Input.fingers(input: Input) -> [Finger] from { input } { input.fingers.view_of() }
+pub fn Input.fingers(input: Input) -> [Finger] from { input } { input.fingers_left.view_of() }
 
 // What follows is for the packages of the systems, and for tests.
 
@@ -187,11 +208,20 @@ pub fn Input.begin(mut input: Input) {
     input.mouse_way = math.Vec2.ZERO
     input.wheel = math.Vec2.ZERO
     input.text = ""
-    for i in 0..input.fingers.len() { input.fingers[i].way = math.Vec2.ZERO }
+    input.taken = KeySet {}
+    input.clicks_taken = 0
+    for i in 0..input.fingers.len() {
+        input.fingers[i].way = math.Vec2.ZERO
+        input.fingers[i].is_taken = false
+    }
+    leave_fingers(mut input)
     for i in 0..PADS {
         let .Some(pad) = input.pads[i].clone() else { continue }
         pad.pressed = 0
         pad.released = 0
+        pad.taken = 0
+        pad.left = pad.left_held
+        pad.right = pad.right_held
         input.pads[i] = .Some(move pad)
     }
 }
@@ -201,6 +231,7 @@ pub fn Input.let_go_all(mut input: Input) {
     for key in ALL_KEYS { input.release(key) }
     for button in [MouseButton.Left, .Right, .Middle, .Back, .Forward] { input.unclick(button) }
     input.fingers.clear()
+    input.fingers_left.clear()
     input.composing = .None
 }
 
@@ -231,7 +262,7 @@ pub fn Input.click(mut input: Input, button: MouseButton) {
 
 /// A button of the mouse comes up.
 pub fn Input.unclick(mut input: Input, button: MouseButton) {
-    if !input.is_clicking(button) { return }
+    if input.clicks_down & mouse_bit(button) == 0 { return }
     input.clicks_down = input.clicks_down & ~mouse_bit(button)
     input.let_go = input.let_go | mouse_bit(button)
 }
@@ -300,6 +331,8 @@ pub fn Input.hold_pad(
     pad.down = down
     pad.left = beyond(left, input.dead_zone)
     pad.right = beyond(right, input.dead_zone)
+    pad.left_held = pad.left
+    pad.right_held = pad.right
     pad.left_trigger = left_trigger
     pad.right_trigger = right_trigger
     if pad.pressed != 0 || pad.left != math.Vec2.ZERO || pad.right != math.Vec2.ZERO {
@@ -324,15 +357,15 @@ pub fn Input.touch(mut input: Input, number: u64, place: math.Vec2) {
         if input.fingers[i].number != number { continue }
         input.fingers[i].way = input.fingers[i].way.add(place.sub(input.fingers[i].place))
         input.fingers[i].place = place
+        leave_fingers(mut input)
         return
     }
     if input.fingers.len() < FINGERS { input.fingers.push(Finger { number, place, way: math.Vec2.ZERO }) }
+    leave_fingers(mut input)
 }
 
 /// A finger is lifted.
-pub fn Input.lift(
-    mut input: Input,
-    number: u64,
-) { input.fingers.retain({
-    finger => finger.number != number })
+pub fn Input.lift(mut input: Input, number: u64) {
+    input.fingers.retain({ finger => finger.number != number })
+    leave_fingers(mut input)
 }

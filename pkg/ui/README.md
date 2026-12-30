@@ -159,11 +159,11 @@ as always. Buttons beside a game that is played with the keys leave these alone:
 ui.panel(.LowerLeft, 200.0, has_keys: false)
 let does_build = ui.button("Build")
 ui.end(mut sheet)
-if input.is_clicking(.Left) && !ui.has_pointer() { shots += 1 }
+if input.is_clicking(.Left) { shots += 1 }
 ```
 
-What is held down on a widget can still be seen as held, so a game that shoots for as long as a button is down asks `has_pointer` first. One that looks around with the mouse shows the pointer again for a menu, with
-`input.pointer_mode = .Shown`, as a held one clicks on nothing here.
+What went down on a widget stays hidden until it is up, also when the menu is gone by then. A game that looks around with the mouse shows the pointer again for a menu, with `input.pointer_mode = .Shown`, as a held one
+clicks on nothing here.
 
 ### Look different
 
@@ -188,9 +188,7 @@ players who want that.
 - It works from a window of 320 by 240 points on. Text of twice the size still fits into that, but much has to be scrolled.
 - One thing can pop up at a time, and none out of another.
 - Only one finger is used by widgets at a time, and a list stops as soon as it is let go. Fingers were only tried in tests, as a Mac has no touch screen.
-- Enter, Space, Escape, buttons of the mouse and fingers that are used by a widget are still seen as held down. What happened to them is taken out.
-- An arrow that is held goes on as fast as the system repeats keys, and not at all where the player switched that off.
-- A gamepad has to be told anew in each frame, with `Input.hold_pad`, as a window does.
+- A menu takes the input from its second frame on, as it looks at what was seen last.
 - More than some hundred widgets in one frame take longer than they should, as each looks whether its name is taken.
 
 ## How fast it is
@@ -208,6 +206,5 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 | Stage | |
 |---:|---|
 | 6b | `ui.text-boxes`, `ui.dropdowns`, `ui.tabs`, `ui.split-panes`, `ui.context-menus`, `ui.colour-picker`, `ui.long-lists`, `ui.outlines`, `ui.anchors`, `ui.languages`, `ui.for-everyone` |
-| 6 | `game.menus`, `game.settings` |
 
-The last two are ready menus and pages for settings, made with these widgets in [`rubra.game`](../game/README.md).
+The last two are ready menus and pages for settings, made with these widgets in [`rubra.game`](../game/README.md). They are built there, and ticked once the stage is checked.

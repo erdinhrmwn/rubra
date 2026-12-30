@@ -1,0 +1,318 @@
+/// What a player sets, and what of it is there the next time.
+namespace rubra.game
+
+/// Opens the settings from the first menu, with keys.
+priv fn settings_table(wide: f32 = 800.0, high: f32 = 700.0) -> Table needs { rubra.core.Files } {
+    let table = keyed_table(wide, high)
+    go_and_press(mut table, 1)
+    table
+}
+
+/// Opens the page for keys as well.
+priv fn keys_table(wide: f32 = 800.0, high: f32 = 700.0) -> Table needs { rubra.core.Files } {
+    let table = settings_table(wide, high)
+    // Four volumes, text size and full screen stand before it.
+    go_and_press(mut table, 6)
+    table
+}
+
+/// Gives a line of the page for keys another key.
+priv fn change_line(mut table: Table, line: u64, key: rubra.input.Key) needs { rubra.core.Files } {
+    go_and_press(mut table, line)
+    tap(mut table, key)
+    for _ in 0..line { tap(mut table, .Up) }
+}
+
+test "game.settings: volumes, text size, full screen and keys are there again the next time" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = settings_table()
+        tap(mut table, .Left)
+        tap(mut table, .Down)
+        tap(mut table, .Left)
+        tap(mut table, .Left)
+        for _ in 0..3u64 { tap(mut table, .Down) }
+        tap(mut table, .Right)
+        tap(mut table, .Down)
+        tap(mut table, .Enter)
+        tap(mut table, .Down)
+        tap(mut table, .Enter)
+        frame(mut table)
+        assert at_page(table, .Keys)
+        change_line(mut table, 1, .Q)
+
+        let next = new_table()
+        let own: view Settings = next.play.settings
+        assert std.f32.abs(own.volume - 0.95) < 0.001 && std.f32.abs(own.music - 0.9) < 0.001
+        assert own.effects == 1.0 && std.f32.abs(own.text_size - 1.1) < 0.001 && own.is_full_screen
+        assert next.play.controls.sources(.Use).contains(.Key(.Q))
+        assert !next.play.controls.sources(.Use).contains(.Key(.E))
+        assert next.play.wants_full_screen() == Option<bool>.Some(true)
+        assert next.play.wants_full_screen().is_none()
+        frame(mut next)
+        assert std.f32.abs(next.play.ui.size - 1.1) < 0.001 && next.play.problem == ""
+    }
+    files.close()
+}
+
+test "game.settings: they are kept as soon as they are changed, but not in each frame of a slide" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = settings_table()
+        assert files.kept(SETTINGS).is_none()
+        table.input.begin()
+        table.input.press(.Left)
+        for _ in 0..60u64 {
+            show(mut table)
+            table.input.begin()
+            assert files.kept(SETTINGS).is_none()
+        }
+        assert table.play.settings.volume < 0.8
+        table.input.release(.Left)
+        show(mut table)
+        assert files.kept(SETTINGS).is_some()
+        // Also what the game itself changes.
+        table.play.settings.music = 0.25
+        frame(mut table)
+        assert new_table().play.settings.music == 0.25
+    }
+    files.close()
+}
+
+test "game.settings: damaged ones, those of a newer version and nonsense stop nobody" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        files.put_kept(SETTINGS, [1, 2, 3])
+        let table = new_table()
+        assert table.play.settings == Settings {} && table.play.problem.contains("could not be read")
+
+        files.put_kept(SETTINGS, rubra.saves.pack(Settings { volume: 0.5 }, SETTINGS_VERSION + 1))
+        let newer = new_table()
+        assert newer.play.settings == Settings {} && !newer.play.problem.is_empty()
+
+        let odd = Settings {
+            volume: -3.0
+            music: 90.0
+            text_size: 1000.0
+            keys: [
+                ActKeys { act: "Jump", keys: ["key Nothing", "key J"] }
+                ActKeys { act: "Use", keys: ["nonsense"] }
+                ActKeys { act: "Fly", keys: ["key F"] }
+            ]
+            pause: ["no", "key P"]
+        }
+        files.put_kept(SETTINGS, rubra.saves.pack(odd, SETTINGS_VERSION))
+        let mended = new_table()
+        let own: view Settings = mended.play.settings
+        assert own.volume == 0.0 && own.music == 1.0 && own.text_size == LARGEST_TEXT
+        assert mended.play.controls.sources(.Jump) == [rubra.input.Source.Key(.J)]
+        assert mended.play.controls.sources(.Use) == usual_keys().sources(.Use)
+        mended.play.open(.Playing)
+        tap(mut mended, .P)
+        assert at_page(mended, .Paused)
+    }
+    files.close()
+}
+
+test "game.settings: when the disk is full the player is told, and it is tried again with the next change" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = settings_table()
+        files.set_full(true)
+        tap(mut table, .Left)
+        assert table.play.problem.contains("no room left")
+        files.set_full(false)
+        frame(mut table)
+        assert files.kept(SETTINGS).is_none()
+        tap(mut table, .Left)
+        assert table.play.problem == "" && files.kept(SETTINGS).is_some()
+    }
+    files.close()
+}
+
+test "game.settings: the mixer gets all four volumes, and then only what is new" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = new_table()
+        let mixer = rubra.audio.Mixer.new()
+        let wanted = Settings { volume: 0.8, music: 0.6, effects: 0.4, surroundings: 0.2 }
+        table.play.settings = move wanted
+        table.play.set_volumes(mut mixer)
+        assert mixer.volume(.All) == 0.8 && mixer.volume(.Music) == 0.6
+        assert mixer.volume(.Effects) == 0.4 && mixer.volume(.Surroundings) == 0.2
+        // A game may make its music quieter for a while, and is left alone with that.
+        mixer.set_volume(.Music, 0.1)
+        table.play.settings.effects = 0.5
+        table.play.set_volumes(mut mixer)
+        assert mixer.volume(.Music) == 0.1 && mixer.volume(.Effects) == 0.5
+    }
+    files.close()
+}
+
+test "game.settings: a new key takes the place of the old one, and leaves the button of the gamepad" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = keys_table()
+        assert at_page(table, .Keys)
+        change_line(mut table, 0, .J)
+        assert table.play.controls.sources(.Jump) == [rubra.input.Source.Button(.South), .Key(.J)]
+        // And the other way round, with a button.
+        tap(mut table, .Enter)
+        tap_pad(mut table, .North)
+        assert table.play.controls.sources(.Jump) == [rubra.input.Source.Key(.J), .Button(.North)]
+        // A click counts as well, and presses nothing on the page.
+        tap(mut table, .Enter)
+        click_at(mut table, 350.0)
+        assert table.play.controls.sources(.Jump).contains(.Click(.Left)) && at_page(table, .Keys)
+        assert table.play.waiting.is_none()
+    }
+    files.close()
+}
+
+test "game.settings: a key that is taken already changes places, and the player is told" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = keys_table()
+        change_line(mut table, 0, .E)
+        assert table.play.controls.sources(.Jump).contains(.Key(.E))
+        assert table.play.controls.sources(.Use) == [rubra.input.Source.Button(.West), .Key(.Space)]
+        assert table.play.told == "E was used for Use, which has Space now."
+        // The same one again changes nothing.
+        change_line(mut table, 0, .E)
+        assert table.play.told == "" && table.play.controls.sources(.Jump).contains(.Key(.E))
+    }
+    files.close()
+}
+
+test "game.settings: Escape and Enter can be given to an act, and the page and the pause still work" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = keys_table()
+        change_line(mut table, 0, .Escape)
+        assert at_page(table, .Keys) && table.play.controls.sources(.Jump).contains(.Key(.Escape))
+        change_line(mut table, 1, .Enter)
+        assert table.play.controls.sources(.Use).contains(.Key(.Enter)) && at_page(table, .Keys)
+        assert table.play.waiting.is_none()
+        // Enter still presses, and Escape still goes back.
+        tap(mut table, .Enter)
+        assert table.play.waiting.is_some()
+        tap(mut table, .E)
+        tap(mut table, .Escape)
+        assert at_page(table, .Settings)
+
+        // Escape had been for the pause, which got Space for it, and jumps now.
+        change_to_escape(mut table)
+        table.play.open(.Playing)
+        frame(mut table)
+        table.input.begin()
+        table.input.press(.Escape)
+        show(mut table)
+        assert table.play.is_playing() && table.play.pressed(table.input, .Jump)
+        table.input.release(.Escape)
+        tap(mut table, .Space)
+        assert at_page(table, .Paused)
+        tap(mut table, .Escape)
+        assert table.play.is_playing()
+    }
+    files.close()
+}
+
+/// Gives Escape to "Jump" once more, from the usual keys.
+priv fn change_to_escape(mut table: Table) {
+    use_usual_keys(mut table.play)
+    let told = give_source(mut table.play, mut table.input, 0, .Key(.Escape))
+    assert told == "Escape was used for Pause, which has Space now."
+}
+
+test "game.settings: an arrow that is the new key does not move on the page, however long it is held" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = keys_table()
+        tap(mut table, .Enter)
+        table.input.begin()
+        table.input.press(.Down)
+        for _ in 0..60u64 {
+            show(mut table)
+            table.input.begin()
+        }
+        table.input.release(.Down)
+        assert table.play.controls.sources(.Jump).contains(.Key(.Down))
+        // The keys are still at the first line.
+        frame(mut table)
+        tap(mut table, .Enter)
+        assert table.play.waiting is .Some(waiting) && waiting.line == 0
+    }
+    files.close()
+}
+
+test "game.settings: the pause never loses its last key" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = new_table()
+        table.play.controls.unbind(.Jump)
+        let told = give_source(mut table.play, mut table.input, 0, .Key(.Escape))
+        assert told == "Escape has to stay with Pause." && table.play.controls.sources(.Jump).is_empty()
+        assert table.play.pausing.sources(PAUSE).contains(.Key(.Escape))
+    }
+    files.close()
+}
+
+test "game.settings: whoever presses nothing keeps the old key, and all go back to the usual ones" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = keys_table()
+        tap(mut table, .Enter)
+        assert table.play.waiting.is_some()
+        for _ in 0..310u64 { frame(mut table) }
+        assert table.play.waiting.is_none()
+        assert table.play.controls.sources(.Jump) == usual_keys().sources(.Jump)
+
+        change_line(mut table, 0, .J)
+        change_line(mut table, 4, .P)
+        assert table.play.pausing.sources(PAUSE).contains(.Key(.P))
+        // Four acts and the pause stand before "Usual keys".
+        go_and_press(mut table, 5)
+        assert table.play.controls.sources(.Jump) == usual_keys().sources(.Jump)
+        assert table.play.pausing.sources(PAUSE).contains(.Key(.Escape))
+        let next = new_table()
+        assert next.play.settings.keys.is_empty() && next.play.settings.pause.is_empty()
+    }
+    files.close()
+}
+
+test "game.settings: in 320 by 240 points every line of the page for keys can be reached and changed" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = keys_table(320.0, 240.0)
+        assert at_page(table, .Keys)
+        change_line(mut table, 4, .P)
+        change_line(mut table, 3, .L)
+        assert table.play.pausing.sources(PAUSE).contains(.Key(.P))
+        assert table.play.controls.sources(.Right) == [rubra.input.Source.Key(.L)]
+        // "Back" lies below everything.
+        go_and_press(mut table, 6)
+        assert at_page(table, .Settings)
+    }
+    files.close()
+}
+
+test "game.settings: a slider for the size of the text does not run away while it is held" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = settings_table()
+        for _ in 0..4u64 { tap(mut table, .Down) }
+        table.input.begin()
+        table.input.press(.Right)
+        for _ in 0..5u64 {
+            show(mut table)
+            table.input.begin()
+            assert std.f32.abs(table.play.settings.text_size - 1.1) < 0.001 && table.play.ui.size == 1.0
+        }
+        table.input.begin()
+        table.input.release(.Right)
+        show(mut table)
+        frame(mut table)
+        assert std.f32.abs(table.play.ui.size - 1.1) < 0.001
+    }
+    files.close()
+}
