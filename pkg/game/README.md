@@ -62,7 +62,8 @@ Everything works with a mouse, with keys alone, with a gamepad alone and with a 
 - **`play.seconds` is the time for the game.** It is 0 while a menu is open, so a game that uses it can be paused without another line.
 - **While a ready menu is open, the input after `begin` is empty.** The key or button that closes it is hidden until it is up, so "Continue" with the lower button is no jump.
 - **`play.pressed`, `held`, `released` and `way`** ask for acts by the keys that the player has chosen. `play.called` says what to press, for a hint.
-- **What the game writes on the sheet lies over the menu**, as it comes later. So leave it out unless `play.is_playing()`.
+- **What the game draws on the sheet lies over the menu**, as it comes later. End the frame with `play.draw(mut window.sheet)`, and the menu lies over everything. A flat game needs that line, as its whole picture is on the
+  sheet. In 3D it is only for points and the like, which can also be left out unless `play.is_playing()`.
 
 - **When the window goes to the back, the game pauses by itself,** unless it says `play.pauses_in_back = false`.
 

@@ -13,7 +13,7 @@ It is divided like [the one in 3D](begin.md#what-is-in-it), and has the same men
 
 - **`y` grows down.** The ground is at 0, and one metre above it is -1.
 - **12 metres go from the upper edge to the lower one**, in a window of any size. So everybody sees the same amount.
-- **The stage is drawn before `play.begin`.** Both write on the same sheet, and the menu has to lie on top.
+- **`play.draw` comes last.** The stage and the menu lie on the same sheet, and the menu has to be on top.
 
 ## Land made of letters
 

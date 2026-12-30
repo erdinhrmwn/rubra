@@ -580,6 +580,24 @@ pub fn Play.begin<A: Copy + Eq>(
 Begins a frame: shows the menu that is open, takes out of the input what is meant for it, and says what
 the player wants. Do it before the game looks at the input.
 
+## Play.draw
+
+```blood
+pub fn Play.draw<A>(mut play: Play<A>, mut sheet: rubra.draw2d.Sheet)
+```
+
+Puts the menu above everything that the game has drawn on the sheet by now. Do it at the end of each
+frame.
+
+A flat game needs it, as its picture lies on the same sheet. In 3D the menu lies over the picture without
+it, and under whatever the game writes on the sheet.
+
+```blood
+stage.draw(camera, mut window.sheet)
+play.draw(mut window.sheet)
+window.show()
+```
+
 ## Play.shows
 
 ```blood
@@ -599,7 +617,7 @@ if play.shows(LEVELS) {
 ## Play.end_page
 
 ```blood
-pub fn Play.end_page<A>(mut play: Play<A>, mut sheet: rubra.draw2d.Sheet) requires play.shown.is_some()
+pub fn Play.end_page<A>(mut play: Play<A>, mut sheet: rubra.draw2d.Sheet)
 ```
 
 Ends a page of the game, and draws it. Escape goes back from it, if it was opened from another page.

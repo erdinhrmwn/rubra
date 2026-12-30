@@ -564,6 +564,19 @@ pub fn Ui.end_popup(mut ui: Ui)
 
 Ends what popped up. What follows lies in the panel again.
 
+## Ui.tell_problem
+
+```blood
+pub fn Ui.tell_problem(mut ui: Ui, problem: str)
+```
+
+Shows a sentence in a red line above everything for some seconds, in any build, for mistakes that whoever
+makes the game should see. While one is there others wait for their turn.
+
+```blood
+ui.tell_problem("the level has no beginning")
+```
+
 ## Ui.begin_row
 
 ```blood
@@ -879,6 +892,10 @@ pub struct Ui {
     /// What is written in the language of the player. Every text of a widget is looked up in it.
     pub texts: Texts
 
+    /// What was wrong with how the game asked for its widgets, which stands in a red line at the upper edge
+    /// for some seconds. Nothing stops because of it. See `tell_problem`.
+    pub problem: str
+
 
 }
 ```
@@ -917,6 +934,23 @@ pub fn Ui.end(mut ui: Ui, mut sheet: rubra.draw2d.Sheet)
 ```
 
 Ends the frame: gives everything its place, and draws it on top of what is on the sheet.
+
+## Ui.draw
+
+```blood
+pub fn Ui.draw(mut ui: Ui, mut sheet: rubra.draw2d.Sheet)
+```
+
+Draws what `end_unseen` has given its place, on top of what is on the sheet by now.
+
+## Ui.end_unseen
+
+```blood
+pub fn Ui.end_unseen(mut ui: Ui, sheet: rubra.draw2d.Sheet)
+```
+
+Ends the frame without drawing it, for a game that draws something on the same sheet first. Then it needs
+`draw`.
 
 ## Ui.has_pointer
 

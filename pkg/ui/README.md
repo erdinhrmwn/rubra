@@ -56,7 +56,7 @@ if ui.button("Play") { ui.note("Here it begins.") }
 `title`, `label` and `note` write a text, and `tip` explains the widget before it. What comes after `is_off` is seen, but does nothing. A panel lies at a place of the window, or wherever `at` says. It is as
 high as what is in it, and scrolls when the window is too small for that. Long text wraps.
 
-Two widgets with the same text in one panel need a name of their own, or they would be taken for one. Without it the program stops, and says which text it was:
+Two widgets with the same text in one panel need a name of their own, which nobody sees. Without it they still work, but a red line at the upper edge says which text it was, as they would change places when one of them goes:
 
 <!-- at hand: mut ui: rubra.ui.Ui, worlds: Vec<str>, mut gone: u64 -->
 ```blood
@@ -67,6 +67,9 @@ for i in 0..worlds.len() {
     ui.end_row()
 }
 ```
+
+The same red line tells of every other mistake in how widgets are asked for, such as a row that was not ended. It is there in every build, for five seconds after the last time, and nothing stops because of it. `ui.problem` is the
+sentence, and `ui.tell_problem` shows one of the game's own.
 
 ### Put things side by side
 
@@ -321,6 +324,17 @@ assert rubra.ui.contrast(ui.looks.text, ui.looks.panel) >= 4.5
 
 All colours, sizes and fonts are in one struct. `DARK`, `LIGHT` and `ARCADE` are ready, and text has a contrast of at least 4.5 to 1 in all three, also where it is switched off. `size` makes everything larger, for
 players who want that.
+
+### Draw something of your own on the same sheet
+
+`end` draws the widgets at once. When something comes on the sheet afterwards that shall lie below them, end the frame with `end_unseen` and draw them with `draw`:
+
+<!-- at hand: mut ui: rubra.ui.Ui, mut sheet: rubra.draw2d.Sheet, land: rubra.draw2d.Area -->
+```blood
+ui.end_unseen(sheet)
+sheet.area(land, rubra.core.Colour.GREEN)
+ui.draw(mut sheet)
+```
 
 ## Limits
 
