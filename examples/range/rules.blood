@@ -1,0 +1,278 @@
+/// The rules: targets that come out by chance, one weapon, a clock and points. Nothing here knows of a
+/// window, a sound or a menu, so that a test can play the game, and a recording plays it again.
+namespace range
+
+pub const LEVEL: str = "levels/range.toml"
+
+/// What the round is asked by. The keys that a player has chosen become these before a round is told, so
+/// that a recording is the same whatever they are changed to later.
+pub const FIRE: rubra.input.Key = .F
+pub const AIM: rubra.input.Key = .E
+pub const LOAD: rubra.input.Key = .R
+
+/// Shots in the weapon, seconds from one to the next, and seconds to load it again.
+pub const MAGAZINE: u64 = 8
+pub const BETWEEN_SHOTS: f32 = 0.16
+pub const LOADING: f32 = 1.3
+/// Points for the middle of a target, for the ring around it, and for the rest of the board, with how far
+/// each reaches in metres.
+pub const RINGS: [(f32, u64); 3] = [(0.09, 50), (0.2, 25), (1.0, 10)]
+/// How many times larger things look over the sights.
+pub const ZOOM: f32 = 1.6
+/// The whole view from the lower to the upper edge, in radians, which is 65 degrees.
+priv const VIEW: f32 = 1.134
+/// Eyes are this high above the soles.
+priv const EYES: math.Vec3 = math.Vec3 { x: 0.0, y: 1.62, z: 0.0 }
+/// Metres a second, and how much of it is left while aiming.
+priv const WALKS: f32 = 3.4
+priv const AIMS_AT_WALK: f32 = 0.45
+/// Seconds from one target to the next, and for how long each stays out.
+priv const NEXT_TARGET: [f32; 2] = [0.5, 1.1]
+priv const STAYS_OUT: [f32; 2] = [1.8, 3.2]
+/// Metres a second for coming out and going back, and for one that was hit.
+priv const COMES_OUT: f32 = 6.0
+priv const IS_THROWN: f32 = 9.0
+/// Newton seconds with which a shot pushes what is loose.
+priv const PUSH: f32 = 18.0
+/// How wide the hole of a shot is in what can move.
+priv const HOLE: f32 = 0.022
+
+/// What a level says about itself in its table `game`.
+@derive(std.Json)
+pub struct Task { pub seconds: f32 }
+
+/// A board to hit, and how far it comes out from where the level has it.
+@derive(Copy, std.Json)
+priv struct TargetPart { by: rubra.core.Triple = rubra.core.Triple { vec: UP_FROM_BEHIND } }
+
+priv const UP_FROM_BEHIND: math.Vec3 = math.Vec3 { x: 0.0, y: 1.1, z: 0.0 }
+
+pub struct Target {
+    pub board: rubra.core.Entity
+    priv home: math.Vec3
+    priv by: math.Vec3
+    pub is_out: bool
+    /// Seconds until it goes back by itself.
+    priv left: f32
+    priv holes: Vec<rubra.core.Entity>
+}
+
+/// Where a shot went, and what it brought.
+@derive(Copy)
+pub struct Shot { pub hit: Option<rubra.physics.Hit>, pub points: u64 }
+
+/// What happened in a frame, for eyes and ears.
+@derive(Copy)
+pub struct News {
+    pub shot: Option<Shot> = .None
+    pub begins_loading: bool = false
+    /// Where a target begins to come out.
+    pub comes: Option<math.Vec3> = .None
+}
+
+/// One minute on the range.
+pub struct Round {
+    pub stage: rubra.scene.Stage
+    pub hero: rubra.core.Entity
+    pub camera: rubra.camera.Camera
+    pub targets: Vec<Target>
+    pub seconds_left: f32
+    pub points: u64
+    pub shots: u64
+    pub hits: u64
+    /// Shots that are left in the weapon.
+    pub loaded: u64
+    /// Seconds until it can shoot again, and until it is loaded.
+    pub until_ready: f32
+    pub until_loaded: f32
+    priv until_next: f32
+    priv dice: rubra.core.Random
+}
+
+/// Reads levels of this game.
+pub fn level_reader() -> rubra.core.LevelReader {
+    let reader = rubra.scene.level_reader()
+    reader.component<TargetPart>("target")
+    reader.game<Task>()
+    reader
+}
+
+/// Begins a round. The same seed brings the same targets.
+pub fn Round.new(
+    level: rubra.core.Level,
+    model: str -> Option<rubra.draw.ModelId>,
+    seed: u64,
+    move stage: rubra.scene.Stage = rubra.scene.Stage.new(),
+) -> Round fails { rubra.core.BadLevel } {
+    stage.clear()
+    let built = stage.build(level, model)?
+    let targets: Vec<Target> = []
+    for i in 0..level.things.len() {
+        let .Some(part) = level.component<TargetPart>(level.things[i], "target") else { continue }
+        targets.push(Target {
+            board: built.entities[i]
+            home: level.things[i].at
+            by: part.by.vec
+            is_out: false
+            left: 0.0
+            holes: []
+        })
+    }
+    let .Some(hero) = built.find(level, "hero") else { fail missing(level, "there is no `hero`") }
+    if !stage.walkers.has(hero) { fail missing(level, "the hero needs a `walker`") }
+    if targets.is_empty() { fail missing(level, "there is no `target`") }
+    let round = Round {
+        stage: move stage
+        hero
+        camera: new_camera()
+        targets: move targets
+        seconds_left: level.game<Task>().seconds
+        points: 0
+        shots: 0
+        hits: 0
+        loaded: MAGAZINE
+        until_ready: 0.0
+        until_loaded: 0.0
+        until_next: NEXT_TARGET[1]
+        dice: rubra.core.Random.new(seed)
+    }
+    look_out(mut round, 0.0)
+    round
+}
+
+priv fn missing(level: rubra.core.Level, what: str) -> rubra.core.BadLevel {
+    rubra.core.BadLevel.new([level.mistake("thing.hero", what)])
+}
+
+/// Through the eyes of the hero. What the mouse tells is made into radians before a round is told.
+priv fn new_camera() -> rubra.camera.Camera {
+    let camera = rubra.camera.Camera.new()
+    camera.distance = 0.0
+    camera.closest = 0.0
+    camera.furthest = 0.0
+    camera.tilt = 0.0
+    camera.mouse_speed = 1.0
+    camera.lens = .Wide { fov: VIEW }
+    camera.aim = rubra.camera.Aim { distance: 0.0, shoulder: 0.0, zoom: ZOOM }
+    camera
+}
+
+/// Lets a frame pass, with what the player does in it. After the end nothing moves any more.
+pub fn Round.frame(mut round: Round, orders: rubra.input.Input, seconds: f32) -> News {
+    let news = News {}
+    if round.is_over() { return news }
+    round.camera.is_aiming = orders.is_down(AIM) && round.until_loaded == 0.0
+    round.camera.look(orders, seconds)
+    let speed = if round.camera.is_aiming { WALKS * AIMS_AT_WALK } else { WALKS }
+    let _ = round.stage.steer(round.hero, round.camera.along_ground(orders.arrows()).scale(speed))
+    round.stage.advance(seconds)
+    look_out(mut round, seconds)
+
+    round.seconds_left = std.f32.max(round.seconds_left - seconds, 0.0)
+    move_targets(mut round, mut news, seconds)
+    use_weapon(mut round, orders, mut news, seconds)
+    news
+}
+
+/// Whether the time is over.
+pub fn Round.is_over(round: Round) -> bool { round.seconds_left == 0.0 }
+
+priv fn look_out(mut round: Round, seconds: f32) {
+    let feet = round.stage.position(round.hero) ?? math.Vec3.ZERO
+    round.camera.follow(feet.add(EYES), seconds)
+}
+
+/// Brings the next target out when it is time, and takes those back that nobody hit.
+priv fn move_targets(mut round: Round, mut news: News, seconds: f32) {
+    for i in 0..round.targets.len() {
+        round.targets[i].left -= seconds
+        if round.targets[i].is_out && round.targets[i].left <= 0.0 { take_back(mut round, i, COMES_OUT) }
+    }
+    round.until_next -= seconds
+    if round.until_next > 0.0 { return }
+    round.until_next = round.dice.between(NEXT_TARGET[0], NEXT_TARGET[1])
+    let i = round.dice.below(round.targets.len())
+    let stays = round.dice.between(STAYS_OUT[0], STAYS_OUT[1])
+    if round.targets[i].is_out || round.stage.is_on_path(round.targets[i].board) { return }
+
+    for hole in std.mem.take(mut round.targets[i].holes) { let _ = round.stage.take_away(hole) }
+    round.targets[i].is_out = true
+    round.targets[i].left = stays
+    let goal = round.targets[i].home.add(round.targets[i].by)
+    send(mut round, i, goal, COMES_OUT)
+    news.comes = .Some(goal)
+}
+
+priv fn take_back(mut round: Round, i: u64, speed: f32) {
+    round.targets[i].is_out = false
+    send(mut round, i, round.targets[i].home, speed)
+}
+
+priv fn send(mut round: Round, i: u64, goal: math.Vec3, speed: f32) {
+    let board = round.targets[i].board
+    let .Some(body) = round.stage.world.body(board) else { return }
+    let way = goal.sub(body.position)
+    let _ = round.stage.give_path(board, [way].to_vec(), rubra.physics.Travel { speed })
+}
+
+priv fn use_weapon(mut round: Round, orders: rubra.input.Input, mut news: News, seconds: f32) {
+    round.until_ready = std.f32.max(round.until_ready - seconds, 0.0)
+    if round.until_loaded > 0.0 {
+        round.until_loaded = std.f32.max(round.until_loaded - seconds, 0.0)
+        if round.until_loaded == 0.0 { round.loaded = MAGAZINE }
+        return
+    }
+    let wants_shot = orders.was_pressed(FIRE)
+    let is_empty = wants_shot && round.loaded == 0
+    if is_empty || orders.was_pressed(LOAD) && round.loaded < MAGAZINE {
+        round.until_loaded = LOADING
+        news.begins_loading = true
+    } else if wants_shot && round.until_ready == 0.0 {
+        news.shot = .Some(shoot(mut round))
+    }
+}
+
+/// Shoots to where the player looks, whatever a kick does to the picture.
+priv fn shoot(mut round: Round) -> Shot {
+    round.loaded -= 1
+    round.shots += 1
+    round.until_ready = BETWEEN_SHOTS
+    let along = round.camera.forward()
+    let search = rubra.physics.Search { skip: .Some(round.hero), ..rubra.physics.Search.SHOT }
+    let hit = round.stage.world.raycast(round.camera.place(), along, 100.0, search)
+    let .Some(found) = hit else { return Shot { hit, points: 0 } }
+
+    let target = round.targets.find_index({ one => one.board == found.entity })
+    let is_loose = round.stage.world.push_at(found.entity, along.scale(PUSH), found.at)
+    if target.is_none() && !is_loose { return Shot { hit, points: 0 } }
+    let hole = make_hole(mut round, found)
+    let .Some(i) = target else { return Shot { hit, points: 0 } }
+    round.targets[i].holes.push(hole)
+    if !round.targets[i].is_out { return Shot { hit, points: 0 } }
+    let points = points_at(round, found)
+    round.points += points
+    round.hits += 1
+    take_back(mut round, i, IS_THROWN)
+    Shot { hit, points }
+}
+
+/// Points for how far from the middle of its board a shot went in.
+priv fn points_at(round: Round, hit: rubra.physics.Hit) -> u64 {
+    let .Some(board) = round.stage.world.body(hit.entity) else { return 0 }
+    let place = board.to_body(hit.at)
+    let far = std.f32.hypot(place.x, place.y)
+    for (reach, points) in RINGS {
+        if far <= reach { return points }
+    }
+    0
+}
+
+/// A hole that goes along with what was hit.
+priv fn make_hole(mut round: Round, hit: rubra.physics.Hit) -> rubra.core.Entity {
+    let flat = rubra.physics.Shape.Box(math.Vec3 { x: HOLE, y: HOLE, z: 0.003 })
+    let look = rubra.scene.Look { colour: rubra.core.Colour.BLACK, form: .Shape(flat) }
+    let hole = round.stage.add_place(hit.at, math.Quat.from_rotation_arc(math.Vec3.Z, hit.normal))
+    let _ = round.stage.looks.insert(hole, look)
+    let _ = round.stage.hang_here(hole, hit.entity)
+    hole
+}

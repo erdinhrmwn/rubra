@@ -1,0 +1,219 @@
+/// The whole game in a window that is not there: menus, a round, its recording, and what is remembered.
+namespace range
+
+/// Lets a frame of so many seconds pass.
+priv fn pass(
+    mut window: rubra.headless.Window,
+    mut game: Game,
+    seconds: f32 = STEP,
+) needs { rubra.core.Files } {
+    window.step = seconds
+    let _ = window.next_frame()
+    let _ = game.frame(mut window.input, mut window.sheet, mut window.mixer, window.seconds)
+    game.draw(mut window.picture)
+    window.show()
+}
+
+priv fn tap_key(
+    mut window: rubra.headless.Window,
+    mut game: Game,
+    key: rubra.input.Key,
+) needs { rubra.core.Files } {
+    for _ in 0..2 { pass(mut window, mut game) }
+    window.input.press(key)
+    pass(mut window, mut game)
+    window.input.release(key)
+    pass(mut window, mut game)
+}
+
+priv fn is_shaken(game: Game) -> bool {
+    game.seen.shake.eye(game.round.camera).goal != game.round.camera.eye().goal
+}
+
+/// All places and speeds of a round as one number, that differs when a single bit does.
+priv fn sum_of(round: Round) -> u64 {
+    let bytes = std.bytes.Bytes.new()
+    round.stage.world.each({ entity, body =>
+        bytes.push_u32_le(entity.index)
+        for v in [body.position, body.velocity, body.spin] {
+            for x in [v.x, v.y, v.z] { bytes.push_u32_le(x.to_bits()) }
+        }
+    })
+    let (eye, ahead) = (round.camera.place(), round.camera.forward())
+    for x in [eye.x, eye.y, eye.z, ahead.x, ahead.y, ahead.z] { bytes.push_u32_le(x.to_bits()) }
+    std.hash.xxh64(bytes.view_of(), 0)
+}
+
+/// Somebody who does whatever comes to mind.
+priv fn fiddle(mut dice: rubra.core.Random, mut input: rubra.input.Input) {
+    let keys = [rubra.input.Key.W, .A, .S, .D, .R]
+    if dice.below(12) == 0 {
+        let key = keys[dice.below(5)]
+        if input.is_down(key) { input.release(key) } else { input.press(key) }
+    }
+    if dice.below(9) == 0 { input.click(.Left) }
+    if dice.below(3) == 0 { input.unclick(.Left) }
+    if dice.below(60) == 0 { input.click(.Right) }
+    if dice.below(60) == 0 { input.unclick(.Right) }
+    input.move_mouse(math.Vec2 { x: dice.between(-40.0, 40.0), y: dice.between(-12.0, 12.0) })
+}
+
+test "core.replays: a round with uneven frames and a pause is watched again, and ends in the same bits" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Range", 640.0, 400.0)
+        let game = Game.new(mut window.picture, mut window.mixer)?
+        begin(mut game, 77)
+        let dice = rubra.core.Random.new(5)
+        while game.play.page() != .Own(END_PAGE) {
+            fiddle(mut dice, mut window.input)
+            pass(mut window, mut game, dice.between(0.004, 0.04))
+            if dice.below(200) == 0 {
+                // A pause in the middle of it, which ends with a key that is held for a while.
+                tap_key(mut window, mut game, .Escape)
+                assert game.play.page() == .Paused
+                tap_key(mut window, mut game, .Escape)
+            }
+        }
+        let (points, shots, sum) = (game.round.points, game.round.shots, sum_of(game.round))
+        assert shots > 20 && game.round.is_over()
+
+        // It is watched with other frames than it was played with.
+        watch_again(mut game)
+        assert game.play.is_playing() && game.round.points == 0
+        let frames: u64 = 0
+        while game.play.page() != .Own(END_PAGE) {
+            pass(mut window, mut game, dice.between(0.004, 0.04))
+            frames += 1
+        }
+        assert frames > 1500 && game.round.shots == shots
+        assert game.round.points == points && sum_of(game.round) == sum
+        // The one after that is a new one.
+        begin(mut game, 78)
+        pass(mut window, mut game)
+        assert game.replay.is_none() && game.recorder.frames() == 1
+        window.close()
+    }
+    files.close()
+}
+
+test "show.games: from the menu through a round to the page at the end, and the best score is there again" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Range", 1000.0, 640.0)
+        let game = Game.new(mut window.picture, mut window.mixer)?
+        // The first key only shows where keys go.
+        tap_key(mut window, mut game, .Down)
+        assert game.play.page() == .First && window.input.pointer_mode == .Shown
+        tap_key(mut window, mut game, .Enter)
+        assert game.play.is_playing() && window.input.pointer_mode == .Held && window.input.wants_raw_mouse
+        assert game.round.shots == 0
+
+        let target = wait_for_target(mut game.round)
+        let way = way_to(game.round, target.home.add(target.by))
+        window.input.move_mouse(way.scale(1.0 / (MOUSE_SPEED * game.record.mouse)))
+        window.input.click(.Left)
+        pass(mut window, mut game)
+        assert game.round.points == 50 && is_shaken(game)
+        game.round.seconds_left = STEP
+        for _ in 0..3 { pass(mut window, mut game) }
+        assert game.play.page() == .Own(END_PAGE) && game.record.best == 50 && game.is_best
+        // The first button is "Again".
+        tap_key(mut window, mut game, .Enter)
+        tap_key(mut window, mut game, .Enter)
+        assert game.play.is_playing() && game.round.points == 0
+
+        game.play.settings.has_less_movement = true
+        window.input.unclick(.Left)
+        pass(mut window, mut game)
+        // Down and up again before the next frame is a shot as well.
+        window.input.click(.Left)
+        window.input.unclick(.Left)
+        pass(mut window, mut game)
+        assert game.round.shots == 1 && !is_shaken(game)
+        let later = Game.new(mut window.picture, mut window.mixer)?
+        assert later.record.best == 50
+        window.close()
+    }
+    files.close()
+}
+
+test "draw.in-hand: with the nose at each wall and in each corner all of the weapon is seen" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Range", 160.0, 100.0)
+        let game = Game.new(mut window.picture, mut window.mixer)?
+        window.picture.shadows.is_on = false
+        let painter = rubra.headless.Painter.new()?
+        let in_the_open = weapon_dots(mut game, mut window.picture, mut painter)?
+        assert in_the_open > 500
+        // Turns to the left from straight ahead, in quarters: behind, both sides, and the corners between.
+        for quarters in [1.0f32, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5] {
+            begin(mut game, 1)
+            let orders = new_orders()
+            orders.mouse_way = math.Vec2 { x: -quarters * std.f32.HALF_PI, y: 0.0 }
+            let _ = game.round.frame(orders, STEP)
+            orders.begin()
+            orders.hold_pad(0, [], math.Vec2.Y, math.Vec2.ZERO)
+            for _ in 0..300 { let _ = game.round.frame(orders, STEP) }
+            // Standing there, as steps move the weapon a little.
+            for _ in 0..30 { let _ = tap(mut game.round, .None) }
+            let skipped = rubra.physics.Search { skip: .Some(game.round.hero), ..rubra.physics.Search.SHOT }
+            let wall = game.round.stage.world.raycast(
+                game.round.camera.place().sub(math.Vec3.new(0.0, 0.7, 0.0)),
+                game.round.camera.forward(),
+                1.0,
+                skipped,
+            )
+            assert wall is .Some(hit) && hit.distance < 0.75
+            let seen = weapon_dots(mut game, mut window.picture, mut painter)?
+            // A few dots at its edge may have the colour of what is behind them.
+            assert seen.to_f32() > in_the_open.to_f32() * 0.97 && seen.to_f32() < in_the_open.to_f32() * 1.03
+        }
+        window.close()
+    }
+    files.close()
+}
+
+/// How many dots of a picture are those of the weapon: all that change when it is not there.
+priv fn weapon_dots(
+    mut game: Game,
+    mut picture: rubra.draw.Picture,
+    mut painter: rubra.headless.Painter,
+) -> u64 fails { rubra.headless.Problem } {
+    picture.clear()
+    game.draw(mut picture)
+    let with = painter.shoot(picture, 160, 100)?
+    picture.clear()
+    game.round.stage.draw(game.round.camera, mut picture)
+    picture.eye = game.seen.shake.eye(game.round.camera)
+    with.compare(painter.shoot(picture, 160, 100)?, 0).dots
+}
+
+@budget(max_heap_allocs: 0)
+priv fn play_ten(mut window: rubra.headless.Window, mut game: Game) needs { rubra.core.Files } {
+    for _ in 0..10 {
+        window.sheet.clear()
+        window.picture.clear()
+        let _ = game.frame(mut window.input, mut window.sheet, mut window.mixer, STEP)
+        game.draw(mut window.picture)
+    }
+}
+
+test "better.no-alloc: a frame of the game in which nothing new happens asks for no memory" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        let window = rubra.headless.open("Range", 1000.0, 640.0)
+        let game = Game.new(mut window.picture, mut window.mixer)?
+        begin(mut game, 1)
+        window.input.press(.A)
+        // Until everything has been seen and said once. Then no target comes or goes for a while.
+        for _ in 0..700 { pass(mut window, mut game) }
+        game.round.until_next = 100.0
+        for i in 0..game.round.targets.len() { game.round.targets[i].left = 100.0 }
+        for _ in 0..60 { pass(mut window, mut game) }
+        play_ten(mut window, mut game)
+        window.close()
+    }
+    files.close()
+}

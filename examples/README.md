@@ -15,6 +15,7 @@ No game is said to be possible before 6a, even when all of its parts are there: 
 | [Collect the Balls](balls/README.md) (done) | Three levels against the clock, with lifts and a pit | 6a |
 | [Coins](coins/README.md) (done) | Walk about and pick up coins, in one file, and send the meadow to a friend | 6a |
 | [Breakout](breakout/README.md) | A flat game with sharp text, a bat and bricks: five levels that can be drawn in an editor for text while it runs | 6a |
+| [Shooting range](range/README.md) (done) | Hit targets that pop up, for points and time, in first person, and watch the round again | 6c |
 | The demo | One scene for each thing that Rubra can do: `show.features` | 8 |
 
 ## Flat games
@@ -34,7 +35,6 @@ No game is said to be possible before 6a, even when all of its parts are there: 
 |---|---|---|---:|
 | **Marble** | Roll a ball over narrow bridges without falling | `physics.surfaces`, `game.camera-walls`, `game.levels` | 6a |
 | **Demolition** | Bring a tower down with three balls | `physics.solver`, `physics.sleep`, `draw.particles` | 6a |
-| **Shooting range** | Hit targets that pop up, for points and time | `draw.in-hand`, `game.camera-shake`, `draw.decals`, `core.raw-mouse` | 6c |
 | **Dust road** | Race against one's own best lap | `physics.vehicles`, `draw.terrain`, `core.replays` | 8 |
 | **Puppets** | Throw puppets down stairs, and see how they land | `physics.ragdolls`, `physics.joints`, `draw.lamp-shadows` | 8 |
 | **Market day** | Get through a crowd without bumping into anybody | `nav.mesh`, `nav.flocks`, `game.gait` | 9 |

@@ -132,6 +132,18 @@ pub fn Camera.stand(mut camera: Camera, place: math.Vec3, towards: math.Vec3)
 
 Stands at `place` and looks at `towards` from now on, for a camera on a wall, or before it flies.
 
+## Camera.aimed
+
+```blood
+pub fn Camera.aimed(camera: Camera) -> f32
+```
+
+How far aiming has come, from 0 for not at all to 1. A weapon in the hand comes before the eye by as much.
+
+```blood
+let place = at_hip.lerp(at_eye, camera.aimed())
+```
+
 ## Camera.cut
 
 ```blood

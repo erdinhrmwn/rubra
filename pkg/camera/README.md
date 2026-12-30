@@ -97,7 +97,7 @@ let hit = world.raycast(camera.place(), camera.forward(), 200.0, search)
 ```
 
 It comes closer, and things look `zoom` times as large. Turning gets slower by as much, so the same way of the mouse still moves the picture by as many dots. A shot goes from the weapon to what this ray hits,
-and so to the middle of the screen. With an `Aim.distance` of 0 one aims through the eyes.
+and so to the middle of the screen. With an `Aim.distance` of 0 one aims through the eyes. `camera.aimed()` goes softly from 0 to 1 with it, for a weapon in the hand that comes before the eye.
 
 ### Keep out of walls
 

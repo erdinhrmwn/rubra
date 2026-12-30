@@ -1,0 +1,252 @@
+/// Everything around the rules: menus, the recording of a round, its sounds, and the best score. It knows no
+/// system, so that each of them needs only a few lines in main.blood.
+namespace range
+
+@derive(Copy, Eq, Show)
+pub enum Act { Forward, Back, Left, Right, Fire, Aim, Load }
+
+/// Pages of this game among the ready ones.
+priv const END_PAGE: u64 = 1
+priv const MOUSE_PAGE: u64 = 2
+priv const PAGE_WIDE: f32 = 340.0
+/// What is remembered is kept under this name. The version goes up when an old one would mean something else.
+priv const RECORD: str = "record"
+priv const RECORD_VERSION: u64 = 1
+/// Radians for a step of the mouse at its usual speed: once around in 11 cm, with 800 steps for an inch.
+priv const MOUSE_SPEED: f32 = 0.0018
+priv const KEYS_SECONDS: f32 = 6.0
+
+/// The most points so far, and how fast the mouse turns beside the usual speed.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Record { pub best: u64 = 0, pub mouse: f32 = 1.0 }
+
+/// The whole game, but for its window.
+pub struct Game {
+    pub play: rubra.game.Play<Act>
+    pub round: Round
+    pub record: Record
+    pub seen: Seen
+    priv sounds: Sounds
+    priv levels: rubra.game.Levels
+    /// What the round is told, in keys and sticks of its own. This is what is recorded.
+    priv orders: rubra.input.Input
+    priv recorder: rubra.input.Recorder
+    /// The last round as it was recorded, and whether it is watched now.
+    priv bytes: Vec<u8>
+    priv replay: Option<rubra.input.Replay>
+    /// Seconds that the replay is behind what has passed.
+    priv behind: f32
+    /// Seconds since the game was opened. When somebody begins is chance enough for the targets.
+    priv age: f64
+    priv is_best: bool
+}
+
+/// The game as it is when it opens. It fails when its level cannot be played.
+pub fn Game.new(
+    mut picture: rubra.draw.Picture,
+    mut mixer: rubra.audio.Mixer,
+) -> Game needs { rubra.core.Files } fails { rubra.core.BadLevel, rubra.draw.Broken } {
+    let levels = rubra.game.Levels.with_check(level_reader(), [LEVEL], mistakes_in)?
+    let seen = Seen.new(mut picture)?
+    let orders = rubra.input.Input.new()
+    // Sticks come without their dead zone already.
+    orders.set_dead_zone(0.0)
+    orders.set_pad(0, .Some("orders"))
+    Game {
+        play: new_menus()
+        round: Round.new(levels.at(0), { _ => .Some(seen.targets) }, 1)?
+        record: rubra.saves.load_or<Record>(RECORD, RECORD_VERSION, Record {}).value
+        seen
+        sounds: make_sounds(mut mixer)
+        levels
+        orders
+        recorder: rubra.input.Recorder.new()
+        bytes: []
+        replay: .None
+        behind: 0.0
+        age: 0.0
+        is_best: false
+    }
+}
+
+/// Whatever keeps a level from being played is told when it is read.
+priv fn mistakes_in(level: rubra.core.Level) -> Vec<rubra.core.Mistake> {
+    let begun = try Round.new(level, { _ => .None }, 1)
+    if begun is .Err(bad) { bad.mistakes.clone() } else { [] }
+}
+
+priv fn new_menus() -> rubra.game.Play<Act> needs { rubra.core.Files } {
+    let controls: rubra.input.Controls<Act> = rubra.input.Controls.new()
+    controls.bind_ways(.Left, .Right, .Forward, .Back)
+    controls.bind(.Fire, .Click(.Left))
+    controls.bind(.Fire, .Button(.RightTrigger))
+    controls.bind(.Aim, .Click(.Right))
+    controls.bind(.Aim, .Button(.LeftTrigger))
+    controls.bind(.Load, .Key(.R))
+    controls.bind(.Load, .Button(.West))
+    let play = rubra.game.Play.new("Shooting range", move controls)
+    play.volumes = [.All]
+    play.choices = [.SoundTexts, .LessMovement]
+    play.let_switch(.Aim)
+    for page in [rubra.game.Page.First, .Paused] { play.add_entry(page, "Mouse", .To(.Own(MOUSE_PAGE))) }
+    play
+}
+
+/// Lets a frame pass. Returns whether the player wants to leave.
+pub fn Game.frame(
+    mut game: Game,
+    mut input: rubra.input.Input,
+    mut sheet: rubra.draw2d.Sheet,
+    mut mixer: rubra.audio.Mixer,
+    seconds: f32,
+) -> bool needs { rubra.core.Files } {
+    game.age += seconds.to_f64()
+    let wish = game.play.begin(mut input, mut sheet, seconds)
+    let is_new_level = game.levels.saved(seconds).contains(0) && game.play.is_playing()
+    if wish == .Start || is_new_level { begin(mut game, game.age.to_bits()) }
+    if game.play.shows(END_PAGE) { show_end(mut game, mut sheet) }
+    if game.play.shows(MOUSE_PAGE) { show_mouse(mut game, mut sheet) }
+    game.play.set_volumes(mut mixer)
+
+    let is_playing = game.play.is_playing()
+    input.pointer_mode = if is_playing { .Held } else { .Shown }
+    input.wants_raw_mouse = true
+    if is_playing {
+        if game.replay.is_some() {
+            watch_on(mut game, mut mixer)
+        } else {
+            give_orders(mut game.orders, game.play, input, MOUSE_SPEED * game.record.mouse)
+            let _ = game.recorder.record(game.orders, game.play.seconds)
+            go_on(mut game, game.play.seconds, mut mixer)
+        }
+        write_state(mut game, input, mut sheet)
+        if game.round.is_over() { end_round(mut game) }
+    }
+    wish == .Quit
+}
+
+/// Draws the world.
+pub fn Game.draw(mut game: Game, mut picture: rubra.draw.Picture) {
+    game.seen.draw(mut game.round, mut picture)
+}
+
+/// Begins a round whose targets come as `seed` says.
+priv fn begin(mut game: Game, seed: u64) {
+    let targets = game.seen.targets
+    let stage = std.mem.replace(mut game.round.stage, rubra.scene.Stage.new())
+    let begun = try Round.new(game.levels.at(0), { _ => .Some(targets) }, seed, move stage)
+    // It was built once when it was read, so it is not refused here.
+    let .Ok(round) = begun else { return }
+    game.round = move round
+    game.recorder = rubra.input.Recorder.new(seed)
+    game.replay = .None
+    game.seen.clear()
+    game.play.subtitles.clear()
+    game.play.open(.Playing)
+}
+
+/// What the player wants, in keys that no setting changes. What a menu has taken is not in it.
+priv fn give_orders(
+    mut orders: rubra.input.Input,
+    play: rubra.game.Play<Act>,
+    input: rubra.input.Input,
+    mouse_speed: f32,
+) {
+    orders.begin()
+    orders.mouse_way = input.mouse_way.scale(mouse_speed)
+    let right = if input.pad(0) is .Some(pad) { pad.right } else { math.Vec2.ZERO }
+    orders.hold_pad(0, [], play.way(input, .Left, .Right, .Forward, .Back), right)
+    for (act, key) in [(Act.Fire, FIRE), (.Aim, AIM), (.Load, LOAD)] {
+        let is_held = play.held(input, act)
+        // Also what went down and up again within a frame.
+        if play.pressed(input, act) || is_held && !orders.is_down(key) { orders.press(key) }
+        if !is_held { orders.release(key) }
+    }
+}
+
+/// Lets the round go on by a frame of the player or of the recording, seen and heard in the same way.
+priv fn go_on(mut game: Game, seconds: f32, mut mixer: rubra.audio.Mixer) {
+    let before = game.round.moment()
+    let news = game.round.frame(game.orders, seconds)
+    game.seen.shake.strength = if game.play.settings.has_less_movement { 0.0 } else { 1.0 }
+    game.seen.advance(game.round, news, seconds)
+    game.sounds.play(game.round, before, news, mut mixer, mut game.play.subtitles)
+}
+
+/// Plays as many recorded frames as fit into the time of this one.
+priv fn watch_on(mut game: Game, mut mixer: rubra.audio.Mixer) {
+    game.behind += game.play.seconds
+    while game.behind > 0.0 && !game.round.is_over() {
+        let .Some(replay) = game.replay.take() else { return }
+        let seconds = replay.next(mut game.orders)
+        game.replay = .Some(move replay)
+        let .Some(passed) = seconds else { return }
+        go_on(mut game, passed, mut mixer)
+        game.behind -= passed
+    }
+}
+
+/// Begins the last round once more, from its recording.
+priv fn watch_again(mut game: Game) {
+    let read = try rubra.input.Replay.read(game.bytes)
+    let .Ok(replay) = read else { return }
+    begin(mut game, replay.seed)
+    game.replay = .Some(move replay)
+    game.behind = 0.0
+}
+
+priv fn end_round(mut game: Game) needs { rubra.core.Files } {
+    if game.replay.is_none() {
+        game.bytes = game.recorder.finish()
+        game.is_best = game.round.points > game.record.best
+        if game.is_best {
+            game.record.best = game.round.points
+            keep_record(mut game)
+        }
+    }
+    game.play.open(.Own(END_PAGE))
+}
+
+priv fn keep_record(mut game: Game) needs { rubra.core.Files } {
+    if (try rubra.saves.save(RECORD, game.record, RECORD_VERSION)) is .Err(why) {
+        game.play.problem = "The record could not be kept: ${why.why}"
+    }
+}
+
+/// Writes over the picture how it stands.
+priv fn write_state(mut game: Game, input: rubra.input.Input, mut sheet: rubra.draw2d.Sheet) {
+    let size = game.play.settings.text_size
+    game.seen.write(game.round, game.record.best, mut sheet, size)
+    game.play.show_subtitles(mut sheet)
+    if !game.levels.problem.is_empty() {
+        sheet.label(game.levels.problem, .LowerLeft, 14.0, WHITE, 16.0, PLATE)
+    } else if game.replay.is_some() {
+        sheet.label("Watching again", .Lower, 20.0 * size, FIRE_COLOUR, 16.0, PLATE)
+    } else if game.round.seconds_left > game.levels.at(0).game<Task>().seconds - KEYS_SECONDS {
+        let (fire, aim) = (game.play.called(input, .Fire), game.play.called(input, .Aim))
+        let hint = "$fire fires     $aim aims     ${game.play.called(input, .Load)} loads"
+        sheet.label(hint, .Lower, 18.0 * size, WHITE, 16.0, PLATE)
+    }
+}
+
+/// The page that comes when the minute is over.
+priv fn show_end(mut game: Game, mut sheet: rubra.draw2d.Sheet) {
+    let (points, shots, hits) = (game.round.points, game.round.shots, game.round.hits)
+    game.play.ui.window("$points points", PAGE_WIDE)
+    let part = if shots == 0 { 0 } else { hits * 100 / shots }
+    game.play.ui.label("$hits of $shots shots hit, which is $part%")
+    game.play.ui.note(if game.is_best { "Your best so far!" } else { "Your best is ${game.record.best}" })
+    if game.play.ui.button("Again") { begin(mut game, game.age.to_bits()) }
+    if game.play.ui.button("Watch again") { watch_again(mut game) }
+    if game.play.ui.button("Menu") { game.play.open(.First) }
+    game.play.end_page(mut sheet)
+}
+
+/// How fast the mouse turns, as every mouse is another one.
+priv fn show_mouse(mut game: Game, mut sheet: rubra.draw2d.Sheet) needs { rubra.core.Files } {
+    game.play.ui.window("Mouse", PAGE_WIDE)
+    let kind = rubra.ui.SliderKind { from: 0.2, to: 3.0, step: 0.05 }
+    if game.play.ui.slider("Speed", mut game.record.mouse, kind) { keep_record(mut game) }
+    if game.play.ui.button("Back") { game.play.go_back() }
+    game.play.end_page(mut sheet)
+}

@@ -1,0 +1,229 @@
+/// What is seen beside the world: the weapon, its flash, holes, sparks, the crosshair and the points.
+namespace range
+
+/// Where the weapon is held, and over its sights. The eye looks along `-z`.
+priv const AT_HIP: math.Vec3 = math.Vec3 { x: 0.12, y: -0.15, z: -0.4 }
+priv const AT_EYE: math.Vec3 = math.Vec3 { x: 0.0, y: -0.0685, z: -0.32 }
+/// The mouth of the barrel, as seen from the grip.
+priv const MOUTH: math.Vec3 = math.Vec3 { x: 0.0, y: 0.041, z: -0.17 }
+/// How far the slide goes back, and the weapon with it, in metres. How far it leans while it is loaded.
+priv const SLIDES: f32 = 0.035
+priv const THROWS_BACK: f32 = 0.03
+priv const LEANS: f32 = 0.6
+/// Seconds in which a flash is seen, and points where something was hit.
+priv const FLASH: f32 = 0.05
+priv const TOLD: f32 = 0.9
+/// How far away the crosshair is worked out, which is about where the targets are.
+priv const FAR: f32 = 15.0
+priv const WHITE: rubra.core.Colour = rubra.core.Colour.WHITE
+priv const PLATE: rubra.core.Colour = rubra.core.Colour { r: 20, g: 24, b: 30, a: 160 }
+priv const ALARM: rubra.core.Colour = rubra.core.Colour { r: 235, g: 84, b: 70 }
+priv const FIRE_COLOUR: rubra.core.Colour = rubra.core.Colour { r: 255, g: 196, b: 96 }
+priv const SKY: rubra.draw.ColouredSky = rubra.draw.ColouredSky {
+    zenith: rubra.core.Colour { r: 84, g: 138, b: 204 }
+    horizon: rubra.core.Colour { r: 232, g: 222, b: 204 }
+    ground: rubra.core.Colour { r: 150, g: 138, b: 118 }
+}
+priv const SUNLIGHT: rubra.core.Colour = rubra.core.Colour { r: 255, g: 236, b: 204 }
+
+/// All that the picture needs beside the round.
+pub struct Seen {
+    pub targets: rubra.draw.ModelId
+    priv frame: rubra.draw.ModelId
+    priv slide: rubra.draw.ModelId
+    priv magazine: rubra.draw.ModelId
+    priv flame: rubra.draw.MeshId
+    pub holes: rubra.draw.Marks
+    priv sparks: rubra.draw.Particles
+    pub shake: rubra.camera.Shake
+    priv since_shot: f32
+    priv last: Option<Told>
+}
+
+/// Points at the place where they were made.
+@derive(Copy)
+priv struct Told { place: math.Vec3, points: u64, age: f32 }
+
+/// Puts everything into the picture once.
+pub fn Seen.new(mut picture: rubra.draw.Picture) -> Seen fails { rubra.draw.Broken } {
+    Seen {
+        targets: picture.keep_model(model_of(TARGET))?
+        frame: picture.keep_model(model_of(FRAME))?
+        slide: picture.keep_model(model_of(SLIDE))?
+        magazine: picture.keep_model(model_of(MAGAZINE_PIECES))?
+        flame: picture.keep(rubra.draw.cone_mesh())
+        holes: rubra.draw.Marks.new()
+        sparks: rubra.draw.Particles.new(300, rubra.draw.ParticleKind {
+            life: [0.1, 0.35]
+            spread: 0.9
+            speed: [1.0, 5.0]
+            size: [0.008, 0.02]
+            grows_to: 0.0
+            colour: FIRE_COLOUR
+            stretch: 0.02
+        })
+        shake: rubra.camera.Shake.new()
+        since_shot: 1.0
+        last: .None
+    }
+}
+
+/// Forgets the round before.
+pub fn Seen.clear(mut seen: Seen) {
+    seen.holes.clear()
+    seen.sparks.clear()
+    seen.since_shot = 1.0
+    seen.last = .None
+}
+
+/// Lets a frame pass, with what happened in it.
+pub fn Seen.advance(mut seen: Seen, round: Round, news: News, seconds: f32) {
+    seen.since_shot += seconds
+    if news.shot is .Some(shot) {
+        seen.since_shot = 0.0
+        seen.shake.kick(rubra.camera.Kick { up: 0.03, back: 0.03 })
+        if shot.hit is .Some(hit) { strike(mut seen, round, hit, shot.points) }
+    }
+    if seen.last is .Some(told) {
+        let age = told.age + seconds
+        seen.last = if age < TOLD { .Some(Told { age, ..told }) } else { .None }
+    }
+    let legs = legs_of(round)
+    seen.shake.sway(legs.phase, legs.walking * 0.4 + legs.running * 0.7)
+    seen.shake.advance(seconds)
+    seen.sparks.step(seconds)
+    seen.holes.update(seconds)
+}
+
+/// Sparks, and on what stands still a hole with the colour of its material. What moves takes its hole along.
+priv fn strike(mut seen: Seen, round: Round, hit: rubra.physics.Hit, points: u64) {
+    seen.sparks.kind.way = hit.normal
+    seen.sparks.burst(hit.at, 14)
+    if points > 0 { seen.last = .Some(Told { place: hit.at, points, age: 0.0 }) }
+    let .Some(body) = round.stage.world.body(hit.entity) else { return }
+    if !(body.kind is .Fixed) { return }
+    let colour = round.stage.world.surfaces.of(hit.material).mark_colour
+    let turn = round.shots.to_f32()
+    seen.holes.add(rubra.draw.Mark {
+        place: hit.at
+        normal: hit.normal
+        size: math.Vec2.splat(0.05)
+        turn
+        colour
+        lifetime: 60.0
+    })
+}
+
+priv fn legs_of(round: Round) -> rubra.character.Gait {
+    let .Some(walker) = round.stage.walkers.get(round.hero) else { return rubra.character.Gait {} }
+    let .Some(body) = round.stage.world.body(round.hero) else { return rubra.character.Gait {} }
+    walker.gait(body, round.stage.steps.between())
+}
+
+/// Draws the world and what is in the hand.
+pub fn Seen.draw(mut seen: Seen, mut round: Round, mut picture: rubra.draw.Picture) {
+    picture.sky = .Coloured(SKY)
+    picture.sun(math.Vec3.new(0.45, -0.9, -0.55), SUNLIGHT)
+    picture.shadows.reach = 32.0
+    round.stage.draw(round.camera, mut picture)
+    picture.eye = seen.shake.eye(round.camera)
+    seen.holes.draw(mut picture)
+    picture.particles(seen.sparks, rubra.draw.SHINING)
+
+    let held = held_at(seen, round)
+    if seen.since_shot < FLASH {
+        let at = round.camera.place().add(round.camera.forward().scale(0.8))
+        picture.lamp(rubra.draw.Lamp { at, colour: FIRE_COLOUR, strength: 6.0, reach: 8.0 })
+    }
+    picture.begin_hand()
+    picture.model(seen.frame, held)
+    let back = SLIDES * std.f32.max(1.0 - seen.since_shot / 0.09, 0.0)
+    picture.model(seen.slide, within(held, math.Vec3.new(0.0, 0.0, back)))
+    let out = magazine_out(round)
+    picture.model(seen.magazine, within(held, math.Vec3.new(0.0, -out, out * 0.2)))
+    if seen.since_shot < FLASH { draw_flash(seen, round, held, mut picture) }
+    picture.end_hand()
+}
+
+/// Where the weapon is: at the hip or before the eye, thrown back by a shot, and leaning while it is loaded.
+priv fn held_at(seen: Seen, round: Round) -> rubra.core.Placing {
+    let part = round.camera.aimed()
+    let legs = legs_of(round)
+    let steps = legs.phase * std.f32.TAU
+    let much = (legs.walking + legs.running) * (1.0 - part) * 0.008 * seen.shake.strength
+    let bob = math.Vec3.new(std.f32.sin(steps) * much, -std.f32.abs(std.f32.cos(steps)) * much, 0.0)
+    let thrown = std.f32.exp(-seen.since_shot * 16.0)
+    // Down and up again within the time that it takes.
+    let loads = std.f32.sin(std.f32.PI * round.until_loaded / LOADING)
+    let away = math.Vec3.new(-0.02 * loads, 0.035 * loads, THROWS_BACK * thrown)
+    let upwards = math.Quat.from_rotation_x(0.09 * thrown + 0.35 * loads)
+    rubra.core.Placing {
+        position: AT_HIP.lerp(AT_EYE, part).add(bob).add(away)
+        rotation: math.Quat.from_rotation_z(-LEANS * loads).mul(upwards)
+        ..rubra.core.Placing.SAME
+    }
+}
+
+/// How far the magazine is out of the grip: all the way in the first half of loading, and in again.
+priv fn magazine_out(round: Round) -> f32 {
+    let done = 1.0 - round.until_loaded / LOADING
+    if round.until_loaded == 0.0 || done < 0.15 || done > 0.85 { return 0.0 }
+    0.2 * std.f32.sin(std.f32.PI * (done - 0.15) / 0.7)
+}
+
+/// The same weapon with something moved by so much.
+priv fn within(held: rubra.core.Placing, by: math.Vec3) -> rubra.core.Placing {
+    rubra.core.Placing { position: held.position.add(held.rotation.mul_vec3(by)), ..held }
+}
+
+/// Five flames out of the barrel, one ahead and four around it, turned another way for each shot.
+priv fn draw_flash(seen: Seen, round: Round, held: rubra.core.Placing, mut picture: rubra.draw.Picture) {
+    let left = 1.0 - seen.since_shot / FLASH
+    for i in 0..5 {
+        let around = math.Quat.from_rotation_z(round.shots.to_f32() * 2.4 + i.to_f32() * std.f32.HALF_PI)
+        let lean = if i == 4 { 0.0 } else { 1.0 }
+        // A cone stands along y, and this lays it along -z.
+        let way = around.mul(math.Quat.from_rotation_x(lean - std.f32.HALF_PI))
+        let long = (if i == 4 { 0.16 } else { 0.08 }) * left
+        let wide = 0.03 * left
+        let at = MOUTH.add(way.mul_vec3(math.Vec3.Y).scale(long / 2.0))
+        let placing = rubra.core.Placing {
+            position: held.position.add(held.rotation.mul_vec3(at))
+            rotation: held.rotation.mul(way)
+            scale: math.Vec3.new(wide, long, wide)
+        }
+        let _ = picture.mesh(seen.flame, placing, FIRE_COLOUR, rubra.draw.SHINING)
+    }
+}
+
+/// Writes how it stands, and where a shot would go.
+pub fn Seen.write(seen: Seen, round: Round, best: u64, mut sheet: rubra.draw2d.Sheet, size: f32) {
+    let edge: f32 = 16.0
+    let left = std.f32.ceil(round.seconds_left).to_u64()
+    sheet.label("$left", .Upper, 40.0 * size, if left <= 10 { ALARM } else { WHITE }, edge, PLATE)
+    sheet.label("${round.points} points", .UpperLeft, 26.0 * size, WHITE, edge, PLATE)
+    if best > 0 { sheet.label("Best $best", .UpperRight, 20.0 * size, WHITE, edge, PLATE) }
+    let state = if round.until_loaded > 0.0 { "Loading" } else { "${round.loaded} / $MAGAZINE" }
+    let colour = if round.loaded == 0 { ALARM } else { WHITE }
+    sheet.label(state, .LowerRight, 26.0 * size, colour, edge, PLATE)
+
+    let eye = seen.shake.eye(round.camera)
+    let (wide, high) = (sheet.wide.to_u64(), sheet.high.to_u64())
+    let goal = round.camera.place().add(round.camera.forward().scale(FAR))
+    if eye.dot_of(goal, wide, high) is .Some(middle) {
+        draw_crosshair(mut sheet, middle, round.camera.aimed())
+    }
+    let .Some(told) = seen.last else { return }
+    let .Some(place) = eye.dot_of(told.place, wide, high) else { return }
+    let above = math.Vec2 { x: place.x + 14.0, y: place.y - 30.0 - 40.0 * told.age }
+    sheet.text("+${told.points}", above, 28.0 * size, FIRE_COLOUR.fade(1.0 - told.age / TOLD))
+}
+
+/// Four lines and a dot, which give way to the sights.
+priv fn draw_crosshair(mut sheet: rubra.draw2d.Sheet, middle: math.Vec2, aimed: f32) {
+    let colour = WHITE.fade(1.0 - aimed)
+    for way in [math.Vec2.X, math.Vec2.NEG_X, math.Vec2.Y, math.Vec2.NEG_Y] {
+        sheet.line(middle.add(way.scale(6.0)), middle.add(way.scale(14.0)), colour, 2.0)
+    }
+    sheet.circle(middle, 1.5, WHITE)
+}
