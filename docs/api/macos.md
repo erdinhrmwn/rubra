@@ -3,6 +3,14 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/macos/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Cocoa
+
+```blood
+pub extern service Cocoa { .. }
+```
+
+Apple's AppKit and what it stands on.
+
 ## FileQuestion
 
 ```blood
@@ -23,6 +31,14 @@ pub struct FileQuestion {
 ```
 
 What the player is asked for.
+
+## FilePanels
+
+```blood
+pub extern service FilePanels { .. }
+```
+
+What AppKit has for files.
 
 ## Window.ask_for_files
 
@@ -78,6 +94,14 @@ pub struct Dropped {
 ```
 
 A file that was dropped onto the window. What is in it comes from outside, so look at it with care.
+
+## Drops
+
+```blood
+pub extern service Drops { .. }
+```
+
+What AppKit has for dropping.
 
 ## Window.dropped
 
@@ -166,6 +190,14 @@ let folders = rubra.macos.Folders { game: "games/coins", data: throw_away }
 provide { rubra.macos.FilesIn(folders) } { play() }
 ```
 
+## Links
+
+```blood
+pub extern service Links { .. }
+```
+
+What AppKit has for opening pages.
+
 ## Window.open_link
 
 ```blood
@@ -181,6 +213,14 @@ a button in this window, once for each time. So no level opens pages by itself.
 if is_clicked { let _ = window.open_link("https://example.org/coins") }
 ```
 
+## Gamepads
+
+```blood
+pub extern service Gamepads { .. }
+```
+
+Apple's GameController.
+
 ## Problem
 
 ```blood
@@ -188,6 +228,22 @@ pub struct Problem { pub why: str }
 ```
 
 Why something is not possible, in words for a person.
+
+## Shaking
+
+```blood
+pub extern service Shaking { .. }
+```
+
+Apple's CoreHaptics.
+
+## Loudspeaker
+
+```blood
+pub extern service Loudspeaker { .. }
+```
+
+Apple's AudioQueue.
 
 ## Window.target
 
@@ -272,6 +328,25 @@ pub fn Window.drop_target(mut w: Window, target: rubra.draw2d.Target) -> bool ne
 ```
 
 Lets go of a target, which no sheet may show any more. Returns whether it was there.
+
+## Classes
+
+```blood
+pub extern service Classes { .. }
+```
+
+Classes that are made while the game runs.
+
+## Host
+
+```blood
+pub bundle Host = {
+    std.sys.Host, rubra.metal.Metal, Cocoa, Classes, Loudspeaker, Gamepads, Shaking, FilePanels
+    Drops, Links, GameFiles
+}
+```
+
+Everything that a game with a window needs of the computer. `main` provides it.
 
 ## Window
 

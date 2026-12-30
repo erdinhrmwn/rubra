@@ -215,7 +215,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `sys.android` 11: Android
 - [ ] `sys.ios-services` 17: buying things inside of the game, adverts and notices on iPhone and iPad
 - [ ] `sys.android-services` 17: the same on Android
-- [ ] `sys.umbrella` 6a: one package that ties the usual ones together, and a game that begins with them listed. They cannot be handed on under one name, which Blood does not allow to games
+- [x] `sys.umbrella` 6a: one package that ties the usual ones together, and a game that begins with them listed. They cannot be handed on under one name, which Blood does not allow to games
 
 ## What a game is built with
 - [x] `game.entities` 1: entities, and stores of components that are found at once
@@ -303,8 +303,8 @@ These have no function to point to, so each has its proof. None may be given up 
 | [ ] `better.small-pages` 7 | Small pages in the browser | JavaScript stays under 60 KB |
 | [x] `better.sound-at-once` 5 | Sound plays within 0.1 seconds, and comes back after the lid was shut | Heard on a real loudspeaker, together with a flash, and again after the lid was shut. Measured on 30 December 2026: 34 to 43 milliseconds, counted from what waits in the queue and what the Mac says of its loudspeaker |
 | [x] `better.hidden` 2 | A hidden window costs nothing | Memory stays flat for ten minutes. Measured on 29 December 2026: 76 MB after half a minute and 65 MB after ten, with 1.5 seconds of work in all |
-| [ ] `better.simple` 6a | Easy to begin | The smallest game under 40 lines; one command to begin, run and share one |
-| [ ] `better.guide` 6a | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |
+| [x] `better.simple` 6a | Easy to begin | The smallest game under 40 lines; one command to begin, run and share one |
+| [x] `better.guide` 6a | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |
 | [ ] `better.same-game` 7 | The same game on a Mac and in a browser | "Collect the Balls" needs no change, and its entry stays under 20 lines |
 | [x] `better.no-alloc` 1 | No memory is asked for in a step or a frame that goes on as before | Tests with a budget of none |
 | [ ] `better.large` 18 | A large world runs as smoothly as a small one | An island of 2 by 2 km is crossed from end to end, walking and driving, without a loading screen. No frame takes longer than 16 milliseconds, and memory comes to rest |

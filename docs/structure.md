@@ -38,7 +38,7 @@ rubra/
 │   ├── website.md       what the website will be
 │   ├── guide/*          how to make a game, page by page
 │   └── api/*            the functions of each package, made from the comments
-└── dist/*               whatever is built. Git ignores it
+└── dist/*               whatever is built, and in `share/` what is ready to be given away. Git ignores it
 ```
 
 ## Rules

@@ -65,7 +65,7 @@ A name with `_` in front is a helper and does not land in the file. It stands on
 
 **3. Into the game.** Put `crate_wood.glb` into `games/first/models/`. `rubra play` runs in the folder of Rubra, so the name begins there. Before the loop, and in `main` with [`return 1`](wrong.md#return-in-main) for `return`:
 
-<!-- at hand: mut window: rubra.macos.Window, place: math.Vec3; needs: rubra.macos.Host -->
+<!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
 ```blood
 let bytes = std.sys.Fs.read("games/first/models/crate_wood.glb") catch { _ => return }
 let model = rubra.model.read(bytes) catch { wrong => {
@@ -74,8 +74,8 @@ let model = rubra.model.read(bytes) catch { wrong => {
 } }
 let crate = window.picture.keep_model(model, [0.4, 0.1]) catch { _ => return }
 
-// And in the loop, in place of the cube:
-window.picture.model(crate, rubra.core.Placing.at(place))
+// And in the loop, right above `window.show()`:
+window.picture.model(crate, rubra.core.Placing.at(math.Vec3.new(2.0, 0.0, -3.0)))
 ```
 
 ## What Rubra loads

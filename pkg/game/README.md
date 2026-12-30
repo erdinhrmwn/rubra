@@ -279,15 +279,3 @@ Not measured yet. While a game is played, its menus ask for no memory.
 
 [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.ui`](../ui/README.md), [`rubra.saves`](../saves/README.md), [`rubra.audio`](../audio/README.md), [`rubra.draw`](../draw/README.md),
 [`rubra.draw2d`](../draw2d/README.md) and [`rubra.model`](../model/README.md). Of Blood's own packages: `math`. It knows no stage, neither the one for 3D nor the flat one, and no system.
-
-## What is still to come
-
-- **A game for a browser has to be divided,** as [a page has no loop](../web/README.md#how-it-is-meant). `rubra new` will begin a game that is: a struct with all that it remembers, a function for one frame, and `main`.
-
-## What is missing
-
-Each name is a line of [PARITY.md](../../PARITY.md).
-
-| Stage | |
-|---:|---|
-| 6 | `sys.umbrella` |

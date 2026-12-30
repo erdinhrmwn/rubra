@@ -1,6 +1,6 @@
 # Begin
 
-At the end of this page there is a window with a crate in it that you push around, and a ball that you put there yourself.
+At the end of this page you have a game of your own: somebody runs over green ground and jumps onto a block, with a first menu, a pause and settings. And you have changed it.
 
 You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.26, and Apple's command line tools. For those run `xcode-select --install`.
 
@@ -13,13 +13,12 @@ blood build tools.main -o rubra && ./rubra install
 ```
 
 That makes the command `rubra`. Now begin a game, and play it:
-
 ```bash
 rubra new first
 rubra play first
 ```
 
-A window opens. The arrow keys push the red crate around.
+A window opens. Choose "Play", run with W A S D or the arrows, and jump with Space. Escape opens the pause.
 
 When it says that `rubra` is not found, `~/.local/bin` is not among the folders where programs are looked for. Until it is, write `./rubra` in the folder of Rubra.
 
@@ -29,69 +28,93 @@ The game is `games/first/main.blood`, and it is yours. Git does not look at it. 
 
 <!-- opens a window -->
 ```blood
+/// Somebody runs over green ground, and jumps onto a block. Change it into a game of your own.
 namespace first
+
+/// Everything that the game remembers from one frame to the next.
+priv struct Game {
+    play: rubra.game.Play<u8>
+    stage: rubra.scene.Stage
+    camera: rubra.camera.Camera
+    hero: rubra.core.Entity
+}
 
 pub fn main() -> u8 {
     provide { rubra.macos.Host } {
         let .Some(window) = rubra.macos.open("first") else { return 1 }
-        let place = math.Vec3.ZERO
+        let game = new_game()
         while window.next_frame() {
-            let way = window.input.arrows()
-            place = place.add(math.Vec3.new(way.x, 0.0, -way.y).scale(3.0 * window.seconds))
-
-            window.picture.look(math.Vec3.new(0.0, 4.0, 6.0), math.Vec3.ZERO)
-            window.picture.plane(math.Vec3.new(0.0, -0.5, 0.0), 20.0, rubra.core.Colour.GREEN)
-            window.picture.cube(place, 1.0, rubra.core.Colour.RED)
+            let wish = game.play.begin(mut window.input, mut window.sheet, window.seconds)
+            if wish == .Start { game.stage.put(game.hero, math.Vec3.ZERO) }
+            if wish == .Quit { window.quit() }
+            if game.play.wants_full_screen() is .Some(yes) { window.set_full_screen(yes) }
+            game.play.set_volumes(mut window.mixer)
+            frame(mut game, window.input, mut window.picture)
             window.show()
         }
         window.close()
     }
     0
 }
+
+priv fn new_game() -> Game needs { rubra.core.Files } {
+    let play = rubra.game.Play.new("first", rubra.input.Controls.new())
+    let stage = rubra.scene.Stage.new()
+    let ground = rubra.physics.Body.fixed(.Box(math.Vec3.new(50.0, 1.0, 50.0)), math.Vec3.NEG_Y)
+    stage.add(ground, rubra.scene.Look { colour: rubra.core.Colour.GREEN })
+    stage.add(rubra.physics.Body.fixed(.Box(math.Vec3.splat(0.5)), math.Vec3.new(0.0, 0.5, -4.0)))
+    Game { hero: stage.add_walker(math.Vec3.ZERO), play, stage, camera: rubra.camera.Camera.new() }
+}
+
+/// One frame. It knows no window, so that a test can play the game as well.
+priv fn frame(mut game: Game, input: rubra.input.Input, mut picture: rubra.draw.Picture) {
+    game.stage.steer(game.hero, game.camera.along_ground(input.arrows()).scale(4.6))
+    if input.was_pressed(.Space) { game.stage.jump(game.hero) }
+    // While a menu is open no time goes by in here.
+    game.stage.advance(game.play.seconds)
+    game.camera.follow(game.stage.position(game.hero) ?? math.Vec3.ZERO, game.play.seconds)
+    game.stage.draw(game.camera, mut picture)
+}
 ```
 
-- `provide` gives the game what it needs of the computer. Without it nothing here can open a window or make a sound.
+- **`Game` is all that the game remembers**, and `main` is the only part that knows the window. `provide` gives it what it needs of the computer.
 - **The loop goes round once for each picture**, 120 times a second on a fast display. `next_frame` takes in what the player did, and says no when the window was closed.
-- **`window.seconds` is the time since the last picture.** The crate goes 3 metres a second because of it, on every display. Without it the crate would be twice as fast on one that is twice as fast.
-- **The picture is empty again in each frame.** What is not drawn in it is not there, so nothing has to be taken away.
-- `look` says where the eye is, and what it looks at. The eye is 4 metres up and 6 metres back.
+- **`game.play` has the menus.** `play.seconds` is the time since the last picture, and 0 while a menu is open. That is how a pause works: no time, and so nothing moves.
+- **`game.stage` has everything that is there.** `advance` lets time go by, and `draw` shows it. More on [a page of its own](stage.md).
+
+Beside it lies `main_tests.blood`, which plays the game without a window: `rubra test first`. [Playing in a test](testing.md) tells how.
 
 ## Change it
 
 Try these one after the other. Each time save the file, close the window, and run `rubra play first` again.
 
-**A ball beside the crate.** Put this line below that of the cube. It is 2 metres to the left, and has a radius of half a metre:
+**A second block.** Put this line into `new_game`, below that of the first one. The numbers say how far to the right, up and towards you its middle is, in metres:
+
+<!-- at hand: mut stage: rubra.scene.Stage -->
+```blood
+stage.add(rubra.physics.Body.fixed(.Box(math.Vec3.splat(1.0)), math.Vec3.new(3.0, 1.0, -6.0)))
+```
+
+**A ball that is only seen.** Put this into `main`, right above `window.show()`. The hero goes through it, as it has no body:
 
 <!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
 ```blood
-window.picture.ball(math.Vec3.new(-2.0, 0.0, 0.0), 0.5, rubra.core.Colour.GOLD)
+window.picture.ball(math.Vec3.new(-2.0, 0.5, -4.0), 0.5, rubra.core.Colour.GOLD)
 ```
 
-**An end by key.** Put this at the beginning of the loop:
+**Look around with the mouse.** Put this at the beginning of `frame`, with `game.camera` and `game.play.seconds` in it. Keep the button of the mouse down to turn:
 
+<!-- at hand: input: rubra.input.Input, mut camera: rubra.camera.Camera, seconds: f32 -->
 ```blood
-if window.input.was_pressed(.Escape) { window.quit() }
-```
-
-**An eye that goes along.** Take this in place of the line with `look`:
-
-<!-- at hand: mut window: rubra.macos.Window, place: math.Vec3; needs: rubra.macos.Host -->
-```blood
-window.picture.look(place.add(math.Vec3.new(0.0, 4.0, 6.0)), place)
+if input.is_clicking(.Left) { camera.look(input, seconds) }
 ```
 
 ## When it does not work
 
-| | |
-|---|---|
-| `there is no game games/first` | It has another name, or `rubra new first` was not run |
-| The program stops with `untyped_literal` | Blood wants to know what kind of number it is: `let points: u64 = 0` |
-| `invalid_operator`, for places | They have no `+`. Write `a.add(b)`: see [vectors](vectors.md) |
-| Nothing but the sky | The eye looks somewhere else. Begin again with the line above |
-| Anything else | Look it up in [When something is wrong](wrong.md) |
+`there is no game games/first` means that it has another name, or that `rubra new first` was not run. Look anything else up in [When something is wrong](wrong.md).
 
 ## Try this
 
-Let the crate be twice as fast while a key is held. `window.input.is_down(.LeftShift)` says whether it is. You see that it is right when the crate leaves the green ground in half the time.
+Let the hero be twice as fast while Shift is held. `input.shift()` says whether it is, and 4.6 is how many metres a second they run. You see that it is right when the second block comes closer in half the time.
 
-Next: [vectors and turns](vectors.md).
+Next: [vectors and turns](vectors.md), or at once [a first game](coins.md).

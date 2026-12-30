@@ -1,0 +1,145 @@
+/// Makes a game ready to be given to others: one ZIP file with an `.app` in it, which macOS opens by double
+/// click. Nothing is sent anywhere.
+namespace tools
+
+priv const SHARED: str = "dist/share"
+/// What a game is made from, which nobody needs who only plays it.
+priv const ONLY_FOR_MAKERS: [str; 2] = ["package.lock", "testdata"]
+/// The oldest macOS that Blood builds for.
+priv const OLDEST_MACOS: str = "15.0"
+/// A file in a ZIP from a system like Unix, and what may be done with it: everybody may read it, and with the
+/// second one also start it.
+priv const FROM_UNIX: u16 = 3 << 8 | 20
+priv const CAN_BE_READ: u32 = 0o100644 << 16
+priv const CAN_BE_STARTED: u32 = 0o100755 << 16
+
+priv fn share_game(name: str) needs { std.sys.Host } fails { Stop } {
+    let .Some(place) = folder_of_game(name) else {
+        fail Stop { why: "there is no game $GAMES/$name. Begin one with: rubra new $name" }
+    }
+    let app = "$SHARED/$name.app"
+    if exists(app) {
+        std.sys.Fs.remove_tree(app) catch { _ => fail Stop { why: "cannot take the old $app away" } }
+    }
+    make_folder("$app/Contents/MacOS")?
+    blood(["pkg", "lock"])?
+    blood(["build", "$name.main", "-o", program_in(app, name)])?
+    write("$app/Contents/Info.plist", facts_of(name, version_in(read("$place/package.blood")?)))?
+    let files = files_to_share(place)?
+    for file in files {
+        let copy = "$app/Contents/Resources/$file"
+        make_folder(std.path.parent(copy) ?? ".")?
+        std.sys.Fs.copy_file("$place/$file", copy) catch {
+            why => fail Stop { why: "cannot copy $file: $why" }
+        }
+    }
+    // Without a name behind it. That takes no account, and macOS would call the game damaged without it.
+    run(["/usr/bin/codesign", "--force", "--sign", "-", app])?
+
+    let archive = "$SHARED/$name.zip"
+    let bytes = zipped(SHARED, all_below(SHARED, "$name.app")?, program_in("$name.app", name))?
+    let size = bytes.len()
+    std.sys.Fs.write(archive, bytes) catch { why => fail Stop { why: "cannot write $archive: $why" } }
+    say("$archive is ready: ${shown_size(size)}. Beside the program there went along: ${files.len()}")
+    for file in files { say("  $file") }
+    say("The first time macOS refuses to open it, as it does not know you: see docs/guide/share.md")
+}
+
+priv fn program_in(app: str, name: str) -> str { "$app/Contents/MacOS/$name" }
+
+/// What macOS wants to know about an `.app`. The names of games have nothing in them that has to be changed
+/// for XML, see `is_game_name`.
+priv fn facts_of(name: str, version: str) -> str {
+    // An underscore is not allowed there.
+    let called = name.replace("_", "-")
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>CFBundleExecutable</key><string>$name</string>
+        <key>CFBundleIdentifier</key><string>local.rubra.$called</string>
+        <key>CFBundleName</key><string>$name</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleShortVersionString</key><string>$version</string>
+        <key>CFBundleVersion</key><string>$version</string>
+        <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
+        <key>LSMinimumSystemVersion</key><string>$OLDEST_MACOS</string>
+        <key>NSHighResolutionCapable</key><true/>
+    </dict>
+    </plist>
+    """
+}
+
+/// The version that a manifest names, with nothing but digits and points, as macOS wants it.
+priv fn version_in(manifest: str) -> str {
+    let begin = "version: \""
+    for line in manifest.lines() {
+        if !line.trim().starts_with(begin) { continue }
+        let rest: str = line.trim()[begin.len()..]
+        let end: u64 = 0
+        while end < rest.len() && (is_digit(rest.byte(end)) || rest.byte(end) == '.') { end += 1 }
+        if end > 0 && is_digit(rest.byte(end - 1)) { return rest[0..end].clone() }
+    }
+    "1.0"
+}
+
+/// The files of a game that go along: levels, models, sounds and all else, but nothing that it is made from.
+priv fn files_to_share(place: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let all = all_below(place, "")?
+    [ file.clone() for file in all if !is_only_for_makers(file) ]
+}
+
+priv fn is_only_for_makers(file: str) -> bool {
+    file.ends_with(".blood") || file.split("/").any({ part => ONLY_FOR_MAKERS.any({ own => own == part }) })
+}
+
+/// The names of all files in a part of a folder, as seen from the folder. What begins with a dot is left out,
+/// as macOS and editors leave such files behind, and so are links, which may lead anywhere.
+priv fn all_below(folder: str, part: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let here = if part.is_empty() { folder.clone() } else { "$folder/$part" }
+    let entries = std.sys.Fs.list(here) catch { why => fail Stop { why: "cannot look into $here: $why" } }
+    let found: Vec<str> = []
+    for entry in entries {
+        if entry.name.starts_with(".") { continue }
+        let name = if part.is_empty() { entry.name.clone() } else { "$part/${entry.name}" }
+        match entry.kind {
+            .File => found.push(name)
+            .Dir => found.append_move(all_below(folder, name)?)
+            _ => say("left out, as it is only a link: $name")
+        }
+    }
+    found.sort()
+    found
+}
+
+/// A ZIP file of these files. `program` is the one that can be started.
+priv fn zipped(folder: str, files: Vec<str>, program: str) -> Vec<u8> needs { std.sys.Fs } fails { Stop } {
+    let archive = zip.Archive.new()
+    for file in files {
+        let bytes = std.sys.Fs.read("$folder/$file") catch {
+            _ => fail Stop { why: "cannot read $folder/$file" }
+        }
+        let small = std.compress.deflate.deflate(bytes)
+        // Music and pictures are packed already, and become no smaller.
+        let is_smaller = small.len() < bytes.len()
+        let (sum, size) = (std.hash.crc32(bytes), bytes.len())
+        let entry = zip.Entry {
+            path: file.clone()
+            method: if is_smaller { .Deflated } else { .Stored }
+            crc32: sum
+            uncompressed_size: size
+            raw_compressed: if is_smaller { small } else { bytes }
+            version_made_by: FROM_UNIX
+            external_attrs: if file == program { CAN_BE_STARTED } else { CAN_BE_READ }
+        }
+        archive.put_entry(move entry) catch { _ => fail Stop { why: "$file cannot be put into a ZIP file" } }
+    }
+    archive.to_bytes()
+}
+
+/// A size in megabytes, with one digit behind the point.
+priv fn shown_size(bytes: u64) -> str {
+    let tenths = (bytes + 99_999) / 100_000
+    "${tenths / 10}.${tenths % 10} MB"
+}

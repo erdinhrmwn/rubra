@@ -4,7 +4,7 @@ At the end of this page somebody runs over a meadow, picks up twelve coins again
 
 ## 1. Somebody on a meadow
 
-Put this into `games/meadow/main.blood`, in the place of all that is there:
+Put this into `games/meadow/main.blood`, in the place of all that is there. Take `main_tests.blood` away, as it plays the game that was there before:
 
 <!-- opens a window -->
 ```blood

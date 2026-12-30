@@ -89,5 +89,5 @@ Do not keep three angles and change them on their own. Near straight up two of t
 
 ## Try this
 
-Let the ball from [the first page](begin.md) go around the crate. A quarter of a turn a second is `from_rotation_y` with the time times `std.f32.PI / 2.0`, and it turns a vector that is 2 metres long. You see that it is
+Let the ball from [the first page](begin.md) go around the block. A quarter of a turn a second is `from_rotation_y` with the time times `std.f32.PI / 2.0`, and it turns a vector that is 2 metres long. You see that it is
 right when the ball is back where it was after four seconds.

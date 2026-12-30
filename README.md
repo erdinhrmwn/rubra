@@ -2,8 +2,7 @@
 
 A complete game engine for 2D and 3D, made of small packages in pure [Blood](https://blood-lang.org). A game takes only the packages that it needs.
 
-> **No game can be made with it yet.** There is a plan, a list of features, the command to work with, and a benchmark of the engines that Rubra has to beat.
-> [MILESTONES.md](MILESTONES.md) says how far it is.
+> **It is not finished.** Small games for the Mac can be made, played and given to others. What is missing stands in [PARITY.md](PARITY.md), and [MILESTONES.md](MILESTONES.md) says how far it is.
 
 ## What it is meant to be
 
@@ -14,16 +13,23 @@ A complete game engine for 2D and 3D, made of small packages in pure [Blood](htt
 - **Pure Blood:** no C, also for the window, the picture and the sound.
 - **Simple:** the smallest game stays under 40 lines.
 
-## What can be run today
+## Begin
 
-The benchmark of the engines that Rubra has to beat, with how far they are apart. It needs a Mac with Apple silicon, Blood 0.0.26, Cargo, `clang++`, and the copies that
-[bench/README.md](bench/README.md) tells how to get.
+You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.26, and Apple's command line tools. In this folder, once:
 
 ```bash
 blood build tools.main -o rubra && ./rubra install
-rubra bench build
-rubra bench
 ```
+
+| | |
+|---|---|
+| `rubra play coins` | plays [Coins](examples/coins/README.md), a whole game in one file |
+| `rubra new first` | begins a game of your own in `games/first`: somebody who runs and jumps, with menus and a test. With `--flat` it is seen from the side |
+| `rubra play first` | builds it and plays it |
+| `rubra test first` | lets its tests play it, without a window |
+| `rubra share first` | makes one file of it for others. [This page](docs/guide/share.md) says what macOS asks of them |
+
+[The guide](docs/guide/README.md) goes on from there, page by page. `rubra bench` times Rubra beside the engines that it has to beat, and needs [some things more](bench/README.md).
 
 ## Where things are
 

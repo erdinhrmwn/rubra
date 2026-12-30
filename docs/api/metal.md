@@ -20,6 +20,14 @@ pub fn Obj.is_same(a: Obj, b: Obj) -> bool
 
 Whether two are the same object.
 
+## Metal
+
+```blood
+pub extern service Metal { .. }
+```
+
+Apple's Metal. The `main` of a game provides it, or the package for its system does.
+
 ## Problem
 
 ```blood
