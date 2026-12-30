@@ -37,7 +37,7 @@ window.sheet.area(rubra.draw2d.Area.new(0.0, 0.0, window.sheet.wide, 56.0), dark
 A key that the game names in its code cannot be changed by players. An act can. Give your game a list of them:
 
 ```blood
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 priv enum Act { Jump, Use }
 
 priv fn new_play() -> rubra.game.Play<Act> needs { rubra.core.Files } {
@@ -45,14 +45,11 @@ priv fn new_play() -> rubra.game.Play<Act> needs { rubra.core.Files } {
     controls.bind(.Jump, .Key(.Space))
     controls.bind(.Jump, .Button(.South))
     controls.bind(.Use, .Key(.E))
-    let play = rubra.game.Play.new("First", move controls)
-    play.name_act(.Jump, "Jump")
-    play.name_act(.Use, "Use")
-    play
+    rubra.game.Play.new("First", move controls)
 }
 ```
 
-In `Game` it is `rubra.game.Play<Act>` then, and `frame` asks `game.play.pressed(input, .Jump)` in place of `input.was_pressed(.Space)`. Now look into the settings: there is a page for keys, and it remembers what was chosen there. `.South` is the lower button of a gamepad.
+In `Game` it is `rubra.game.Play<Act>` then, and `frame` asks `game.play.pressed(input, .Jump)` in place of `input.was_pressed(.Space)`. Now look into the settings: there is a page for keys with both acts by their names, and it remembers what was chosen there. `.South` is the lower button of a gamepad.
 
 ## A page of your own
 
