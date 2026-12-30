@@ -1,0 +1,345 @@
+namespace rubra.scene
+
+priv const STEP: f32 = 1.0 / 60.0
+
+priv fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+priv fn block(half: math.Vec3, at: math.Vec3) -> rubra.physics.Body {
+    rubra.physics.Body.fixed(.Box(half), at)
+}
+
+priv fn crate_at(at: math.Vec3, half: f32 = 0.25) -> rubra.physics.Body {
+    rubra.physics.Body.loose(.Box(math.Vec3.splat(half)), at, 200.0)
+}
+
+/// With ground whose top is at 0.
+priv fn yard() -> Stage {
+    let stage = Stage.new()
+    stage.add(block(vec(50.0, 1.0, 50.0), math.Vec3.NEG_Y))
+    stage
+}
+
+/// Without ground and without gravity.
+priv fn space() -> Stage {
+    let stage = Stage.new()
+    stage.world.gravity = math.Vec3.ZERO
+    stage
+}
+
+priv fn step_for(mut stage: Stage, steps: u64) {
+    for _ in 0..steps { stage.step() }
+}
+
+/// Where a thing is, or far away when it is not there.
+priv fn place(stage: Stage, entity: rubra.core.Entity) -> math.Vec3 {
+    stage.position(entity) ?? math.Vec3.splat(rubra.physics.FAR)
+}
+
+priv fn is_near(a: math.Vec3, b: math.Vec3, most: f32) -> bool { a.distance(b) <= most }
+
+/// All places and speeds as one number, that differs when a single bit does.
+priv fn sum_of(stage: Stage, all: Vec<rubra.core.Entity>) -> u64 {
+    let bytes = std.bytes.Bytes.new()
+    for one in all {
+        let .Some(body) = stage.world.body(one) else { continue }
+        for v in [body.position, body.velocity, body.spin, place(stage, one)] {
+            for number in [v.x, v.y, v.z] { bytes.push_u32_le(number.to_bits()) }
+        }
+    }
+    std.hash.xxh64(bytes.view_of(), 0)
+}
+
+/// A wall of crates that a ball is thrown at, a lift with a crate on it, and somebody who runs into all of
+/// it.
+priv fn build_mess(mut stage: Stage) -> Vec<rubra.core.Entity> {
+    stage.add(block(vec(50.0, 1.0, 50.0), math.Vec3.NEG_Y))
+    let all: Vec<rubra.core.Entity> = []
+    for i in 0..12 {
+        let (row, high) = ((i % 4).to_f32(), (i / 4).to_f32())
+        all.push(stage.add(crate_at(vec(row * 0.51, 0.25 + high * 0.5, 0.0))))
+    }
+    let ball = rubra.physics.Body.loose(.Ball(0.3), vec(0.8, 1.0, 6.0), 900.0)
+    all.push(stage.add(rubra.physics.Body { velocity: vec(0.0, 1.0, -14.0), ..ball }))
+    let lift = stage.add(rubra.physics.Body.driven(.Box(vec(1.0, 0.1, 1.0)), vec(5.0, 0.1, 0.0)))
+    let how = rubra.physics.Travel { speed: 1.0, repeats: .ToAndFro }
+    let _ = stage.give_path(lift, [vec(0.0, 1.0, 0.0)].to_vec(), how)
+    all.push(lift)
+    all.push(stage.add(crate_at(vec(5.0, 0.45, 0.0))))
+    let hat = stage.add_place(math.Vec3.ZERO)
+    let hero = stage.add_walker(vec(-3.0, 0.0, 0.0))
+    let _ = stage.hang(hat, hero, vec(0.0, 1.8, 0.0))
+    let _ = stage.steer(hero, vec(4.6, 0.0, 0.0))
+    all.push(hat)
+    all.push(hero)
+    all
+}
+
+test "game.stage: a ball falls onto the ground and rests half a metre above it" {
+    let stage = Stage.new()
+    let ground = rubra.physics.Shape.Box(vec(10.0, 0.5, 10.0))
+    stage.add(rubra.physics.Body.fixed(ground, vec(0.0, -0.5, 0.0)))
+    let falling = rubra.physics.Body.loose(.Ball(0.5), vec(0.0, 4.0, 0.0), 300.0)
+    let ball = stage.add(falling, Look { colour: rubra.core.Colour.GOLD })
+    for _ in 0..180 { stage.step() }
+    assert is_near(place(stage, ball), vec(0.0, 0.5, 0.0), 0.005)
+}
+
+test "game.stage: a push makes a feather and a rock hop as high" {
+    let stage = yard()
+    let light = stage.add(rubra.physics.Body.loose(.Ball(0.1), vec(0.0, 0.1, 0.0), 10.0))
+    let heavy = stage.add(rubra.physics.Body.loose(.Ball(0.5), vec(3.0, 0.5, 0.0), 5000.0))
+    step_for(mut stage, 10)
+    assert stage.push(light, vec(0.0, 5.0, 0.0))
+    assert stage.push(heavy, vec(0.0, 5.0, 0.0))
+    let (highest_light, highest_heavy): (f32, f32) = (0.0, 0.0)
+    for _ in 0..60 {
+        stage.step()
+        highest_light = std.f32.max(highest_light, place(stage, light).y - 0.1)
+        highest_heavy = std.f32.max(highest_heavy, place(stage, heavy).y - 0.5)
+    }
+    // v squared over 2 g, and at most half a step more or less.
+    let expected: f32 = 25.0 / (2.0 * 9.81)
+    assert std.f32.abs(highest_light - expected) < 0.05
+    assert std.f32.abs(highest_heavy - expected) < 0.05
+    let ground = stage.add(block(math.Vec3.ONE, vec(9.0, 9.0, 9.0)))
+    assert !stage.push(ground, math.Vec3.Y)
+}
+
+test "game.stage: what comes out does not depend on how often a picture is shown" {
+    let sums: Vec<u64> = []
+    for rate in [30.0f32, 60.0, 144.0, 7.0] {
+        let stage = Stage.new()
+        let all = build_mess(mut stage)
+        while stage.steps.taken < 240 {
+            // The last frame ends where the 240 steps do.
+            let left = (240 - stage.steps.taken).to_f32() * STEP
+            stage.advance(std.f32.min(1.0 / rate, left))
+        }
+        assert stage.steps.taken == 240
+        stage.step()
+        sums.push(sum_of(stage, all))
+    }
+    assert sums[0] == sums[1] && sums[1] == sums[2] && sums[2] == sums[3]
+}
+
+test "game.stage: a cleared stage plays the next level like a new one" {
+    let fresh = Stage.new()
+    let all = build_mess(mut fresh)
+    step_for(mut fresh, 120)
+
+    let used = yard()
+    used.world.gravity = vec(0.0, 3.0, 0.0)
+    for i in 0..20 { used.add(crate_at(vec(0.0, i.to_f32(), 0.0))) }
+    step_for(mut used, 50)
+    used.clear()
+    assert used.entities.len() == 0 && used.world.len() == 0 && used.looks.len() == 0
+    let again = build_mess(mut used)
+    step_for(mut used, 120)
+    assert sum_of(used, again) == sum_of(fresh, all)
+}
+
+test "game.stage: with 0 seconds everything stands still, also what is shown" {
+    let stage = yard()
+    let ball = stage.add(rubra.physics.Body.loose(.Ball(0.5), vec(0.0, 9.0, 0.0), 300.0))
+    for _ in 0..20 { stage.advance(0.007) }
+    let before = place(stage, ball)
+    let taken = stage.steps.taken
+    for _ in 0..100 { stage.advance(0.0) }
+    assert place(stage, ball) == before && stage.steps.taken == taken
+    stage.advance(0.007)
+    assert place(stage, ball).y < before.y
+}
+
+test "game.stage: at 144 pictures a second a thing moves on evenly in each of them" {
+    let stage = space()
+    let body = rubra.physics.Body.loose(.Ball(0.5), math.Vec3.ZERO, 300.0)
+    let ball = stage.add(rubra.physics.Body { velocity: vec(3.0, 0.0, 0.0), ..body })
+    for _ in 0..10 { stage.advance(1.0 / 144.0) }
+    let last = place(stage, ball).x
+    for _ in 0..200 {
+        stage.advance(1.0 / 144.0)
+        let now = place(stage, ball).x
+        // Without places between two steps some pictures would show 0 and others 5 cm.
+        assert std.f32.abs(now - last - 3.0 / 144.0) < 0.0001
+        last = now
+    }
+}
+
+test "game.stage: a game that looks once a frame misses nobody who came by in any step of it" {
+    let stage = space()
+    let gates: Vec<rubra.core.Entity> = []
+    for i in 0..4 {
+        let at = vec(0.5 + i.to_f32(), 0.0, 0.0)
+        gates.push(stage.add(rubra.physics.Body.area(.Box(vec(0.05, 1.0, 1.0)), at)))
+    }
+    let body = rubra.physics.Body.loose(.Ball(0.1), math.Vec3.ZERO, 300.0)
+    let filter = rubra.physics.Filter.PROP
+    // A metre in each step, and all four steps in one frame.
+    let shot = stage.add(rubra.physics.Body { velocity: vec(60.0, 0.0, 0.0), filter, ..body })
+    stage.advance(4.0 * STEP)
+    assert stage.steps.taken == 4
+    assert stage.entered.len() == 4 && stage.left.len() == 4
+    for i in 0..4 {
+        assert stage.entered[i].area == gates[i] && stage.entered[i].guest == shot
+    }
+    stage.advance(STEP)
+    assert stage.entered.is_empty() && stage.left.is_empty()
+}
+
+test "game.stage: a frame of several steps tells of every hit" {
+    let stage = yard()
+    let balls: Vec<rubra.core.Entity> = []
+    // They come down one after another, 2 steps apart.
+    for i in 0..3 {
+        let body = rubra.physics.Body.loose(.Ball(0.1), vec(i.to_f32(), 0.25 + 0.2 * i.to_f32(), 0.0), 300.0)
+        balls.push(stage.add(rubra.physics.Body { velocity: vec(0.0, -6.0, 0.0), ..body }))
+    }
+    stage.advance(8.0 * STEP)
+    for ball in balls { assert stage.hits.any({ hit => hit.a == ball || hit.b == ball }) }
+    assert stage.began.len() >= 3
+}
+
+test "game.stage: what is taken away is gone everywhere, and the game is told once it goes on" {
+    let stage = yard()
+    let ball = stage.add(crate_at(vec(0.0, 3.0, 0.0)))
+    let _ = stage.lamps.insert(ball, rubra.draw.Lamp { at: math.Vec3.ZERO })
+    let hero = stage.add_walker(vec(2.0, 0.0, 0.0))
+    let _ = stage.give_path(ball, [math.Vec3.Y].to_vec())
+    stage.advance(STEP)
+    assert stage.take_away(ball) && stage.take_away(hero)
+    assert !stage.take_away(ball)
+    assert stage.gone.len() == 2
+    // Whoever looks right after `advance` sees them as well, also when no step was due.
+    stage.advance(0.001)
+    assert stage.gone.len() == 2 && stage.gone[0] == ball && stage.gone[1] == hero
+    stage.advance(STEP)
+    assert stage.gone.is_empty()
+
+    assert stage.position(ball).is_none() && !stage.world.has(ball) && !stage.looks.has(ball)
+    assert !stage.lamps.has(ball) && !stage.is_on_path(ball) && !stage.walkers.has(hero)
+    assert stage.world.len() == 1 && stage.entities.len() == 1
+    assert !stage.put(ball, math.Vec3.ZERO) && !stage.steer(hero, math.Vec3.X) && !stage.jump(hero)
+}
+
+test "game.stage: who comes after somebody who was taken away has nothing of them" {
+    let stage = yard()
+    let old = stage.add(crate_at(vec(0.0, 3.0, 0.0)), Look { is_hidden: true })
+    let _ = stage.take_away(old)
+    let new = stage.add_place(vec(7.0, 0.0, 0.0))
+    assert new.index == old.index && new != old
+    assert !stage.looks.has(new) && !stage.world.has(new) && stage.position(old).is_none()
+}
+
+test "game.stage: a thing whose numbers broke is taken away, and the game is told" {
+    let stage = yard()
+    let broken = stage.add(crate_at(vec(0.0, 3.0, 0.0)))
+    let coin = stage.add_place(math.Vec3.ZERO)
+    let _ = stage.hang(coin, broken, math.Vec3.Y)
+    let _ = stage.world.edit(broken, { mut body => body.velocity.x = std.f32.NAN })
+    stage.advance(STEP)
+    assert stage.gone.contains(broken) && stage.gone.contains(coin)
+    assert stage.entities.len() == 1
+}
+
+test "game.stage: put somewhere else, a thing is there at once and at rest" {
+    let stage = yard()
+    let crate = stage.add(crate_at(vec(0.0, 8.0, 0.0)))
+    for _ in 0..30 { stage.advance(STEP) }
+    assert stage.put(crate, vec(5.0, 0.25, 0.0))
+    // It does not slide there in the picture.
+    assert place(stage, crate) == vec(5.0, 0.25, 0.0)
+    stage.advance(STEP * 0.5)
+    assert is_near(place(stage, crate), vec(5.0, 0.25, 0.0), 0.001)
+    step_for(mut stage, 30)
+    assert is_near(place(stage, crate), vec(5.0, 0.25, 0.0), 0.002)
+
+    let quarter = math.Quat.from_rotation_y(std.f32.PI / 2.0)
+    assert stage.put(crate, vec(5.0, 2.0, 0.0), .Some(quarter))
+    let .Some(placing) = stage.placing(crate) else { assert false; return }
+    assert placing.rotation == quarter
+}
+
+test "game.stage: somebody who walks is where their feet are, also after they were put elsewhere" {
+    let stage = yard()
+    let hero = stage.add_walker(vec(1.0, 0.0, 2.0))
+    step_for(mut stage, 30)
+    assert is_near(place(stage, hero), vec(1.0, 0.0, 2.0), 0.01)
+    let _ = stage.steer(hero, vec(4.6, 0.0, 0.0))
+    step_for(mut stage, 60)
+    assert place(stage, hero).x > 4.5 && stage.is_standing(hero)
+
+    // Back to where they rested last, looking along x.
+    let ahead = math.Quat.from_rotation_y(std.f32.PI / 2.0)
+    assert stage.put(hero, vec(-3.0, 0.0, 0.0), .Some(ahead))
+    assert place(stage, hero) == vec(-3.0, 0.0, 0.0)
+    step_for(mut stage, 30)
+    assert is_near(place(stage, hero), vec(-3.0, 0.0, 0.0), 0.01)
+    let .Some(walker) = stage.walkers.get(hero) else { assert false; return }
+    assert std.f32.abs(walker.facing() - std.f32.PI / 2.0) < 0.001
+}
+
+test "game.stage: somebody jumps from the ground and not from the air" {
+    let stage = yard()
+    let hero = stage.add_walker(math.Vec3.ZERO)
+    step_for(mut stage, 10)
+    assert stage.is_standing(hero) && stage.jump(hero)
+    let highest: f32 = 0.0
+    for i in 0..50 {
+        if i == 30 { let _ = stage.jump(hero) }
+        stage.step()
+        highest = std.f32.max(highest, place(stage, hero).y)
+        if i == 20 { assert !stage.is_standing(hero) }
+    }
+    // The speed of a jump squared over 2 g.
+    assert std.f32.abs(highest - 25.0 / (2.0 * 9.81)) < 0.06
+    let crate = stage.add(crate_at(vec(9.0, 1.0, 0.0)))
+    assert !stage.jump(crate) && !stage.is_standing(crate)
+}
+
+test "game.stage: rules between two steps see each of them, and the outcome is that of advance" {
+    let (one, other) = (Stage.new(), Stage.new())
+    let all = build_mess(mut one)
+    let same = build_mess(mut other)
+    let hero = all[all.len() - 1]
+    let seen: u64 = 0
+    for _ in 0..40 {
+        one.advance(1.0 / 25.0)
+        other.begin_frame(1.0 / 25.0)
+        while other.next_step() {
+            seen += 1
+            let .Some(body) = other.world.body(hero) else { assert false; return }
+            // Exactly where the step left them, and not on the way there.
+            assert std.f32.abs(place(other, hero).x - body.position.x) == 0.0
+        }
+        assert place(one, hero) == place(other, hero)
+    }
+    assert seen == one.steps.taken && seen == 96
+    assert sum_of(one, all) == sum_of(other, same)
+}
+
+test "game.stage: a body can be given to a thing that is there, and it falls from where that is" {
+    let stage = yard()
+    let sign = stage.add_place(vec(2.0, 3.0, 0.0))
+    step_for(mut stage, 30)
+    assert place(stage, sign) == vec(2.0, 3.0, 0.0)
+    assert stage.give_body(sign, crate_at(vec(90.0, 90.0, 90.0)))
+    step_for(mut stage, 120)
+    assert is_near(place(stage, sign), vec(2.0, 0.25, 0.0), 0.01)
+    let hero = stage.add_walker(vec(-4.0, 0.0, 0.0))
+    assert !stage.give_body(hero, crate_at(math.Vec3.ZERO))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn go_on_as_before(mut stage: Stage) {
+    for _ in 0..30 { stage.advance(1.0 / 40.0) }
+}
+
+test "game.stage: a frame that goes on as before asks for no memory" {
+    let stage = Stage.new()
+    let all = build_mess(mut stage)
+    let crate = stage.add(crate_at(vec(8.0, 0.25, 8.0)))
+    let _ = stage.hang(crate, all[all.len() - 1], vec(0.0, 1.0, 0.6))
+    for _ in 0..300 { stage.advance(1.0 / 40.0) }
+    go_on_as_before(mut stage)
+    assert stage.steps.taken > 400
+}

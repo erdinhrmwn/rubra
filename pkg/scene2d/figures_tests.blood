@@ -1,0 +1,126 @@
+/// Figures that move as whoever runs does.
+namespace rubra.scene2d
+
+priv const FOOT_DOWN: u64 = 7
+
+/// Pictures of 16 by 16 dots, four for each movement. The second one of running has an event.
+priv fn figure(mut sheet: rubra.draw2d.Sheet, names: [str]) -> rubra.draw2d.Sprites {
+    let high = names.len() * 16
+    let dots = rubra.draw2d.Dots.new(64, high, rubra.core.Colour.WHITE)
+    let sprites = rubra.draw2d.Sprites.new(sheet.keep_parts(dots, rubra.draw2d.grid(64, high, 16, 16)))
+    for i in 0..names.len() {
+        let movement = rubra.draw2d.Movement.new(names[i], i * 4, 4)
+        if names[i] == "run" { movement.shown[1].event = .Some(FOOT_DOWN) }
+        if names[i] == "wave" { movement.goes = .Once }
+        let _ = sprites.add(move movement)
+    }
+    sprites
+}
+
+priv fn with_hero(names: [str]) -> (Stage, rubra.core.Entity, rubra.draw2d.Sheet) {
+    let stage = with_floor()
+    let sheet = rubra.draw2d.Sheet.new(1200.0, 1200.0)
+    let id = stage.keep_figure(figure(mut sheet, names), 8.0)
+    let hero = stage.add_runner(math.Vec2.ZERO, Look { shows: .Figure(id), colour: GOLD })
+    (move stage, hero, move sheet)
+}
+
+priv const NAMES: [str; 6] = ["stand", "run", "jump", "fall", "duck", "wave"]
+
+priv fn plays(stage: Stage, entity: rubra.core.Entity, name: str) -> bool {
+    if stage.playing(entity) is .Some(now) { now == name } else { false }
+}
+
+test "game.flat-stage: somebody stands, runs, jumps, falls and ducks as they are seen to" {
+    let (stage, hero, _) = with_hero(NAMES)
+    steps(mut stage, 5)
+    assert plays(stage, hero, "stand")
+    let _ = stage.runners.edit(hero, { mut runner => runner.steer(3.0) })
+    steps(mut stage, 20)
+    // Half as fast as they can.
+    assert plays(stage, hero, "run")
+    assert stage.players.get(hero) is .Some(playing) && std.f32.abs(playing.player.speed - 0.5) < 0.01
+    let _ = stage.runners.edit(hero, { mut runner => runner.jump() })
+    steps(mut stage, 5)
+    assert plays(stage, hero, "jump")
+    // The top of a jump is reached after 0.47 seconds, and it is over after 0.87.
+    steps(mut stage, 27)
+    assert plays(stage, hero, "fall")
+    steps(mut stage, 40)
+    let _ = stage.runners.edit(hero) { mut runner =>
+        runner.steer(0.0)
+        runner.duck(true)
+    }
+    steps(mut stage, 30)
+    assert plays(stage, hero, "duck")
+}
+
+test "game.flat-stage: who stands on a lift does not run, and a missing movement is replaced" {
+    let (stage, hero, _) = with_hero(["stand", "run"])
+    let lift = stage.add(rubra.physics2d.Body.fixed(.Box(vec(2.0, 0.1)), vec(20.0, -0.1)))
+    assert stage.stand(hero, vec(20.0, -0.2))
+    let _ = stage.send(lift, [vec(60.0, -0.1)], rubra.physics2d.Travel { speed: 5.0 })
+    steps(mut stage, 60)
+    assert plays(stage, hero, "stand") && where_is(stage, hero).x > 24.0
+    let _ = stage.runners.edit(hero, { mut runner => runner.jump() })
+    steps(mut stage, 5)
+    assert plays(stage, hero, "stand")
+}
+
+test "game.flat-stage: a foot that comes down is told once, also when several steps are due" {
+    for steps_in_frame in [1u64, 5] {
+        let (stage, hero, _) = with_hero(NAMES)
+        let _ = stage.runners.edit(hero, { mut runner => runner.steer(6.0) })
+        let count: u64 = 0
+        for _ in 0..125 / steps_in_frame {
+            stage.advance(STEP * steps_in_frame.to_f32())
+            for shown in stage.shown {
+                if shown.entity == hero && shown.event == FOOT_DOWN { count += 1 }
+            }
+        }
+        // A round takes 0.4 seconds, and there are a little less than 2.08 at full speed.
+        assert count == 5
+    }
+}
+
+test "game.flat-stage: a game chooses a movement, which is seen to its end" {
+    let (stage, hero, _) = with_hero(NAMES)
+    let _ = stage.runners.edit(hero, { mut runner => runner.steer(6.0) })
+    steps(mut stage, 20)
+    assert stage.play(hero, "wave") && !stage.play(hero, "swim")
+    steps(mut stage, 20)
+    assert plays(stage, hero, "wave")
+    steps(mut stage, 10)
+    assert plays(stage, hero, "run")
+    assert stage.play(hero, "duck")
+    steps(mut stage, 100)
+    assert plays(stage, hero, "duck") && stage.play_on(hero)
+    steps(mut stage, 1)
+    assert plays(stage, hero, "run")
+    // Whoever does not run plays the first one until told otherwise.
+    let .Some(look) = stage.looks.get(hero) else { assert false; return }
+    let statue = stage.add_look(look.to_owned(), vec(5.0, 0.0))
+    steps(mut stage, 1)
+    assert plays(stage, statue, "stand") && stage.play(statue, "fall")
+    steps(mut stage, 90)
+    assert plays(stage, statue, "fall")
+}
+
+/// How far down the hero is seen.
+priv fn lowest(mut stage: Stage, mut sheet: rubra.draw2d.Sheet) -> f32 {
+    sheet.clear()
+    stage.draw(rubra.draw2d.Camera.new(), mut sheet)
+    let .Some(seen) = find_colour(sheet, GOLD) else { return std.f32.NAN }
+    // 16 dots are 2 metres wide and high.
+    assert std.f32.abs(seen.high.x - seen.low.x - 200.0) < 3.0
+    seen.high.y
+}
+
+test "game.flat-stage: a figure stands on its feet, also while it ducks between two steps" {
+    let (stage, hero, sheet) = with_hero(NAMES)
+    steps(mut stage, 5)
+    assert std.f32.abs(lowest(mut stage, mut sheet) - 600.0) < 2.0
+    let _ = stage.runners.edit(hero, { mut runner => runner.duck(true) })
+    stage.advance(STEP * 1.5)
+    assert std.f32.abs(lowest(mut stage, mut sheet) - 600.0) < 2.0
+}

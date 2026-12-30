@@ -1,0 +1,215 @@
+/// Things that hang on others, such as a coin on a ferry. The stage says where they go, and their bodies
+/// are driven there, so that they push what is in the way and areas notice who comes.
+namespace rubra.scene
+
+/// Closer than this to where it should be, in metres and radians, a thing is there. So one that waits stands
+/// still, and lets others come to rest on it.
+priv const THERE: f32 = 0.00001
+/// Teams of the stage's own begin here, above all that a game counts to.
+priv const FIRST_OWN_TEAM: u32 = 0x8000_0000
+
+/// A thing that goes where the tree has it, and what its body was like before.
+@derive(Copy)
+priv struct Led { own: Option<Own> = .None }
+
+@derive(Copy)
+priv struct Own { kind: rubra.physics.Kind, filter: rubra.physics.Filter }
+
+/// Hangs a thing on another one, `at` as seen from the middle of that, or from the feet of somebody who
+/// walks. It goes along and turns with it, and may hang on something that hangs itself. Its body is driven
+/// until `let_go`, and goes through what it hangs on when that is loose. Somebody who walks sits still
+/// meanwhile. A path that it had ends.
+///
+/// Returns whether that was possible: both have to be there, and nothing hangs on itself, over whatever else.
+pub fn Stage.hang(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    on: rubra.core.Entity,
+    at: math.Vec3,
+    rotation: math.Quat = math.Quat.IDENTITY,
+) -> bool {
+    if stage.placing(entity).is_none() || stage.placing(on).is_none() { return false }
+    if stage.tree.hangs_on(on, entity) { return false }
+    let _ = stage.take_path(entity)
+    bring_into_tree(mut stage, on)
+    sit_down(mut stage, entity)
+
+    let _ = stage.tree.put(entity, rubra.core.Placing { position: at, rotation }, .Some(on))
+    stage.bearers.retain({ bearer => bearer != entity })
+    lead(mut stage, entity)
+    settle_below(mut stage, entity)
+    true
+}
+
+/// Hangs a thing on another one right where it is, such as a crate that somebody picks up. Otherwise like
+/// `hang`.
+pub fn Stage.hang_here(mut stage: Stage, entity: rubra.core.Entity, on: rubra.core.Entity) -> bool {
+    let .Some(here) = stage.places.at(entity, 1.0) else { return false }
+    let .Some(there) = stage.places.at(on, 1.0) else { return false }
+    let back = there.rotation.conjugate()
+    let at = back.mul_vec3(here.position.sub(there.position))
+    stage.hang(entity, on, at, back.mul(here.rotation))
+}
+
+/// Lets a thing go that hung on another one. It stays where it is, and goes its own way from there: what is
+/// loose falls, as fast as it was carried. What hangs on it still does. Returns whether it hung on something.
+pub fn Stage.let_go(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    if stage.tree.parent(entity).is_none() { return false }
+    let .Some(here) = stage.places.at(entity, 1.0) else { return false }
+    let _ = stage.take_path(entity)
+    let _ = stage.tree.put(entity, here)
+    stop_leading(mut stage, entity)
+    if stage.seated.get(entity) is .Some(build) { stand_up(mut stage, entity, build.to_owned(), here) }
+    share_team(mut stage, entity)
+    true
+}
+
+/// What a thing hangs on, if it does.
+pub fn Stage.hangs_on(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.core.Entity> {
+    stage.tree.parent(entity)
+}
+
+/// Makes sure that the tree knows where a thing is, so that others can hang on it.
+priv fn bring_into_tree(mut stage: Stage, entity: rubra.core.Entity) {
+    if stage.led.has(entity) { return }
+    let .Some(now) = stage.places.at(entity, 1.0) else { return }
+    if stage.tree.has(entity) {
+        // While nothing hung anywhere the tree was not told where it went.
+        let _ = stage.tree.edit(entity, { mut root => root = now })
+        return
+    }
+    let _ = stage.tree.put(entity, now)
+    stage.bearers.push(entity)
+}
+
+/// From now on a thing goes where the tree has it. Its body is driven, and what it was is kept for later.
+priv fn lead(mut stage: Stage, entity: rubra.core.Entity) {
+    let own: Option<Own> = if stage.led.get(entity) is .Some(before) { before.own } else { .None }
+    if stage.world.body(entity) is .Some(body) {
+        if own.is_none() { own = .Some(Own { kind: body.kind, filter: body.filter }) }
+        if !(body.kind is .Driven) { let _ = stage.world.edit(entity, { mut b => b.kind = .Driven }) }
+    }
+    let _ = stage.led.insert(entity, Led { own })
+    share_team(mut stage, entity)
+}
+
+/// From now on a thing goes its own way, with a body as it was before.
+priv fn stop_leading(mut stage: Stage, entity: rubra.core.Entity) {
+    let .Some(led) = stage.led.get(entity) else { return }
+    let own = led.own
+    let _ = stage.led.remove(entity)
+    stage.bearers.push(entity)
+    let .Some(before) = own else { return }
+    let _ = stage.world.edit(entity, { mut body =>
+        body.kind = before.kind
+        body.filter = before.filter
+        if body.kind is .Fixed {
+            body.velocity = math.Vec3.ZERO
+            body.spin = math.Vec3.ZERO
+        }
+    })
+}
+
+/// Puts everything that hangs on something loose into one team with it, so that a sword does not push whoever
+/// holds it, and nobody bumps into what they carry. What is driven or fixed cannot be pushed anyway.
+priv fn share_team(mut stage: Stage, entity: rubra.core.Entity) {
+    let top = entity
+    while stage.tree.parent(top) is .Some(above) { top = above }
+    let team: u32 = 0
+    if stage.world.body(top) is .Some(body) && body.kind is .Loose {
+        team = if body.filter.team == 0 { FIRST_OWN_TEAM | top.index } else { body.filter.team }
+        if body.filter.team != team { let _ = stage.world.edit(top, { mut b => b.filter.team = team }) }
+    }
+    let all = [entity].to_vec()
+    all.append_move(stage.tree.below(entity))
+    for one in all {
+        let .Some(led) = stage.led.get(one) else { continue }
+        let .Some(own) = led.own else { continue }
+        let wanted = if team == 0 { own.filter } else { rubra.physics.Filter { team, ..own.filter } }
+        let .Some(body) = stage.world.body(one) else { continue }
+        if body.filter != wanted { let _ = stage.world.edit(one, { mut b => b.filter = wanted }) }
+    }
+}
+
+/// Before a step: gives everything that is led the speed with which it ends this step where it should.
+priv fn lead_all(mut stage: Stage, seconds: f32) {
+    if stage.led.len() == 0 { return }
+    if stage.rails.len() > 0 { stage.rails.step(seconds) }
+    for row in 0..stage.led.len() {
+        let entity = stage.led.owner(row)
+        let .Some(bead) = stage.rails.body(entity) else { continue }
+        let position = bead.position
+        let _ = stage.tree.edit(entity, { mut placing => placing.position = position })
+    }
+    // What others hang on is taken to go on as it does. For something loose that is off by as much as its
+    // speed changes in this step, and the next step makes up for it. What is seen is right at once, see
+    // `place_led`.
+    for i in 0..stage.bearers.len() { lead_bearer(mut stage, stage.bearers[i], seconds) }
+    stage.tree.update()
+    for row in 0..stage.led.len() { drive(mut stage, stage.led.owner(row), seconds) }
+}
+
+/// Tells the tree where somebody who goes their own way will be in `seconds`, or with 0 where they are.
+priv fn lead_bearer(mut stage: Stage, entity: rubra.core.Entity, seconds: f32) {
+    let .Some(body) = stage.world.body(entity) else { return }
+    let placing = placing_of(body)
+    if stage.walkers.get(entity) is .Some(walker) { placing.position = walker.feet(body) }
+    placing.position = placing.position.add(body.velocity.scale(seconds))
+    placing.rotation = placing.rotation.integrate(body.spin, seconds).normalize_or_identity()
+    if stage.tree.placing(entity) == .Some(placing) { return }
+    let _ = stage.tree.edit(entity, { mut root => root = placing })
+}
+
+priv fn drive(mut stage: Stage, entity: rubra.core.Entity, seconds: f32) {
+    let .Some(goal) = placing_in_tree(stage, entity) else { return }
+    let .Some(body) = stage.world.body(entity) else { return }
+    let way = middle_of(stage, entity, goal).sub(body.position)
+    let turn = turn_between(body.rotation, goal.rotation)
+    let velocity = if way.length() < THERE { math.Vec3.ZERO } else { way.scale(1.0 / seconds) }
+    let spin = if turn.length() < THERE { math.Vec3.ZERO } else { turn.scale(1.0 / seconds) }
+    // Left alone what goes on as it does, so that others may rest on it.
+    if body.velocity == velocity && body.spin == spin { return }
+    let _ = stage.world.edit(entity, { mut b =>
+        b.velocity = velocity
+        b.spin = spin
+    })
+}
+
+/// After a step: things that are led are where the tree has them, now that it is known where those are that
+/// they hang on.
+priv fn place_led(mut stage: Stage) {
+    if stage.led.len() == 0 { return }
+    for i in 0..stage.bearers.len() { lead_bearer(mut stage, stage.bearers[i], 0.0) }
+    stage.tree.update()
+    for row in 0..stage.led.len() {
+        let entity = stage.led.owner(row)
+        if placing_in_tree(stage, entity) is .Some(placing) { let _ = stage.places.put(entity, placing) }
+    }
+}
+
+/// Puts a thing and all that hangs on it where the tree has them, at once.
+priv fn settle_below(mut stage: Stage, entity: rubra.core.Entity) {
+    let all = [entity].to_vec()
+    all.append_move(stage.tree.below(entity))
+    stage.tree.update()
+    for one in all {
+        if placing_in_tree(stage, one) is .Some(placing) { settle(mut stage, one, placing) }
+    }
+}
+
+priv fn placing_in_tree(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.core.Placing> {
+    let .Some(position) = stage.tree.position(entity) else { return .None }
+    let rotation = stage.tree.rotation(entity) ?? math.Quat.IDENTITY
+    .Some(rubra.core.Placing { position, rotation: rotation.normalize_or_identity() })
+}
+
+/// The turn from one to the other, as an axis as long as its angle. The shorter way round.
+priv fn turn_between(from: math.Quat, to: math.Quat) -> math.Vec3 {
+    let turn = to.mul(from.conjugate())
+    let sign: f32 = if turn.w < 0.0 { -1.0 } else { 1.0 }
+    let axis = math.Vec3 { x: turn.x * sign, y: turn.y * sign, z: turn.z * sign }
+    let sine = axis.length()
+    // Next to no turn: the sine of an angle is the angle.
+    if sine < THERE { return axis.scale(2.0) }
+    axis.scale(2.0 * std.f32.atan2(sine, turn.w * sign) / sine)
+}

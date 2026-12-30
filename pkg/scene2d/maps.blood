@@ -1,0 +1,284 @@
+/// Maps of tiles, which are drawn and stood upon from one place.
+namespace rubra.scene2d
+
+/// What a tile does to whoever comes there.
+@derive(Copy, Eq, Show)
+pub enum Solid {
+    /// Nothing, such as leaves in front of everything.
+    Open
+    /// Nobody gets in.
+    Full
+    /// One can jump up through it and stand on its upper side.
+    Platform
+}
+
+/// Pictures of tiles that were given to a stage with `keep_tiles`.
+@derive(Copy, Eq, Hash)
+pub struct TileSetId { priv index: u32 }
+
+/// Which picture a tile shows.
+@derive(Copy)
+pub struct TilePicture {
+    pub from: TileSetId
+    /// Its number in there, and how it is turned.
+    pub tile: rubra.draw2d.Tile
+}
+
+/// A kind of tile.
+@derive(Copy)
+pub struct TileKind {
+    /// The letter, digit or sign that stands for it where a map is written as rows of marks, such as `'#'`.
+    /// See `Stage.read_map`. 0 is none.
+    pub mark: u32 = 0
+    pub picture: Option<TilePicture> = .None
+    /// Without a picture it is seen in this colour, a platform only along its upper side.
+    pub colour: rubra.core.Colour = rubra.core.Colour.GREY
+    pub solid: Solid = .Open
+    pub material: rubra.physics2d.Material = rubra.physics2d.Material.PLAIN
+}
+
+/// A kind of tile that a stage knows, see `Stage.add_tile`.
+@derive(Copy, Eq, Hash)
+pub struct TileId { priv number: u16 }
+
+priv const NO_KIND: u16 = 65535
+
+/// Nothing at all.
+pub const TileId.NONE: TileId = TileId { number: NO_KIND }
+
+/// Those tiles of a map whose pictures come from one set.
+priv struct Pictures { from: u32, tiles: rubra.draw2d.TileMap }
+
+/// A map of square tiles. Change it with `set` at any time, and what is seen and what is stood upon change
+/// together.
+///
+///     let _ = stage.maps.edit(ground, { mut map => map.set(4, 2, rubra.scene2d.TileId.NONE) })
+pub struct Map {
+    /// What has a higher one lies in front, as with a `Look`.
+    pub layer: i32
+    /// The light that falls on its pictures.
+    pub colour: rubra.core.Colour
+    pub is_hidden: bool
+    priv wide: u64
+    priv high: u64
+    priv size: f32
+    /// The kind of each tile, row by row. All that follows is made from this.
+    priv kinds: Vec<u16>
+    /// Which of them were changed since, and whether the body has to be made anew for one that was.
+    priv changed: Vec<u32>
+    priv is_ground_old: bool
+    priv solid: rubra.physics2d.Tiles
+    priv pictures: Vec<Pictures>
+}
+
+/// A map without any tiles yet. `size` is how long a side of a tile is, in metres.
+pub fn Map.new(
+    wide: u64,
+    high: u64,
+    size: f32 = 1.0,
+) -> Map requires wide > 0 && high > 0 && size > 0.0 && wide * high <= std.u32.MAX.to_u64() {
+    Map {
+        layer: 0
+        colour: rubra.core.Colour.WHITE
+        is_hidden: false
+        wide
+        high
+        size
+        kinds: Vec.filled(wide * high, NO_KIND)
+        changed: []
+        is_ground_old: false
+        solid: rubra.physics2d.Tiles.new(wide, high, size)
+        pictures: []
+    }
+}
+
+/// How many tiles it has from left to right.
+pub fn Map.wide(map: Map) -> u64 { map.wide }
+
+/// How many tiles it has from top to bottom.
+pub fn Map.high(map: Map) -> u64 { map.high }
+
+/// How long a side of a tile is, in metres.
+pub fn Map.size(map: Map) -> f32 { map.size }
+
+/// What lies at a place of the map, by column and row from the upper left. Outside there is nothing.
+pub fn Map.at(map: Map, x: i64, y: i64) -> TileId {
+    if x < 0 || y < 0 || x >= map.wide.to_i64() || y >= map.high.to_i64() { return TileId.NONE }
+    TileId { number: map.kinds[y.to_u64() * map.wide + x.to_u64()] }
+}
+
+/// Puts another tile there, or `TileId.NONE`. It is seen when the stage is drawn next, and solid in the next
+/// step.
+pub fn Map.set(mut map: Map, x: u64, y: u64, tile: TileId) requires x < map.wide && y < map.high {
+    let at = y * map.wide + x
+    if map.kinds[at] == tile.number { return }
+    map.kinds[at] = tile.number
+    map.changed.push(at.to_u32())
+}
+
+/// Keeps a set of pictures for tiles, for all maps.
+pub fn Stage.keep_tiles(mut stage: Stage, move set: rubra.draw2d.TileSet) -> TileSetId {
+    stage.tile_sets.push(move set)
+    TileSetId { index: (stage.tile_sets.len() - 1).to_u32() }
+}
+
+/// Tells the stage about a kind of tile, and returns what to give to `Map.set`.
+pub fn Stage.add_tile(mut stage: Stage, kind: TileKind) -> TileId {
+    assert stage.tile_kinds.len() < NO_KIND.to_u64()
+    if kind.picture is .Some(picture) { assert picture.from.index.to_u64() < stage.tile_sets.len() }
+    stage.tile_kinds.push(kind)
+    TileId { number: (stage.tile_kinds.len() - 1).to_u16() }
+}
+
+/// What a tile is like, or nothing for `TileId.NONE`.
+pub fn Stage.tile(stage: Stage, tile: TileId) -> Option<TileKind> {
+    if tile == TileId.NONE { .None } else { stage.tile_kinds.get_cloned(tile.number.to_u64()) }
+}
+
+/// Puts a map on the stage, with its upper left corner at `at`. It can be sent and hung like any other thing.
+pub fn Stage.add_map(mut stage: Stage, move map: Map, at: math.Vec2) -> rubra.core.Entity {
+    let entity = stage.add_place(at)
+    stage.give_map(entity, move map)
+    entity
+}
+
+/// Makes a thing a map, whose upper left corner is where the thing is.
+pub fn Stage.give_map(mut stage: Stage, entity: rubra.core.Entity, move map: Map) {
+    if !stage.maps.insert(entity, move map) { return }
+    let .Some(row) = stage.maps.row(entity) else { return }
+    lay_changed(mut stage, row)
+    renew_ground(mut stage, row)
+}
+
+/// A map from rows as they look, such as `"#..#\n####"`, with the marks of `add_tile`. A dot and a space are
+/// nothing. Every other mark is told to `other` with the middle of its place as seen from the map, for coins
+/// and the like. Rows that are shorter than the longest end with nothing.
+///
+///     let map = stage.read_map(rows) { mark, at =>
+///         if mark == 'o' { coins.push(at) }
+///     }
+pub fn Stage.read_map(
+    stage: Stage,
+    rows: str,
+    size: f32 = 1.0,
+    other: (u32, math.Vec2) -> (),
+) -> Map {
+    let lines = rows.lines()
+    let wide: u64 = 1
+    for line in lines {
+        let long: u64 = 0
+        for _ in line.chars() { long += 1 }
+        wide = std.num.max(wide, long)
+    }
+    let map = Map.new(wide, std.num.max(lines.len(), 1), size)
+    for y in 0..lines.len() {
+        let x: u64 = 0
+        for letter in lines[y].chars() {
+            let mark: u32 = letter
+            if stage.tile_marked(mark) is .Some(tile) {
+                map.set(x, y, tile)
+            } else if mark != '.' && mark != ' ' {
+                other(mark, math.Vec2.new(x.to_f32() + 0.5, y.to_f32() + 0.5).scale(size))
+            }
+            x += 1
+        }
+    }
+    map
+}
+
+/// The kind of tile that this mark stands for.
+pub fn Stage.tile_marked(stage: Stage, mark: u32) -> Option<TileId> {
+    if mark == 0 { return .None }
+    for i in 0..stage.tile_kinds.len() {
+        if stage.tile_kinds[i].mark == mark { return .Some(TileId { number: i.to_u16() }) }
+    }
+    .None
+}
+
+/// Which tile of a map lies at a place on the stage, as column and row. Outside of the map these are below 0
+/// or too large. Ask `Map.at` what is there.
+pub fn Stage.tile_at(stage: Stage, map: rubra.core.Entity, at: math.Vec2) -> Option<(i64, i64)> {
+    let .Some(place) = stage.place(map) else { return .None }
+    let .Some(tiles) = stage.maps.get(map) else { return .None }
+    let turned_back = rubra.draw2d.Affine.turned(-place.turn)
+    let there = turned_back.place(at.sub(place.at)).scale(1.0 / tiles.size)
+    .Some((std.f32.floor(there.x).to_i64(), std.f32.floor(there.y).to_i64()))
+}
+
+/// Brings what is solid up to date with the tiles that were changed, before a step.
+priv fn renew_grounds(mut stage: Stage) {
+    for row in 0..stage.maps.len() {
+        lay_changed(mut stage, row)
+        if stage.maps.rows[row].is_ground_old { renew_ground(mut stage, row) }
+    }
+}
+
+/// Lays the tiles that were changed for the eye, and notes when the ground has to follow. Drawing does only
+/// this, so that a game goes on the same way whether it is seen or not.
+priv fn lay_changed(mut stage: Stage, row: u64) {
+    for i in 0..stage.maps.rows[row].changed.len() {
+        let at = stage.maps.rows[row].changed[i].to_u64()
+        let is_other = lay_tile(mut stage.maps.rows[row], stage.tile_kinds, stage.tile_sets, at)
+        if is_other { stage.maps.rows[row].is_ground_old = true }
+    }
+    stage.maps.rows[row].changed.clear()
+}
+
+/// Lays the tile at this place in both, and returns whether that made another ground.
+priv fn lay_tile(
+    mut map: Map,
+    kinds: Vec<TileKind>,
+    sets: Vec<rubra.draw2d.TileSet>,
+    at: u64,
+) -> bool {
+    let (x, y) = (at % map.wide, at / map.wide)
+    let kind = kinds.get_cloned(map.kinds[at].to_u64()) ?? TileKind {}
+    let solid = match kind.solid {
+        .Open => rubra.physics2d.Tile.Empty
+        .Full => rubra.physics2d.Tile.Full(kind.material)
+        .Platform => rubra.physics2d.Tile.Platform(kind.material)
+    }
+    let is_other = map.solid.at(x, y) != solid
+    map.solid.set(x, y, solid)
+
+    for i in 0..map.pictures.len() { map.pictures[i].tiles.put(x, y, rubra.draw2d.Tile.NONE) }
+    if kind.picture is .Some(picture) {
+        let from = picture.from.index
+        assert picture.tile.number.to_u64() < sets[from.to_u64()].parts.areas.len()
+        let set = pictures_from(mut map, from)
+        map.pictures[set].tiles.put(x, y, picture.tile)
+    }
+    is_other
+}
+
+/// Where the tiles from this set are kept.
+priv fn pictures_from(mut map: Map, from: u32) -> u64 {
+    for i in 0..map.pictures.len() {
+        if map.pictures[i].from == from { return i }
+    }
+    let tiles = rubra.draw2d.TileMap.new(map.wide, map.high, math.Vec2.splat(map.size))
+    map.pictures.push(Pictures { from, tiles: move tiles })
+    map.pictures.len() - 1
+}
+
+// ponytail: all of a map is one body, so each change makes all of its ground anew. Cut it into squares when
+// a game digs in maps of more than some ten thousand tiles while it runs.
+/// Gives the body of a map its new shape, or takes it away when nothing in it is solid.
+priv fn renew_ground(mut stage: Stage, row: u64) {
+    let entity = stage.maps.owner(row)
+    stage.maps.rows[row].is_ground_old = false
+    let .Some(shape) = stage.maps.rows[row].solid.shape() else {
+        // Without a body it goes on as a place.
+        let place = stage.place(entity) ?? Place {}
+        let _ = stage.world.remove(entity)
+        let _ = stage.places.set(entity, place)
+        return
+    }
+    if stage.world.has(entity) {
+        let _ = stage.world.edit(entity, { mut body => std.mem.swap(mut body.shape, mut shape) })
+        return
+    }
+    let place = stage.place(entity) ?? Place {}
+    let body = rubra.physics2d.Body.fixed(move shape, place.at)
+    stage.world.add(entity, rubra.physics2d.Body { angle: place.turn, ..body })
+}

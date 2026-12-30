@@ -1,0 +1,170 @@
+/// Figures made of small pictures, and which of their movements is seen.
+namespace rubra.scene2d
+
+/// Slower than this somebody stands, in metres per second.
+priv const STANDS_BELOW: f32 = 0.3
+/// How much slower or faster than drawn a run may be seen, or steps would look like shivering or flying.
+priv const SLOWEST_RUN: f32 = 0.4
+priv const FASTEST_RUN: f32 = 2.5
+
+/// A kind of figure: its pictures and movements, and how large they are.
+///
+/// Who runs goes by themselves through those movements that have these names: "stand", "run", "duck", "jump"
+/// on the way up, "fall", "hang" along a wall, "slide" down what is too steep, and "fly". Where one is
+/// missing another is taken, and at last the first of all.
+pub struct Figure {
+    pub sprites: rubra.draw2d.Sprites
+    /// How many dots of its picture a metre is.
+    pub dots_in_metre: f32
+    priv stand: Option<u64>
+    priv run: Option<u64>
+    priv duck: Option<u64>
+    priv jump: Option<u64>
+    priv fall: Option<u64>
+    priv hang: Option<u64>
+    priv slide: Option<u64>
+    priv fly: Option<u64>
+}
+
+/// A figure that was given to a stage with `keep_figure`.
+@derive(Copy, Eq, Hash)
+pub struct FigureId { priv index: u32 }
+
+/// What one thing plays right now.
+@derive(Copy)
+pub struct Playing {
+    pub figure: FigureId
+    /// How far it is. Its `speed` is set anew in each step for somebody who runs, and may be changed for all
+    /// others.
+    pub player: rubra.draw2d.Player
+    /// Whether the game chose the movement, see `Stage.play`.
+    pub is_chosen: bool = false
+}
+
+/// Keeps a kind of figure, for any number of things. The point of a picture that `Sprites` calls `stands` is
+/// where the feet of somebody who runs are, and the middle of everything else.
+///
+///     let hero = stage.keep_figure(move sprites, 32.0)
+///     let me = stage.add_runner(feet, rubra.scene2d.Look { shows: .Figure(hero) })
+pub fn Stage.keep_figure(
+    mut stage: Stage,
+    move sprites: rubra.draw2d.Sprites,
+    dots_in_metre: f32,
+) -> FigureId requires dots_in_metre > 0.0 && !sprites.movements.is_empty() {
+    stage.figures.push(Figure {
+        stand: sprites.find("stand")
+        run: sprites.find("run")
+        duck: sprites.find("duck")
+        jump: sprites.find("jump")
+        fall: sprites.find("fall")
+        hang: sprites.find("hang")
+        slide: sprites.find("slide")
+        fly: sprites.find("fly")
+        dots_in_metre
+        sprites: move sprites
+    })
+    FigureId { index: (stage.figures.len() - 1).to_u32() }
+}
+
+/// A figure that was kept, to read.
+pub fn Stage.figure(stage: Stage, id: FigureId) -> view Figure { stage.figures[id.index.to_u64()] }
+
+/// Lets something play the movement with this name, such as waving. Who runs goes on by themselves after a
+/// movement that is seen once, and after any other when `play_on` says so. One that plays already goes on,
+/// unless `is_anew` is set. Returns whether there is such a movement.
+pub fn Stage.play(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    movement: str,
+    is_anew: bool = false,
+) -> bool {
+    let .Some(id) = figure_of(stage, entity) else { return false }
+    let .Some(number) = stage.figures[id.index.to_u64()].sprites.find(movement) else { return false }
+    let row = player_row(mut stage, entity, id)
+    stage.players.rows[row].is_chosen = true
+    stage.players.rows[row].player.speed = 1.0
+    stage.players.rows[row].player.play(stage.figures[id.index.to_u64()].sprites, number, is_anew)
+    true
+}
+
+/// Lets somebody who runs go on by themselves with their movements. Returns whether they have any.
+pub fn Stage.play_on(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    stage.players.edit(entity, { mut playing => playing.is_chosen = false })
+}
+
+/// The name of the movement that something plays.
+pub fn Stage.playing(stage: Stage, entity: rubra.core.Entity) -> Option<str> {
+    let .Some(playing) = stage.players.get(entity) else { return .None }
+    let figure: view Figure = stage.figures[playing.figure.index.to_u64()]
+    .Some(figure.sprites.movements[playing.player.playing()].name.clone())
+}
+
+priv fn figure_of(stage: Stage, entity: rubra.core.Entity) -> Option<FigureId> {
+    let .Some(look) = stage.looks.get(entity) else { return .None }
+    if look.shows is .Figure(id) { .Some(id) } else { .None }
+}
+
+/// The row of a player for this figure, which is a new one when the look became another one.
+priv fn player_row(mut stage: Stage, entity: rubra.core.Entity, figure: FigureId) -> u64 {
+    if stage.players.row(entity) is .Some(row) && stage.players.rows[row].figure == figure { return row }
+    let _ = stage.players.insert(entity, Playing { figure, player: rubra.draw2d.Player.new() })
+    stage.players.row(entity) ?? 0
+}
+
+/// Lets all figures go on by a step.
+priv fn play_figures(mut stage: Stage, seconds: f32) {
+    if stage.figures.is_empty() { return }
+    let shown = std.mem.take(mut stage.shown)
+    for i in 0..stage.looks.len() {
+        let .Figure(id) = stage.looks.rows[i].shows else { continue }
+        let entity = stage.looks.owner(i)
+        let row = player_row(mut stage, entity, id)
+        choose_movement(mut stage, entity, row)
+        let playing = stage.players.rows[row]
+        let figure: view Figure = stage.figures[id.index.to_u64()]
+        playing.player.advance_telling(figure.sprites, seconds) { event =>
+            shown.push(Shown { entity, event })
+        }
+        stage.players.rows[row] = playing
+    }
+    stage.shown = move shown
+}
+
+/// What somebody who runs is seen doing.
+priv fn choose_movement(mut stage: Stage, entity: rubra.core.Entity, row: u64) {
+    let .Some(runner) = stage.runners.get(entity) else { return }
+    let playing = stage.players.rows[row]
+    if playing.is_chosen && !playing.player.is_over() { return }
+    let figure: view Figure = stage.figures[playing.figure.index.to_u64()]
+    let (movement, speed) = movement_of(figure, runner, stage.world.gravity)
+    playing.is_chosen = false
+    playing.player.speed = speed
+    playing.player.play(figure.sprites, movement)
+    stage.players.rows[row] = playing
+}
+
+/// The number of a movement, and how fast it goes.
+priv fn movement_of(
+    figure: Figure,
+    runner: rubra.physics2d.Runner,
+    gravity: math.Vec2,
+) -> (u64, f32) {
+    let stand = figure.stand ?? 0
+    let fall = figure.fall ?? figure.jump ?? stand
+    let way = runner.way()
+    if way is .Flying { return (figure.fly ?? fall, 1.0) }
+    if way is .Hanging { return (figure.hang ?? fall, 1.0) }
+    if way is .Sliding { return (figure.slide ?? fall, 1.0) }
+    if !runner.is_standing() {
+        let goes_up = runner.velocity().dot(gravity) < 0.0
+        return (if goes_up { figure.jump ?? fall } else { fall }, 1.0)
+    }
+    if runner.is_ducking() { return (figure.duck ?? stand, 1.0) }
+
+    let under = if runner.ground() is .Some(ground) { ground.velocity } else { math.Vec2.ZERO }
+    let fast = runner.velocity().sub(under).length()
+    if fast < STANDS_BELOW { return (stand, 1.0) }
+    // As fast as they are, or their feet would slide.
+    let part = std.f32.clamp(fast / runner.build.run_speed, SLOWEST_RUN, FASTEST_RUN)
+    (figure.run ?? stand, part)
+}

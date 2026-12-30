@@ -1,0 +1,136 @@
+/// A small game that is played without a window.
+namespace rubra.scene2d
+
+priv const LEVEL: str = """
+................................
+................................
+................................
+.......................o........
+.....................#####......
+................................
+.........o......................
+........===.....................
+.@...........o....L.............
+##############...###############
+##############...###############
+"""
+
+/// How deep somebody has to fall to be lost, in metres.
+priv const BOTTOM: f32 = 14.0
+
+priv struct Game {
+    stage: Stage
+    hero: rubra.core.Entity
+    lift: rubra.core.Entity
+    start: math.Vec2
+    /// The game's own component.
+    coins: rubra.core.Store<u32>
+    score: u32
+    falls: u32
+    ends: f32
+}
+
+priv fn new_game() -> Game {
+    let stage = Stage.new()
+    let _ = stage.add_tile(TileKind { mark: '#', solid: .Full, material: rubra.physics2d.Material.DIRT })
+    let _ = stage.add_tile(TileKind { mark: '=', solid: .Platform })
+    let marks: Vec<(u32, math.Vec2)> = []
+    let map = stage.read_map(LEVEL.trim(), 1.0) { mark, at =>
+        marks.push((mark, at))
+    }
+    let _ = stage.add_map(move map, math.Vec2.ZERO)
+    let game = Game {
+        hero: stage.add_runner(math.Vec2.ZERO, Look { colour: GOLD, layer: 1 })
+        lift: stage.add(rubra.physics2d.Body.fixed(.Box(vec(1.4, 0.05)), math.Vec2.ZERO))
+        start: math.Vec2.ZERO
+        coins: rubra.core.Store.new()
+        score: 0
+        falls: 0
+        ends: 0.0
+        stage: move stage
+    }
+    for (mark, at) in marks {
+        let feet = at.add(vec(0.0, 0.5))
+        if mark == '@' { game.start = feet }
+        if mark == 'L' { let _ = game.stage.put(game.lift, feet.sub(vec(-1.0, 0.05))) }
+        if mark != 'o' { continue }
+        let coin = game.stage.add_area(.Ball(0.3), at)
+        let _ = game.stage.looks.insert(coin, Look { shows: .Shape(.Ball(0.3)), colour: GOLD })
+        let _ = game.coins.insert(coin, 5)
+    }
+    let start = game.start
+    let _ = game.stage.stand(game.hero, start)
+    game
+}
+
+/// The rules, once a frame.
+priv fn rules(mut game: Game) {
+    for visit in game.stage.entered {
+        if visit.guest != game.hero { continue }
+        if game.coins.get(visit.area) is .Some(worth) {
+            game.score += worth
+            let _ = game.stage.take_away(visit.area)
+        }
+    }
+    for gone in game.stage.gone { let _ = game.coins.remove(gone) }
+    let feet = game.stage.feet(game.hero) ?? math.Vec2.ZERO
+    if feet.y > BOTTOM {
+        game.falls += 1
+        let start = game.start
+        let _ = game.stage.stand(game.hero, start)
+    }
+    let .Some(runner) = game.stage.runners.get(game.hero) else { return }
+    if runner.ground() is .Some(ground) && ground.entity == game.lift && !game.stage.travels(game.lift) {
+        let above = vec(where_is(game.stage, game.lift).x, 4.05)
+        let _ = game.stage.send(game.lift, [above], rubra.physics2d.Travel { speed: 2.0 })
+    }
+}
+
+/// Whoever plays. The first time they do not see the pit.
+priv fn play_along(mut game: Game) {
+    let feet = game.stage.feet(game.hero) ?? math.Vec2.ZERO
+    let is_on_lift = feet.x > 19.0 && feet.x < 20.0 && feet.y > 4.01
+    let speed: f32 = if is_on_lift || game.score == 15 { 0.0 } else { 6.0 }
+    let jumps_at = if game.falls == 0 { 5.6f32 } else { 13.0 }
+    let jumps = feet.x > jumps_at && feet.x < jumps_at + 0.5
+    let _ = game.stage.runners.edit(game.hero) { mut runner =>
+        runner.steer(speed)
+        if jumps && runner.is_standing() { runner.jump() }
+    }
+}
+
+/// Plays for 20 seconds in frames of this length, with a picture of each or without.
+priv fn played(frame: f32, is_seen: bool) -> Game {
+    let game = new_game()
+    let sheet = rubra.draw2d.Sheet.new(800.0, 600.0)
+    let camera = rubra.draw2d.Camera.new()
+    let frames = (20.0 / frame).round().to_u64()
+    for _ in 0..frames {
+        play_along(mut game)
+        game.stage.advance(frame)
+        rules(mut game)
+        if game.score == 15 && game.ends == 0.0 { game.ends = game.stage.seconds.to_f32() }
+        if !is_seen { continue }
+        sheet.clear()
+        if game.stage.drawn(game.hero) is .Some(place) { camera.follow(place.at, frame) }
+        game.stage.draw(camera, mut sheet)
+    }
+    game
+}
+
+test "game.flat-stage: a small game is played to its end without a window" {
+    let game = played(STEP, false)
+    // Three coins, one fall, and up on the ledge with the lift.
+    assert game.score == 15 && game.falls == 1 && game.coins.len() == 0
+    assert std.f32.abs((game.stage.feet(game.hero) ?? math.Vec2.ZERO).y - 4.0) < 0.001
+    // 14 metres until the fall, 1.2 seconds of that, 18 to the lift, 2.4 seconds up and 4 to the last coin
+    // make a little over 9 seconds at 6 metres per second.
+    assert game.ends > 8.0 && game.ends < 12.0
+}
+
+test "game.flat-stage: the game ends the same way when it is seen, and is won with slow frames too" {
+    let (unseen, seen) = (played(STEP, false), played(STEP, true))
+    assert unseen.stage.world.sum() == seen.stage.world.sum() && unseen.ends == seen.ends
+    let slow = played(3.0 * STEP, true)
+    assert slow.score == 15 && slow.falls == 1
+}

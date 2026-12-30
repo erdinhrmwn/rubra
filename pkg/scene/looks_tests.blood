@@ -1,0 +1,177 @@
+namespace rubra.scene
+
+priv const RED: rubra.core.Colour = rubra.core.Colour.RED
+priv const BLUE: rubra.core.Colour = rubra.core.Colour.BLUE
+/// Dots along each side of a picture, which shows 10 metres each way.
+priv const DOTS: u64 = 100
+
+/// A colour as it is, without any light.
+priv fn plain(colour: rubra.core.Colour, form: Form = .Body) -> Look {
+    Look { colour, form, material: rubra.draw.UNLIT }
+}
+
+/// Looks along -z at the middle of the world, without perspective.
+priv fn camera_ahead() -> rubra.camera.Camera {
+    let camera = rubra.camera.Camera.new()
+    camera.lens = .Flat { high: 10.0 }
+    camera.stand(vec(0.0, 0.0, 20.0), math.Vec3.ZERO)
+    camera
+}
+
+/// Draws a stage on the CPU, and says which colour is seen at each of these places in the plane of x and y.
+priv fn seen_at(mut stage: Stage, places: [(f32, f32)]) -> Vec<rubra.core.Colour> {
+    let picture = rubra.draw.Picture.new()
+    picture.shadows.is_on = false
+    picture.sky = .Plain(rubra.core.Colour.BLACK)
+    stage.draw(camera_ahead(), mut picture)
+    colours_in(picture, places)
+}
+
+priv fn colours_in(picture: rubra.draw.Picture, places: [(f32, f32)]) -> Vec<rubra.core.Colour> {
+    let .Ok(painter) = try rubra.headless.Painter.new() else { return [] }
+    let .Ok(shot) = try painter.shoot(picture, DOTS, DOTS) else { return [] }
+    [ shot.at((50.0 + x * 10.0).to_u64(), (50.0 - y * 10.0).to_u64()) for (x, y) in places ]
+}
+
+/// How many things are in a picture.
+priv fn count_in(picture: rubra.draw.Picture) -> u64 {
+    let frame = rubra.draw.Frame.new()
+    picture.lay_out(mut frame, DOTS, DOTS)
+    let count: u64 = 0
+    for order in frame.solids.orders { count += order.count }
+    for order in frame.see_through.orders { count += order.count }
+    count
+}
+
+test "game.stage: every shape is seen as large as its body and turned like it" {
+    let stage = space()
+    let black = rubra.core.Colour.BLACK
+    stage.add(rubra.physics.Body.fixed(.Ball(1.0), vec(-3.0, 0.0, 0.0)), plain(RED))
+    let leaning = math.Quat.from_rotation_z(std.f32.PI / 4.0)
+    let box = rubra.physics.Body.fixed(.Box(vec(2.0, 0.2, 0.5)), math.Vec3.ZERO)
+    stage.add(rubra.physics.Body { rotation: leaning, ..box }, plain(BLUE))
+    let pill = rubra.physics.Shape.Capsule { half: 1.0, radius: 0.5 }
+    stage.add(rubra.physics.Body.fixed(pill, vec(3.0, 0.0, 0.0)), plain(RED))
+    let ball = seen_at(mut stage, [(-3.0, 0.9), (-3.9, 0.0), (-3.0, 1.1), (-3.8, 0.8)])
+    assert ball == [RED, RED, black, black]
+    let slope = seen_at(mut stage, [(1.2, 1.2), (-1.2, -1.2), (1.2, 0.0), (1.2, -1.2), (1.6, 1.6)])
+    assert slope == [BLUE, BLUE, black, black, black]
+    let capsule = seen_at(mut stage, [(3.0, 1.4), (3.0, -1.4), (3.4, 0.9), (3.0, 1.6), (3.45, 1.4)])
+    assert capsule == [RED, RED, RED, black, black]
+}
+
+test "game.stage: a body without a look is seen, and an area only with one that says something" {
+    let stage = space()
+    let area = rubra.physics.Body.area(.Ball(1.0), vec(-3.0, 0.0, 0.0))
+    stage.add(area)
+    let bare = stage.entities.spawn()
+    stage.world.add(bare, block(math.Vec3.ONE, vec(3.0, 0.0, 0.0)))
+    // Nobody but the stage knows where things are, so the body comes in with the next step.
+    stage.step()
+    let picture = rubra.draw.Picture.new()
+    stage.draw(camera_ahead(), mut picture)
+    assert count_in(picture) == 1
+    stage.add(rubra.physics.Body { position: math.Vec3.ZERO, ..area }, plain(RED))
+    assert seen_at(mut stage, [(0.0, 0.0)]) == [RED]
+}
+
+test "game.stage: what is hidden is not drawn, and nothing is drawn twice" {
+    let stage = space()
+    let ball = stage.add(rubra.physics.Body.fixed(.Ball(1.0), math.Vec3.ZERO), plain(RED))
+    for i in 0..5 { stage.add(crate_at(vec(i.to_f32() - 2.0, 3.0, 0.0))) }
+    stage.add_place(math.Vec3.ONE)
+    let picture = rubra.draw.Picture.new()
+    stage.draw(camera_ahead(), mut picture)
+    assert count_in(picture) == 6
+    let _ = stage.looks.edit(ball, { mut look => look.is_hidden = true })
+    picture.clear()
+    stage.draw(camera_ahead(), mut picture)
+    assert count_in(picture) == 5
+}
+
+test "game.stage: a look has a form, a place and a size of its own" {
+    let stage = space()
+    let picture = rubra.draw.Picture.new()
+    let sign = stage.add_place(vec(-2.0, 0.0, 0.0), math.Quat.from_rotation_z(std.f32.PI / 2.0))
+    let above = rubra.core.Placing { position: vec(2.0, 0.0, 0.0), scale: vec(0.5, 2.0, 1.0) }
+    let board = Look { placing: above, ..plain(BLUE, .Shape(.Box(math.Vec3.splat(0.5)))) }
+    let _ = stage.looks.insert(sign, board)
+    let mesh = picture.keep(rubra.draw.cube_mesh(math.Vec3.splat(2.0)))
+    let _ = stage.looks.insert(stage.add_place(vec(3.0, 0.0, 0.0)), plain(RED, .Mesh(mesh)))
+    picture.shadows.is_on = false
+    picture.sky = .Plain(rubra.core.Colour.BLACK)
+    stage.draw(camera_ahead(), mut picture)
+    // The board is 2 metres above the sign, a metre to each side and a quarter up and down.
+    let found = colours_in(picture, [(-2.9, 2.0), (-1.1, 2.0), (-2.0, 2.4), (-2.0, 0.0), (3.9, 0.9)])
+    let black = rubra.core.Colour.BLACK
+    assert found == [BLUE, BLUE, black, black, RED]
+}
+
+test "game.stage: somebody who walks is seen from the soles to the top of the head" {
+    let stage = Stage.new()
+    let hero = stage.add_walker(vec(0.0, -2.0, 0.0), rubra.character.Build {}, plain(RED))
+    let black = rubra.core.Colour.BLACK
+    let found = seen_at(mut stage, [(0.0, -1.95), (0.0, -0.35), (0.0, -2.1), (0.0, -0.15)])
+    assert found == [RED, RED, black, black]
+    let _ = stage.take_away(hero)
+    assert seen_at(mut stage, [(0.0, -1.0)]) == [black]
+}
+
+test "game.stage: a picture between two steps shows things between two places" {
+    let stage = space()
+    let body = rubra.physics.Body.loose(.Ball(0.2), vec(-3.0, 0.0, 0.0), 300.0)
+    let ball = stage.add(rubra.physics.Body { velocity: vec(120.0, 0.0, 0.0), ..body }, plain(RED))
+    // Two metres in a step. After one and a half it is seen half way through the first.
+    stage.advance(1.5 * STEP)
+    assert is_near(place(stage, ball), vec(-2.0, 0.0, 0.0), 0.001)
+    let black = rubra.core.Colour.BLACK
+    assert seen_at(mut stage, [(-2.0, 0.0), (-3.0, 0.0), (-1.0, 0.0)]) == [RED, black, black]
+}
+
+test "game.stage: a lamp goes along with the thing that has it, and shines where that looks" {
+    let stage = space()
+    let quarter = math.Quat.from_rotation_z(std.f32.PI / 2.0)
+    let post = stage.add_place(vec(2.0, 0.0, 0.0), quarter)
+    let cone = rubra.draw.Cone { way: math.Vec3.X }
+    let _ = stage.lamps.insert(post, rubra.draw.Lamp { at: vec(1.0, 0.0, 0.0), cone: .Some(cone) })
+    let .Some(placing) = stage.placing(post) else { assert false; return }
+    let .Some(lamp) = stage.lamps.get(post) else { assert false; return }
+    let shining = lamp_at(lamp.to_owned(), placing)
+    assert is_near(shining.at, vec(2.0, 1.0, 0.0), 0.0001)
+    let .Some(narrow) = shining.cone else { assert false; return }
+    assert is_near(narrow.way, math.Vec3.Y, 0.0001)
+
+    // A white wall behind it is lit there, and not below.
+    let _ = stage.lamps.insert(post, rubra.draw.Lamp { at: vec(1.0, 0.0, 0.0), strength: 20.0 })
+    let white = Look { colour: rubra.core.Colour.WHITE }
+    stage.add(block(vec(5.0, 5.0, 0.5), vec(0.0, 0.0, -2.0)), white)
+    let picture = rubra.draw.Picture.new()
+    picture.shadows.is_on = false
+    picture.sunlight.strength = 0.0
+    picture.light_above = rubra.core.Colour.BLACK
+    picture.light_below = rubra.core.Colour.BLACK
+    stage.draw(camera_ahead(), mut picture)
+    let found = colours_in(picture, [(2.0, 1.0), (-4.0, -4.0)])
+    assert found[0].r > 150 && found[1].r < found[0].r / 2
+}
+
+@budget(max_heap_allocs: 0)
+priv fn draw_as_before(mut stage: Stage, camera: rubra.camera.Camera, mut picture: rubra.draw.Picture) {
+    for _ in 0..5 {
+        picture.clear()
+        stage.advance(1.0 / 90.0)
+        stage.draw(camera, mut picture)
+    }
+}
+
+test "game.stage: drawing the same things again asks for no memory" {
+    let stage = Stage.new()
+    let _ = build_mess(mut stage)
+    let _ = stage.lamps.insert(stage.add_place(math.Vec3.Y), rubra.draw.Lamp { at: math.Vec3.ZERO })
+    let picture = rubra.draw.Picture.new()
+    let camera = camera_ahead()
+    for _ in 0..100 { stage.advance(1.0 / 90.0) }
+    stage.draw(camera, mut picture)
+    draw_as_before(mut stage, camera, mut picture)
+    assert count_in(picture) > 10
+}

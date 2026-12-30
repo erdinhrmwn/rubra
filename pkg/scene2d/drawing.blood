@@ -1,0 +1,326 @@
+/// Everything on the stage, drawn between its last two steps.
+namespace rubra.scene2d
+
+/// How thick ground is drawn that is only a line, in metres.
+priv const LINE_WIDE: f32 = 0.06
+/// How much of a platform without a picture is seen, as a part of its tile.
+priv const PLATFORM_HIGH: f32 = 0.2
+/// The two triangles of a square.
+priv const SQUARE: [u32; 6] = [0, 1, 2, 0, 2, 3]
+
+@derive(Copy, Eq)
+priv enum What {
+    Look
+    Map
+    /// A body that came without a look.
+    Body
+}
+
+/// Something to draw, where it is among the others.
+@derive(Copy)
+priv struct Drawn { layer: i32, number: u64, what: What, entity: rubra.core.Entity }
+
+/// Draws everything, as the camera sees it. What was drawn on the sheet before lies behind, and what comes
+/// later in front. The camera counts in metres, and `scale` says how large they are.
+///
+/// `sheet.placing` is afterwards what it was before. A game that draws more in the world places the sheet
+/// with `scaled`.
+pub fn Stage.draw(mut stage: Stage, camera: rubra.draw2d.Camera, mut sheet: rubra.draw2d.Sheet) {
+    for row in 0..stage.maps.len() { lay_changed(mut stage, row) }
+    sort_drawn(mut stage)
+    let (before, seconds) = (sheet.placing, sheet.seconds)
+    let world = stage.scaled(camera, sheet).placing(sheet).then(before)
+    sheet.placing = world
+    let seen = sheet.seen()
+    // Water stands still when everything does.
+    sheet.seconds = stage.seconds.to_f32()
+    for i in 0..stage.order.len() {
+        let one = stage.order[i]
+        let .Some(place) = stage.drawn(one.entity) else { continue }
+        let here = affine_of(place.at, place.turn).then(world)
+        match one.what {
+            .Map => draw_map(stage, mut sheet, one.entity, here)
+            .Look => draw_look(mut stage, mut sheet, one.entity, place, here, seen)
+            .Body => {
+                let .Some(body) = stage.world.body(one.entity) else { continue }
+                sheet.placing = here
+                draw_shape(mut sheet, body.shape, rubra.core.Colour.WHITE, mut stage.path)
+            }
+        }
+    }
+    sheet.placing = before
+    sheet.seconds = seconds
+}
+
+priv fn affine_of(at: math.Vec2, turn: f32) -> rubra.draw2d.Affine {
+    rubra.draw2d.Affine.turned(turn).then(rubra.draw2d.Affine.moved(at))
+}
+
+/// Brings all that is drawn into order. When nothing came, went or changed its layer, it only finds that out.
+priv fn sort_drawn(mut stage: Stage) {
+    if is_sorted(stage) { return }
+    stage.order.clear()
+    for i in 0..stage.looks.len() {
+        let entity = stage.looks.owner(i)
+        push_drawn(mut stage, stage.looks.rows[i].layer, .Look, entity)
+    }
+    for i in 0..stage.maps.len() {
+        let entity = stage.maps.owner(i)
+        push_drawn(mut stage, stage.maps.rows[i].layer, .Map, entity)
+    }
+    let bare: Vec<rubra.core.Entity> = []
+    stage.world.each { entity, body => if is_bare(stage, entity, body) { bare.push(entity) } }
+    for entity in bare { push_drawn(mut stage, 0, .Body, entity) }
+    stage.order.sort_unstable_by { a, b => order_of(a, b) }
+}
+
+priv fn push_drawn(mut stage: Stage, layer: i32, what: What, entity: rubra.core.Entity) {
+    let number = if stage.known.get(entity) is .Some(known) { known.number } else { std.u64.MAX }
+    stage.order.push(Drawn { layer, number, what, entity })
+}
+
+priv fn order_of(a: Drawn, b: Drawn) -> Ordering {
+    let layers = a.layer.cmp(b.layer)
+    if !(layers is .Equal) { return layers }
+    let numbers = a.number.cmp(b.number)
+    if !(numbers is .Equal) { return numbers }
+    // A map lies behind the look of the same thing.
+    let entities = a.entity.index.cmp(b.entity.index)
+    if !(entities is .Equal) || a.what == b.what { return entities }
+    if a.what is .Map { Ordering.Less } else { Ordering.Greater }
+}
+
+/// Whether each one is still there and in its layer, and nobody is missing.
+priv fn is_sorted(stage: Stage) -> bool {
+    let count = stage.looks.len() + stage.maps.len()
+    stage.world.each { entity, body => if is_bare(stage, entity, body) { count += 1 } }
+    if stage.order.len() != count { return false }
+    stage.order.all { one => layer_of(stage, one) == .Some(one.layer) }
+}
+
+priv fn layer_of(stage: Stage, one: Drawn) -> Option<i32> {
+    match one.what {
+        .Look => if stage.looks.get(one.entity) is .Some(look) { .Some(look.layer) } else { .None }
+        .Map => if stage.maps.get(one.entity) is .Some(map) { .Some(map.layer) } else { .None }
+        .Body => {
+            let .Some(body) = stage.world.body(one.entity) else { return .None }
+            if is_bare(stage, one.entity, body) { .Some(0) } else { .None }
+        }
+    }
+}
+
+/// Whether a body has nothing that says how it looks.
+priv fn is_bare(stage: Stage, entity: rubra.core.Entity, body: rubra.physics2d.Body) -> bool {
+    !body.is_ghost && !stage.looks.has(entity) && !stage.maps.has(entity)
+}
+
+priv fn draw_look(
+    mut stage: Stage,
+    mut sheet: rubra.draw2d.Sheet,
+    entity: rubra.core.Entity,
+    place: Place,
+    here: rubra.draw2d.Affine,
+    seen: rubra.draw2d.Area,
+) {
+    let .Some(row) = stage.looks.row(entity) else { return }
+    let look: view Look = stage.looks.rows[row]
+    let reach = reach_of(stage, entity, look) + look.at.length()
+    if look.is_hidden || !is_within(seen, place.at, reach) { return }
+    let to_left = false
+    let feet = math.Vec2.ZERO
+    if stage.runners.get(entity) is .Some(runner) {
+        to_left = runner.facing() < 0.0
+        feet.y = runner.height() / 2.0
+    }
+    let is_mirrored = look.is_mirrored != to_left
+    sheet.placing = affine_of(look.at, look.turn).then(here)
+    match look.shows {
+        .Body => {
+            let .Some(body) = stage.world.body(entity) else { return }
+            if !body.is_area { draw_shape(mut sheet, body.shape, look.colour, mut stage.path) }
+        }
+        .Shape(shape) => draw_shape(mut sheet, shape, look.colour, mut stage.path)
+        .Picture(picture) => draw_picture(mut sheet, picture, look.colour, is_mirrored)
+        .Figure(id) => {
+            let figure: view Figure = stage.figures[id.index.to_u64()]
+            let player = rubra.draw2d.Player.new()
+            if stage.players.get(entity) is .Some(playing) && playing.figure == id { player = playing.player }
+            let size = math.Vec2.splat(1.0 / figure.dots_in_metre)
+            let stance = rubra.draw2d.Stance { size, is_mirrored, colour: look.colour }
+            sheet.sprite(figure.sprites, player, feet, stance)
+        }
+    }
+}
+
+/// How far a look reaches at most from its middle, so that what is not seen need not be drawn.
+priv fn reach_of(stage: Stage, entity: rubra.core.Entity, look: Look) -> f32 {
+    match look.shows {
+        .Picture(picture) => picture.size.length() / 2.0
+        .Shape(shape) => reach_of_shape(shape)
+        .Body => if stage.world.body(entity) is .Some(body) { reach_of_shape(body.shape) } else { 0.0 }
+        .Figure(_) => std.f32.INFINITY
+    }
+}
+
+/// The same for a shape. Those of many pieces are always drawn, as it takes long to go through them.
+priv fn reach_of_shape(shape: rubra.physics2d.Shape) -> f32 {
+    match shape {
+        .Ball(radius) => radius
+        .Box(half) => half.length()
+        .Capsule { half, radius } => half + radius
+        .Polygon(_) | .Compound(_) | .Chain(_) => std.f32.INFINITY
+    }
+}
+
+priv fn is_within(seen: rubra.draw2d.Area, at: math.Vec2, reach: f32) -> bool {
+    at.x + reach >= seen.x && at.x - reach <= seen.x + seen.wide && at.y + reach >= seen.y
+        && at.y - reach <= seen.y + seen.high
+}
+
+priv fn draw_picture(
+    mut sheet: rubra.draw2d.Sheet,
+    picture: Picture,
+    colour: rubra.core.Colour,
+    is_mirrored: bool,
+) {
+    if is_mirrored {
+        let swapped = rubra.draw2d.Affine.resized(math.Vec2.new(-1.0, 1.0))
+        sheet.placing = swapped.then(sheet.placing)
+    }
+    sheet.picture(picture.image, around(picture.size.scale(0.5)), colour, picture.part)
+}
+
+/// The area whose middle is at 0.
+priv fn around(half: math.Vec2) -> rubra.draw2d.Area {
+    rubra.draw2d.Area.new(-half.x, -half.y, half.x * 2.0, half.y * 2.0)
+}
+
+/// Fills a shape. Ground that is only a line is drawn as one.
+priv fn draw_shape(
+    mut sheet: rubra.draw2d.Sheet,
+    shape: rubra.physics2d.Shape,
+    colour: rubra.core.Colour,
+    mut path: rubra.draw2d.Path,
+) {
+    match shape {
+        .Ball(radius) => sheet.circle(math.Vec2.ZERO, radius, colour)
+        .Box(half) => sheet.area(around(half), colour)
+        .Capsule { half, radius } => {
+            sheet.area(around(math.Vec2.new(radius, half + radius)), colour, radius)
+        }
+        .Polygon(polygon) => {
+            path.clear()
+            lay_around(mut path, polygon)
+            sheet.path(path, colour)
+        }
+        .Compound(parts) => {
+            let whole = sheet.placing
+            for part in parts {
+                sheet.placing = affine_of(part.position, part.angle).then(whole)
+                draw_shape(mut sheet, part.shape, colour, mut path)
+            }
+            sheet.placing = whole
+        }
+        .Chain(chain) => draw_chain(mut sheet, chain, colour)
+    }
+}
+
+/// Goes around a polygon, and around its corners where they are round.
+priv fn lay_around(mut path: rubra.draw2d.Path, polygon: rubra.physics2d.Polygon) {
+    let (count, radius) = (polygon.len(), polygon.radius())
+    for i in 0..count {
+        let here = polygon.corner(i)
+        if radius <= 0.0 {
+            if i == 0 { path.move_to(here) } else { path.line_to(here) }
+            continue
+        }
+        let come = here.sub(polygon.corner((i + count - 1) % count))
+        let go = polygon.corner((i + 1) % count).sub(here)
+        // The way out of a side is a quarter of a turn against the clock from the way along it.
+        let from = std.f32.atan2(come.y, come.x) - std.f32.HALF_PI
+        let by = short_way(std.f32.atan2(go.y, go.x) - std.f32.HALF_PI - from)
+        path.arc(here, math.Vec2.splat(radius), from, by)
+    }
+    path.close()
+}
+
+priv fn draw_chain(
+    mut sheet: rubra.draw2d.Sheet,
+    chain: rubra.physics2d.Chain,
+    colour: rubra.core.Colour,
+) {
+    if chain.is_closed && is_hill(chain.points) { return sheet.polygon(chain.points, colour) }
+    let pen = rubra.draw2d.Pen { wide: LINE_WIDE }
+    sheet.lines(chain.points, pen, colour, chain.is_closed)
+}
+
+/// Whether what is solid lies inside of these points, and not around them.
+priv fn is_hill(points: [math.Vec2]) -> bool {
+    let twice: f32 = 0.0
+    for i in 0..points.len() {
+        let (a, b) = (points[i], points[(i + 1) % points.len()])
+        twice += a.x * b.y - a.y * b.x
+    }
+    twice > 0.0
+}
+
+priv fn draw_map(
+    stage: Stage,
+    mut sheet: rubra.draw2d.Sheet,
+    entity: rubra.core.Entity,
+    here: rubra.draw2d.Affine,
+) {
+    let .Some(map) = stage.maps.get(entity) else { return }
+    if map.is_hidden { return }
+    sheet.placing = here
+    draw_plain_tiles(mut sheet, map, stage.tile_kinds)
+    for one in map.pictures {
+        sheet.tiles(one.tiles, stage.tile_sets[one.from.to_u64()], 0, map.colour)
+    }
+}
+
+/// Draws those tiles that have no picture, as many of a kind at once as lie side by side in a row.
+priv fn draw_plain_tiles(mut sheet: rubra.draw2d.Sheet, map: Map, kinds: Vec<TileKind>) {
+    let seen = sheet.seen()
+    let (left, right) = numbers_within(seen.x / map.size, (seen.x + seen.wide) / map.size, map.wide)
+    let (top, bottom) = numbers_within(seen.y / map.size, (seen.y + seen.high) / map.size, map.high)
+    for y in top..bottom {
+        let x = left
+        while x < right {
+            let number = map.kinds[y * map.wide + x]
+            let first = x
+            while x < right && map.kinds[y * map.wide + x] == number { x += 1 }
+            let .Some(kind) = kinds.get_view(number.to_u64()) else { continue }
+            if kind.picture.is_some() || kind.colour.a == 0 { continue }
+            let high = if kind.solid is .Platform { PLATFORM_HIGH } else { 1.0 }
+            draw_run(mut sheet, map.size, (first, x), (y.to_f32(), y.to_f32() + high), kind.colour)
+        }
+    }
+}
+
+/// The numbers from the first up to but without the second that lie at least in part between two places.
+priv fn numbers_within(from: f32, to: f32, count: u64) -> (u64, u64) {
+    let most = count.to_f32()
+    let first = std.f32.clamp(std.f32.floor(from), 0.0, most)
+    let end = std.f32.clamp(std.f32.ceil(to), first, most)
+    (first.to_u64(), end.to_u64())
+}
+
+/// Plain corners, as soft edges would show a seam between two rows.
+priv fn draw_run(
+    mut sheet: rubra.draw2d.Sheet,
+    size: f32,
+    columns: (u64, u64),
+    rows: (f32, f32),
+    colour: rubra.core.Colour,
+) {
+    let (left, right) = (columns.0.to_f32() * size, columns.1.to_f32() * size)
+    let (top, bottom) = (rows.0 * size, rows.1 * size)
+    let corners = [
+        math.Vec2.new(left, top)
+        math.Vec2.new(right, top)
+        math.Vec2.new(right, bottom)
+        math.Vec2.new(left, bottom)
+    ]
+    sheet.triangles(corners, [colour, colour, colour, colour], SQUARE)
+}

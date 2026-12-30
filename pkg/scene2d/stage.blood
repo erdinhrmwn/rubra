@@ -1,0 +1,226 @@
+/// A stage for a flat game: who is there, their bodies and looks, maps of tiles, who runs, and time.
+namespace rubra.scene2d
+
+/// So many steps a second there are on every computer, however fast its display is.
+pub const STEPS_PER_SECOND: u64 = 60
+
+/// Everything that is there in a game right now. What is open here may be read and changed at any time. Only
+/// come and go should things through `add` and the like and through `take_away`, which see to all of it at
+/// once.
+///
+///     let stage = rubra.scene2d.Stage.new()
+///     let ball = stage.add(rubra.physics2d.Body.loose(.Ball(0.5), math.Vec2.ZERO, 300.0))
+///     // In every frame:
+///     stage.advance(clock.seconds)
+///     stage.draw(camera, mut sheet)
+pub struct Stage {
+    pub entities: rubra.core.Entities
+    pub world: rubra.physics2d.World
+    pub looks: rubra.core.Store<Look>
+    /// Who runs, to be told what to do: `stage.runners.edit(hero, { mut r => r.jump() })`.
+    pub runners: rubra.core.Store<rubra.physics2d.Runner>
+    pub maps: rubra.core.Store<Map>
+    /// What everyone plays whose look is a `Figure`.
+    pub players: rubra.core.Store<Playing>
+    pub steps: rubra.core.Steps
+    /// How long it has been going on. It stands still with everything else.
+    pub seconds: f64
+    /// How large a metre is seen.
+    pub scale: Scale
+
+    /// What happened in the last call of `step` or `advance`, also when that were several steps or none. The
+    /// first six are those of `rubra.physics2d.World`.
+    pub began: Vec<rubra.physics2d.Meeting>
+    pub ended: Vec<rubra.physics2d.Meeting>
+    pub hits: Vec<rubra.physics2d.Meeting>
+    /// Who came into an area, and who left one.
+    pub entered: Vec<rubra.physics2d.Visit>
+    pub left: Vec<rubra.physics2d.Visit>
+    pub broken: Vec<rubra.physics2d.Break>
+    /// Who came down on the ground, and who jumped.
+    pub landed: Vec<Landing>
+    pub jumped: Vec<Leap>
+    /// Who ran, fell or jumped against something.
+    pub bumped: Vec<Knock>
+    /// Pictures of figures that appeared and have an event, such as a foot that comes down.
+    pub shown: Vec<Shown>
+    /// Everybody who was taken off the stage in this call or since the one before, each once. Take them out
+    /// of the stores of your own.
+    pub gone: Vec<rubra.core.Entity>
+
+    priv leaving: Vec<rubra.core.Entity>
+    priv known: rubra.core.Store<Known>
+    /// How many things there were in all.
+    priv count: u64
+    priv places: rubra.core.Smooth<Place>
+    priv tree: rubra.core.Tree
+    priv holds: rubra.core.Store<Hold>
+    /// A body that nobody meets, for whoever goes along a way and has none, or hangs on something.
+    priv rails: rubra.core.Store<rubra.core.Entity>
+    priv figures: Vec<Figure>
+    priv tile_sets: Vec<rubra.draw2d.TileSet>
+    priv tile_kinds: Vec<TileKind>
+    priv order: Vec<Drawn>
+    priv path: rubra.draw2d.Path
+}
+
+/// What the stage keeps about each thing that came through it.
+@derive(Copy)
+priv struct Known {
+    /// Who came later has a higher one, and lies over the others in the same layer.
+    number: u64
+    /// How tall somebody who runs is, to notice when they duck.
+    height: f32
+}
+
+/// An empty stage, where things fall as on Earth. Put some ground there first, or they fall for ever.
+pub fn Stage.new() -> Stage {
+    Stage {
+        entities: rubra.core.Entities.new()
+        world: rubra.physics2d.World.new()
+        looks: rubra.core.Store.new()
+        runners: rubra.core.Store.new()
+        maps: rubra.core.Store.new()
+        players: rubra.core.Store.new()
+        steps: rubra.core.Steps.new(STEPS_PER_SECOND)
+        seconds: 0.0
+        scale: .High(USUAL_METRES_HIGH)
+        began: []
+        ended: []
+        hits: []
+        entered: []
+        left: []
+        broken: []
+        landed: []
+        jumped: []
+        bumped: []
+        shown: []
+        gone: []
+        leaving: []
+        known: rubra.core.Store.new()
+        count: 0
+        places: rubra.core.Smooth.new()
+        tree: rubra.core.Tree.new()
+        holds: rubra.core.Store.new()
+        rails: rubra.core.Store.new()
+        figures: []
+        tile_sets: []
+        tile_kinds: []
+        order: []
+        path: rubra.draw2d.Path.new()
+    }
+}
+
+/// Puts a thing with a body on the stage. Without a look of its own it is drawn in its shape, unless it is an
+/// area.
+pub fn Stage.add(
+    mut stage: Stage,
+    body: rubra.physics2d.Body,
+    look: Look = Look {},
+) -> rubra.core.Entity {
+    let entity = stage.add_place(body.position, body.angle)
+    stage.give_body(entity, body)
+    let _ = stage.looks.insert(entity, look.clone())
+    entity
+}
+
+/// Puts a place on the stage, and nothing more. It can be given whatever a thing can have, one by one:
+/// `give_body`, `give_runner`, `give_map`, `hang`, `send`, and a look with `stage.looks.insert`.
+pub fn Stage.add_place(mut stage: Stage, at: math.Vec2, turn: f32 = 0.0) -> rubra.core.Entity {
+    let entity = stage.entities.spawn()
+    let _ = stage.places.set(entity, Place { at, turn })
+    let _ = stage.known.insert(entity, Known { number: stage.count, height: 0.0 })
+    stage.count += 1
+    entity
+}
+
+/// Puts something on the stage that is only seen, such as a cloud.
+pub fn Stage.add_look(
+    mut stage: Stage,
+    look: Look,
+    at: math.Vec2,
+    turn: f32 = 0.0,
+) -> rubra.core.Entity {
+    let entity = stage.add_place(at, turn)
+    let _ = stage.looks.insert(entity, look.clone())
+    entity
+}
+
+/// Puts an area on the stage, which lets everything through and is not seen. `entered` and `left` tell who
+/// comes and goes, and `stage.world.inside` who is there.
+///
+///     for visit in stage.entered {
+///         if visit.area == goal && visit.guest == hero { has_won = true }
+///     }
+pub fn Stage.add_area(
+    mut stage: Stage,
+    move shape: rubra.physics2d.Shape,
+    at: math.Vec2,
+) -> rubra.core.Entity {
+    stage.add(rubra.physics2d.Body.area(move shape, at))
+}
+
+/// Puts somebody on the stage who runs and jumps, with the soles of their feet at `feet`.
+///
+///     let hero = stage.add_runner(math.Vec2.new(2.0, 0.0))
+///     let _ = stage.runners.edit(hero, { mut r => r.steer(r.build.run_speed) })
+pub fn Stage.add_runner(
+    mut stage: Stage,
+    feet: math.Vec2,
+    look: Look = Look {},
+    build: rubra.physics2d.Build = rubra.physics2d.Build {},
+) -> rubra.core.Entity {
+    let entity = stage.add_place(feet)
+    stage.give_runner(entity, build)
+    let _ = stage.looks.insert(entity, look.clone())
+    entity
+}
+
+/// Gives a thing a body, in place of the one that it had. It is put where the thing is, whatever place the
+/// body says. Who hangs on something is let go of first.
+pub fn Stage.give_body(mut stage: Stage, entity: rubra.core.Entity, body: rubra.physics2d.Body) {
+    let _ = stage.let_go(entity)
+    let _ = stage.halt(entity)
+    let .Some(place) = stage.place(entity) else { return }
+    stage.world.add(entity, body)
+    let _ = stage.world.edit(entity) { mut own =>
+        own.position = place.at
+        own.angle = place.turn
+    }
+}
+
+/// Makes a thing somebody who runs. Their feet are where the thing is.
+pub fn Stage.give_runner(mut stage: Stage, entity: rubra.core.Entity, build: rubra.physics2d.Build) {
+    let .Some(place) = stage.place(entity) else { return }
+    let body = build.body_at(place.at)
+    let _ = stage.places.set(entity, place_of_body(body))
+    stage.give_body(entity, body)
+    let _ = stage.runners.insert(entity, rubra.physics2d.Runner.new(build))
+    let _ = stage.known.edit(entity, { mut known => known.height = build.height })
+}
+
+/// Takes something off the stage, together with all that hangs on it. The next `step` or `advance` names all
+/// of them in `gone`. Returns whether it was there.
+pub fn Stage.take_away(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    if !stage.entities.contains(entity) { return false }
+    let all = [entity].to_vec()
+    if stage.tree.has(entity) { all = stage.tree.remove_all_below(entity) }
+    for one in all {
+        drop_rail(mut stage, one)
+        let _ = stage.world.remove(one)
+        let _ = stage.world.unjoin(one)
+        let _ = stage.looks.remove(one)
+        let _ = stage.runners.remove(one)
+        let _ = stage.maps.remove(one)
+        let _ = stage.players.remove(one)
+        let _ = stage.holds.remove(one)
+        let _ = stage.known.remove(one)
+        let _ = stage.places.remove(one)
+        let _ = stage.entities.despawn(one)
+        stage.leaving.push(one)
+    }
+    true
+}
+
+/// Whether something is on the stage.
+pub fn Stage.has(stage: Stage, entity: rubra.core.Entity) -> bool { stage.entities.contains(entity) }

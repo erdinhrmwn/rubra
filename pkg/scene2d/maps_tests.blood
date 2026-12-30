@@ -1,0 +1,126 @@
+/// Maps that are seen and stood upon from one place.
+namespace rubra.scene2d
+
+priv const ROWS: str = "o...\n.==.\n#..#\n####"
+
+/// A map of 4 by 4 tiles with a platform, and where the marks were that are no tile.
+priv fn with_map(at: math.Vec2) -> (Stage, rubra.core.Entity, Vec<math.Vec2>) {
+    let stage = Stage.new()
+    let _ = stage.add_tile(TileKind { mark: '#', solid: .Full, colour: RED })
+    let _ = stage.add_tile(TileKind { mark: '=', solid: .Platform, colour: BLUE })
+    let others: Vec<math.Vec2> = []
+    let map = stage.read_map(ROWS, 1.0) { mark, place => if mark == 'o' { others.push(place) } }
+    let ground = stage.add_map(move map, at)
+    (move stage, ground, move others)
+}
+
+priv fn marked(stage: Stage, mark: u32) -> TileId { stage.tile_marked(mark) ?? TileId.NONE }
+
+test "game.flat-stage: a map is read as it looks, and is solid and seen in the same places" {
+    let (stage, ground, others) = with_map(vec(-2.0, -4.0))
+    assert others == [vec(0.5, 0.5)].to_vec()
+    let .Some(map) = stage.maps.get(ground) else { assert false; return }
+    assert map.wide() == 4 && map.high() == 4 && map.size() == 1.0
+    assert map.at(0, 2) == marked(stage, '#') && map.at(1, 1) == marked(stage, '=')
+    assert map.at(1, 2) == TileId.NONE && map.at(-1, 0) == TileId.NONE && map.at(0, 4) == TileId.NONE
+    assert stage.tile_at(ground, vec(-1.9, -1.1)) == .Some((0, 2))
+    assert (stage.tile(marked(stage, '=')) ?? TileKind {}).solid == .Platform
+    assert stage.tile(TileId.NONE).is_none()
+
+    // Down from above: onto the edge, onto the platform, and past it from below.
+    for (x, y) in [(-1.5f32, -2.0f32), (-0.5, -3.0), (0.5, -3.0), (1.5, -2.0)] {
+        let .Some(hit) = stage.world.raycast(vec(x, -9.0), math.Vec2.Y) else { assert false; return }
+        assert hit.entity == ground && std.f32.abs(hit.at.y - y) < 1e-4
+    }
+    // The whole is 4 by 4 metres, with 100 points for a metre around the middle of the sheet.
+    let sheet = drawn_on(mut stage, 1200.0, 1200.0, rubra.draw2d.Camera.new())
+    assert is_seen_at(find_colour(sheet, RED), vec(400.0, 400.0), vec(800.0, 600.0))
+    assert is_seen_at(find_colour(sheet, BLUE), vec(500.0, 300.0), vec(700.0, 320.0))
+    // Two stones and a whole row in one piece each.
+    assert corners_in(sheet, RED) == 12
+}
+
+test "game.flat-stage: one tile that changes is gone for the eye and for the feet at once" {
+    let (stage, ground, _) = with_map(vec(-2.0, 0.0))
+    let crate = stage.add(crate_at(vec(1.5, 1.4)), Look { colour: GOLD })
+    steps(mut stage, 60)
+    assert std.f32.abs(where_is(stage, crate).y - 1.5) < 0.01
+    for y in [2u64, 3] {
+        let _ = stage.maps.edit(ground, { mut map => map.set(3, y, TileId.NONE) })
+    }
+    let sheet = drawn_on(mut stage, 1200.0, 1200.0, rubra.draw2d.Camera.new())
+    // The left column and what is left of the lower row.
+    assert is_seen_at(find_colour(sheet, RED), vec(400.0, 800.0), vec(700.0, 1000.0))
+    steps(mut stage, 60)
+    assert where_is(stage, crate).y > 4.0
+
+    // Empty at last, it has no body, and a new tile gives it one again.
+    for i in 0..16u64 { let _ = stage.maps.edit(ground, { mut map => map.set(i % 4, i / 4, TileId.NONE) }) }
+    steps(mut stage, 1)
+    assert !stage.world.has(ground) && stage.position(ground) == .Some(vec(-2.0, 0.0))
+    let stone = marked(stage, '#')
+    let _ = stage.maps.edit(ground, { mut map => map.set(0, 0, stone) })
+    steps(mut stage, 1)
+    assert stage.world.raycast(vec(-1.5, -5.0), math.Vec2.Y) is .Some(hit) && hit.at.y == 0.0
+}
+
+/// Where in its picture the first tile of water looks.
+priv fn water_at(mut stage: Stage, mut sheet: rubra.draw2d.Sheet) -> math.Vec2 {
+    sheet.clear()
+    stage.draw(rubra.draw2d.Camera.new(), mut sheet)
+    // Four corners for grass, and eight for water.
+    assert sheet.kept_corners().len() == 12
+    let corner = std.simd.f32x4.to_array(sheet.kept_corners()[4].place_and_uv)
+    vec(corner[2], corner[3])
+}
+
+test "game.flat-stage: tiles with pictures of several sets, some of which move and stop in a pause" {
+    let stage = Stage.new()
+    let sheet = rubra.draw2d.Sheet.new(1200.0, 1200.0)
+    let sets: Vec<rubra.draw2d.TileSet> = []
+    for _ in 0..2 {
+        let dots = rubra.draw2d.Dots.new(32, 16, rubra.core.Colour.WHITE)
+        let parts = sheet.keep_parts(dots, rubra.draw2d.grid(32, 16, 16, 16))
+        sets.push(rubra.draw2d.TileSet.new(move parts))
+    }
+    let water = sets.pop()?
+    water.animate(0, [0, 1], 0.5)
+    let yard = stage.keep_tiles(sets.pop()?)
+    let pond = stage.keep_tiles(move water)
+    let picture = TilePicture { from: yard, tile: rubra.draw2d.Tile { number: 1 } }
+    let grass = stage.add_tile(TileKind { picture: .Some(picture), solid: .Full })
+    let waves = TilePicture { from: pond, tile: rubra.draw2d.Tile { number: 0 } }
+    let wet = stage.add_tile(TileKind { picture: .Some(waves) })
+    let map = Map.new(3, 1)
+    map.set(0, 0, grass)
+    map.set(1, 0, wet)
+    map.set(2, 0, wet)
+    let ground = stage.add_map(move map, math.Vec2.ZERO)
+    assert stage.world.raycast(vec(0.5, -5.0), math.Vec2.Y) is .Some(_)
+    assert stage.world.raycast(vec(1.5, -5.0), math.Vec2.Y).is_none()
+
+    let first = water_at(mut stage, mut sheet)
+    stage.advance(0.0)
+    sheet.seconds = 0.6
+    assert water_at(mut stage, mut sheet) == first
+    steps(mut stage, 31)
+    assert water_at(mut stage, mut sheet) != first
+    let _ = stage.maps.edit(ground, { mut own => own.set(2, 0, TileId.NONE) })
+    sheet.clear()
+    stage.draw(rubra.draw2d.Camera.new(), mut sheet)
+    assert sheet.kept_corners().len() == 8
+}
+
+test "game.flat-stage: a map can be a lift, with somebody on it" {
+    let (stage, ground, _) = with_map(vec(-2.0, -2.0))
+    let hero = stage.add_runner(vec(1.5, 0.0))
+    steps(mut stage, 3)
+    let how = rubra.physics2d.Travel { speed: 2.0 }
+    assert stage.send(ground, [vec(2.0, -6.0)], how)
+    steps(mut stage, 30)
+    // It is changed on the way, and goes on.
+    let _ = stage.maps.edit(ground, { mut map => map.set(0, 2, TileId.NONE) })
+    steps(mut stage, 210)
+    assert is_near(where_is(stage, ground), vec(2.0, -6.0))
+    assert (stage.feet(hero) ?? math.Vec2.ZERO).distance(vec(5.5, -4.0)) < 0.001
+}

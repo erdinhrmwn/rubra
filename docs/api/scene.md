@@ -1,0 +1,499 @@
+# rubra.scene
+
+Everything that a game can use. How to use it is on [its page](../../pkg/scene/README.md).
+Written by `rubra docs` from the comments in the code: change those, not this.
+
+## FigureId
+
+```blood
+@derive(Copy, Eq)
+pub struct FigureId { priv index: u32 }
+```
+
+A figure that was given to the stage with `keep_figure`.
+
+## Gaits
+
+```blood
+@derive(Copy)
+pub struct Gaits {
+    pub standing: Option<u64> = .None
+    pub walking: Option<u64> = .None
+    pub running: Option<u64> = .None
+    pub jumping: Option<u64> = .None
+    pub falling: Option<u64> = .None
+    pub climbing: Option<u64> = .None
+    pub swimming: Option<u64> = .None
+    /// Standing ducked, and walking so.
+    pub ducking: Option<u64> = .None
+    pub sneaking: Option<u64> = .None
+}
+```
+
+Which movement of a figure shows what, by its number in `Figure.movements`. For one that is missing
+another is taken that comes close, and `standing` in the end, so have at least that one. How long a
+stride of the walking has to be says `rubra.character.Build`.
+
+## Gaits.find
+
+```blood
+pub fn Gaits.find(figure: rubra.model.Figure) -> Gaits
+```
+
+Finds the movements by their names. Capitals do not matter, and it is enough that the word is in the name:
+stand or idle, walk, run, jump, fall, climb, swim, duck or crouch, and sneak.
+
+## Stage.keep_figure
+
+```blood
+pub fn Stage.keep_figure(
+    mut stage: Stage,
+    move figure: rubra.model.Figure,
+    gaits: Gaits = Gaits {},
+) -> FigureId
+```
+
+Keeps the figure of a model, so that things with that model can move.
+
+```blood
+let shown = picture.keep_model(model, [0.4])?
+let gaits = rubra.scene.Gaits.find(model.figure)
+let figure = stage.keep_figure(move model.figure, gaits)
+let _ = stage.looks.insert(hero, rubra.scene.Look.model(shown))
+let _ = stage.give_figure(hero, figure)
+```
+
+## Stage.give_figure
+
+```blood
+pub fn Stage.give_figure(mut stage: Stage, entity: rubra.core.Entity, id: FigureId) -> bool
+```
+
+Lets a thing move whose look is the model that this figure is from. Who walks is shown walking, running or
+falling by itself, and everyone else standing. Returns whether the thing is there.
+
+## Stage.play
+
+```blood
+pub fn Stage.play(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    movement: u64,
+    fade: f32 = 0.2,
+    is_repeated: bool = true,
+) -> bool
+```
+
+Plays a movement of its figure over whatever a thing does, such as waving, and comes in within `fade`
+seconds. One that is not repeated ends by itself. Returns whether the thing has a figure.
+
+## Stage.stop
+
+```blood
+pub fn Stage.stop(mut stage: Stage, entity: rubra.core.Entity, fade: f32 = 0.2) -> bool
+```
+
+Ends the movement of `play` within `fade` seconds. Returns whether the thing has a figure.
+
+## Stage.is_playing
+
+```blood
+pub fn Stage.is_playing(stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Whether a movement of `play` still goes on.
+
+## Stage.hang
+
+```blood
+pub fn Stage.hang(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    on: rubra.core.Entity,
+    at: math.Vec3,
+    rotation: math.Quat = math.Quat.IDENTITY,
+) -> bool
+```
+
+Hangs a thing on another one, `at` as seen from the middle of that, or from the feet of somebody who
+walks. It goes along and turns with it, and may hang on something that hangs itself. Its body is driven
+until `let_go`, and goes through what it hangs on when that is loose. Somebody who walks sits still
+meanwhile. A path that it had ends.
+
+Returns whether that was possible: both have to be there, and nothing hangs on itself, over whatever else.
+
+## Stage.hang_here
+
+```blood
+pub fn Stage.hang_here(mut stage: Stage, entity: rubra.core.Entity, on: rubra.core.Entity) -> bool
+```
+
+Hangs a thing on another one right where it is, such as a crate that somebody picks up. Otherwise like
+`hang`.
+
+## Stage.let_go
+
+```blood
+pub fn Stage.let_go(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Lets a thing go that hung on another one. It stays where it is, and goes its own way from there: what is
+loose falls, as fast as it was carried. What hangs on it still does. Returns whether it hung on something.
+
+## Stage.hangs_on
+
+```blood
+pub fn Stage.hangs_on(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.core.Entity>
+```
+
+What a thing hangs on, if it does.
+
+## Look
+
+```blood
+@derive(Copy, Eq)
+pub struct Look {
+    /// A model is tinted by it, so give one `WHITE` to see it as it was made.
+    pub colour: rubra.core.Colour = rubra.core.Colour.LIGHT_GREY
+    /// What it is made of, from `Picture.keep_material`. A model has its own.
+    pub material: rubra.draw.MaterialId = rubra.draw.PLAIN
+    pub form: Form = .Body
+    /// Where it is drawn as seen from the thing, how it is turned there, and how large it is.
+    pub placing: rubra.core.Placing = rubra.core.Placing.SAME
+    pub is_hidden: bool = false
+}
+```
+
+What a thing looks like. It is seen where the thing is, between its last two steps.
+
+```blood
+let _ = stage.looks.edit(door, { mut look => look.colour = rubra.core.Colour.RED })
+```
+
+## Form
+
+```blood
+@derive(Copy, Eq)
+pub enum Form {
+    /// The shape of its body. A thing without one is not seen.
+    Body
+    /// A ball, a box or a capsule, whatever its body is.
+    Shape(rubra.physics.Shape)
+    /// From `Picture.keep`.
+    Mesh(rubra.draw.MeshId)
+    /// From `Picture.keep_model`. With `give_figure` it moves.
+    Model(rubra.draw.ModelId)
+}
+```
+
+Which form a thing is seen in.
+
+## Look.model
+
+```blood
+pub fn Look.model(model: rubra.draw.ModelId, size: f32 = 1.0) -> Look
+```
+
+A model as it was made, `size` times as large, for something whose middle is that of the model.
+
+## Stage.draw
+
+```blood
+pub fn Stage.draw(mut stage: Stage, camera: rubra.camera.Camera, mut picture: rubra.draw.Picture)
+```
+
+Draws everything as `camera` sees it. What else belongs into the picture can be drawn before and after it.
+Always give it the same picture, or one that is new, as the meshes of the shapes are kept in there.
+
+## Stage.give_path
+
+```blood
+pub fn Stage.give_path(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    move stops: Vec<math.Vec3>,
+    how: rubra.physics.Travel = rubra.physics.Travel {},
+) -> bool requires how.speed > 0.0 && how.wait >= 0.0
+```
+
+Sends a thing from stop to stop, whatever is in its way, such as a lift. The stops are as seen from
+where it is now and how it is turned: `(0, 3, 0)` is 3 metres above. It sets out at once from where it
+is, and with `.Again` and `.ToAndFro` that is a stop as well. One that hangs on something has its path
+there. Its body is driven from then on, and without a body it is only seen on its way.
+
+```blood
+stage.give_path(ferry, [math.Vec3.new(6.8, 0.0, 0.0)].to_vec(), rubra.physics.Travel {
+    speed: 2.5
+    wait: 1.5
+    repeats: .ToAndFro
+})
+
+```
+Returns whether that was possible, which it is not without stops or for somebody who walks.
+
+## Stage.take_path
+
+```blood
+pub fn Stage.take_path(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Ends the path of a thing, right where it is. Returns whether it had one.
+
+## Stage.is_on_path
+
+```blood
+pub fn Stage.is_on_path(stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Whether a thing is still on its way along a path. One that goes to and fro always is.
+
+## STEPS_PER_SECOND
+
+```blood
+pub const STEPS_PER_SECOND: u64 = 60
+```
+
+How often a second everything goes on, unless a game sets `Stage.steps` to something else.
+
+## Stage
+
+```blood
+pub struct Stage {
+    pub entities: rubra.core.Entities
+    /// The bodies. Whatever `rubra.physics` can do with them can be done here as well.
+    pub world: rubra.physics.World
+    /// How things look. Change one at any time, or give one to a thing that has none.
+    pub looks: rubra.core.Store<Look>
+    /// Lamps. `Lamp.at` and the way of its cone are as seen from the thing that has it.
+    pub lamps: rubra.core.Store<rubra.draw.Lamp>
+    /// Those who walk. Give somebody legs with `add_walker` or `give_walker`, and not in here.
+    pub walkers: rubra.core.Store<rubra.character.Walker>
+    /// How long a step is, how many there were, and how many a long frame may have at most.
+    pub steps: rubra.core.Steps
+
+    /// What happened in the last `advance` or `step`, in all of its steps: who met, who parted, and who was
+    /// hit hard.
+    pub began: Vec<rubra.physics.Meeting>
+    pub ended: Vec<rubra.physics.Meeting>
+    pub hits: Vec<rubra.physics.Meeting>
+    /// Who came into an area in that time, and who left one.
+    pub entered: Vec<rubra.physics.Visit>
+    pub left: Vec<rubra.physics.Visit>
+    /// Who was taken off the stage since the `advance` or `step` before that one, for the stores of the game.
+    pub gone: Vec<rubra.core.Entity>
+
+}
+```
+
+Everything that is there. Take things off with `take_away`, so that nothing of them is left.
+
+## Stage.new
+
+```blood
+pub fn Stage.new() -> Stage
+```
+
+An empty stage, on which things fall as on Earth.
+
+## Stage.clear
+
+```blood
+pub fn Stage.clear(mut stage: Stage)
+```
+
+Makes the stage as empty as a new one, for the next level. Only the figures of `keep_figure` stay.
+Entities are counted from the beginning again, so empty the stores of the game as well.
+
+## Stage.add
+
+```blood
+pub fn Stage.add(
+    mut stage: Stage,
+    body: rubra.physics.Body,
+    look: Look = Look {},
+) -> rubra.core.Entity
+```
+
+Adds a thing with a body. Without a look it is seen in the shape of its body, and an area not at all.
+
+```blood
+let ball = stage.add(rubra.physics.Body.loose(.Ball(0.5), place, 300.0), Look { colour })
+```
+
+## Stage.add_place
+
+```blood
+pub fn Stage.add_place(
+    mut stage: Stage,
+    at: math.Vec3,
+    rotation: math.Quat = math.Quat.IDENTITY,
+) -> rubra.core.Entity
+```
+
+Adds a thing without a body, such as a sign, a lamp, or only a place. It is not seen until it gets a look
+with a form.
+
+## Stage.take_away
+
+```blood
+pub fn Stage.take_away(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Takes a thing off the stage, together with all that hangs on it. `gone` tells who that was. Returns
+whether it was there.
+
+## Stage.give_body
+
+```blood
+pub fn Stage.give_body(mut stage: Stage, entity: rubra.core.Entity, body: rubra.physics.Body) -> bool
+```
+
+Gives a body to a thing that is there, where the thing is: the place and the turn of `body` do not count.
+While the thing hangs on something or goes along a path the body is driven. Returns whether that was
+possible, which it is not for somebody who walks.
+
+## Stage.position
+
+```blood
+pub fn Stage.position(stage: Stage, entity: rubra.core.Entity) -> Option<math.Vec3>
+```
+
+Where a thing is seen right now: its middle, or the feet of somebody who walks. After `step`, and between
+`next_step` and the next one, that is where the last step left it. After `advance` it is on its way there
+from the step before, as far as time has come, so a camera that follows it does not tremble.
+
+## Stage.placing
+
+```blood
+pub fn Stage.placing(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.core.Placing>
+```
+
+The same with the way it is turned, such as to draw something of the game's own there.
+
+## Stage.put
+
+```blood
+pub fn Stage.put(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    at: math.Vec3,
+    rotation: Option<math.Quat> = .None,
+) -> bool
+```
+
+Puts a thing somewhere else at once: its middle, or the feet of somebody who walks. When it hangs on
+something, `at` is as seen from that. What is loose is at rest there, and a path ends. Without a
+`rotation` it stays turned as it is. Returns whether it is there.
+
+## Stage.push
+
+```blood
+pub fn Stage.push(mut stage: Stage, entity: rubra.core.Entity, faster: math.Vec3) -> bool
+```
+
+Makes a loose thing faster by so many metres a second, whatever it weighs, such as `(0, 5, 0)` for a hop.
+`world.push` counts in newton seconds, for what should move something light further than something heavy.
+Returns whether it can be pushed.
+
+## Stage.advance
+
+```blood
+pub fn Stage.advance(mut stage: Stage, seconds: f32)
+```
+
+Goes on by the time of a frame, in as many steps as are due, and shows everything between the last two.
+With 0 seconds all stands still, which is all that a pause needs.
+
+```blood
+stage.advance(window.seconds)
+for visit in stage.entered { .. }
+```
+
+## Stage.step
+
+```blood
+pub fn Stage.step(mut stage: Stage)
+```
+
+Goes on by a single step, and shows everything where that left it. For tests, and for a game that keeps
+its own time.
+
+## Stage.begin_frame
+
+```blood
+pub fn Stage.begin_frame(mut stage: Stage, seconds: f32)
+```
+
+Begins a frame of a game that has something to do in each step, in place of `advance`. Go on with
+`next_step` until it says no.
+
+```blood
+stage.begin_frame(window.seconds)
+while stage.next_step() { rules(mut game) }
+```
+
+## Stage.next_step
+
+```blood
+pub fn Stage.next_step(mut stage: Stage) -> bool
+```
+
+Goes on by the next step of this frame, or returns that there is none left. What happened is that of this
+one step.
+
+## Stage.add_walker
+
+```blood
+pub fn Stage.add_walker(
+    mut stage: Stage,
+    feet: math.Vec3,
+    build: rubra.character.Build = rubra.character.Build {},
+    look: Look = Look {},
+    facing: f32 = 0.0,
+) -> rubra.core.Entity
+```
+
+Adds somebody who walks, with the soles at `feet`, looking towards `facing`, in radians around the way up
+from `+z`.
+
+```blood
+let hero = stage.add_walker(math.Vec3.ZERO)
+```
+
+## Stage.give_walker
+
+```blood
+pub fn Stage.give_walker(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    build: rubra.character.Build = rubra.character.Build {},
+) -> bool
+```
+
+Gives legs and a body to a thing that is there. Its place is that of the feet, and they look where it is
+turned to. Returns whether that was possible, which it is not while it hangs on something or has a path.
+
+## Stage.steer
+
+```blood
+pub fn Stage.steer(mut stage: Stage, entity: rubra.core.Entity, wish: math.Vec3) -> bool
+```
+
+Lets somebody go along `wish`, in metres per second, until told otherwise. Returns whether they walk.
+
+## Stage.jump
+
+```blood
+pub fn Stage.jump(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Lets somebody jump, if they stand on something, did so a moment ago, or will in a moment. Returns whether
+they walk at all.
+
+## Stage.is_standing
+
+```blood
+pub fn Stage.is_standing(stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Whether somebody stands or goes on something, and is not in the air.

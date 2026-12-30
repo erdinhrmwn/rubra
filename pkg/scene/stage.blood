@@ -1,0 +1,240 @@
+/// One stage for a game in 3D: who is there, where, with which body and which look. Everything on it is a
+/// thing, which is an entity with a place. All else is given to it: a body, a look, a lamp, legs, a path, or
+/// another thing to hang on.
+namespace rubra.scene
+
+/// How often a second everything goes on, unless a game sets `Stage.steps` to something else.
+pub const STEPS_PER_SECOND: u64 = 60
+
+/// Everything that is there. Take things off with `take_away`, so that nothing of them is left.
+pub struct Stage {
+    pub entities: rubra.core.Entities
+    /// The bodies. Whatever `rubra.physics` can do with them can be done here as well.
+    pub world: rubra.physics.World
+    /// How things look. Change one at any time, or give one to a thing that has none.
+    pub looks: rubra.core.Store<Look>
+    /// Lamps. `Lamp.at` and the way of its cone are as seen from the thing that has it.
+    pub lamps: rubra.core.Store<rubra.draw.Lamp>
+    /// Those who walk. Give somebody legs with `add_walker` or `give_walker`, and not in here.
+    pub walkers: rubra.core.Store<rubra.character.Walker>
+    /// How long a step is, how many there were, and how many a long frame may have at most.
+    pub steps: rubra.core.Steps
+
+    /// What happened in the last `advance` or `step`, in all of its steps: who met, who parted, and who was
+    /// hit hard.
+    pub began: Vec<rubra.physics.Meeting>
+    pub ended: Vec<rubra.physics.Meeting>
+    pub hits: Vec<rubra.physics.Meeting>
+    /// Who came into an area in that time, and who left one.
+    pub entered: Vec<rubra.physics.Visit>
+    pub left: Vec<rubra.physics.Visit>
+    /// Who was taken off the stage since the `advance` or `step` before that one, for the stores of the game.
+    pub gone: Vec<rubra.core.Entity>
+
+    /// Where each thing was a step ago, and where it is now.
+    priv places: rubra.core.Smooth<rubra.core.Placing>
+    /// How far it is from that step to this one in what is shown.
+    priv part: f32
+    /// Steps that this frame still has to do, and how many of `gone` the game was told already.
+    priv due: u64
+    priv told: u64
+    /// Things that hang on others, those that others hang on, and those on a path.
+    priv tree: rubra.core.Tree
+    /// Things that go where the tree has them.
+    priv led: rubra.core.Store<Led>
+    /// Things in the tree that go their own way, and take along what hangs on them.
+    priv bearers: Vec<rubra.core.Entity>
+    /// Where things on a path are, as seen from what they hang on. See `give_path`.
+    priv rails: rubra.physics.World
+    /// Those who would walk if they did not hang on something.
+    priv seated: rubra.core.Store<rubra.character.Build>
+    priv figures: Vec<KeptFigure>
+    priv actors: rubra.core.Store<Actor>
+    /// Which version of its model each thing shows.
+    priv versions: rubra.core.Store<u64>
+    priv shapes: Shapes
+}
+
+/// An empty stage, on which things fall as on Earth.
+pub fn Stage.new() -> Stage {
+    Stage {
+        entities: rubra.core.Entities.new()
+        world: rubra.physics.World.new()
+        looks: rubra.core.Store.new()
+        lamps: rubra.core.Store.new()
+        walkers: rubra.core.Store.new()
+        steps: rubra.core.Steps.new(STEPS_PER_SECOND)
+        began: []
+        ended: []
+        hits: []
+        entered: []
+        left: []
+        gone: []
+        places: rubra.core.Smooth.new()
+        part: 1.0
+        due: 0
+        told: 0
+        tree: rubra.core.Tree.new()
+        led: rubra.core.Store.new()
+        bearers: []
+        rails: rubra.physics.World.new()
+        seated: rubra.core.Store.new()
+        figures: []
+        actors: rubra.core.Store.new()
+        versions: rubra.core.Store.new()
+        shapes: Shapes {}
+    }
+}
+
+/// Makes the stage as empty as a new one, for the next level. Only the figures of `keep_figure` stay.
+/// Entities are counted from the beginning again, so empty the stores of the game as well.
+pub fn Stage.clear(mut stage: Stage) {
+    let figures = std.mem.take(mut stage.figures)
+    let shapes = stage.shapes
+    stage = Stage.new()
+    stage.figures = move figures
+    stage.shapes = shapes
+}
+
+/// Adds a thing with a body. Without a look it is seen in the shape of its body, and an area not at all.
+///
+///     let ball = stage.add(rubra.physics.Body.loose(.Ball(0.5), place, 300.0), Look { colour })
+pub fn Stage.add(
+    mut stage: Stage,
+    body: rubra.physics.Body,
+    look: Look = Look {},
+) -> rubra.core.Entity {
+    let entity = stage.entities.spawn()
+    let _ = stage.places.set(entity, placing_of(body))
+    stage.world.add(entity, body)
+    let is_said = look != (Look {})
+    if is_said || !body.is_area { let _ = stage.looks.insert(entity, look) }
+    entity
+}
+
+/// Adds a thing without a body, such as a sign, a lamp, or only a place. It is not seen until it gets a look
+/// with a form.
+pub fn Stage.add_place(
+    mut stage: Stage,
+    at: math.Vec3,
+    rotation: math.Quat = math.Quat.IDENTITY,
+) -> rubra.core.Entity {
+    let entity = stage.entities.spawn()
+    let _ = stage.places.set(entity, rubra.core.Placing { position: at, rotation })
+    entity
+}
+
+/// Takes a thing off the stage, together with all that hangs on it. `gone` tells who that was. Returns
+/// whether it was there.
+pub fn Stage.take_away(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    if !stage.entities.contains(entity) { return false }
+    if !stage.tree.has(entity) {
+        forget(mut stage, entity)
+        return true
+    }
+    for one in stage.tree.remove_all_below(entity) { forget(mut stage, one) }
+    stage.bearers.retain({ bearer => bearer != entity })
+    true
+}
+
+/// Takes all out that the stage knows about a thing.
+priv fn forget(mut stage: Stage, entity: rubra.core.Entity) {
+    let _ = stage.world.remove(entity)
+    let _ = stage.rails.remove(entity)
+    let _ = stage.looks.remove(entity)
+    let _ = stage.lamps.remove(entity)
+    let _ = stage.walkers.remove(entity)
+    let _ = stage.seated.remove(entity)
+    let _ = stage.led.remove(entity)
+    let _ = stage.places.remove(entity)
+    let _ = stage.actors.remove(entity)
+    let _ = stage.versions.remove(entity)
+    let _ = stage.entities.despawn(entity)
+    stage.gone.push(entity)
+}
+
+/// Gives a body to a thing that is there, where the thing is: the place and the turn of `body` do not count.
+/// While the thing hangs on something or goes along a path the body is driven. Returns whether that was
+/// possible, which it is not for somebody who walks.
+pub fn Stage.give_body(mut stage: Stage, entity: rubra.core.Entity, body: rubra.physics.Body) -> bool {
+    if stage.walkers.has(entity) || stage.seated.has(entity) { return false }
+    let .Some(now) = stage.places.at(entity, 1.0) else { return false }
+    stage.world.add(entity, rubra.physics.Body { position: now.position, rotation: now.rotation, ..body })
+    if stage.led.has(entity) {
+        let _ = stage.led.insert(entity, Led {})
+        lead(mut stage, entity)
+    }
+    true
+}
+
+/// Where a thing is seen right now: its middle, or the feet of somebody who walks. After `step`, and between
+/// `next_step` and the next one, that is where the last step left it. After `advance` it is on its way there
+/// from the step before, as far as time has come, so a camera that follows it does not tremble.
+pub fn Stage.position(stage: Stage, entity: rubra.core.Entity) -> Option<math.Vec3> {
+    let .Some(placing) = stage.placing(entity) else { return .None }
+    .Some(placing.position)
+}
+
+/// The same with the way it is turned, such as to draw something of the game's own there.
+pub fn Stage.placing(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.core.Placing> {
+    stage.places.at(entity, stage.part)
+}
+
+/// Puts a thing somewhere else at once: its middle, or the feet of somebody who walks. When it hangs on
+/// something, `at` is as seen from that. What is loose is at rest there, and a path ends. Without a
+/// `rotation` it stays turned as it is. Returns whether it is there.
+pub fn Stage.put(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    at: math.Vec3,
+    rotation: Option<math.Quat> = .None,
+) -> bool {
+    let .Some(now) = stage.places.at(entity, 1.0) else { return false }
+    let _ = stage.take_path(entity)
+    if stage.tree.parent(entity).is_some() {
+        let _ = stage.tree.edit(entity, { mut placing =>
+            placing.position = at
+            placing.rotation = rotation ?? placing.rotation
+        })
+        settle_below(mut stage, entity)
+        return true
+    }
+    let turned = rotation ?? now.rotation
+    if stage.walkers.get(entity) is .Some(walker) && rotation is .Some(_) {
+        let build = walker.build
+        let _ = stage.walkers.insert(entity, rubra.character.Walker.new(build, facing_of(build, turned)))
+    }
+    settle(mut stage, entity, rubra.core.Placing { position: at, rotation: turned })
+    if stage.tree.has(entity) { settle_below(mut stage, entity) }
+    true
+}
+
+/// Makes a loose thing faster by so many metres a second, whatever it weighs, such as `(0, 5, 0)` for a hop.
+/// `world.push` counts in newton seconds, for what should move something light further than something heavy.
+/// Returns whether it can be pushed.
+pub fn Stage.push(mut stage: Stage, entity: rubra.core.Entity, faster: math.Vec3) -> bool {
+    let .Some(body) = stage.world.body(entity) else { return false }
+    let mass = body.mass
+    stage.world.push(entity, faster.scale(mass))
+}
+
+/// Puts one thing and its body where `placing` is, at rest.
+priv fn settle(mut stage: Stage, entity: rubra.core.Entity, placing: rubra.core.Placing) {
+    let _ = stage.places.set(entity, placing)
+    if stage.tree.has(entity) && stage.tree.parent(entity).is_none() {
+        let _ = stage.tree.edit(entity, { mut root => root = placing })
+    }
+    let position = middle_of(stage, entity, placing)
+    let .Some(found) = stage.world.body(entity) else { return }
+    let body = rubra.physics.Body { position, rotation: placing.rotation, ..found.to_owned() }
+    if body.kind is .Loose {
+        body.velocity = math.Vec3.ZERO
+        body.spin = math.Vec3.ZERO
+    }
+    // Put in anew and not only moved: what is not loose would go unnoticed for a while at its new place.
+    stage.world.add(entity, body)
+}
+
+priv fn placing_of(body: rubra.physics.Body) -> rubra.core.Placing {
+    rubra.core.Placing { position: body.position, rotation: body.rotation }
+}

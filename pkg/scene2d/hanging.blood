@@ -1,0 +1,131 @@
+/// Things that hang on others and go along with them, such as a lamp on a lift.
+namespace rubra.scene2d
+
+/// That something hangs, and what it was before.
+priv struct Hold {
+    on: rubra.core.Entity
+    kind: rubra.physics2d.Kind
+    is_ghost: bool
+    runner: Option<rubra.physics2d.Runner>
+}
+
+/// Hangs something on another thing: from now on it goes along with that, `at` metres from its middle and
+/// turned by `turn`, both as seen from there. A way that it was sent on ends.
+///
+/// An area goes on noticing who comes. What is fixed or driven and hangs on something that nobody can push,
+/// such as a rail on a lift, stays solid. Everything else lets others through until `let_go`, and who runs
+/// does nothing by themselves.
+///
+/// Returns whether that was possible: both have to be there, and the other one must not hang on this one.
+pub fn Stage.hang(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    on: rubra.core.Entity,
+    at: math.Vec2,
+    turn: f32 = 0.0,
+) -> bool {
+    if !stage.has(entity) || stage.tree.hangs_on(on, entity) { return false }
+    let .Some(place) = stage.place(on) else { return false }
+    let _ = stage.halt(entity)
+    if !stage.tree.has(on) { let _ = stage.tree.put(on, placing_of(place)) }
+    if !stage.tree.put(entity, placing_of(Place { at, turn }), .Some(on)) { return false }
+
+    // What hangs already keeps what it was before that.
+    if !stage.holds.edit(entity, { mut hold => hold.on = on }) {
+        let hold = Hold { on, kind: .Fixed, is_ghost: false, runner: .None }
+        if stage.world.body(entity) is .Some(body) {
+            hold.kind = body.kind
+            hold.is_ghost = body.is_ghost
+        }
+        if stage.runners.get(entity) is .Some(runner) { hold.runner = .Some(runner.to_owned()) }
+        let _ = stage.holds.insert(entity, move hold)
+        let _ = stage.runners.remove(entity)
+    }
+    let .Some(hold) = stage.holds.get(entity) else { return false }
+    let is_ghost = hold.is_ghost || hold.kind is .Loose || hangs_on_loose(stage, on)
+    let _ = stage.world.edit(entity) { mut body =>
+        body.kind = .Driven
+        body.is_ghost = is_ghost
+    }
+    carry(mut stage, .Some(entity))
+    true
+}
+
+/// Whether something can be pushed, or hangs on what can be.
+priv fn hangs_on_loose(stage: Stage, entity: rubra.core.Entity) -> bool {
+    let last = entity
+    while stage.tree.parent(last) is .Some(next) { last = next }
+    if stage.world.body(last) is .Some(body) { body.kind is .Loose } else { false }
+}
+
+/// Lets go of something that hangs. It stays where it is and is as solid as before. What is loose or runs
+/// goes on as fast as it was carried. Returns whether it hung.
+pub fn Stage.let_go(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    let .Some(hold) = stage.holds.get(entity) else { return false }
+    let (kind, is_ghost, runner) = (hold.kind, hold.is_ghost, hold.runner)
+    let _ = stage.halt(entity)
+    let _ = stage.holds.remove(entity)
+    if stage.place(entity) is .Some(place) { let _ = stage.tree.put(entity, placing_of(place)) }
+
+    // Who runs takes the speed of their body as that of a push.
+    let _ = stage.world.edit(entity) { mut body =>
+        body.kind = kind
+        body.is_ghost = is_ghost
+        if !(kind is .Loose) {
+            body.velocity = math.Vec2.ZERO
+            body.spin = 0.0
+        }
+    }
+    if runner is .Some(before) { let _ = stage.runners.insert(entity, before) }
+    true
+}
+
+/// What something hangs on, if it does.
+pub fn Stage.hangs_on(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.core.Entity> {
+    if stage.holds.get(entity) is .Some(hold) { .Some(hold.on) } else { .None }
+}
+
+/// Brings what hangs to its place: everything after a step, or only `put` and what hangs on that, which then
+/// is there at once.
+priv fn carry(mut stage: Stage, put: Option<rubra.core.Entity>) {
+    if stage.holds.rows.is_empty() { return }
+    for i in 0..stage.holds.len() {
+        let on = stage.holds.rows[i].on
+        if stage.holds.has(on) { continue }
+        let .Some(place) = stage.place(on) else { continue }
+        let placing = placing_of(place)
+        if stage.tree.placing(on) == .Some(placing) { continue }
+        let _ = stage.tree.edit(on, { mut own => own = placing })
+    }
+    stage.tree.update()
+
+    for i in 0..stage.holds.len() {
+        let entity = stage.holds.owner(i)
+        if put is .Some(only) && !stage.tree.hangs_on(entity, only) { continue }
+        let .Some(place) = place_in_tree(stage.tree, entity) else { continue }
+        if put.is_some() {
+            set_body(mut stage.world, entity, place.at, place.turn)
+            let _ = stage.places.set(entity, place)
+        } else {
+            bring_along(mut stage, entity, place)
+            let _ = stage.places.put(entity, place)
+        }
+    }
+}
+
+/// Puts a body to where it was carried in this step, as fast as it was on the way. So it takes along who
+/// stands on it, and nothing flies through it unseen.
+priv fn bring_along(mut stage: Stage, entity: rubra.core.Entity, place: Place) {
+    let .Some(body) = stage.world.body(entity) else { return }
+    let before = stage.places.at(entity, 1.0) ?? place
+    let velocity = place.at.sub(before.at).scale(1.0 / stage.steps.step)
+    let spin = short_way(place.turn - before.turn) / stage.steps.step
+    // What rests is left alone, so that whatever lies on it can fall asleep.
+    if place_of_body(body) == place && body.velocity == velocity && body.spin == spin { return }
+    let _ = stage.world.edit(entity) { mut own =>
+        own.position = place.at
+        own.angle = place.turn
+        own.velocity = velocity
+        own.spin = spin
+    }
+}

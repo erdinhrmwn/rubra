@@ -1,0 +1,221 @@
+/// Models that move: those who walk do so with their legs, and anybody can wave, dance or fall over.
+namespace rubra.scene
+
+/// Movements that a figure can be shown in at once, see `moves_of`.
+priv const WAYS: u64 = 9
+
+/// A figure that was given to the stage with `keep_figure`.
+@derive(Copy, Eq)
+pub struct FigureId { priv index: u32 }
+
+/// Which movement of a figure shows what, by its number in `Figure.movements`. For one that is missing
+/// another is taken that comes close, and `standing` in the end, so have at least that one. How long a
+/// stride of the walking has to be says `rubra.character.Build`.
+@derive(Copy)
+pub struct Gaits {
+    pub standing: Option<u64> = .None
+    pub walking: Option<u64> = .None
+    pub running: Option<u64> = .None
+    pub jumping: Option<u64> = .None
+    pub falling: Option<u64> = .None
+    pub climbing: Option<u64> = .None
+    pub swimming: Option<u64> = .None
+    /// Standing ducked, and walking so.
+    pub ducking: Option<u64> = .None
+    pub sneaking: Option<u64> = .None
+}
+
+/// Finds the movements by their names. Capitals do not matter, and it is enough that the word is in the name:
+/// stand or idle, walk, run, jump, fall, climb, swim, duck or crouch, and sneak.
+pub fn Gaits.find(figure: rubra.model.Figure) -> Gaits {
+    Gaits {
+        standing: either(named(figure, "stand"), named(figure, "idle"))
+        walking: named(figure, "walk")
+        running: named(figure, "run")
+        jumping: named(figure, "jump")
+        falling: named(figure, "fall")
+        climbing: named(figure, "climb")
+        swimming: named(figure, "swim")
+        ducking: either(named(figure, "duck"), named(figure, "crouch"))
+        sneaking: named(figure, "sneak")
+    }
+}
+
+priv struct KeptFigure {
+    figure: rubra.model.Figure
+    gaits: Gaits
+    /// Room to work in, for all who have this figure.
+    spare: rubra.model.Pose
+}
+
+/// How a figure of one thing moves.
+priv struct Actor {
+    figure: u64
+    pose: rubra.model.Pose
+    player: rubra.model.Player
+    /// Whether a movement is played that covers the legs, how much of it is seen, and in how many seconds
+    /// that changes.
+    is_playing: bool
+    cover: f32
+    fade: f32
+}
+
+/// Keeps the figure of a model, so that things with that model can move.
+///
+///     let shown = picture.keep_model(model, [0.4])?
+///     let gaits = rubra.scene.Gaits.find(model.figure)
+///     let figure = stage.keep_figure(move model.figure, gaits)
+///     let _ = stage.looks.insert(hero, rubra.scene.Look.model(shown))
+///     let _ = stage.give_figure(hero, figure)
+pub fn Stage.keep_figure(
+    mut stage: Stage,
+    move figure: rubra.model.Figure,
+    gaits: Gaits = Gaits {},
+) -> FigureId {
+    let spare = figure.rest()
+    stage.figures.push(KeptFigure { figure: move figure, gaits, spare })
+    FigureId { index: (stage.figures.len() - 1).to_u32() }
+}
+
+/// Lets a thing move whose look is the model that this figure is from. Who walks is shown walking, running or
+/// falling by itself, and everyone else standing. Returns whether the thing is there.
+pub fn Stage.give_figure(mut stage: Stage, entity: rubra.core.Entity, id: FigureId) -> bool {
+    if stage.placing(entity).is_none() { return false }
+    let at = id.index.to_u64()
+    let pose = stage.figures[at].figure.rest()
+    let player = rubra.model.Player.new(stage.figures[at].figure)
+    let actor = Actor { figure: at, pose, player, is_playing: false, cover: 0.0, fade: 0.0 }
+    stage.actors.insert(entity, move actor)
+}
+
+/// Plays a movement of its figure over whatever a thing does, such as waving, and comes in within `fade`
+/// seconds. One that is not repeated ends by itself. Returns whether the thing has a figure.
+pub fn Stage.play(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    movement: u64,
+    fade: f32 = 0.2,
+    is_repeated: bool = true,
+) -> bool {
+    stage.actors.edit(entity, { mut actor =>
+        // Nothing to go over from while nothing of the last one is seen.
+        let from_last = if actor.cover > 0.0 { fade } else { 0.0 }
+        // One that has ended begins again.
+        if !actor.is_playing && actor.player.playing() == .Some(movement) { actor.player.stop() }
+        actor.player.play(movement, from_last, is_repeated)
+        actor.is_playing = true
+        actor.fade = fade
+    })
+}
+
+/// Ends the movement of `play` within `fade` seconds. Returns whether the thing has a figure.
+pub fn Stage.stop(mut stage: Stage, entity: rubra.core.Entity, fade: f32 = 0.2) -> bool {
+    stage.actors.edit(entity, { mut actor =>
+        actor.is_playing = false
+        actor.fade = fade
+    })
+}
+
+/// Whether a movement of `play` still goes on.
+pub fn Stage.is_playing(stage: Stage, entity: rubra.core.Entity) -> bool {
+    let .Some(actor) = stage.actors.get(entity) else { return false }
+    actor.is_playing
+}
+
+/// Lets time go by for everything that is played.
+priv fn play_on(mut stage: Stage, seconds: f32) {
+    for row in 0..stage.actors.len() {
+        let at = stage.actors.rows[row].figure
+        stage.actors.rows[row].player.advance(seconds)
+        if stage.actors.rows[row].player.is_over(stage.figures[at].figure) {
+            stage.actors.rows[row].is_playing = false
+        }
+        let change = seconds / std.f32.max(stage.actors.rows[row].fade, seconds)
+        let way = if stage.actors.rows[row].is_playing { change } else { -change }
+        stage.actors.rows[row].cover = std.f32.clamp(stage.actors.rows[row].cover + way, 0.0, 1.0)
+    }
+}
+
+/// Puts the figure of a thing into the pose that it has right now, and returns whether it has one.
+priv fn strike_pose(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    let .Some(row) = stage.actors.row(entity) else { return false }
+    let legs = rubra.character.Gait {}
+    if stage.walkers.get(entity) is .Some(walker) && stage.world.body(entity) is .Some(body) {
+        legs = walker.gait(body, stage.part)
+    }
+    // Between two steps like everything else, and exact also after hours.
+    let taken = std.num.max(stage.steps.taken, 1) - 1
+    let seconds = (taken.to_f64() + stage.part.to_f64()) * stage.steps.step.to_f64()
+
+    let at = stage.actors.rows[row].figure
+    let moves = moves_of(stage.figures[at].figure, stage.figures[at].gaits, legs, seconds)
+    pose_with(mut stage.figures[at], mut stage.actors.rows[row], moves[0..WAYS])
+    true
+}
+
+priv fn pose_with(mut kept: KeptFigure, mut actor: Actor, moves: [rubra.model.Move]) {
+    kept.figure.blend(moves, mut kept.spare, mut actor.pose)
+    if actor.cover > 0.0 {
+        actor.player.pose(kept.figure, mut kept.spare)
+        kept.figure.mix(mut actor.pose, kept.spare, actor.cover)
+    }
+    kept.figure.settle(mut actor.pose)
+}
+
+/// How much of each movement a figure shows.
+priv fn moves_of(
+    figure: rubra.model.Figure,
+    gaits: Gaits,
+    legs: rubra.character.Gait,
+    seconds: f64,
+) -> [rubra.model.Move; 9] {
+    let standing = gaits.standing
+    let walking = either(gaits.walking, either(gaits.running, standing))
+    let falling = either(gaits.falling, either(gaits.jumping, standing))
+    let ducking = either(gaits.ducking, standing)
+    let upright = 1.0 - legs.ducking
+    let phase = legs.phase
+    [
+        by_time(figure, seconds, standing, legs.standing * upright)
+        by_time(figure, seconds, ducking, legs.standing * legs.ducking)
+        by_stride(figure, phase, walking, legs.walking * upright)
+        by_stride(figure, phase, either(gaits.sneaking, walking), legs.walking * legs.ducking)
+        by_stride(figure, phase, either(gaits.running, walking), legs.running)
+        by_time(figure, seconds, either(gaits.jumping, falling), legs.jumping)
+        by_time(figure, seconds, falling, legs.falling)
+        by_stride(figure, phase, either(gaits.climbing, walking), legs.climbing)
+        by_stride(figure, phase, either(gaits.swimming, falling), legs.swimming)
+    ]
+}
+
+/// A movement that goes on by itself, `weight` strong, or none of it when there is no such movement.
+priv fn by_time(
+    figure: rubra.model.Figure,
+    seconds: f64,
+    which: Option<u64>,
+    weight: f32,
+) -> rubra.model.Move {
+    let .Some(movement) = which else { return rubra.model.Move { movement: 0, weight: 0.0 } }
+    let long = figure.movements[movement].seconds.to_f64()
+    let moment = if long > 0.0 { seconds % long } else { 0.0 }
+    rubra.model.Move { movement, seconds: moment.to_f32(), weight }
+}
+
+/// The same for one that goes as far as the feet have come through their stride.
+priv fn by_stride(
+    figure: rubra.model.Figure,
+    phase: f32,
+    which: Option<u64>,
+    weight: f32,
+) -> rubra.model.Move {
+    let .Some(movement) = which else { return rubra.model.Move { movement: 0, weight: 0.0 } }
+    rubra.model.Move { movement, seconds: phase * figure.movements[movement].seconds, weight }
+}
+
+priv fn either(first: Option<u64>, other: Option<u64>) -> Option<u64> {
+    if first.is_some() { first } else { other }
+}
+
+priv fn named(figure: rubra.model.Figure, word: str) -> Option<u64> {
+    figure.movements.find_index({ movement => std.text.ascii_lower_str(movement.name).contains(word) })
+}

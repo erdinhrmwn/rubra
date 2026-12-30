@@ -1,0 +1,214 @@
+/// What is seen of a stage, where, and in front of what.
+namespace rubra.scene2d
+
+priv const RED: rubra.core.Colour = rubra.core.Colour.RED
+priv const BLUE: rubra.core.Colour = rubra.core.Colour.BLUE
+priv const GOLD: rubra.core.Colour = rubra.core.Colour.GOLD
+
+/// Where something is seen on a sheet: its upper left and its lower right end, and how many corners lie
+/// before its first one.
+@derive(Copy)
+priv struct Found { low: math.Vec2, high: math.Vec2, first: u64, count: u64 }
+
+/// Everything in this colour.
+priv fn find_colour(sheet: rubra.draw2d.Sheet, colour: rubra.core.Colour) -> Option<Found> {
+    let light = colour.to_light()
+    let found: Option<Found> = .None
+    let corners = sheet.kept_corners()
+    for i in 0..corners.len() {
+        let own = std.simd.f32x4.to_array(corners[i].light)
+        if own[0] != light.x || own[1] != light.y || own[2] != light.z { continue }
+        let place = std.simd.f32x4.to_array(corners[i].place_and_uv)
+        let at = vec(place[0], place[1])
+        let before = found ?? Found { low: at, high: at, first: i, count: 0 }
+        found = .Some(Found {
+            low: before.low.min(at)
+            high: before.high.max(at)
+            count: before.count + 1
+            ..before
+        })
+    }
+    found
+}
+
+priv fn corners_in(sheet: rubra.draw2d.Sheet, colour: rubra.core.Colour) -> u64 {
+    if find_colour(sheet, colour) is .Some(seen) { seen.count } else { 0 }
+}
+
+/// Whether something is seen from one place to another. Soft edges reach one dot further.
+priv fn is_seen_at(found: Option<Found>, low: math.Vec2, high: math.Vec2) -> bool {
+    let .Some(seen) = found else { return false }
+    seen.low.distance(low) < 1.5 && seen.high.distance(high) < 1.5
+}
+
+/// A box of 2 by 1 metres that nothing pulls.
+priv fn plank(at: math.Vec2) -> rubra.physics2d.Body {
+    rubra.physics2d.Body.fixed(.Box(vec(1.0, 0.5)), at)
+}
+
+priv fn drawn_on(mut stage: Stage, wide: f32, high: f32, camera: rubra.draw2d.Camera) -> rubra.draw2d.Sheet {
+    let sheet = rubra.draw2d.Sheet.new(wide, high)
+    stage.draw(camera, mut sheet)
+    sheet
+}
+
+test "game.flat-stage: a metre is as large as the window allows, or as the game says" {
+    let stage = Stage.new()
+    let _ = stage.add(plank(vec(3.0, 1.0)), Look { colour: RED })
+    let camera = rubra.draw2d.Camera.new(vec(3.0, 1.0))
+    // 12 metres from top to bottom: 100 points for a metre, and then 50.
+    let large = drawn_on(mut stage, 1600.0, 1200.0, camera)
+    assert is_seen_at(find_colour(large, RED), vec(700.0, 550.0), vec(900.0, 650.0))
+    let small = drawn_on(mut stage, 1000.0, 600.0, camera)
+    assert is_seen_at(find_colour(small, RED), vec(450.0, 275.0), vec(550.0, 325.0))
+    camera.zoom = 2.0
+    assert is_seen_at(
+        find_colour(drawn_on(mut stage, 1000.0, 600.0, camera), RED),
+        vec(400.0, 250.0),
+        vec(600.0, 350.0),
+    )
+    camera.zoom = 1.0
+    stage.scale = .Points(10.0)
+    assert is_seen_at(
+        find_colour(drawn_on(mut stage, 1000.0, 600.0, camera), RED),
+        vec(490.0, 295.0),
+        vec(510.0, 305.0),
+    )
+    assert Scale.Wide(20.0).points(1000.0, 600.0) == 50.0
+    let room = Scale.Room(vec(20.0, 10.0))
+    assert room.points(1000.0, 600.0) == 50.0 && room.points(2000.0, 600.0) == 60.0
+
+    // What is under the mouse, and a sheet that is left as it was.
+    let sheet = rubra.draw2d.Sheet.new(1000.0, 600.0)
+    sheet.seconds = 7.0
+    let there = stage.scaled(camera, sheet).to_world(sheet, vec(510.0, 280.0))
+    assert is_near(there, vec(4.0, -1.0))
+    stage.draw(camera, mut sheet)
+    assert sheet.placing == rubra.draw2d.Affine.SAME && sheet.seconds == 7.0
+}
+
+/// How early a colour is drawn.
+priv fn place_of(sheet: rubra.draw2d.Sheet, colour: rubra.core.Colour) -> u64 {
+    if find_colour(sheet, colour) is .Some(seen) { seen.first } else { 999 }
+}
+
+test "game.flat-stage: a higher layer lies in front, and in the same one whoever came later" {
+    let stage = Stage.new()
+    let stone = stage.add_tile(TileKind { colour: rubra.core.Colour.GREEN })
+    let first = stage.add(plank(math.Vec2.ZERO), Look { colour: RED })
+    let map = Map.new(1, 1)
+    map.set(0, 0, stone)
+    let ground = stage.add_map(move map, math.Vec2.ZERO)
+    let _ = stage.add(plank(math.Vec2.ZERO), Look { colour: BLUE })
+    let camera = rubra.draw2d.Camera.new()
+    let one = drawn_on(mut stage, 800.0, 600.0, camera)
+    let green = rubra.core.Colour.GREEN
+    assert place_of(one, RED) < place_of(one, green) && place_of(one, green) < place_of(one, BLUE)
+
+    let _ = stage.looks.edit(first, { mut look => look.layer = 1 })
+    let _ = stage.maps.edit(ground, { mut own => own.layer = -1 })
+    let two = drawn_on(mut stage, 800.0, 600.0, camera)
+    assert place_of(two, green) < place_of(two, BLUE) && place_of(two, BLUE) < place_of(two, RED)
+    // Gone from the picture as soon as from the stage.
+    let _ = stage.take_away(first)
+    assert find_colour(drawn_on(mut stage, 800.0, 600.0, camera), RED).is_none()
+}
+
+test "game.flat-stage: a body is seen in its shape, an area only with a look, and what is hidden not at all" {
+    let stage = Stage.new()
+    let camera = rubra.draw2d.Camera.new()
+    // Straight into the world, without the stage knowing.
+    stage.world.add(stage.entities.spawn(), plank(vec(2.0, 0.0)))
+    let white = rubra.core.Colour.WHITE
+    let bare = drawn_on(mut stage, 1200.0, 1200.0, camera)
+    assert is_seen_at(find_colour(bare, white), vec(700.0, 550.0), vec(900.0, 650.0))
+
+    let area = stage.add_area(.Ball(1.0), math.Vec2.ZERO)
+    assert corners_in(drawn_on(mut stage, 1200.0, 1200.0, camera), white) == 4
+    let look = Look { shows: .Shape(.Ball(0.3)), colour: GOLD, at: vec(0.0, 1.0) }
+    let _ = stage.looks.insert(area, move look)
+    let seen = drawn_on(mut stage, 1200.0, 1200.0, camera)
+    assert is_seen_at(find_colour(seen, GOLD), vec(570.0, 670.0), vec(630.0, 730.0))
+    let _ = stage.looks.edit(area, { mut own => own.is_hidden = true })
+    assert find_colour(drawn_on(mut stage, 1200.0, 1200.0, camera), GOLD).is_none()
+}
+
+test "game.flat-stage: every shape is drawn as large as it is, also when it is turned" {
+    let points = [vec(-1.0, 1.0), vec(2.0, 1.0), vec(2.0, -0.5)].to_vec()
+    let ramp = rubra.physics2d.Polygon.around(points, 0.2) ?? rubra.physics2d.Polygon.regular(3, 1.0)
+    let hill = [vec(0.0, -1.0), vec(1.0, 1.0), vec(-1.0, 1.0)].to_vec()
+    let handle = rubra.physics2d.Part { shape: .Box(vec(1.0, 0.1)), position: vec(0.5, 0.0), angle: 0.4 }
+    let head = rubra.physics2d.Part { shape: .Polygon(rubra.physics2d.Polygon.regular(6, 0.5)) }
+    let shapes: Vec<rubra.physics2d.Shape> = [
+        .Ball(0.7)
+        .Box(vec(1.0, 0.3))
+        .Capsule { half: 0.5, radius: 0.25 }
+        .Polygon(ramp)
+        .Compound([handle, head])
+        .Chain(rubra.physics2d.Chain.closed(hill))
+    ]
+    for shape in shapes {
+        for turn in [0.0f32, 0.7, -2.0] {
+            let stage = Stage.new()
+            let upright = rubra.physics2d.Body.fixed(shape.clone(), vec(0.5, 0.0))
+            let body = rubra.physics2d.Body { angle: turn, ..upright }
+            let _ = stage.add(body, Look { colour: RED })
+            let sheet = drawn_on(mut stage, 1200.0, 1200.0, rubra.draw2d.Camera.new())
+            let bounds = body.bounds()
+            let .Some(seen) = find_colour(sheet, RED) else { assert false; return }
+            // The room for soft edges is a dot on two sides, which makes 2 across a corner that is turned.
+            // What is round is drawn in a box with room for its corners.
+            let is_round = shape is .Ball(_) || shape is .Capsule { .. }
+            let most = if is_round && turn != 0.0 { 60.0 } else { 2.1 }
+            let low = vec(600.0 + bounds.x * 100.0, 600.0 + bounds.y * 100.0)
+            let high = low.add(vec(bounds.width * 100.0, bounds.height * 100.0))
+            assert seen.low.distance(low) < most && seen.high.distance(high) < most
+        }
+    }
+}
+
+/// Whether the first picture has its left side on the left.
+priv fn is_as_painted(sheet: rubra.draw2d.Sheet) -> bool {
+    let corners = sheet.kept_corners()
+    let one = std.simd.f32x4.to_array(corners[0].place_and_uv)
+    let other = std.simd.f32x4.to_array(corners[1].place_and_uv)
+    // The way along the picture beside that on the sheet.
+    (other[0] - one[0]) * (other[2] - one[2]) > 0.0
+}
+
+test "game.flat-stage: a picture has its size in metres, and somebody who runs looks where they go" {
+    let stage = Stage.new()
+    let sheet = rubra.draw2d.Sheet.new(1200.0, 1200.0)
+    let image = rubra.draw2d.Dots.new(40, 10, RED).keep(mut sheet)
+    let half = rubra.draw2d.Area.new(20.0, 0.0, 20.0, 10.0)
+    let picture = Picture { image, size: vec(2.0, 1.0), part: .Some(half) }
+    let hero = stage.add_runner(vec(0.0, 0.0), Look { shows: .Picture(picture), colour: GOLD })
+    stage.draw(rubra.draw2d.Camera.new(), mut sheet)
+    // Around the middle of somebody who is 1.75 m high.
+    assert is_seen_at(find_colour(sheet, GOLD), vec(500.0, 462.5), vec(700.0, 562.5))
+    assert is_as_painted(sheet)
+    let _ = stage.runners.edit(hero, { mut runner => runner.steer(-1.0) })
+    steps(mut stage, 1)
+    sheet.clear()
+    stage.draw(rubra.draw2d.Camera.new(), mut sheet)
+    assert !is_as_painted(sheet)
+    let _ = stage.looks.edit(hero, { mut look => look.is_mirrored = true })
+    sheet.clear()
+    stage.draw(rubra.draw2d.Camera.new(), mut sheet)
+    assert is_as_painted(sheet)
+}
+
+test "game.flat-stage: what is out of sight is not drawn, and is again as soon as an edge of it shows" {
+    let stage = Stage.new()
+    let _ = stage.add(plank(math.Vec2.ZERO), Look { colour: RED })
+    let _ = stage.add(rubra.physics2d.Body.fixed(.Ball(1.0), math.Vec2.ZERO), Look { colour: BLUE })
+    let side = Look { shows: .Shape(.Capsule { half: 0.5, radius: 0.5 }), colour: GOLD, at: vec(8.0, 0.0) }
+    let _ = stage.add_look(side, vec(-8.0, 0.0))
+    // The sheet is 12 metres wide, so its left edge lies 6 to the left of what the camera looks at.
+    for (x, count) in [(6.9f32, 1u64), (7.2, 0), (-6.9, 1), (-7.2, 0)] {
+        let sheet = drawn_on(mut stage, 1200.0, 1200.0, rubra.draw2d.Camera.new(vec(x, 0.0)))
+        assert corners_in(sheet, RED) == 4 * count && corners_in(sheet, BLUE) == 4 * count
+    }
+    let near = drawn_on(mut stage, 1200.0, 1200.0, rubra.draw2d.Camera.new(vec(6.4, 0.0)))
+    assert corners_in(near, GOLD) == 4
+}

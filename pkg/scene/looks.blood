@@ -1,0 +1,182 @@
+/// How things look, and drawing all of them.
+namespace rubra.scene
+
+/// What a thing looks like. It is seen where the thing is, between its last two steps.
+///
+///     let _ = stage.looks.edit(door, { mut look => look.colour = rubra.core.Colour.RED })
+@derive(Copy, Eq)
+pub struct Look {
+    /// A model is tinted by it, so give one `WHITE` to see it as it was made.
+    pub colour: rubra.core.Colour = rubra.core.Colour.LIGHT_GREY
+    /// What it is made of, from `Picture.keep_material`. A model has its own.
+    pub material: rubra.draw.MaterialId = rubra.draw.PLAIN
+    pub form: Form = .Body
+    /// Where it is drawn as seen from the thing, how it is turned there, and how large it is.
+    pub placing: rubra.core.Placing = rubra.core.Placing.SAME
+    pub is_hidden: bool = false
+}
+
+/// Which form a thing is seen in.
+@derive(Copy, Eq)
+pub enum Form {
+    /// The shape of its body. A thing without one is not seen.
+    Body
+    /// A ball, a box or a capsule, whatever its body is.
+    Shape(rubra.physics.Shape)
+    /// From `Picture.keep`.
+    Mesh(rubra.draw.MeshId)
+    /// From `Picture.keep_model`. With `give_figure` it moves.
+    Model(rubra.draw.ModelId)
+}
+
+/// A model as it was made, `size` times as large, for something whose middle is that of the model.
+pub fn Look.model(model: rubra.draw.ModelId, size: f32 = 1.0) -> Look {
+    let placing = rubra.core.Placing { scale: math.Vec3.splat(size) }
+    Look { colour: rubra.core.Colour.WHITE, form: .Model(model), placing }
+}
+
+/// The meshes that shapes are drawn with, once a picture has them.
+@derive(Copy)
+priv struct Shapes {
+    ball: Option<rubra.draw.MeshId> = .None
+    cube: Option<rubra.draw.MeshId> = .None
+    pillar: Option<rubra.draw.MeshId> = .None
+}
+
+/// Draws everything as `camera` sees it. What else belongs into the picture can be drawn before and after it.
+/// Always give it the same picture, or one that is new, as the meshes of the shapes are kept in there.
+pub fn Stage.draw(mut stage: Stage, camera: rubra.camera.Camera, mut picture: rubra.draw.Picture) {
+    picture.eye = camera.eye()
+    // The places are taken out while all is drawn, and put back.
+    let places = std.mem.replace(mut stage.places, rubra.core.Smooth.new())
+    places.each(stage.part, { entity, placing => show(mut stage, entity, placing, mut picture) })
+    stage.places = move places
+}
+
+priv fn show(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    placing: rubra.core.Placing,
+    mut picture: rubra.draw.Picture,
+) {
+    if stage.lamps.get(entity) is .Some(lamp) { picture.lamp(lamp_at(lamp.to_owned(), placing)) }
+    let look = Look {}
+    if stage.looks.get(entity) is .Some(own) {
+        look = own.to_owned()
+    } else if stage.world.body(entity) is .Some(body) && body.is_area {
+        return
+    }
+    if look.is_hidden { return }
+    match look.form {
+        .Body => {
+            let .Some(body) = stage.world.body(entity) else { return }
+            let shape = body.shape
+            let middle = rubra.core.Placing { position: middle_of(stage, entity, placing), ..placing }
+            show_shape(mut picture, mut stage.shapes, shape, on_top(middle, look.placing), look)
+        }
+        .Shape(shape) => {
+            show_shape(mut picture, mut stage.shapes, shape, on_top(placing, look.placing), look)
+        }
+        .Mesh(mesh) => {
+            let _ = picture.mesh(mesh, on_top(placing, look.placing), look.colour, look.material)
+        }
+        .Model(model) => {
+            show_model(mut stage, entity, model, on_top(placing, look.placing), look.colour, mut picture)
+        }
+    }
+}
+
+priv fn show_model(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    model: rubra.draw.ModelId,
+    placing: rubra.core.Placing,
+    colour: rubra.core.Colour,
+    mut picture: rubra.draw.Picture,
+) {
+    let before: u64 = if stage.versions.get(entity) is .Some(version) { version } else { 0 }
+    let version = picture.level_for(model, placing, before)
+    let _ = stage.versions.insert(entity, version)
+    if !strike_pose(mut stage, entity) {
+        picture.model(model, placing, colour, version)
+        return
+    }
+    let .Some(actor) = stage.actors.get(entity) else { return }
+    picture.figure(model, actor.pose, placing, colour, version)
+}
+
+priv fn show_shape(
+    mut picture: rubra.draw.Picture,
+    mut shapes: Shapes,
+    shape: rubra.physics.Shape,
+    placing: rubra.core.Placing,
+    look: Look,
+) {
+    match shape {
+        .Ball(radius) => {
+            let ball = kept_ball(mut picture, mut shapes)
+            show_part(mut picture, ball, placing, math.Vec3.ZERO, math.Vec3.splat(radius * 2.0), look)
+        }
+        .Box(half) => {
+            if !has_kept(picture, shapes.cube) { shapes.cube = .Some(picture.keep(rubra.draw.cube_mesh())) }
+            let .Some(cube) = shapes.cube else { return }
+            show_part(mut picture, cube, placing, math.Vec3.ZERO, half.scale(2.0), look)
+        }
+        .Capsule { half, radius } => {
+            // ponytail: of three parts, so one that is seen through shows its inner ends. A mesh for each
+            // size when a game needs that.
+            if !has_kept(picture, shapes.pillar) {
+                shapes.pillar = .Some(picture.keep(rubra.draw.cylinder_mesh()))
+            }
+            let .Some(pillar) = shapes.pillar else { return }
+            let ball = kept_ball(mut picture, mut shapes)
+            let wide = radius * 2.0
+            let long = math.Vec3 { x: wide, y: half * 2.0, z: wide }
+            show_part(mut picture, pillar, placing, math.Vec3.ZERO, long, look)
+            show_part(mut picture, ball, placing, math.Vec3.Y.scale(half), math.Vec3.splat(wide), look)
+            show_part(mut picture, ball, placing, math.Vec3.NEG_Y.scale(half), math.Vec3.splat(wide), look)
+        }
+    }
+}
+
+priv fn kept_ball(mut picture: rubra.draw.Picture, mut shapes: Shapes) -> rubra.draw.MeshId {
+    if shapes.ball is .Some(ball) && picture.has(ball) { return ball }
+    let ball = picture.keep(rubra.draw.ball_mesh())
+    shapes.ball = .Some(ball)
+    ball
+}
+
+priv fn has_kept(picture: rubra.draw.Picture, mesh: Option<rubra.draw.MeshId>) -> bool {
+    let .Some(id) = mesh else { return false }
+    picture.has(id)
+}
+
+/// Draws a mesh of one metre at `at` within a shape, `size` metres large.
+priv fn show_part(
+    mut picture: rubra.draw.Picture,
+    mesh: rubra.draw.MeshId,
+    placing: rubra.core.Placing,
+    at: math.Vec3,
+    size: math.Vec3,
+    look: Look,
+) {
+    let part = on_top(placing, rubra.core.Placing { position: at, scale: size })
+    let _ = picture.mesh(mesh, part, look.colour, look.material)
+}
+
+/// Where something is in the world that is at `own` as seen from `outer`.
+priv fn on_top(outer: rubra.core.Placing, own: rubra.core.Placing) -> rubra.core.Placing {
+    rubra.core.Placing {
+        position: outer.position.add(outer.rotation.mul_vec3(own.position.mul(outer.scale)))
+        rotation: outer.rotation.mul(own.rotation)
+        scale: outer.scale.mul(own.scale)
+    }
+}
+
+priv fn lamp_at(lamp: rubra.draw.Lamp, placing: rubra.core.Placing) -> rubra.draw.Lamp {
+    let cone = lamp.cone
+    if cone is .Some(narrow) {
+        cone = .Some(rubra.draw.Cone { way: placing.rotation.mul_vec3(narrow.way), ..narrow })
+    }
+    rubra.draw.Lamp { at: placing.position.add(placing.rotation.mul_vec3(lamp.at)), cone, ..lamp }
+}

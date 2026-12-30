@@ -1,0 +1,264 @@
+/// Things that come, go and stand on a stage, and time.
+namespace rubra.scene2d
+
+priv const STEP: f32 = 1.0 / 60.0
+
+priv fn vec(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+
+/// A floor whose upper side is at 0.
+priv fn with_floor() -> Stage {
+    let stage = Stage.new()
+    let _ = stage.add(rubra.physics2d.Body.fixed(.Box(vec(50.0, 0.5)), vec(0.0, 0.5)))
+    stage
+}
+
+priv fn crate_at(at: math.Vec2) -> rubra.physics2d.Body {
+    rubra.physics2d.Body.loose(.Box(vec(0.5, 0.5)), at, 500.0)
+}
+
+priv fn where_is(stage: Stage, entity: rubra.core.Entity) -> math.Vec2 {
+    stage.position(entity) ?? vec(std.f32.NAN, std.f32.NAN)
+}
+
+priv fn steps(mut stage: Stage, count: u64) {
+    for _ in 0..count { stage.step() }
+}
+
+test "game.flat-stage: a ball falls onto the ground and rests there" {
+    let stage = with_floor()
+    let ball = stage.add(
+        rubra.physics2d.Body.loose(.Ball(0.5), vec(0.0, -4.0), 300.0),
+        Look { colour: rubra.core.Colour.GOLD },
+    )
+    // Half a second in the air is 1.23 m further down.
+    steps(mut stage, 30)
+    assert std.f32.abs(where_is(stage, ball).y + 4.0 - 9.81 / 8.0) < 0.05
+    steps(mut stage, 150)
+    assert std.f32.abs(where_is(stage, ball).y + 0.5) < 0.01
+}
+
+test "game.flat-stage: things without a body are there, are put elsewhere, and are turned" {
+    let stage = Stage.new()
+    let spot = stage.add_place(vec(3.0, 4.0), 0.5)
+    steps(mut stage, 5)
+    assert stage.place(spot) == .Some(Place { at: vec(3.0, 4.0), turn: 0.5 })
+    assert stage.put(spot, vec(-1.0, 2.0))
+    assert stage.place(spot) == .Some(Place { at: vec(-1.0, 2.0), turn: 0.5 })
+    assert stage.put(spot, vec(0.0, 0.0), .Some(1.0))
+    assert stage.drawn(spot) == .Some(Place { at: math.Vec2.ZERO, turn: 1.0 })
+
+    // One by one it becomes a thing that falls.
+    stage.give_body(spot, crate_at(vec(90.0, 90.0)))
+    assert stage.place(spot) == .Some(Place { at: math.Vec2.ZERO, turn: 1.0 })
+    steps(mut stage, 30)
+    assert where_is(stage, spot).y > 1.0
+}
+
+test "game.flat-stage: whoever is taken away is named once, whenever that was" {
+    let stage = with_floor()
+    let health: rubra.core.Store<u32> = rubra.core.Store.new()
+    let first = stage.add(crate_at(vec(0.0, -0.5)))
+    let second = stage.add(crate_at(vec(3.0, -0.5)))
+    for one in [first, second] { let _ = health.insert(one, 10) }
+    stage.advance(STEP)
+    assert stage.gone.is_empty()
+
+    // In a pause as well.
+    assert stage.take_away(first) && !stage.take_away(first) && !stage.has(first)
+    stage.advance(0.0)
+    assert stage.gone == [first].to_vec()
+    for one in stage.gone { let _ = health.remove(one) }
+    assert health.len() == 1 && stage.position(first).is_none() && !stage.world.has(first)
+    assert !stage.looks.has(first) && stage.drawn(first).is_none() && !stage.put(first, math.Vec2.ZERO)
+    stage.advance(STEP)
+    assert stage.gone.is_empty() && stage.has(second)
+}
+
+test "game.flat-stage: a thing whose numbers are none any more is taken away with what hangs on it" {
+    let stage = with_floor()
+    let crate = stage.add(crate_at(vec(0.0, -3.0)))
+    let flag = stage.add_place(math.Vec2.ZERO)
+    assert stage.hang(flag, crate, vec(0.0, -1.0))
+    let _ = stage.world.edit(crate, { mut body => body.velocity.x = std.f32.NAN })
+    steps(mut stage, 1)
+    assert stage.gone.contains(crate) && stage.gone.contains(flag) && stage.gone.len() == 2
+    assert !stage.has(crate) && !stage.has(flag)
+}
+
+/// Crates that fall into a heap, for so many seconds in frames of this length.
+priv fn heap(frame: f32, frames: u64) -> (u64, math.Vec2) {
+    let stage = with_floor()
+    let last = stage.add_place(math.Vec2.ZERO)
+    for i in 0..30u64 {
+        let at = vec((i % 4).to_f32() * 0.9 - 1.5, -1.0 - i.to_f32())
+        last = stage.add(crate_at(at))
+    }
+    for _ in 0..frames { stage.advance(frame) }
+    (stage.world.sum(), where_is(stage, last))
+}
+
+test "game.flat-stage: the same steps end in the same places to the last bit, at any frame rate" {
+    let slow = heap(1.0 / 20.0, 100)
+    // 300 steps each. The numbers are exact in binary, so none comes up short.
+    assert slow == heap(1.0 / 20.0, 100) && slow == heap(1.0 / 60.0, 300) && slow == heap(1.0 / 120.0, 600)
+    assert slow != heap(1.0 / 60.0, 299)
+}
+
+test "game.flat-stage: with no time nothing moves, and a long frame has no more steps than allowed" {
+    let stage = Stage.new()
+    let crate = stage.add(crate_at(math.Vec2.ZERO))
+    stage.advance(STEP * 3.0)
+    let (place, seconds) = (where_is(stage, crate), stage.seconds)
+    for _ in 0..50 { stage.advance(0.0) }
+    assert where_is(stage, crate) == place && stage.seconds == seconds && place.y > 0.0
+    stage.advance(100.0)
+    assert stage.steps.taken == 3 + stage.steps.most
+}
+
+/// How often this guest is named with this area.
+priv fn visits_of(
+    visits: [rubra.physics2d.Visit],
+    area: rubra.core.Entity,
+    guest: rubra.core.Entity,
+) -> u64 {
+    let count: u64 = 0
+    for visit in visits {
+        if visit.area == area && visit.guest == guest { count += 1 }
+    }
+    count
+}
+
+/// What was told while something falls through an area and lands, in frames of so many steps.
+priv fn told(steps_in_frame: u64) -> [u64; 6] {
+    let stage = with_floor()
+    let hoop = stage.add_area(.Box(vec(1.0, 0.01)), vec(0.0, -2.0))
+    let shot = rubra.physics2d.Body {
+        filter: rubra.physics2d.Filter.PROP
+        ..rubra.physics2d.Body.loose(.Ball(0.1), vec(0.0, -6.0), 300.0)
+    }
+    let ball = stage.add(shot)
+    let hero = stage.add_runner(vec(5.0, -3.0))
+    // They run against the wall while they fall, and slide down along it.
+    let _ = stage.add(rubra.physics2d.Body.fixed(.Box(vec(0.5, 5.0)), vec(7.0, -5.0)))
+    let _ = stage.runners.edit(hero, { mut runner => runner.steer(6.0) })
+    let counts = [0u64; 6]
+    for _ in 0..120 / steps_in_frame {
+        stage.advance(STEP * steps_in_frame.to_f32())
+        counts[0] += visits_of(stage.entered, hoop, ball)
+        counts[1] += visits_of(stage.left, hoop, ball)
+        for landing in stage.landed {
+            if landing.runner == hero && landing.speed > 1.0 { counts[2] += 1 }
+        }
+        for hit in stage.hits {
+            if hit.a == ball || hit.b == ball { counts[3] += 1 }
+        }
+        counts[4] += stage.jumped.len()
+        for knock in stage.bumped {
+            if knock.runner == hero && knock.bump.speed > 4.0 { counts[5] += 1 }
+        }
+        if stage.steps.taken == 96 { let _ = stage.runners.edit(hero, { mut runner => runner.jump() }) }
+    }
+    counts
+}
+
+test "game.flat-stage: nothing that happened is missed when several steps are due at once" {
+    let each = told(1)
+    assert each[0] == 1 && each[1] == 1 && each[2] == 1 && each[3] > 0 && each[4] == 1 && each[5] == 1
+    assert told(4) == each && told(8) == each
+}
+
+test "game.smooth: things are drawn between two steps, and do not slide to where they are put" {
+    let stage = Stage.new()
+    // 10 cm in each step.
+    let body = rubra.physics2d.Body.driven(.Ball(0.2), math.Vec2.ZERO, vec(6.0, 0.0))
+    let ball = stage.add(rubra.physics2d.Body { spin: 6.0, ..body })
+    stage.advance(STEP * 2.5)
+    let .Some(drawn) = stage.drawn(ball) else { assert false; return }
+    assert std.f32.abs(where_is(stage, ball).x - 0.2) < 1e-5
+    assert std.f32.abs(drawn.at.x - 0.15) < 1e-5 && std.f32.abs(drawn.turn - 0.15) < 1e-5
+    assert stage.put(ball, vec(9.0, 0.0))
+    assert stage.drawn(ball) == .Some(Place { at: vec(9.0, 0.0), turn: where_turned(stage, ball) })
+}
+
+priv fn where_turned(stage: Stage, entity: rubra.core.Entity) -> f32 {
+    if stage.place(entity) is .Some(place) { place.turn } else { std.f32.NAN }
+}
+
+test "game.smooth: a turn past half a circle goes on the short way" {
+    let (before, now) = (Place { turn: 3.1 }, Place { turn: -3.1 })
+    let half = rubra.core.Mix.mix(before, now, 0.5)
+    // Both are 0.04 from half a turn.
+    assert std.f32.abs(std.f32.abs(half.turn) - std.f32.PI) < 1e-4
+    assert rubra.core.Mix.mix(before, now, 1.0) == now
+}
+
+test "game.flat-stage: somebody who fell for a while is put on their feet again and stands" {
+    let stage = with_floor()
+    let hero = stage.add_runner(vec(200.0, 0.0))
+    let _ = stage.runners.edit(hero, { mut runner => runner.steer(6.0) })
+    steps(mut stage, 120)
+    assert where_is(stage, hero).y > 20.0
+    let _ = stage.runners.edit(hero, { mut runner => runner.steer(0.0) })
+    assert stage.stand(hero, vec(3.0, 0.0))
+    for _ in 0..30 {
+        stage.step()
+        assert (stage.feet(hero) ?? math.Vec2.ZERO).distance(vec(3.0, 0.0)) < 0.002
+    }
+    assert stage.runners.get(hero) is .Some(runner) && runner.is_standing()
+}
+
+test "game.flat-stage: a push makes something faster by itself divided by the mass" {
+    let stage = with_floor()
+    stage.world.gravity = math.Vec2.ZERO
+    let ball = stage.add(rubra.physics2d.Body.loose(.Ball(0.5), vec(0.0, -5.0), 300.0).with_mass(4.0))
+    let hero = stage.add_runner(vec(9.0, -5.0))
+    assert stage.push(ball, vec(8.0, 0.0)) && stage.push(hero, vec(0.0, -150.0))
+    let before = where_is(stage, hero)
+    steps(mut stage, 1)
+    assert std.f32.abs(where_is(stage, ball).x - 2.0 * STEP) < 1e-4
+    assert std.f32.abs(where_is(stage, hero).y - before.y + 2.0 * STEP) < 1e-3
+    let spot = stage.add_place(math.Vec2.ZERO)
+    assert !stage.push(spot, vec(1.0, 0.0))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn go_on_quietly(mut stage: Stage, mut sheet: rubra.draw2d.Sheet, camera: rubra.draw2d.Camera) {
+    for _ in 0..60 {
+        sheet.clear()
+        stage.advance(STEP)
+        stage.draw(camera, mut sheet)
+    }
+}
+
+test "game.flat-stage: a game that goes on as before asks for no memory" {
+    let stage = busy_stage()
+    let sheet = rubra.draw2d.Sheet.new(800.0, 600.0)
+    let camera = rubra.draw2d.Camera.new()
+    for _ in 0..600 {
+        sheet.clear()
+        stage.advance(STEP)
+        stage.draw(camera, mut sheet)
+    }
+    let before = stage.seconds
+    go_on_quietly(mut stage, mut sheet, camera)
+    assert stage.seconds > before + 0.9
+}
+
+/// Something of everything, all of it on the move.
+priv fn busy_stage() -> Stage {
+    let stage = Stage.new()
+    let stone = stage.add_tile(TileKind { solid: .Full })
+    let map = Map.new(40, 3)
+    for x in 0..40u64 { map.set(x, 1, stone) }
+    let _ = stage.add_map(move map, vec(-20.0, 0.0))
+    for i in 0..10u64 { let _ = stage.add(crate_at(vec(i.to_f32() - 5.0, -1.0 - (i % 3).to_f32()))) }
+    let lift = stage.add(rubra.physics2d.Body.fixed(.Box(vec(1.0, 0.1)), vec(12.0, -1.0)))
+    let there = rubra.physics2d.Travel { speed: 2.0, repeats: .ToAndFro }
+    let _ = stage.send(lift, [vec(12.0, -5.0), vec(12.0, -1.0)], there)
+    let lamp = stage.add_look(Look { shows: .Shape(.Ball(0.2)) }, math.Vec2.ZERO)
+    let _ = stage.hang(lamp, lift, vec(0.0, -1.0))
+    let _ = stage.send(lamp, [vec(1.0, -1.0), vec(0.0, -1.0)], there)
+    let hero = stage.add_runner(vec(9.0, 0.0))
+    let _ = stage.runners.edit(hero, { mut runner => runner.steer(-1.0) })
+    stage
+}
