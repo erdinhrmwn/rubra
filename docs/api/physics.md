@@ -343,6 +343,242 @@ pub fn World.raycast_all(
 
 Everything that a ray hits, the nearest first, into `hits`, which is emptied before.
 
+## Cloth
+
+```blood
+pub struct Cloth {
+    /// How many points go across and how many down. A rope has one across.
+    pub wide: u64
+    pub high: u64
+    /// Metres per second, each second, and how strongly it counts.
+    pub gravity: math.Vec3 = EARTH
+    /// Metres per second, and how much that comes and goes, from 0 to 1.
+    pub wind: math.Vec3 = math.Vec3.ZERO
+    pub gusts: f32 = 0.3
+    /// How much of its speed it loses in a second.
+    pub drag: f32 = 0.3
+    pub friction: f32 = 0.4
+    /// How far it stays away from everything, in metres. Points that are further apart than twice this let
+    /// thin things through between them.
+    pub thickness: f32 = 0.02
+    /// Smaller steps in each step. More of them make it stiffer, and take longer. Leather of many points
+    /// needs 30.
+    pub small_steps: u64 = 8
+
+}
+```
+
+A sheet of cloth, or a rope. Change what should be different, and call `step` right after each step of the
+world.
+
+## Cloth.sheet
+
+```blood
+pub fn Cloth.sheet(
+    corner: math.Vec3,
+    across: math.Vec3,
+    down: math.Vec3,
+    wide: u64,
+    high: u64,
+    mass: f32,
+    stiff: f32 = 0.1,
+) -> Cloth requires wide >= 2 && high >= 2 && mass > 0.0 && stiff >= 0.0 && stiff <= 1.0
+```
+
+A sheet that begins as a flat piece: from `corner` it goes `across` with `wide` points, and `down` with
+`high` of them. `stiff` says how hard it is to fold, from 0 for silk to 1 for leather.
+
+```blood
+let flag = rubra.physics.Cloth.sheet(top, math.Vec3.X.scale(1.5), math.Vec3.NEG_Y, 16, 11, 0.3)
+```
+
+## Cloth.rope
+
+```blood
+pub fn Cloth.rope(
+    from: math.Vec3,
+    to: math.Vec3,
+    count: u64,
+    mass: f32,
+    radius: f32 = 0.02,
+    long: Option<f32> = .None,
+    stiff: f32 = 0.0,
+) -> Cloth requires count >= 2 && mass > 0.0 && radius > 0.0 && stiff >= 0.0 && stiff <= 1.0
+```
+
+A rope with `count` points from one place to another. When it is `long`er than that it sags. `stiff` is as
+in `sheet`.
+
+## Cloth.len
+
+```blood
+pub fn Cloth.len(cloth: Cloth) -> u64
+```
+
+How many points it has. They go row by row, the first one across.
+
+## Cloth.number
+
+```blood
+pub fn Cloth.number(cloth: Cloth, x: u64, y: u64) -> u64 requires x < cloth.wide
+&& y < cloth.high
+```
+
+The number of a point by its place in the sheet.
+
+## Cloth.position
+
+```blood
+pub fn Cloth.position(
+    cloth: Cloth,
+    point: u64,
+) -> math.Vec3 requires point < cloth.len()
+```
+
+Where a point is.
+
+## Cloth.velocity
+
+```blood
+pub fn Cloth.velocity(
+    cloth: Cloth,
+    point: u64,
+) -> math.Vec3 requires point < cloth.len()
+```
+
+How fast it is.
+
+## Cloth.positions
+
+```blood
+pub fn Cloth.positions(cloth: Cloth) -> [math.Vec3] from { cloth }
+```
+
+All points, for a picture.
+
+## Cloth.rope_radius
+
+```blood
+pub fn Cloth.rope_radius(cloth: Cloth) -> f32
+```
+
+How thick a rope is around its middle, or 0 for a sheet.
+
+## Cloth.push
+
+```blood
+pub fn Cloth.push(mut cloth: Cloth, point: u64, impulse: math.Vec3) requires point < cloth.len()
+```
+
+Pushes a point, in newton seconds.
+
+## Cloth.pin
+
+```blood
+pub fn Cloth.pin(mut cloth: Cloth, point: u64) requires point < cloth.len()
+```
+
+Holds a point where it is.
+
+```blood
+for x in 0..flag.wide { flag.pin(flag.number(x, 0)) }
+```
+
+## Cloth.pin_to
+
+```blood
+pub fn Cloth.pin_to(
+    mut cloth: Cloth,
+    point: u64,
+    world: World,
+    entity: rubra.core.Entity,
+) -> bool requires point < cloth.len()
+```
+
+Holds a point at a place of a body, wherever that goes. It is let go when the body is taken out. Returns
+whether there is such a body.
+
+## Cloth.hold
+
+```blood
+pub fn Cloth.hold(mut cloth: Cloth, point: u64, at: math.Vec3) requires point < cloth.len()
+```
+
+Moves a pinned point, or pins it there: such as the hand that holds a curtain.
+
+## Cloth.unpin
+
+```blood
+pub fn Cloth.unpin(mut cloth: Cloth, point: u64) -> bool requires point < cloth.len()
+```
+
+Lets a point go. Returns whether it was pinned.
+
+## Cloth.is_held
+
+```blood
+pub fn Cloth.is_held(cloth: Cloth, point: u64) -> bool requires point < cloth.len()
+```
+
+Whether a point is held.
+
+## Cloth.bounds
+
+```blood
+pub fn Cloth.bounds(cloth: Cloth) -> math.Aabb
+```
+
+The upright box around it.
+
+## Cloth.each_triangle
+
+```blood
+pub fn Cloth.each_triangle(cloth: Cloth, visit: (u64, u64, u64) -> ())
+```
+
+Shows each triangle of a sheet by the numbers of its points, against the clock as seen from where `across`
+× `down` comes from.
+
+## Cloth.normals
+
+```blood
+pub fn Cloth.normals(cloth: Cloth, mut out: Vec<math.Vec3>)
+```
+
+Which way the sheet looks at each of its points, into `out`, which is emptied before.
+
+## Cloth.outlines
+
+```blood
+pub fn Cloth.outlines(
+    cloth: Cloth,
+    visit: Line -> (),
+    colour: rubra.core.Colour = rubra.core.Colour { r: 220, g: 220, b: 160, a: 255 },
+)
+```
+
+Shows its threads as lines, for whoever looks for what is wrong.
+
+## Cloth.step
+
+```blood
+pub fn Cloth.step(
+    mut cloth: Cloth,
+    world: World,
+    seconds: f32,
+    filter: Filter = Filter.PROP,
+) requires seconds > 0.0 && cloth.small_steps > 0 && cloth.thickness > 0.0
+```
+
+Moves it on by `seconds`. It lies on the bodies of `world` where those are now, so call it right after the
+step of the world. It lies on whatever is on one of the layers that `filter` meets, but not on its own
+team.
+
+```blood
+world.step(1.0 / 60.0)
+flag.step(world, 1.0 / 60.0)
+```
+
 ## Meeting
 
 ```blood

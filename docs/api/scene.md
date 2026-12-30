@@ -149,6 +149,37 @@ pub fn Stage.add_seen(
 Adds something that is only seen, and that everybody goes through, such as a sign or the top of a tree. Of
 a look without a form nothing is seen, as there is no body to take one from.
 
+## Stage.add_cloth
+
+```blood
+pub fn Stage.add_cloth(
+    mut stage: Stage,
+    move cloth: rubra.physics.Cloth,
+    look: Look = Look {},
+) -> rubra.core.Entity
+```
+
+Adds a cloth or a rope, which is seen in the colour or the material of `look`, a sheet from both sides.
+Change its wind and its pins in `stage.cloths`. Its place is that of its first point.
+
+```blood
+let flag = stage.add_cloth(move sheet, rubra.scene.Look { colour: rubra.core.Colour.RED })
+```
+
+## Stage.pin_cloth
+
+```blood
+pub fn Stage.pin_cloth(
+    mut stage: Stage,
+    cloth: rubra.core.Entity,
+    point: u64,
+    to: rubra.core.Entity,
+) -> bool
+```
+
+Pins a point of a cloth to a thing of the stage, such as a cape to somebody's back. Returns whether both
+are there.
+
 ## Stage.give_wheels
 
 ```blood
@@ -716,6 +747,8 @@ pub struct Stage {
     pub actors: rubra.core.Store<rubra.model.Actor>
     /// Those on wheels, from `give_wheels`. Give gas, brake and steer in here.
     pub vehicles: rubra.core.Store<rubra.physics.Vehicle>
+    /// Flags, curtains and ropes, from `add_cloth`.
+    pub cloths: rubra.core.Store<rubra.physics.Cloth>
     /// How long a step is, how many there were, and how many a long frame may have at most.
     pub steps: rubra.core.Steps
 

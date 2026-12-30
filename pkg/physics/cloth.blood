@@ -1,0 +1,537 @@
+/// Cloth and rope: points that hold each other at a distance, fall, blow about in the wind, fold, and lie on
+/// whatever is in the world.
+///
+/// It is moved by the world and does not move it: whoever is to be held by a rope hangs on a `Joint.rope`.
+namespace rubra.physics
+
+/// Nothing goes faster than this many metres per second, or it would jump through thin things.
+priv const FASTEST_POINT: f32 = 60.0
+/// How heavy air is, for what wind does.
+priv const AIR: f32 = 1.2
+/// What a rope weighs for wind, as if it were this much wider than it is.
+priv const ROPE_IN_WIND: f32 = 1.2
+/// Which part of the speed along a thread is lost in each small step.
+priv const CALMS: f32 = 0.3
+/// How easily squares of a sheet become slanted, in metres per newton.
+priv const SLANTS: f32 = 0.0002
+
+/// Two points that hold each other at a distance, and how easily they give way, in metres per newton.
+@derive(Copy)
+priv struct Thread { a: u32, b: u32, long: f32, gives: f32 }
+
+/// Three points in a row that would lie in a line, and how easily they fold, in metres per newton.
+@derive(Copy)
+priv struct Fold { a: u32, middle: u32, b: u32, gives: f32 }
+
+/// A point that is held at a place, of the world or of a body.
+@derive(Copy)
+priv struct Pin { point: u32, at: math.Vec3, on: Option<rubra.core.Entity> }
+
+/// A sheet of cloth, or a rope. Change what should be different, and call `step` right after each step of the
+/// world.
+pub struct Cloth {
+    /// How many points go across and how many down. A rope has one across.
+    pub wide: u64
+    pub high: u64
+    /// Metres per second, each second, and how strongly it counts.
+    pub gravity: math.Vec3 = EARTH
+    /// Metres per second, and how much that comes and goes, from 0 to 1.
+    pub wind: math.Vec3 = math.Vec3.ZERO
+    pub gusts: f32 = 0.3
+    /// How much of its speed it loses in a second.
+    pub drag: f32 = 0.3
+    pub friction: f32 = 0.4
+    /// How far it stays away from everything, in metres. Points that are further apart than twice this let
+    /// thin things through between them.
+    pub thickness: f32 = 0.02
+    /// Smaller steps in each step. More of them make it stiffer, and take longer. Leather of many points
+    /// needs 30.
+    pub small_steps: u64 = 8
+
+    priv points: Vec<math.Vec3>
+    priv before: Vec<math.Vec3>
+    priv velocities: Vec<math.Vec3>
+    /// Where each point is when the cloth lies flat.
+    priv flat: Vec<math.Vec2>
+    priv threads: Vec<Thread>
+    priv folds: Vec<Fold>
+    priv pins: Vec<Pin>
+    /// For each point the pin that is nearest along the cloth, and how far that is.
+    priv holders: Vec<(u32, f32)>
+    priv is_pinned: Vec<bool>
+    /// Kilograms of each point, and the radius of a rope.
+    priv mass: f32
+    priv radius: f32
+    priv touches: Vec<ClothTouch>
+    priv near: Vec<u32>
+    /// Seconds since it was made, for gusts.
+    priv time: f32
+}
+
+/// A sheet that begins as a flat piece: from `corner` it goes `across` with `wide` points, and `down` with
+/// `high` of them. `stiff` says how hard it is to fold, from 0 for silk to 1 for leather.
+///
+///     let flag = rubra.physics.Cloth.sheet(top, math.Vec3.X.scale(1.5), math.Vec3.NEG_Y, 16, 11, 0.3)
+pub fn Cloth.sheet(
+    corner: math.Vec3,
+    across: math.Vec3,
+    down: math.Vec3,
+    wide: u64,
+    high: u64,
+    mass: f32,
+    stiff: f32 = 0.1,
+) -> Cloth requires wide >= 2 && high >= 2 && mass > 0.0 && stiff >= 0.0 && stiff <= 1.0 {
+    assert across.cross(down).length() > 0.0 && corner.is_finite() && wide * high < NONE.to_u64()
+    let (points, flat): (Vec<math.Vec3>, Vec<math.Vec2>) = ([], [])
+    let (step_u, step_v) = (1.0 / (wide - 1).to_f32(), 1.0 / (high - 1).to_f32())
+    for y in 0..high {
+        for x in 0..wide {
+            let (u, v) = (x.to_f32() * step_u, y.to_f32() * step_v)
+            points.push(corner.add(across.scale(u)).add(down.scale(v)))
+            flat.push(math.Vec2.new(u * across.length(), v * down.length()))
+        }
+    }
+    let (threads, folds): (Vec<Thread>, Vec<Fold>) = ([], [])
+    let each = mass / (wide * high).to_f32()
+    let folds_across = folds_by(stiff, across.length() * step_u, each)
+    let folds_down = folds_by(stiff, down.length() * step_v, each)
+    for y in 0..high {
+        for x in 0..wide {
+            // Threads along both sides, and across each square so that it stays one.
+            let at = y * wide + x
+            if x + 1 < wide { tie(mut threads, points, at, at + 1, 0.0) }
+            if y + 1 < high { tie(mut threads, points, at, at + wide, 0.0) }
+            if x + 1 < wide && y + 1 < high {
+                tie(mut threads, points, at, at + wide + 1, SLANTS)
+                tie(mut threads, points, at + 1, at + wide, SLANTS)
+            }
+            if x + 2 < wide { folds.push(fold_of(at, at + 1, at + 2, folds_across)) }
+            if y + 2 < high { folds.push(fold_of(at, at + wide, at + 2 * wide, folds_down)) }
+        }
+    }
+    made_of_points(wide, high, move points, move flat, move threads, move folds, mass, 0.0)
+}
+
+/// A rope with `count` points from one place to another. When it is `long`er than that it sags. `stiff` is as
+/// in `sheet`.
+pub fn Cloth.rope(
+    from: math.Vec3,
+    to: math.Vec3,
+    count: u64,
+    mass: f32,
+    radius: f32 = 0.02,
+    long: Option<f32> = .None,
+    stiff: f32 = 0.0,
+) -> Cloth requires count >= 2 && mass > 0.0 && radius > 0.0 && stiff >= 0.0 && stiff <= 1.0 {
+    let whole = long ?? from.distance(to)
+    assert whole > 0.0 && from.is_finite() && to.is_finite() && count < NONE.to_u64()
+    let (points, flat): (Vec<math.Vec3>, Vec<math.Vec2>) = ([], [])
+    let part = whole / (count - 1).to_f32()
+    for i in 0..count {
+        points.push(from.lerp(to, i.to_f32() / (count - 1).to_f32()))
+        flat.push(math.Vec2.new(0.0, i.to_f32() * part))
+    }
+    let (threads, folds): (Vec<Thread>, Vec<Fold>) = ([], [])
+    for i in 0..count - 1 { threads.push(
+        Thread { a: i.to_u32(), b: (i + 1).to_u32(), long: part, gives: 0.0 },
+    ) }
+    if stiff > 0.0 {
+        for i in 0..count - 2 {
+            folds.push(fold_of(i, i + 1, i + 2, folds_by(stiff, part, mass / count.to_f32())))
+        }
+    }
+    let rope = made_of_points(1, count, move points, move flat, move threads, move folds, mass, radius)
+    rope.thickness = radius
+    rope
+}
+
+priv fn fold_of(a: u64, middle: u64, b: u64, gives: f32) -> Fold {
+    Fold { a: a.to_u32(), middle: middle.to_u32(), b: b.to_u32(), gives }
+}
+
+/// How easily three points fold that are `apart` from each other and weigh `mass` each. Cloth that sticks out
+/// over an edge bends down under its own weight: silk within a centimetre, and leather within 30 of them.
+priv fn folds_by(stiff: f32, apart: f32, mass: f32) -> f32 {
+    let bends_in = 0.01 * std.f32.exp(3.4 * stiff)
+    apart * apart * apart * apart / (4.0 * mass * EARTH.length() * bends_in * bends_in * bends_in)
+}
+
+priv fn tie(mut threads: Vec<Thread>, points: Vec<math.Vec3>, a: u64, b: u64, gives: f32) {
+    threads.push(Thread { a: a.to_u32(), b: b.to_u32(), long: points[a].distance(points[b]), gives })
+}
+
+priv fn made_of_points(
+    wide: u64,
+    high: u64,
+    move points: Vec<math.Vec3>,
+    move flat: Vec<math.Vec2>,
+    move threads: Vec<Thread>,
+    move folds: Vec<Fold>,
+    mass: f32,
+    radius: f32,
+) -> Cloth {
+    let count = points.len()
+    Cloth {
+        wide
+        high
+        before: points.clone()
+        points: move points
+        velocities: Vec.filled(count, math.Vec3.ZERO)
+        flat: move flat
+        threads: move threads
+        folds: move folds
+        pins: []
+        holders: []
+        is_pinned: Vec.filled(count, false)
+        mass: mass / count.to_f32()
+        radius
+        touches: []
+        near: []
+        time: 0.0
+    }
+}
+
+/// How many points it has. They go row by row, the first one across.
+pub fn Cloth.len(cloth: Cloth) -> u64 { cloth.points.len() }
+
+/// The number of a point by its place in the sheet.
+pub fn Cloth.number(cloth: Cloth, x: u64, y: u64) -> u64 requires x < cloth.wide
+    && y < cloth.high { y * cloth.wide + x }
+
+/// Where a point is.
+pub fn Cloth.position(
+    cloth: Cloth,
+    point: u64,
+) -> math.Vec3 requires point < cloth.len() { cloth.points[point] }
+
+/// How fast it is.
+pub fn Cloth.velocity(
+    cloth: Cloth,
+    point: u64,
+) -> math.Vec3 requires point < cloth.len() { cloth.velocities[point] }
+
+/// All points, for a picture.
+pub fn Cloth.positions(cloth: Cloth) -> [math.Vec3] from { cloth } { cloth.points.view_of() }
+
+/// How thick a rope is around its middle, or 0 for a sheet.
+pub fn Cloth.rope_radius(cloth: Cloth) -> f32 { cloth.radius }
+
+/// Pushes a point, in newton seconds.
+pub fn Cloth.push(mut cloth: Cloth, point: u64, impulse: math.Vec3) requires point < cloth.len() {
+    cloth.velocities[point] = cloth.velocities[point].add(impulse.scale(1.0 / cloth.mass))
+}
+
+/// Holds a point where it is.
+///
+///     for x in 0..flag.wide { flag.pin(flag.number(x, 0)) }
+pub fn Cloth.pin(mut cloth: Cloth, point: u64) requires point < cloth.len() {
+    let at = cloth.points[point]
+    put_pin(mut cloth, Pin { point: point.to_u32(), at, on: .None })
+}
+
+/// Holds a point at a place of a body, wherever that goes. It is let go when the body is taken out. Returns
+/// whether there is such a body.
+pub fn Cloth.pin_to(
+    mut cloth: Cloth,
+    point: u64,
+    world: World,
+    entity: rubra.core.Entity,
+) -> bool requires point < cloth.len() {
+    let .Some(slot) = slot_in(world, entity) else { return false }
+    let at = inward(world.states[slot].pose, cloth.points[point].sub(world.states[slot].pose.position))
+    put_pin(mut cloth, Pin { point: point.to_u32(), at, on: .Some(entity) })
+    true
+}
+
+/// Moves a pinned point, or pins it there: such as the hand that holds a curtain.
+pub fn Cloth.hold(mut cloth: Cloth, point: u64, at: math.Vec3) requires point < cloth.len() {
+    assert at.is_finite()
+    put_pin(mut cloth, Pin { point: point.to_u32(), at, on: .None })
+}
+
+/// Lets a point go. Returns whether it was pinned.
+pub fn Cloth.unpin(mut cloth: Cloth, point: u64) -> bool requires point < cloth.len() {
+    if !cloth.is_pinned[point] { return false }
+    cloth.pins.retain({ pin => pin.point.to_u64() != point })
+    cloth.is_pinned[point] = false
+    cloth.holders.clear()
+    true
+}
+
+/// Whether a point is held.
+pub fn Cloth.is_held(cloth: Cloth, point: u64) -> bool requires point < cloth.len() { cloth.is_pinned[point] }
+
+priv fn put_pin(mut cloth: Cloth, pin: Pin) {
+    if cloth.is_pinned[pin.point.to_u64()] {
+        for i in 0..cloth.pins.len() {
+            if cloth.pins[i].point == pin.point { cloth.pins[i] = pin }
+        }
+        return
+    }
+    cloth.is_pinned[pin.point.to_u64()] = true
+    cloth.pins.push(pin)
+    cloth.holders.clear()
+}
+
+/// The upright box around it.
+pub fn Cloth.bounds(cloth: Cloth) -> math.Aabb {
+    let box = math.Aabb { min: cloth.points[0], max: cloth.points[0] }
+    for point in cloth.points {
+        box.min = box.min.min(point)
+        box.max = box.max.max(point)
+    }
+    math.Aabb {
+        min: box.min.sub(math.Vec3.splat(cloth.thickness))
+        max: box.max.add(math.Vec3.splat(cloth.thickness))
+    }
+}
+
+/// Shows each triangle of a sheet by the numbers of its points, against the clock as seen from where `across`
+/// × `down` comes from.
+pub fn Cloth.each_triangle(cloth: Cloth, visit: (u64, u64, u64) -> ()) {
+    if cloth.wide < 2 { return }
+    for y in 0..cloth.high - 1 {
+        for x in 0..cloth.wide - 1 {
+            let at = y * cloth.wide + x
+            visit(at, at + 1, at + cloth.wide)
+            visit(at + 1, at + cloth.wide + 1, at + cloth.wide)
+        }
+    }
+}
+
+/// Which way the sheet looks at each of its points, into `out`, which is emptied before.
+pub fn Cloth.normals(cloth: Cloth, mut out: Vec<math.Vec3>) {
+    out.clear()
+    for _ in 0..cloth.points.len() { out.push(math.Vec3.ZERO) }
+    cloth.each_triangle({ a, b, c =>
+        let one = cloth.points[b].sub(cloth.points[a])
+        let across = quick_cross(one, cloth.points[c].sub(cloth.points[a]))
+        for i in [a, b, c] { out[i] = out[i].add(across) }
+    })
+    for i in 0..out.len() { out[i] = out[i].try_normalize() ?? math.Vec3.Y }
+}
+
+/// Shows its threads as lines, for whoever looks for what is wrong.
+pub fn Cloth.outlines(
+    cloth: Cloth,
+    visit: Line -> (),
+    colour: rubra.core.Colour = rubra.core.Colour { r: 220, g: 220, b: 160, a: 255 },
+) {
+    for thread in cloth.threads {
+        if thread.gives > 0.0 { continue }
+        visit(Line { from: cloth.points[thread.a.to_u64()], to: cloth.points[thread.b.to_u64()], colour })
+    }
+}
+
+/// Moves it on by `seconds`. It lies on the bodies of `world` where those are now, so call it right after the
+/// step of the world. It lies on whatever is on one of the layers that `filter` meets, but not on its own
+/// team.
+///
+///     world.step(1.0 / 60.0)
+///     flag.step(world, 1.0 / 60.0)
+pub fn Cloth.step(
+    mut cloth: Cloth,
+    world: World,
+    seconds: f32,
+    filter: Filter = Filter.PROP,
+) requires seconds > 0.0 && cloth.small_steps > 0 && cloth.thickness > 0.0 {
+    let_go_of_gone(mut cloth, world)
+    if cloth.holders.is_empty() && !cloth.pins.is_empty() { find_holders(mut cloth) }
+    find_touches(mut cloth, world, seconds, filter)
+    let h = seconds / cloth.small_steps.to_f32()
+    for round in 0..cloth.small_steps {
+        cloth.time += h
+        blow(mut cloth, h)
+        let part = (round + 1).to_f32() / cloth.small_steps.to_f32()
+        for i in 0..cloth.points.len() {
+            let velocity = cloth.velocities[i].add(cloth.gravity.scale(h)).scale(1.0 / (1.0 + cloth.drag * h))
+            let speed = velocity.length()
+            if speed > FASTEST_POINT { velocity = velocity.scale(FASTEST_POINT / speed) }
+            cloth.before[i] = cloth.points[i]
+            if !cloth.is_pinned[i] { cloth.points[i] = cloth.points[i].add(velocity.scale(h)) }
+        }
+        carry_pins(mut cloth, world, part)
+        pull_threads(mut cloth, h)
+        unfold(mut cloth, h)
+        hold_near(mut cloth)
+        push_out(mut cloth, (1.0 - part) * seconds)
+        for i in 0..cloth.points.len() {
+            cloth.velocities[i] = cloth.points[i].sub(cloth.before[i]).scale(1.0 / h)
+        }
+        calm_threads(mut cloth)
+        rub_cloth(mut cloth, h)
+    }
+}
+
+/// What wind does: it pushes at each triangle as hard as that stands against it.
+priv fn blow(mut cloth: Cloth, h: f32) {
+    if cloth.wind == math.Vec3.ZERO { return }
+    let push = AIR * h / cloth.mass
+    if cloth.wide < 2 {
+        for i in 0..cloth.points.len() {
+            let gust = gust_at(cloth, cloth.points[i])
+            let past = gust.sub(cloth.velocities[i])
+            let area = cloth.radius * 2.0 * ROPE_IN_WIND * cloth.flat[1].y
+            cloth.velocities[i] = cloth.velocities[i].add(past.scale(past.length() * area * 0.5 * push))
+        }
+        return
+    }
+    for y in 0..cloth.high - 1 {
+        for x in 0..cloth.wide - 1 {
+            let at = y * cloth.wide + x
+            for corners in [[at, at + 1, at + cloth.wide], [at + 1, at + cloth.wide + 1, at + cloth.wide]] {
+                let (a, b, c) = (corners[0], corners[1], corners[2])
+                let one = cloth.points[b].sub(cloth.points[a])
+                // As long as twice the area.
+                let across = quick_cross(one, cloth.points[c].sub(cloth.points[a]))
+                let size = across.length()
+                if size == 0.0 { continue }
+                let normal = across.scale(1.0 / size)
+                let goes = cloth.velocities[a].add(cloth.velocities[b]).add(cloth.velocities[c]).scale(
+                    1.0 / 3.0,
+                )
+                let past = gust_at(cloth, cloth.points[a]).sub(goes)
+                let against = past.dot(normal)
+                // Most of it stands on the side that the wind meets, and some goes along with it.
+                let force = normal.scale(against * std.f32.abs(against)).add(past.scale(past.length() * 0.05))
+                let more = force.scale(size * 0.5 * push / 3.0)
+                // No more than what brings it to the speed of the air.
+                let most = past.length()
+                let long = more.length()
+                if long > most { more = more.scale(most / long) }
+                for i in corners { cloth.velocities[i] = cloth.velocities[i].add(more) }
+            }
+        }
+    }
+}
+
+/// The wind at a place, which comes and goes in waves that run along with it.
+priv fn gust_at(cloth: Cloth, at: math.Vec3) -> math.Vec3 {
+    if cloth.gusts == 0.0 { return cloth.wind }
+    let along = at.x * 0.9 + at.y * 1.3 + at.z * 1.1
+    let slow = std.f32.sin(cloth.time * 1.9 - along * 0.5) + std.f32.sin(cloth.time * 4.3 + 1.3 - along)
+    let fast = std.f32.sin(cloth.time * 9.7 + 4.1 - along * 2.3)
+    let side = std.f32.sin(cloth.time * 3.1 + along * 1.7) * cloth.gusts * 0.35
+    let across = math.Vec3 { x: cloth.wind.z, y: cloth.wind.length() * 0.3, z: -cloth.wind.x }
+    cloth.wind.scale(1.0 + cloth.gusts * (slow * 0.35 + fast * 0.2)).add(across.scale(side))
+}
+
+/// Lets go of points whose body is not there any more.
+priv fn let_go_of_gone(mut cloth: Cloth, world: World) {
+    for i in 0..cloth.pins.len() {
+        let .Some(entity) = cloth.pins[i].on else { continue }
+        if world.has(entity) { continue }
+        cloth.is_pinned[cloth.pins[i].point.to_u64()] = false
+        cloth.holders.clear()
+    }
+    let held = cloth.pins.len()
+    if held > 0 && cloth.holders.is_empty() {
+        let kept = std.mem.take(mut cloth.pins)
+        for pin in kept {
+            let is_there = if pin.on is .Some(entity) { world.has(entity) } else { true }
+            if is_there { cloth.pins.push(pin) }
+        }
+    }
+}
+
+/// Finds for each point the pin that is nearest along the cloth.
+priv fn find_holders(mut cloth: Cloth) {
+    cloth.holders.clear()
+    for i in 0..cloth.points.len() {
+        let best = (0u32, std.f32.INFINITY)
+        for pin in cloth.pins {
+            let far = cloth.flat[pin.point.to_u64()].distance(cloth.flat[i])
+            if far < best.1 { best = (pin.point, far) }
+        }
+        cloth.holders.push(best)
+    }
+}
+
+/// Brings pinned points to where they are after a part of the step.
+priv fn carry_pins(mut cloth: Cloth, world: World, part: f32) {
+    for i in 0..cloth.pins.len() {
+        let pin = cloth.pins[i]
+        let point = pin.point.to_u64()
+        let goal = pin.at
+        if pin.on is .Some(entity) {
+            let .Some(slot) = slot_in(world, entity) else { continue }
+            goal = placed(world.states[slot].pose, pin.at)
+        }
+        // In as many equal ways as there are small steps left.
+        let left = (1.0 - part) * cloth.small_steps.to_f32() + 1.0
+        cloth.points[point] = cloth.points[point].lerp(goal, 1.0 / left)
+    }
+}
+
+/// Lets all threads pull once, the other way round each time, so that none always comes last.
+priv fn pull_threads(mut cloth: Cloth, h: f32) {
+    let often = 1.0 / (h * h)
+    for i in 0..cloth.threads.len() {
+        let thread = cloth.threads[i]
+        let (a, b) = (thread.a.to_u64(), thread.b.to_u64())
+        let (gives_a, gives_b) = (gives_of(cloth, a), gives_of(cloth, b))
+        let all = gives_a + gives_b
+        if all == 0.0 { continue }
+        let way = cloth.points[b].sub(cloth.points[a])
+        let long = way.length()
+        if long == 0.0 { continue }
+        let by = way.scale((long - thread.long) / (long * (all + thread.gives * often)))
+        cloth.points[a] = cloth.points[a].add(by.scale(gives_a))
+        cloth.points[b] = cloth.points[b].sub(by.scale(gives_b))
+    }
+}
+
+/// Takes out some of the speed with which threads get longer or shorter, as real ones do that rub on each
+/// other. Without it a sheet that lands on something shakes itself to pieces.
+priv fn calm_threads(mut cloth: Cloth) {
+    for i in 0..cloth.threads.len() {
+        let thread = cloth.threads[i]
+        let (a, b) = (thread.a.to_u64(), thread.b.to_u64())
+        let (gives_a, gives_b) = (gives_of(cloth, a), gives_of(cloth, b))
+        let all = gives_a + gives_b
+        if all == 0.0 { continue }
+        let way = cloth.points[b].sub(cloth.points[a])
+        let size = way.length_sq()
+        if size == 0.0 { continue }
+        let parting = cloth.velocities[b].sub(cloth.velocities[a]).dot(way)
+        let by = way.scale(parting * CALMS / (size * all))
+        cloth.velocities[a] = cloth.velocities[a].add(by.scale(gives_a))
+        cloth.velocities[b] = cloth.velocities[b].sub(by.scale(gives_b))
+    }
+}
+
+/// Brings the middle one of three points closer to the line between the others.
+priv fn unfold(mut cloth: Cloth, h: f32) {
+    let often = 1.0 / (h * h)
+    for i in 0..cloth.folds.len() {
+        let fold = cloth.folds[i]
+        let (a, middle, b) = (fold.a.to_u64(), fold.middle.to_u64(), fold.b.to_u64())
+        let (gives_a, gives_m, gives_b) = (gives_of(cloth, a), gives_of(cloth, middle), gives_of(cloth, b))
+        let all = gives_m + (gives_a + gives_b) * 0.25
+        if all == 0.0 { continue }
+        let off = cloth.points[middle].sub(cloth.points[a].lerp(cloth.points[b], 0.5))
+        let by = off.scale(1.0 / (all + fold.gives * often))
+        cloth.points[middle] = cloth.points[middle].sub(by.scale(gives_m))
+        cloth.points[a] = cloth.points[a].add(by.scale(gives_a * 0.5))
+        cloth.points[b] = cloth.points[b].add(by.scale(gives_b * 0.5))
+    }
+}
+
+/// How easily a point moves: one over its mass, or 0 for one that is pinned.
+@inline(always)
+priv fn gives_of(cloth: Cloth, i: u64) -> f32 { if cloth.is_pinned[i] { 0.0 } else { 1.0 / cloth.mass } }
+
+/// Keeps each point no further from its pin than the cloth reaches, or a large sheet would stretch like
+/// rubber.
+priv fn hold_near(mut cloth: Cloth) {
+    if cloth.pins.is_empty() { return }
+    for i in 0..cloth.points.len() {
+        if cloth.is_pinned[i] { continue }
+        let (pin, most) = cloth.holders[i]
+        let way = cloth.points[i].sub(cloth.points[pin.to_u64()])
+        let long = way.length()
+        if long > most && long > 0.0 {
+            cloth.points[i] = cloth.points[pin.to_u64()].add(way.scale(most / long))
+        }
+    }
+}

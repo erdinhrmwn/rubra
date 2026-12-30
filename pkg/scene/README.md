@@ -307,6 +307,18 @@ let _ = stage.vehicles.edit(car, { mut c =>
 
 Black tyres are seen, or the look that `give_wheels` gets, such as a model whose axle lies along `x`. `stage.vehicles.get(car)` tells how each wheel rolls and slips.
 
+### Hang up cloth and ropes
+
+<!-- at hand: mut stage: rubra.scene.Stage, hero: rubra.core.Entity, shoulders: math.Vec3 -->
+```blood
+let sheet = rubra.physics.Cloth.sheet(shoulders, math.Vec3.X.scale(0.5), math.Vec3.NEG_Y, 9, 17, 0.4)
+let cape = stage.add_cloth(move sheet, rubra.scene.Look { colour: rubra.core.Colour.RED })
+for x in 0..9u64 { let _ = stage.pin_cloth(cape, x, hero) }
+let _ = stage.cloths.edit(cape, { mut cloth => cloth.wind = math.Vec3.new(2.0, 0.0, 0.0) })
+```
+
+Sheets are seen from both sides, with their picture upright from the first corner. What they do is on the page of [`rubra.physics`](../physics/README.md).
+
 ### Build a level
 
 [docs/levels.md](../../docs/levels.md) says how a level is written. `level_reader` knows all components of Rubra, and a game names its own to it. `build` puts everything on the stage, and gives the entity of each of `level.things`.

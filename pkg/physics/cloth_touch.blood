@@ -1,0 +1,89 @@
+/// How cloth lies on bodies: each point is kept in front of the surfaces near it.
+namespace rubra.physics
+
+/// So much further than it can come in a step a point looks for surfaces, in metres.
+priv const LOOK_ROOM: f32 = 0.02
+
+/// A surface near a point, as flat as it looks from there.
+@derive(Copy)
+priv struct ClothTouch {
+    point: u32
+    normal: math.Vec3
+    /// Where the surface is at the end of the step, and how fast it goes.
+    at: math.Vec3
+    velocity: math.Vec3
+    friction: f32
+    /// By how much it pushed in this small step, in metres.
+    pushed: f32
+}
+
+/// Finds all surfaces that a point may come to in this step.
+priv fn find_touches(mut cloth: Cloth, world: World, seconds: f32, filter: Filter) {
+    cloth.touches.clear()
+    cloth.near.clear()
+    let fastest: f32 = 0.0
+    for velocity in cloth.velocities { fastest = std.num.max(fastest, velocity.length_sq()) }
+    let falls = (cloth.gravity.length() + cloth.wind.length()) * seconds
+    let way = (std.f32.sqrt(fastest) + falls) * seconds + LOOK_ROOM
+    let near = std.mem.take(mut cloth.near)
+    each_in_box(world.tree, swept(cloth.bounds(), math.Vec3.ZERO, way), { slot =>
+        let body: view Body = world.bodies[slot.to_u64()]
+        let is_own = filter.team != 0 && filter.team == body.filter.team
+        if !body.is_ghost && !is_own && body.filter.layers & filter.meets != 0 { near.push(slot) }
+    })
+    // Always in the same order, whatever the tree looks like.
+    near.sort_unstable()
+    let thickness = cloth.thickness
+    for slot in near {
+        let at = slot.to_u64()
+        let friction = std.f32.sqrt(world.bodies[at].friction * cloth.friction)
+        let turns = world.bodies[at].spin.length() * world.states[at].reach
+        let goes = world.bodies[at].velocity.length() + turns
+        let box = swept(world.tree.boxes[at], math.Vec3.ZERO, thickness)
+        for i in 0..cloth.points.len() {
+            if cloth.is_pinned[i] { continue }
+            let room = thickness + (cloth.velocities[i].length() + falls + goes) * seconds + LOOK_ROOM
+            let point = cloth.points[i]
+            let outside = point.sub(point.clamp(box.min, box.max)).length()
+            if outside > room { continue }
+            let found = nearest_on(world, at, point, room)
+            if found.distance > room { continue }
+            cloth.touches.push(ClothTouch {
+                point: i.to_u32()
+                normal: found.normal
+                at: found.at
+                velocity: speed_at(world, at, found.at)
+                friction
+                pushed: 0.0
+            })
+        }
+    }
+    cloth.near = move near
+}
+
+/// Pushes every point out of the surfaces near it, with `left` seconds of the step to go.
+priv fn push_out(mut cloth: Cloth, left: f32) {
+    for k in 0..cloth.touches.len() {
+        let touch = cloth.touches[k]
+        let i = touch.point.to_u64()
+        let at = touch.at.sub(touch.velocity.scale(left))
+        let deep = cloth.thickness - cloth.points[i].sub(at).dot(touch.normal)
+        let pushed = std.num.max(deep, 0.0)
+        cloth.touches[k].pushed = pushed
+        if pushed > 0.0 { cloth.points[i] = cloth.points[i].add(touch.normal.scale(pushed)) }
+    }
+}
+
+/// Slows points down that rub along a surface, by no more than they were pushed at it.
+priv fn rub_cloth(mut cloth: Cloth, h: f32) {
+    for touch in cloth.touches {
+        if touch.pushed <= 0.0 { continue }
+        let i = touch.point.to_u64()
+        let past = cloth.velocities[i].sub(touch.velocity)
+        let along = past.sub(touch.normal.scale(past.dot(touch.normal)))
+        let speed = along.length()
+        if speed == 0.0 { continue }
+        let less = std.num.min(touch.friction * touch.pushed / h, speed)
+        cloth.velocities[i] = cloth.velocities[i].sub(along.scale(less / speed))
+    }
+}

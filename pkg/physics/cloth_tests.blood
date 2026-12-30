@@ -1,0 +1,193 @@
+/// Cloth and rope that hang, blow, fold, and lie on things.
+namespace rubra.physics
+
+priv fn settle_cloth(mut cloth: Cloth, world: World, steps: u64) {
+    for _ in 0..steps { cloth.step(world, STEP) }
+}
+
+/// How much longer than it should be the longest thread of a side is, as a part.
+priv fn worst_stretch(cloth: Cloth) -> f32 {
+    let worst: f32 = 0.0
+    for thread in cloth.threads {
+        if thread.gives > 0.0 { continue }
+        let long = cloth.points[thread.a.to_u64()].distance(cloth.points[thread.b.to_u64()])
+        worst = std.num.max(worst, long / thread.long - 1.0)
+    }
+    worst
+}
+
+test "physics.cloth: a sheet that hangs from two corners sags between them, and does not stretch" {
+    let world = World.new()
+    let sheet = Cloth.sheet(vec(-1.0, 3.0, 0.0), vec(2.0, 0.0, 0.0), vec(0.0, 0.0, 2.0), 21, 21, 0.5)
+    assert sheet.len() == 441 && sheet.number(20, 0) == 20
+    sheet.pin(0)
+    sheet.hold(20, vec(0.7, 3.0, 0.0))
+    sheet.drag = 2.0
+    settle_cloth(mut sheet, world, 900)
+    assert sheet.position(0) == vec(-1.0, 3.0, 0.0) && sheet.is_held(20) && !sheet.is_held(10)
+    let (middle, low) = (sheet.position(10), sheet.position(sheet.number(10, 20)))
+    assert middle.y < 2.9 && low.y < 1.3 && low.y > 0.5 && abs(low.x + 0.15) < 0.05
+    assert worst_stretch(sheet) < 0.05
+    // Nothing trembles, and nothing is thrown about.
+    for i in 0..sheet.len() { assert sheet.velocity(i).length() < 0.05 }
+    // Let go, it falls as one.
+    assert sheet.unpin(0) && sheet.unpin(20) && !sheet.unpin(20)
+    settle_cloth(mut sheet, world, 30)
+    assert sheet.position(0).y < 2.3
+}
+
+test "physics.cloth: a rope hangs in the curve of its formula, and swings in the time of a pendulum" {
+    let world = World.new()
+    let rope = Cloth.rope(vec(-1.0, 0.0, 0.0), vec(1.0, 0.0, 0.0), 41, 1.0, 0.01, .Some(3.0))
+    rope.pin(0)
+    rope.pin(40)
+    settle_cloth(mut rope, world, 1500)
+    // Of y = a · cosh(x / a) with 2 · a · sinh(1 / a) = 3 the lowest point is 1.0 metres below the ends.
+    let a: f32 = 0.6163
+    let deep = a * (0.5 * (std.f32.exp(1.0 / a) + std.f32.exp(-1.0 / a)) - 1.0)
+    assert abs(rope.position(20).y + deep) < 0.02
+    assert worst_stretch(rope) < 0.02
+
+    let string = Cloth.rope(math.Vec3.ZERO, vec(0.2, -1.98997, 0.0), 21, 0.2)
+    string.pin(0)
+    string.drag = 0.0
+    let (crossed, last): (Vec<u64>, f32) = ([], 0.2)
+    for i in 0u64..600 {
+        string.step(world, STEP)
+        let x = string.position(20).x
+        if last > 0.0 && x <= 0.0 { crossed.push(i) }
+        last = x
+    }
+    assert crossed.len() > 2
+    let swing = (crossed[crossed.len() - 1] - crossed[0]).to_f32() * STEP / (crossed.len() - 1).to_f32()
+    // A chain of two metres swings once in 2π · √(l / g) / 1.2024.
+    assert abs(swing - 2.0 * std.f32.PI * std.f32.sqrt(2.0 / 9.81) / 1.2024) < 0.08
+}
+
+test "physics.cloth: a flag blows out in the wind, flutters, and hangs down when that ends" {
+    let world = World.new()
+    let flag = Cloth.sheet(vec(0.0, 2.0, 0.0), math.Vec3.X.scale(1.5), math.Vec3.NEG_Y, 16, 11, 0.2)
+    for y in 0..11u64 { flag.pin(flag.number(0, y)) }
+    flag.wind = vec(12.0, 0.0, 1.0)
+    settle_cloth(mut flag, world, 240)
+    let (far, moves): (f32, f32) = (0.0, 0.0)
+    let tip = flag.number(15, 10)
+    for _ in 0..120 {
+        flag.step(world, STEP)
+        far = std.num.max(far, flag.position(tip).x)
+        moves = std.num.max(moves, flag.velocity(tip).length())
+        for i in 0..flag.len() { assert flag.position(i).is_finite() && flag.velocity(i).length() < 40.0 }
+    }
+    assert far > 1.1 && moves > 0.2 && worst_stretch(flag) < 0.08
+    flag.wind = math.Vec3.ZERO
+    settle_cloth(mut flag, world, 900)
+    assert flag.position(tip).x < 0.6 && flag.position(tip).y < 0.4
+}
+
+test "physics.cloth: stiff cloth folds less than soft one" {
+    let world = World.new()
+    let ends: Vec<f32> = []
+    for stiff in [0.0f32, 0.9] {
+        let sheet = Cloth.sheet(
+            vec(0.0, 1.0, 0.0),
+            vec(0.4, 0.0, 0.0),
+            vec(0.0, 0.0, 0.12),
+            21,
+            7,
+            0.02,
+            stiff,
+        )
+        sheet.small_steps = 30
+        // Held along one side and a little further in, it sticks out like a board or hangs down.
+        for i in 0..sheet.len() {
+            if i % 21 < 3 { sheet.pin(i) }
+        }
+        settle_cloth(mut sheet, world, 600)
+        ends.push(sheet.position(sheet.number(20, 3)).y)
+    }
+    assert ends[0] < 0.68 && ends[1] > ends[0] + 0.1
+}
+
+test "physics.cloth: what falls on a ball or a box lies on it, and drapes down to the ground" {
+    for shape in [Shape.Ball(0.5), .Box(vec(0.3, 0.5, 0.3)), .Cylinder { half: 0.5, radius: 0.3 }] {
+        let s = on_ground()
+        let _ = put_in(mut s, Body.fixed(shape.clone(), vec(0.0, 0.5, 0.0)))
+        s.world.step(STEP)
+        let sheet = Cloth.sheet(vec(-1.2, 1.4, -1.2), vec(2.4, 0.0, 0.0), vec(0.0, 0.0, 2.4), 31, 31, 1.0)
+        settle_cloth(mut sheet, s.world, 300)
+        let lowest: f32 = 9.0
+        for i in 0..sheet.len() {
+            let p = sheet.position(i)
+            lowest = std.num.min(lowest, p.y)
+            let assert .Some(near) = s.world.nearest(p, 2.0)
+            assert near.distance > 0.01
+        }
+        // Its middle lies on top, and its corners on the ground.
+        assert abs(sheet.position(480).y - 1.02) < 0.02 && lowest < 0.05
+        assert worst_stretch(sheet) < 0.15
+    }
+}
+
+test "physics.cloth: it lies on uneven land from triangles as well, and on somebody who carries it along" {
+    let s = empty_scene()
+    let assert .Some(mesh) = rough_mesh(5)
+    let _ = put_in(mut s, Body.ground(mesh.clone()))
+    s.world.step(STEP)
+    let blanket = Cloth.sheet(vec(-2.0, 2.0, -2.0), vec(3.0, 0.0, 0.0), vec(0.0, 0.0, 3.0), 31, 31, 1.0)
+    settle_cloth(mut blanket, s.world, 300)
+    for i in 0..blanket.len() {
+        let assert .Some(below) = s.world.nearest(blanket.position(i), 1.0)
+        assert below.distance > 0.005 && below.distance < 0.5
+    }
+
+    // A cape: pinned to a box that moves, and pushed along by it.
+    let t = empty_scene()
+    let box = put_in(mut t, Body.driven(.Box(vec(0.3, 0.6, 0.2)), vec(0.0, 1.5, 0.0), vec(0.0, 0.0, 3.0)))
+    let cape = Cloth.sheet(vec(-0.3, 2.05, -0.23), vec(0.6, 0.0, 0.0), vec(0.0, -1.0, 0.0), 9, 15, 0.3)
+    for x in 0..9u64 { assert cape.pin_to(x, t.world, box) }
+    for _ in 0..180 {
+        t.world.step(STEP)
+        cape.step(t.world, STEP)
+    }
+    let goes = of(t, box).position
+    assert goes.z > 8.0 && cape.position(4).distance(goes.add(vec(0.0, 0.55, -0.23))) < 0.001
+    let tail = cape.position(cape.number(4, 14))
+    // It hangs behind, and not in the box.
+    assert tail.z < goes.z - 0.2 && tail.z > goes.z - 1.2 && tail.y < goes.y
+    assert t.world.remove(box)
+    cape.step(t.world, STEP)
+    assert !cape.is_held(4)
+}
+
+test "physics.cloth: a step asks for no memory, ends the same each time, and cloth knows its triangles" {
+    let s = on_ground()
+    s.world.step(STEP)
+    let make = Cloth.sheet(vec(0.0, 0.3, 0.0), math.Vec3.X, math.Vec3.Z, 12, 9, 0.2)
+    let (one, other) = (make.clone(), make.clone())
+    one.wind = vec(3.0, 0.0, 1.0)
+    other.wind = vec(3.0, 0.0, 1.0)
+    one.pin(0)
+    other.pin(0)
+    settle_cloth(mut one, s.world, 60)
+    settle_cloth(mut other, s.world, 60)
+    for i in 0..one.len() { assert one.position(i) == other.position(i) }
+    step_cloth_without_memory(mut one, s.world)
+    let count: u64 = 0
+    make.each_triangle({ a, b, c =>
+        count += 1
+        let across = make.position(b).sub(make.position(a)).cross(make.position(c).sub(make.position(a)))
+        assert across.y < 0.0
+    })
+    assert count == 11 * 8 * 2
+    let normals: Vec<math.Vec3> = []
+    make.normals(mut normals)
+    assert normals.len() == 108 && normals[50].distance(math.Vec3.NEG_Y) < 0.001
+    let lines: u64 = 0
+    make.outlines({ _ => lines += 1 })
+    assert lines == 11 * 9 + 12 * 8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_cloth_without_memory(mut cloth: Cloth, world: World) {
+    for _ in 0..5 { cloth.step(world, STEP) }
+}

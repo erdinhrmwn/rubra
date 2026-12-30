@@ -241,6 +241,22 @@ let _ = vehicle.drive(mut world, car, seconds)
 `gas` goes from -1 to 1, and `steer` from -1 for right to 1 for left. `Vehicle.placing` says where to draw a wheel, and `Vehicle.rolling` how each one stands: on what, how hard, and how fast
 it slips, for marks, smoke and squealing. What a wheel holds with is its `grip` and the friction of the ground, so ice is slippery. In `rubra.scene` a call of `give_wheels` does the rest.
 
+### Hang up a flag, or a rope
+
+<!-- at hand: mut world: rubra.physics.World, ship: rubra.core.Entity, top: math.Vec3, seconds: f32 -->
+```blood
+let flag = rubra.physics.Cloth.sheet(top, math.Vec3.X.scale(1.5), math.Vec3.NEG_Y, 21, 15, 0.2)
+for y in 0..flag.high { let _ = flag.pin_to(flag.number(0, y), world, ship) }
+flag.wind = math.Vec3.new(8.0, 0.0, 2.0)
+
+world.step(seconds)
+flag.step(world, seconds)
+```
+
+`Cloth.sheet` begins as a flat piece of so many points across and down, and `Cloth.rope` as a line that sags when it is longer than its way. The last number of both is how stiff they are, from
+silk to leather. Points are held by `pin`, by `pin_to` at a body, or by `hold` at a place that the game moves, such as a hand. Everything lies on all shapes and all ground, with friction,
+and blows about in gusts. `positions`, `normals` and `each_triangle` are for a picture, and `add_cloth` of `rubra.scene` does that by itself.
+
 ### Let somebody fall
 
 `Limbs` are the parts of somebody, given as they stand at rest: ten of them from `Limbs.person`, or your own from `Limbs.new`. A `Ragdoll` puts them into a world, where they follow a
@@ -333,6 +349,8 @@ A joint shows where it holds both, and the line that it turns around or goes alo
   times. Heavier links or fewer of them hold better.
 - What whirls at 30 m/s one metre from its hinge is 3 cm further out than it should be, and loses half of its speed in ten seconds.
 - A vehicle has no gears, and its body alone meets what stands in the way: a wheel feels only for the ground below it.
+- Cloth is moved by bodies and moves none, and it goes through itself. Things that are thinner than the gaps between its points come through. Over a sharp edge it gets up to 15% longer, and
+  leather of many points needs 30 `small_steps` to be stiff.
 - A hinge knows its angle only within half a turn, so its limits lie there as well. A shoulder leans by at least 0.01 radians.
 - Ground has one side, the one from which its triangles go against the clock. Whoever is behind it falls on. It cannot fall itself, nor be part of a compound.
 - Of something fast only the middle is kept from going through the ground within a step. The rest of it is pushed out in the next one.
@@ -378,5 +396,4 @@ shows it again.
 
 | Stage | |
 |---:|---|
-| 8b | `physics.cloth` |
 | 8c | `physics.terrain` |

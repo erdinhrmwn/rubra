@@ -1,0 +1,134 @@
+/// Cloth and rope on the stage: flags, curtains, capes and cables. What they do is in `rubra.physics.Cloth`.
+namespace rubra.scene
+
+/// Corners around a rope.
+priv const AROUND_ROPE: u64 = 8
+
+/// How a cloth looks, and where its points were a step ago.
+priv struct ClothSeen {
+    before: Vec<math.Vec3>
+    mesh: Option<rubra.draw.MeshId> = .None
+}
+
+/// Adds a cloth or a rope, which is seen in the colour or the material of `look`, a sheet from both sides.
+/// Change its wind and its pins in `stage.cloths`. Its place is that of its first point.
+///
+///     let flag = stage.add_cloth(move sheet, rubra.scene.Look { colour: rubra.core.Colour.RED })
+pub fn Stage.add_cloth(
+    mut stage: Stage,
+    move cloth: rubra.physics.Cloth,
+    look: Look = Look {},
+) -> rubra.core.Entity {
+    let entity = stage.add_place(cloth.position(0))
+    let _ = stage.looks.insert(entity, look.clone())
+    let _ = stage.sheets.insert(entity, ClothSeen { before: cloth.positions().to_vec() })
+    let _ = stage.cloths.insert(entity, move cloth)
+    entity
+}
+
+/// Pins a point of a cloth to a thing of the stage, such as a cape to somebody's back. Returns whether both
+/// are there.
+pub fn Stage.pin_cloth(
+    mut stage: Stage,
+    cloth: rubra.core.Entity,
+    point: u64,
+    to: rubra.core.Entity,
+) -> bool {
+    let .Some(row) = stage.cloths.row(cloth) else { return false }
+    point < stage.cloths.rows[row].len() && stage.cloths.rows[row].pin_to(point, stage.world, to)
+}
+
+/// Moves all cloth on after a step of the world.
+priv fn step_cloths(mut stage: Stage, seconds: f32) {
+    for row in 0..stage.cloths.len() {
+        let entity = stage.cloths.owner(row)
+        if stage.sheets.row(entity) is .Some(at) {
+            stage.sheets.rows[at].before.clear()
+            for place in stage.cloths.rows[row].positions() { stage.sheets.rows[at].before.push(place) }
+        }
+        stage.cloths.rows[row].step(stage.world, seconds)
+        let first = rubra.core.Placing.at(stage.cloths.rows[row].position(0))
+        let _ = stage.places.put(entity, first)
+    }
+}
+
+priv fn show_cloths(mut stage: Stage, mut picture: rubra.draw.Picture) {
+    for row in 0..stage.cloths.len() {
+        let entity = stage.cloths.owner(row)
+        let (.Some(look), .Some(at)) = (stage.looks.get(entity), stage.sheets.row(entity)) else { continue }
+        let own = look.to_owned()
+        if own.is_hidden { continue }
+        if own.finish is .Some(finish) {
+            own.material = material_of(mut picture, mut stage.finishes, finish, own.colour)
+        }
+        let cloth: view rubra.physics.Cloth = stage.cloths.rows[row]
+        let places = [
+            stage.sheets.rows[at].before[i].lerp(cloth.position(i), stage.part) for i in 0..cloth.len()
+        ]
+        let mesh = if cloth.wide < 2 { rope_mesh(
+            places,
+            cloth.rope_radius(),
+        ) } else { sheet_mesh(cloth, places) }
+        let is_kept = if stage.sheets.rows[at].mesh is .Some(id) { picture.change(id, mesh) } else { false }
+        if !is_kept { stage.sheets.rows[at].mesh = .Some(picture.keep(mesh)) }
+        let .Some(id) = stage.sheets.rows[at].mesh else { continue }
+        let _ = picture.mesh(id, rubra.core.Placing {}, own.colour, own.material)
+    }
+}
+
+/// A sheet with a front and a back, as both may be seen.
+priv fn sheet_mesh(cloth: rubra.physics.Cloth, places: Vec<math.Vec3>) -> rubra.model.Mesh {
+    let mesh = rubra.model.Mesh { positions: places.clone(), triangles: [] }
+    for _ in places { mesh.normals.push(math.Vec3.ZERO) }
+    let back = places.len().to_u32()
+    cloth.each_triangle({ a, b, c =>
+        let across = places[b].sub(places[a]).cross(places[c].sub(places[a]))
+        for i in [a, b, c] { mesh.normals[i] = mesh.normals[i].add(across) }
+        for i in [a, b, c] { mesh.triangles.push(i.to_u32()) }
+        for i in [a, c, b] { mesh.triangles.push(back + i.to_u32()) }
+    })
+    for i in 0..places.len() {
+        mesh.normals[i] = mesh.normals[i].try_normalize() ?? math.Vec3.Y
+        let (x, y) = (i % cloth.wide, i / cloth.wide)
+        let along = x.to_f32() / (cloth.wide - 1).to_f32()
+        mesh.uvs.push(math.Vec2.new(along, y.to_f32() / (cloth.high - 1).to_f32()))
+    }
+    for i in 0..places.len() {
+        mesh.positions.push(places[i])
+        mesh.normals.push(mesh.normals[i].neg())
+        mesh.uvs.push(mesh.uvs[i])
+    }
+    mesh
+}
+
+/// A tube through all points of a rope.
+priv fn rope_mesh(places: Vec<math.Vec3>, radius: f32) -> rubra.model.Mesh {
+    let mesh = rubra.model.Mesh { positions: [], triangles: [] }
+    let last = places.len() - 1
+    // Carried along from point to point, so that the tube does not twist.
+    let side = math.Vec3.X
+    for i in 0..places.len() {
+        let way = places[std.num.min(i + 1, last)].sub(places[if i == 0 { 0 } else { i - 1 }])
+        let along = way.try_normalize() ?? math.Vec3.Y
+        let across = side.sub(along.scale(side.dot(along))).try_normalize()
+        side = across ?? along.cross(if std.f32.abs(along.x) < 0.7 { math.Vec3.X } else { math.Vec3.Z })
+            .normalize_or_zero()
+        let other = along.cross(side)
+        for k in 0..AROUND_ROPE {
+            let (sine, cosine) = std.f32.sin_cos(k.to_f32() * 2.0 * std.f32.PI / AROUND_ROPE.to_f32())
+            let out = side.scale(cosine).add(other.scale(sine))
+            mesh.positions.push(places[i].add(out.scale(radius)))
+            mesh.normals.push(out)
+            mesh.uvs.push(math.Vec2.new(k.to_f32() / AROUND_ROPE.to_f32(), i.to_f32() / last.to_f32()))
+        }
+    }
+    for i in 0..last {
+        for k in 0..AROUND_ROPE {
+            let next = (k + 1) % AROUND_ROPE
+            let (a, b) = (i * AROUND_ROPE + k, i * AROUND_ROPE + next)
+            let (c, d) = (a + AROUND_ROPE, b + AROUND_ROPE)
+            for corner in [a, b, c, b, d, c] { mesh.triangles.push(corner.to_u32()) }
+        }
+    }
+    mesh
+}
