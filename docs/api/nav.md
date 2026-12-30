@@ -3,6 +3,23 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/nav/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Who
+
+```blood
+@derive(Copy)
+pub struct Who {
+    /// Half of how wide, and how tall, in metres.
+    pub radius: f32 = 0.3
+    pub height: f32 = 1.75
+    /// What is no higher than this is walked up like a stair.
+    pub stair: f32 = 0.32
+    /// Steeper ground than this does not hold, in radians.
+    pub steepest: f32 = 0.87
+}
+```
+
+Who is to walk on a map. The words mean the same as for a walker.
+
 ## Steps
 
 ```blood
@@ -220,6 +237,121 @@ pub fn Flow.way_at(flow: Flow, place: math.Vec2) -> Option<math.Vec2>
 
 Which way to go from a place in the world, smooth between the cells, with a length of 1. Zero at a goal,
 and nothing where no goal can be reached from.
+
+## BadMap
+
+```blood
+pub struct BadMap { pub why: str }
+```
+
+Why there is no map.
+
+## Area
+
+```blood
+@derive(Copy)
+pub struct Area { pub low: math.Vec3, pub high: math.Vec3 }
+```
+
+A box in the world, from its smallest to its largest numbers.
+
+## Map
+
+```blood
+pub struct Map {
+}
+```
+
+Everywhere that somebody of one size can walk, on any number of storeys.
+
+## Map.of_triangles
+
+```blood
+pub fn Map.of_triangles(
+    points: [math.Vec3],
+    triangles: [u32],
+    who: Who = Who {},
+    kinds: [u8] = [],
+    cell: f32 = 0.0,
+) -> Map fails { BadMap }
+```
+
+The map of a world of triangles, each three numbers in `triangles` and counter-clockwise as seen from
+where it is solid from outside. `kinds` has a number for each triangle, such as one for mud, and may be
+left out. `cell` is how finely it is looked at, in metres; 0 takes what suits the size of who walks.
+
+## Map.who
+
+```blood
+pub fn Map.who(map: Map) -> Who
+```
+
+For whom the map was made.
+
+## Map.len
+
+```blood
+pub fn Map.len(map: Map) -> u64
+```
+
+How many rectangles it is made of.
+
+## Map.is_empty
+
+```blood
+pub fn Map.is_empty(map: Map) -> bool
+```
+
+Whether there is nowhere to walk.
+
+## Map.each_rect
+
+```blood
+pub fn Map.each_rect(map: Map, visit: ([math.Vec3; 4], u8) -> ())
+```
+
+Shows every rectangle for drawing: its four corners in order, and its kind.
+
+## Map.height_at
+
+```blood
+pub fn Map.height_at(map: Map, place: math.Vec3) -> Option<f32>
+```
+
+How high the floor is under or over a place, the one closest to its height. Nothing where nobody can walk.
+
+## Map.nearest
+
+```blood
+pub fn Map.nearest(map: Map, place: math.Vec3) -> Option<math.Vec3>
+```
+
+The closest place on the map. Nothing when there is nowhere to walk.
+
+## Map.set_kind
+
+```blood
+pub fn Map.set_kind(mut map: Map, area: Area, kind: u8)
+```
+
+Says what kind of ground an area is from now on.
+
+## Map.block
+
+```blood
+pub fn Map.block(mut map: Map, area: Area)
+```
+
+Closes an area, as a shut door or a fallen tree does: nobody comes closer to it than their radius. Open it
+again with `unblock` and the same area.
+
+## Map.unblock
+
+```blood
+pub fn Map.unblock(mut map: Map, area: Area)
+```
+
+Opens what `block` closed.
 
 ## limit
 

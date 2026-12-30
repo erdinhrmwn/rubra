@@ -1,0 +1,247 @@
+/// The third step: rectangles of floors, where they open into each other, and a tree to find them.
+namespace rubra.nav
+
+/// The most cells along a side of a rectangle, so that ways over open ground have somewhere to bend.
+priv const WIDEST: u64 = 64
+
+/// Floors that are linked with each other in all directions and of one kind.
+@derive(Copy)
+priv struct Rect {
+    x: u32
+    z: u32
+    wide: u32
+    deep: u32
+    /// Where its floors are listed, row by row.
+    first: u32
+    kind: u8
+    low: f32
+    high: f32
+    /// Where its portals are listed.
+    opens: u32
+    ends: u32
+}
+
+/// The stretch of a side that leads into another rectangle, from `a` to `b`.
+@derive(Copy)
+priv struct Portal { into: u32, a: math.Vec3, b: math.Vec3 }
+
+/// One box of the tree: around two others, or around one rectangle.
+@derive(Copy)
+priv struct Node { low: math.Vec3, high: math.Vec3, left: u32, right: u32, rect: u32 }
+
+/// Whether a floor can still join a rectangle of this kind.
+priv fn is_open(map: Map, floor: u32, kind: u8) -> bool {
+    if floor == NONE { return false }
+    let at = floor.to_u64()
+    map.blocks[at] == 0 && map.rect_of[at] == NONE && map.floors[at].kind == kind
+}
+
+/// Merges the floors into rectangles, greedily along x and then along z.
+priv fn merge(mut map: Map) {
+    map.rects.clear()
+    map.listed.clear()
+    map.portals.clear()
+    map.rect_of.clear()
+    for _ in 0..map.floors.len() { map.rect_of.push(NONE) }
+
+    for i in 0..map.floors.len() {
+        let kind = map.floors[i].kind
+        if !is_open(map, i.to_u32(), kind) { continue }
+        add_rect(mut map, i.to_u32(), kind)
+    }
+    for rect in 0..map.rects.len() { open(mut map, rect) }
+    grow_tree(mut map)
+}
+
+priv fn add_rect(mut map: Map, start: u32, kind: u8) {
+    let id = map.rects.len().to_u32()
+    let first = map.listed.len()
+    let at = start
+    let wide: u64 = 0
+    while wide < WIDEST && is_open(map, at, kind) {
+        map.listed.push(at)
+        map.rect_of[at.to_u64()] = id
+        at = map.floors[at.to_u64()].links[0]
+        wide += 1
+    }
+    let deep: u64 = 1
+    while deep < WIDEST && row_fits(map, first + (deep - 1) * wide, wide, kind) {
+        let below = first + (deep - 1) * wide
+        for i in 0..wide {
+            let up = map.floors[map.listed[below + i].to_u64()].links[2]
+            map.listed.push(up)
+            map.rect_of[up.to_u64()] = id
+        }
+        deep += 1
+    }
+
+    let floor = map.floors[start.to_u64()]
+    let low = floor.y
+    let high = floor.y
+    for i in first..map.listed.len() {
+        let y = map.floors[map.listed[i].to_u64()].y
+        low = std.num.min(low, y)
+        high = std.num.max(high, y)
+    }
+    map.rects.push(Rect {
+        x: floor.x
+        z: floor.z
+        wide: wide.to_u32()
+        deep: deep.to_u32()
+        first: first.to_u32()
+        kind
+        low
+        high
+        opens: 0
+        ends: 0
+    })
+}
+
+/// Whether the row beyond this one is free, of the same kind and linked from end to end.
+priv fn row_fits(map: Map, row: u64, wide: u64, kind: u8) -> bool {
+    let before = NONE
+    for i in 0..wide {
+        let up = map.floors[map.listed[row + i].to_u64()].links[2]
+        if !is_open(map, up, kind) { return false }
+        if before != NONE && map.floors[before.to_u64()].links[0] != up { return false }
+        before = up
+    }
+    true
+}
+
+/// Notes the portals on all four sides of a rectangle.
+priv fn open(mut map: Map, number: u64) {
+    let rect = map.rects[number]
+    let opens = map.portals.len().to_u32()
+    let (wide, deep) = (rect.wide.to_u64(), rect.deep.to_u64())
+    for side in 0u64..4 {
+        let length = if side < 2 { deep } else { wide }
+        let into = NONE
+        let from: u64 = 0
+        for i in 0..=length {
+            let beyond = if i < length { beyond_of(map, rect, side, i) } else { NONE }
+            if beyond == into { continue }
+            if into != NONE { add_portal(mut map, rect, side, from, i, into) }
+            into = beyond
+            from = i
+        }
+    }
+    map.rects[number].opens = opens
+    map.rects[number].ends = map.portals.len().to_u32()
+}
+
+/// Which rectangle lies beyond the `i`th cell of a side.
+priv fn beyond_of(map: Map, rect: Rect, side: u64, i: u64) -> u32 {
+    let (wide, deep) = (rect.wide.to_u64(), rect.deep.to_u64())
+    let at = match side {
+        0 => i * wide + wide - 1,
+        1 => i * wide,
+        2 => (deep - 1) * wide + i,
+        _ => i,
+    }
+    let floor = map.listed[rect.first.to_u64() + at]
+    let other = map.floors[floor.to_u64()].links[side]
+    if other == NONE { return NONE }
+    map.rect_of[other.to_u64()]
+}
+
+priv fn add_portal(mut map: Map, rect: Rect, side: u64, from: u64, to: u64, into: u32) {
+    let cell = map.ground.cell
+    let x = map.ground.low_x + rect.x.to_f32() * cell
+    let z = map.ground.low_z + rect.z.to_f32() * cell
+    let (start, end) = (from.to_f32() * cell, to.to_f32() * cell)
+    let (a, b) = if side < 2 {
+        let line = if side == 0 { x + rect.wide.to_f32() * cell } else { x }
+        (lifted(map, rect, line, z + start), lifted(map, rect, line, z + end))
+    } else {
+        let line = if side == 2 { z + rect.deep.to_f32() * cell } else { z }
+        (lifted(map, rect, x + start, line), lifted(map, rect, x + end, line))
+    }
+    map.portals.push(Portal { into, a, b })
+}
+
+/// The point of a rectangle or of its side at these places on the ground.
+priv fn lifted(map: Map, rect: Rect, x: f32, z: f32) -> math.Vec3 {
+    math.Vec3 { x, y: height_in(map, rect, x, z), z }
+}
+
+/// How high a rectangle is at a place in it or on its side. On a slope it goes from one middle of a cell to
+/// the next, and at a stair it stays on the step.
+priv fn height_in(map: Map, rect: Rect, x: f32, z: f32) -> f32 {
+    let cell = map.ground.cell
+    let across = (x - map.ground.low_x) / cell - rect.x.to_f32()
+    let along = (z - map.ground.low_z) / cell - rect.z.to_f32()
+    let column = std.f32.clamp(std.f32.floor(across), 0.0, (rect.wide - 1).to_f32())
+    let row = std.f32.clamp(std.f32.floor(along), 0.0, (rect.deep - 1).to_f32())
+    let at = rect.first.to_u64() + row.to_u64() * rect.wide.to_u64() + column.to_u64()
+    let floor = map.floors[map.listed[at].to_u64()]
+
+    let off_x = across - column - 0.5
+    let off_z = along - row - 0.5
+    floor.y + slope(map, floor, off_x, 0) + slope(map, floor, off_z, 2)
+}
+
+/// What a slope adds `off` cells from the middle, towards the side `plus` or the one opposite of it.
+priv fn slope(map: Map, floor: Floor, off: f32, plus: u64) -> f32 {
+    let steepest = map.ground.cell * map.steep
+    let side = if off >= 0.0 { plus } else { plus + 1 }
+    let other = floor.links[side]
+    if other != NONE {
+        let rise = map.floors[other.to_u64()].y - floor.y
+        if std.f32.abs(rise) <= steepest { return rise * std.f32.abs(off) }
+        return 0.0
+    }
+    // At an edge the slope goes on as it came.
+    let back = floor.links[side ^ 1]
+    if back == NONE { return 0.0 }
+    let rise = floor.y - map.floors[back.to_u64()].y
+    if std.f32.abs(rise) > steepest { return 0.0 }
+
+    rise * std.f32.abs(off)
+}
+
+/// The corners of the box around a rectangle.
+priv fn bounds_of(map: Map, rect: Rect) -> (math.Vec3, math.Vec3) {
+    let cell = map.ground.cell
+    let x = map.ground.low_x + rect.x.to_f32() * cell
+    let z = map.ground.low_z + rect.z.to_f32() * cell
+    let low = math.Vec3 { x, y: rect.low, z }
+    let high = math.Vec3 { x: x + rect.wide.to_f32() * cell, y: rect.high, z: z + rect.deep.to_f32() * cell }
+    (low, high)
+}
+
+/// Builds the tree over all rectangles. Its first node is the root.
+priv fn grow_tree(mut map: Map) {
+    map.nodes.clear()
+    let order: Vec<u32> = [ i.to_u32() for i in 0..map.rects.len() ]
+    if order.is_empty() { return }
+    let _ = branch(mut map, mut order, 0, map.rects.len())
+}
+
+priv fn branch(mut map: Map, mut order: Vec<u32>, first: u64, end: u64) -> u32 {
+    let (low, high) = bounds_of(map, map.rects[order[first].to_u64()])
+    for i in first + 1..end {
+        let (other_low, other_high) = bounds_of(map, map.rects[order[i].to_u64()])
+        low = low.min(other_low)
+        high = high.max(other_high)
+    }
+    let at = map.nodes.len()
+    map.nodes.push(Node { low, high, left: NONE, right: NONE, rect: order[first] })
+    if end - first == 1 { return at.to_u32() }
+
+    // Halved along the longer side, at the middle one of those in it.
+    let along_x = high.x - low.x >= high.z - low.z
+    let part: Vec<u32> = [ order[i] for i in first..end ]
+    // Twice the middle of each, in cells.
+    part.sort_by_key({ number =>
+        let rect = map.rects[number.to_u64()]
+        if along_x { 2 * rect.x + rect.wide } else { 2 * rect.z + rect.deep }
+    })
+    for i in 0..part.len() { order[first + i] = part[i] }
+    let middle = (first + end) / 2
+    let left = branch(mut map, mut order, first, middle)
+    let right = branch(mut map, mut order, middle, end)
+    map.nodes[at].left = left
+    map.nodes[at].right = right
+    at.to_u32()
+}

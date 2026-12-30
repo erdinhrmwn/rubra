@@ -1,0 +1,162 @@
+/// What one can walk on, by the world that it is made from.
+namespace rubra.nav
+
+test "nav.mesh: level ground, but for a rim as wide as who walks" {
+    let world = World {}
+    add_ground(mut world, 0.0, 0.0, 10.0, 10.0)
+    let map = map_of(world)?
+    assert map.height_at(point(5.0, 0.0, 5.0)) == .Some(0.0)
+    for near in [0.05f32, 0.25, 9.75, 9.95] {
+        assert map.height_at(point(near, 0.0, 5.0)).is_none()
+        assert map.height_at(point(5.0, 0.0, near)).is_none()
+    }
+    for inside in [0.6f32, 9.4] { assert map.height_at(point(inside, 0.0, 5.0)).is_some() }
+    let .Some(closest) = map.nearest(point(-4.0, 1.0, 5.0)) else { assert false; return }
+    assert closest.x > 0.3 && closest.x < 0.6 && std.f32.abs(closest.z - 5.0) < 0.2
+    assert map.len() < 20
+}
+
+test "nav.mesh: two storeys and the stairs between them" {
+    let world = World {}
+    add_ground(mut world, 0.0, 0.0, 12.0, 8.0)
+    // Fifteen steps of 20 cm up to a floor at 3 m, which reaches back over the ground.
+    for step in 0..15 {
+        let x = 2.0 + step.to_f32() * 0.3
+        add_box(mut world, point(x, 0.0, 5.0), point(x + 0.3, 0.2 * (step.to_f32() + 1.0), 7.0))
+    }
+    add_box(mut world, point(6.5, 2.8, 0.0), point(12.0, 3.0, 8.0))
+    let map = map_of(world)?
+    let below = point(9.0, 0.0, 2.0)
+    let above = point(9.0, 3.0, 2.0)
+    assert map.height_at(below) == .Some(0.0) && map.height_at(above) == .Some(3.0)
+    assert connects(map, point(1.0, 0.0, 2.0), above)
+    assert connects(map, point(1.0, 0.0, 2.0), below)
+    let .Some(half) = map.height_at(point(4.15, 1.6, 6.0)) else { assert false; return }
+    assert std.f32.abs(half - 1.6) < 0.01
+}
+
+priv fn rooms(door: f32) -> World {
+    let world = World {}
+    add_ground(mut world, 0.0, 0.0, 10.0, 6.0)
+    add_wall(mut world, 5.0, 0.0, 5.0, 3.0 - door / 2.0)
+    add_wall(mut world, 5.0, 3.0 + door / 2.0, 5.0, 6.0)
+    world
+}
+
+test "nav.mesh: a door that is wide enough lets through, and one that is not does not" {
+    let (left, right) = (point(2.0, 0.0, 3.0), point(8.0, 0.0, 3.0))
+    assert connects(map_of(rooms(1.0))?, left, right)
+    assert !connects(map_of(rooms(0.55))?, left, right)
+    let slim = Who { radius: 0.15 }
+    assert connects(map_of(rooms(0.55), slim)?, left, right)
+}
+
+test "nav.mesh: no floor under a ceiling that is too low" {
+    for (ceiling, fits) in [(1.6f32, false), (2.0, true)] {
+        let world = World {}
+        add_ground(mut world, 0.0, 0.0, 10.0, 10.0)
+        add_box(mut world, point(3.0, ceiling, 3.0), point(7.0, ceiling + 0.2, 7.0))
+        let map = map_of(world)?
+        assert (map.height_at(point(5.0, 0.0, 5.0)) == .Some(0.0)) == fits
+    }
+}
+
+test "nav.mesh: a slope is walked on unless it is too steep, and its height is right" {
+    for (rise, fits) in [(3.0f32, true), (12.0, false)] {
+        let world = World {}
+        add_ground(mut world, 0.0, 0.0, 6.0, 6.0, 0.0, rise)
+        let map = map_of(world)?
+        for x in [1.0f32, 2.3, 3.0, 4.7] {
+            let height = x * rise / 6.0
+            let found = map.height_at(point(x, height, 3.0))
+            assert found.is_some() == fits
+            if found is .Some(y) { assert std.f32.abs(y - height) < 0.01 }
+        }
+    }
+}
+
+/// How far a place on the ground is from a line between two points.
+priv fn from_line(place: math.Vec2, a: math.Vec2, b: math.Vec2) -> f32 {
+    let along = b.sub(a)
+    let t = std.f32.clamp(place.sub(a).dot(along) / along.length_sq(), 0.0, 1.0)
+    place.distance(a.add(along.scale(t)))
+}
+
+test "nav.mesh: beside slanted walls nobody comes closer than their radius, and little space is lost" {
+    let world = World {}
+    add_ground(mut world, 0.0, 0.0, 20.0, 20.0)
+    let walls = [
+        (3.0f32, 4.0f32, 9.0f32, 7.0f32)
+        (12.0, 3.0, 15.0, 11.0)
+        (4.0, 16.0, 10.0, 10.0)
+        (13.0, 17.0, 17.0, 14.3)
+    ]
+    for (x0, z0, x1, z1) in walls { add_wall(mut world, x0, z0, x1, z1) }
+    let map = map_of(world)?
+    let who = map.who()
+    let cell = map.ground.cell
+    let state: u64 = 3
+    let on: u64 = 0
+    let worst: f32 = 0.0
+    for _ in 0..20_000 {
+        let x = (chance(mut state) % 20_000).to_f32() / 1000.0
+        let z = (chance(mut state) % 20_000).to_f32() / 1000.0
+        let place = math.Vec2 { x, y: z }
+        let closest = std.num.min(std.num.min(x, 20.0 - x), std.num.min(z, 20.0 - z))
+        for (x0, z0, x1, z1) in walls {
+            closest = std.num.min(
+                closest,
+                from_line(place, math.Vec2 { x: x0, y: z0 }, math.Vec2 { x: x1, y: z1 }),
+            )
+        }
+        let is_on = map.height_at(point(x, 0.0, z)).is_some()
+        if is_on {
+            on += 1
+            assert closest >= who.radius - 0.001
+        }
+        if !is_on { worst = std.num.max(worst, closest) }
+    }
+    // A blocked cell reaches up to 1.4 cells off its wall, and distances go from side to side of cells.
+    assert on > 15_000 && worst <= who.radius + 2.5 * cell
+}
+
+test "nav.mesh: kinds of ground and doors can be changed" {
+    let world = rooms(1.0)
+    let map = map_of(world)?
+    let (left, right) = (point(2.0, 0.0, 3.0), point(8.0, 0.0, 3.0))
+    let door = Area { low: point(4.9, 0.0, 2.5), high: point(5.1, 2.0, 3.5) }
+    map.block(door)
+    assert !connects(map, left, right) && map.height_at(point(4.8, 0.0, 3.0)).is_none()
+    map.block(door)
+    map.unblock(door)
+    assert !connects(map, left, right)
+    map.unblock(door)
+    assert connects(map, left, right)
+
+    map.set_kind(Area { low: point(1.0, -0.1, 1.0), high: point(3.0, 0.1, 5.0) }, 2u8)
+    let muddy: Vec<f32> = []
+    map.each_rect({ corners, kind =>
+        if kind == 2 {
+            muddy.push(corners[0].x)
+            muddy.push(corners[2].x)
+        }
+    })
+    assert !muddy.is_empty()
+    for x in muddy { assert x > 0.8 && x < 3.2 }
+}
+
+test "nav.mesh: what makes no sense is refused with a reason" {
+    let world = World {}
+    add_ground(mut world, 0.0, 0.0, 4.0, 4.0)
+    assert why_not(world.points, [], Who {}).contains("triangles")
+    assert why_not([point(std.f32.NAN, 0.0, 0.0)], [0u32, 0, 0], Who {}).contains("not a number")
+    assert why_not(world.points, [0u32, 1, 9], Who {}).contains("not there")
+    let wide = [point(0.0, 0.0, 0.0), point(100_000.0, 0.0, 0.0), point(0.0, 0.0, 100_000.0)]
+    assert why_not(wide, [0u32, 1, 2], Who {}).contains("too large")
+}
+
+priv fn why_not(points: [math.Vec3], triangles: [u32], who: Who) -> str {
+    let outcome = try Map.of_triangles(points, triangles, who)
+    let .Err(bad) = outcome else { return "" }
+    bad.why
+}

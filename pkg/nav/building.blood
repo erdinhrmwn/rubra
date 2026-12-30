@@ -1,0 +1,208 @@
+/// The first step to a map: what is solid in each column of cells, from triangles.
+namespace rubra.nav
+
+/// Surfaces closer than this are the same one, in metres.
+priv const SAME: f32 = 0.01
+
+/// More columns than this would ask for gigabytes.
+priv const MOST_COLUMNS: u64 = 256_000_000
+
+/// Who is to walk on a map. The words mean the same as for a walker.
+@derive(Copy)
+pub struct Who {
+    /// Half of how wide, and how tall, in metres.
+    pub radius: f32 = 0.3
+    pub height: f32 = 1.75
+    /// What is no higher than this is walked up like a stair.
+    pub stair: f32 = 0.32
+    /// Steeper ground than this does not hold, in radians.
+    pub steepest: f32 = 0.87
+}
+
+/// The columns that the map is made of.
+@derive(Copy)
+priv struct Ground {
+    low_x: f32
+    low_z: f32
+    /// How long the sides of a cell are.
+    cell: f32
+    across: u64
+    down: u64
+}
+
+/// What one triangle fills of one column.
+@derive(Copy)
+priv struct Piece {
+    column: u32
+    low: f32
+    high: f32
+    /// How high the triangle is at the middle of the cell.
+    middle: f32
+    /// Flat enough to stand on and facing up, or the same facing down.
+    holds: bool
+    closes: bool
+    kind: u8
+}
+
+/// A place in one column where one could stand: how high, how high the next thing above begins, and of what
+/// kind.
+@derive(Copy)
+priv struct Top { column: u32, y: f32, room: f32, kind: u8 }
+
+/// Cuts a polygon off at `bound` along x or z, and keeps what is above it or what is below.
+priv fn cut(
+    from: Vec<math.Vec3>,
+    mut into: Vec<math.Vec3>,
+    along_x: bool,
+    bound: f32,
+    keep_above: bool,
+) {
+    into.clear()
+    let count = from.len()
+    for i in 0..count {
+        let one = from[i]
+        let two = from[(i + 1) % count]
+        let a = if along_x { one.x } else { one.z }
+        let b = if along_x { two.x } else { two.z }
+        let one_in = if keep_above { a >= bound } else { a <= bound }
+        let two_in = if keep_above { b >= bound } else { b <= bound }
+        if one_in { into.push(one) }
+        if one_in != two_in { into.push(one.lerp(two, (bound - a) / (b - a))) }
+    }
+}
+
+/// Twice the area as seen from above.
+priv fn area_from_above(polygon: Vec<math.Vec3>) -> f32 {
+    let sum: f32 = 0.0
+    for i in 2..polygon.len() {
+        let one = polygon[i - 1].sub(polygon[0])
+        let two = polygon[i].sub(polygon[0])
+        sum += std.f32.abs(one.x * two.z - one.z * two.x)
+    }
+    sum
+}
+
+priv fn cell_of_line(at: f32, low: f32, cell: f32, count: u64) -> u64 {
+    let index = std.f32.floor((at - low) / cell)
+    std.f32.clamp(index, 0.0, (count - 1).to_f32()).to_u64()
+}
+
+/// Which columns a triangle fills, and from where to where.
+priv fn pieces_of(
+    ground: Ground,
+    corners: [math.Vec3; 3],
+    steepest_cos: f32,
+    kind: u8,
+    mut pieces: Vec<Piece>,
+) {
+    let (a, b, c) = (corners[0], corners[1], corners[2])
+    let normal = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+    if normal == math.Vec3.ZERO { return }
+    let low = a.min(b).min(c)
+    let high = a.max(b).max(c)
+    let holds = normal.y >= steepest_cos
+    let closes = -normal.y >= steepest_cos
+
+    let whole: Vec<math.Vec3> = [a, b, c]
+    let half: Vec<math.Vec3> = []
+    let row: Vec<math.Vec3> = []
+    let part: Vec<math.Vec3> = []
+    let first_z = cell_of_line(low.z, ground.low_z, ground.cell, ground.down)
+    let last_z = cell_of_line(high.z, ground.low_z, ground.cell, ground.down)
+    let first_x = cell_of_line(low.x, ground.low_x, ground.cell, ground.across)
+    let last_x = cell_of_line(high.x, ground.low_x, ground.cell, ground.across)
+    // A triangle that has an area from above fills no cell that it only touches along a line.
+    let least = if std.f32.abs(normal.y) > 0.001 { ground.cell * ground.cell * 0.0001 } else { -1.0 }
+
+    for z in first_z..=last_z {
+        let bottom = ground.low_z + z.to_f32() * ground.cell
+        cut(whole, mut half, false, bottom, true)
+        cut(half, mut row, false, bottom + ground.cell, false)
+        if row.is_empty() { continue }
+        for x in first_x..=last_x {
+            let left = ground.low_x + x.to_f32() * ground.cell
+            cut(row, mut half, true, left, true)
+            cut(half, mut part, true, left + ground.cell, false)
+            if part.is_empty() || area_from_above(part) <= least { continue }
+
+            let bottom_y = part[0].y
+            let top_y = part[0].y
+            for point in part {
+                bottom_y = std.num.min(bottom_y, point.y)
+                top_y = std.num.max(top_y, point.y)
+            }
+            let middle = if std.f32.abs(normal.y) > 0.001 {
+                let dx = left + ground.cell * 0.5 - a.x
+                let dz = bottom + ground.cell * 0.5 - a.z
+                std.f32.clamp(a.y - (normal.x * dx + normal.z * dz) / normal.y, bottom_y, top_y)
+            } else {
+                top_y
+            }
+            let column = (z * ground.across + x).to_u32()
+            pieces.push(Piece { column, low: bottom_y, high: top_y, middle, holds, closes, kind })
+        }
+    }
+}
+
+/// The places to stand on, column by column and in each from low to high.
+priv fn tops_of(ground: Ground, pieces: Vec<Piece>, height: f32) -> Vec<Top> {
+    // Sorted by column with a count of each, and then by height within each column.
+    let columns = ground.across * ground.down
+    let starts = Vec.filled(columns + 1, 0u32)
+    for piece in pieces { starts[piece.column.to_u64()] += 1 }
+    let sum: u32 = 0
+    for at in 0..starts.len() {
+        sum += starts[at]
+        starts[at] = sum
+    }
+    let order = Vec.filled(pieces.len(), 0u32)
+    for i in 0..pieces.len() {
+        let column = pieces[i].column.to_u64()
+        starts[column] -= 1
+        order[starts[column].to_u64()] = i.to_u32()
+    }
+
+    let tops: Vec<Top> = []
+    for column in 0..columns {
+        let (first, end) = (starts[column].to_u64(), starts[column + 1].to_u64())
+        for i in first + 1..end {
+            let moved = order[i]
+            let at = i
+            while at > first && pieces[order[at - 1].to_u64()].low > pieces[moved.to_u64()].low {
+                order[at] = order[at - 1]
+                at -= 1
+            }
+            order[at] = moved
+        }
+        stand_on(pieces, order, first, end, height, mut tops)
+    }
+    tops
+}
+
+/// Joins what overlaps in one column into solid stretches, and notes those whose upper side holds.
+priv fn stand_on(pieces: Vec<Piece>, order: Vec<u32>, first: u64, end: u64, height: f32, mut tops: Vec<Top>) {
+    let start = first
+    while start < end {
+        let high = pieces[order[start].to_u64()].high
+        let next = start + 1
+        while next < end && pieces[order[next].to_u64()].low <= high + SAME {
+            high = std.num.max(high, pieces[order[next].to_u64()].high)
+            next += 1
+        }
+        let room = if next < end { pieces[order[next].to_u64()].low } else { std.f32.INFINITY }
+
+        let found: Option<u64> = .None
+        let closed = false
+        for i in start..next {
+            let piece = pieces[order[i].to_u64()]
+            if piece.high < high - SAME { continue }
+            if piece.closes { closed = true }
+            if piece.holds { found = .Some(order[i].to_u64()) }
+        }
+        start = next
+        let .Some(at) = found else { continue }
+        if closed || room - high < height { continue }
+        let piece = pieces[at]
+        tops.push(Top { column: piece.column, y: piece.middle, room, kind: piece.kind })
+    }
+}

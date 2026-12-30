@@ -1,0 +1,161 @@
+/// The second step: which places to stand on are linked, and which are far enough from every edge and wall.
+namespace rubra.nav
+
+/// No floor that way.
+priv const NONE: u32 = 4_294_967_295
+
+/// A place to stand in one column, linked to those beside it that one can walk to.
+@derive(Copy)
+priv struct Floor {
+    x: u32
+    z: u32
+    y: f32
+    room: f32
+    kind: u8
+    /// East, west, north (towards larger z) and south.
+    links: [u32; 4]
+}
+
+/// The cell that way, as a step along x and z.
+priv fn toward(side: u64) -> (i64, i64) {
+    match side {
+        0 => (1, 0),
+        1 => (-1, 0),
+        2 => (0, 1),
+        _ => (0, -1),
+    }
+}
+
+/// Floors from tops, each linked to the closest in height that can be walked to in each of four directions.
+priv fn linked(ground: Ground, tops: Vec<Top>, who: Who) -> Vec<Floor> {
+    let starts = Vec.filled(ground.across * ground.down + 1, 0u32)
+    for top in tops { starts[top.column.to_u64() + 1] += 1 }
+    for at in 1..starts.len() { starts[at] += starts[at - 1] }
+
+    let floors: Vec<Floor> = []
+    for top in tops {
+        let column = top.column.to_u64()
+        floors.push(Floor {
+            x: (column % ground.across).to_u32()
+            z: (column / ground.across).to_u32()
+            y: top.y
+            room: top.room
+            kind: top.kind
+            links: [NONE, NONE, NONE, NONE]
+        })
+    }
+    for i in 0..floors.len() {
+        let floor = floors[i]
+        for side in 0u64..4 {
+            let (dx, dz) = toward(side)
+            let x = floor.x.to_i64() + dx
+            let z = floor.z.to_i64() + dz
+            if x < 0 || z < 0 || x >= ground.across.to_i64() || z >= ground.down.to_i64() { continue }
+
+            let column = z.to_u64() * ground.across + x.to_u64()
+            let closest = who.stair
+            for j in starts[column].to_u64()..starts[column + 1].to_u64() {
+                let other = floors[j]
+                let step = std.f32.abs(other.y - floor.y)
+                let room = std.num.min(floor.room, other.room) - std.num.max(floor.y, other.y)
+                if step > closest || room < who.height { continue }
+                closest = step
+                floors[i].links[side] = j.to_u32()
+            }
+        }
+    }
+    // A link counts only when both ends agree.
+    for i in 0..floors.len() {
+        for side in 0u64..4 {
+            let other = floors[i].links[side]
+            if other == NONE { continue }
+            if floors[other.to_u64()].links[side ^ 1] != i.to_u32() { floors[i].links[side] = NONE }
+        }
+    }
+    floors
+}
+
+/// How far two cells are apart at their closest, when they are `x` and `z` cells apart.
+priv fn gap(x: i64, z: i64, cell: f32) -> f32 {
+    let across = std.num.max(std.num.max(x, -x) - 1, 0).to_f32()
+    let along = std.num.max(std.num.max(z, -z) - 1, 0).to_f32()
+    cell * std.f32.sqrt(across * across + along * along)
+}
+
+/// The floor two steps away over either of the two ways there.
+priv fn cornerwise(floors: Vec<Floor>, from: u64, first: u64, second: u64) -> bool {
+    let one = floors[from].links[first]
+    if one != NONE && floors[one.to_u64()].links[second] != NONE { return true }
+    let two = floors[from].links[second]
+    two != NONE && floors[two.to_u64()].links[first] != NONE
+}
+
+/// Takes away the floors that are closer than `radius` to a cell that cannot be walked to.
+priv fn shrunk(floors: Vec<Floor>, radius: f32, cell: f32) -> Vec<Floor> {
+    // For each floor the closest blocked cell that was found, and how far it is.
+    let near: Vec<(i64, i64)> = Vec.filled(floors.len(), (0i64, 0i64))
+    let far = Vec.filled(floors.len(), std.f32.INFINITY)
+    let queue: Vec<u32> = []
+    for i in 0..floors.len() {
+        let floor = floors[i]
+        let at: Option<(i64, i64)> = blocked_beside(floors, i)
+        let .Some((dx, dz)) = at else { continue }
+        near[i] = (floor.x.to_i64() + dx, floor.z.to_i64() + dz)
+        far[i] = 0.0
+        queue.push(i.to_u32())
+    }
+
+    let next: u64 = 0
+    while next < queue.len() {
+        let from = queue[next].to_u64()
+        next += 1
+        let (x, z) = near[from]
+        for side in 0u64..4 {
+            let other = floors[from].links[side]
+            if other == NONE { continue }
+            let to = other.to_u64()
+            let here = gap(x - floors[to].x.to_i64(), z - floors[to].z.to_i64(), cell)
+            if here >= far[to] || here >= radius { continue }
+            near[to] = (x, z)
+            far[to] = here
+            queue.push(other)
+        }
+    }
+    kept(floors, far, radius)
+}
+
+/// A step to a cell next to this floor that it has no link to.
+priv fn blocked_beside(floors: Vec<Floor>, at: u64) -> Option<(i64, i64)> {
+    for side in 0u64..4 {
+        if floors[at].links[side] == NONE { return .Some(toward(side)) }
+    }
+    for (first, second) in [(0u64, 2u64), (0, 3), (1, 2), (1, 3)] {
+        if cornerwise(floors, at, first, second) { continue }
+        let (x, _) = toward(first)
+        let (_, z) = toward(second)
+        return .Some((x, z))
+    }
+    .None
+}
+
+/// The floors that are at least `radius` from what blocks, with their links renumbered.
+priv fn kept(floors: Vec<Floor>, far: Vec<f32>, radius: f32) -> Vec<Floor> {
+    let number = Vec.filled(floors.len(), NONE)
+    let count: u32 = 0
+    for i in 0..floors.len() {
+        if far[i] < radius - 0.0001 { continue }
+        number[i] = count
+        count += 1
+    }
+    let left: Vec<Floor> = []
+    for i in 0..floors.len() {
+        if number[i] == NONE { continue }
+        let floor = floors[i]
+        for side in 0u64..4 {
+            let other = floor.links[side]
+            if other != NONE { floor.links[side] = number[other.to_u64()] }
+        }
+        left.push(floor)
+    }
+    left
+}
