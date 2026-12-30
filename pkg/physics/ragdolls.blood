@@ -1,0 +1,205 @@
+/// Somebody made of limbs in a world: they follow a movement, fall when they are let go, and get up into a
+/// movement again.
+namespace rubra.physics
+
+/// How much of their speed limbs lose in a second, as flesh is no spring.
+priv const LIMB_DRAG: f32 = 0.1
+priv const LIMB_SPIN_DRAG: f32 = 1.5
+/// Teams of ragdolls begin here, so that they are none that a game counts.
+priv const FIRST_DOLL_TEAM: u32 = 0x8000_0000
+
+/// What a ragdoll does right now.
+@derive(Copy)
+priv enum DollWay {
+    Following
+    Falling
+    /// For so many seconds of all that it takes.
+    Rising { passed: f32, seconds: f32 }
+}
+
+/// The limbs of somebody as bodies of a world.
+pub struct Ragdoll {
+    /// The entity of each limb, in the order of `Limbs`.
+    pub entities: Vec<rubra.core.Entity>
+    priv joints: Vec<rubra.core.Entity>
+    priv limbs: Limbs
+    priv way: DollWay
+    /// Where they lay when they began to get up.
+    priv from: Vec<rubra.core.Placing>
+}
+
+/// Puts limbs into a world, each at its place. They go through each other, and at first they follow, see
+/// `follow`.
+///
+///     let doll = rubra.physics.Ragdoll.new(mut world, mut entities, limbs, places)
+///     doll.fall(mut world)
+pub fn Ragdoll.new(
+    mut world: World,
+    mut entities: rubra.core.Entities,
+    limbs: Limbs,
+    places: [rubra.core.Placing],
+    filter: Filter = Filter.PROP,
+) -> Ragdoll requires places.len() == limbs.len() {
+    let all: Vec<rubra.core.Entity> = []
+    for i in 0..limbs.len() { all.push(entities.spawn()) }
+    let team = FIRST_DOLL_TEAM | all[0].index
+    for i in 0..limbs.len() {
+        let limb: view Limb = limbs.all[i]
+        let body = Body.with_mass(
+            Body { kind: .Driven, shape: limb.shape.clone(), position: places[i].position },
+            limb.mass,
+        )
+        world.add(all[i], Body {
+            rotation: places[i].rotation
+            material: Material.FLESH
+            friction: world.surfaces.of(Material.FLESH).friction
+            filter: Filter { team, ..filter }
+            drag: LIMB_DRAG
+            spin_drag: LIMB_SPIN_DRAG
+            ..body
+        })
+    }
+    let joints = [ entities.spawn() for _ in 1..limbs.len() ]
+    Ragdoll { entities: move all, joints: move joints, limbs: limbs.clone(), way: .Following, from: [] }
+}
+
+/// Takes all limbs out of the world, and gives their entities back.
+pub fn Ragdoll.remove(mut doll: Ragdoll, mut world: World, mut entities: rubra.core.Entities) {
+    for joint in doll.joints { let _ = entities.despawn(joint) }
+    for entity in doll.entities {
+        let _ = world.remove(entity)
+        let _ = entities.despawn(entity)
+    }
+    doll.entities.clear()
+    doll.joints.clear()
+}
+
+/// Brings the limbs to these places with the next step of `seconds`, and lets them push aside what is loose.
+/// Call it before each step. While they get up they come closer to the places from step to step, and while
+/// they fall nothing happens.
+pub fn Ragdoll.follow(
+    mut doll: Ragdoll,
+    mut world: World,
+    places: [rubra.core.Placing],
+    seconds: f32,
+) requires seconds > 0.0 && places.len() == doll.entities.len() {
+    let part: f32 = 1.0
+    match doll.way {
+        .Falling => { return }
+        .Following => ()
+        .Rising { passed, seconds: all } => {
+            let now = passed + seconds
+            let along = std.num.min(now / all, 1.0)
+            // Slowly at first, and slowly at the end.
+            part = along * along * (3.0 - 2.0 * along)
+            doll.way = if along < 1.0 { .Rising { passed: now, seconds: all } } else { .Following }
+        }
+    }
+    for i in 0..doll.entities.len() {
+        let .Some(slot) = slot_in(world, doll.entities[i]) else { continue }
+        let (position, rotation) = (places[i].position, places[i].rotation)
+        if part < 1.0 {
+            position = doll.from[i].position.lerp(position, part)
+            rotation = doll.from[i].rotation.slerp(rotation, part)
+        }
+        let way = position.sub(world.bodies[slot].position)
+        world.bodies[slot].spin = turn_between(world.bodies[slot].rotation, rotation).scale(1.0 / seconds)
+        drive(mut world, slot, way.scale(1.0 / seconds))
+    }
+}
+
+/// Lets go of the limbs, with the speed that they have. They hang on each other by their joints.
+pub fn Ragdoll.fall(mut doll: Ragdoll, mut world: World) {
+    if doll.way is .Falling { return }
+    doll.way = .Falling
+    for entity in doll.entities { let _ = world.edit(entity, { mut body => body.kind = .Loose }) }
+    for i in 1..doll.entities.len() {
+        let limb: view Limb = doll.limbs.all[i]
+        let on = limb.on ?? 0
+        let joint = joint_of_limb(doll.limbs.all[on], limb, doll.entities[on], doll.entities[i])
+        let _ = world.join(doll.joints[i - 1], joint)
+    }
+}
+
+/// Lets somebody fall as something hits one of their limbs with `push` newton seconds at a place.
+pub fn Ragdoll.knock(
+    mut doll: Ragdoll,
+    mut world: World,
+    limb: u64,
+    push: math.Vec3,
+    at: math.Vec3,
+) requires limb < doll.entities.len() {
+    doll.fall(mut world)
+    let _ = world.push_at(doll.entities[limb], push, at)
+}
+
+/// Lets somebody who lies there come back into a movement within `seconds`. Go on calling `follow` for that.
+pub fn Ragdoll.rise(mut doll: Ragdoll, mut world: World, seconds: f32 = 0.6) requires seconds > 0.0 {
+    if !(doll.way is .Falling) { return }
+    doll.from.clear()
+    for joint in doll.joints { let _ = world.unjoin(joint) }
+    for entity in doll.entities {
+        let place = rubra.core.Placing {}
+        let _ = world.edit(entity, { mut body =>
+            body.kind = .Driven
+            body.velocity = math.Vec3.ZERO
+            body.spin = math.Vec3.ZERO
+            place = rubra.core.Placing { position: body.position, rotation: body.rotation }
+        })
+        doll.from.push(place)
+    }
+    doll.way = .Rising { passed: 0.0, seconds }
+}
+
+/// Whether nothing holds the limbs but their joints.
+pub fn Ragdoll.is_falling(doll: Ragdoll) -> bool { doll.way is .Falling }
+
+/// Whether somebody is on the way back into a movement.
+pub fn Ragdoll.is_rising(doll: Ragdoll) -> bool { doll.way is .Rising { .. } }
+
+/// Where each limb is after the last step, into `out`, which is emptied before.
+pub fn Ragdoll.places(doll: Ragdoll, world: World, mut out: Vec<rubra.core.Placing>) {
+    out.clear()
+    for entity in doll.entities {
+        let .Some(body) = world.body(entity) else {
+            out.push(rubra.core.Placing {})
+            continue
+        }
+        out.push(rubra.core.Placing { position: body.position, rotation: body.rotation })
+    }
+}
+
+/// Which limb an entity is, such as that of a `Hit`.
+pub fn Ragdoll.limb_of(doll: Ragdoll, entity: rubra.core.Entity) -> Option<u64> {
+    doll.entities.find_index({ own => own == entity })
+}
+
+/// The joint between two limbs, with its angles as they stand at rest.
+priv fn joint_of_limb(one: Limb, other: Limb, a: rubra.core.Entity, b: rubra.core.Entity) -> Joint {
+    let (back_a, back_b) = (one.rotation.conjugate(), other.rotation.conjugate())
+    let plain = Joint {
+        kind: .Weld
+        one: a
+        other: b
+        on_one: .Some(back_a.mul_vec3(other.joint.sub(one.position)))
+        on_other: .Some(back_b.mul_vec3(other.joint.sub(other.position)))
+        turn: .Some(back_a.mul(other.rotation))
+    }
+    match other.bend {
+        .Stiff => plain
+        .Hinge { along, least, most } => {
+            Joint { kind: .Hinge, along: back_a.mul_vec3(along), least, most, ..plain }
+        }
+        .Shoulder { along, across, leans, turns } => {
+            Joint {
+                kind: .Shoulder
+                along: back_a.mul_vec3(along)
+                across: .Some(back_a.mul_vec3(across))
+                leans
+                least: -turns
+                most: turns
+                ..plain
+            }
+        }
+    }
+}

@@ -1380,6 +1380,133 @@ pub fn World.joint_at(world: World, entity: rubra.core.Entity) -> Option<f32>
 How far a joint is from rest now: the angle of a hinge or of how far a shoulder is turned around itself,
 how far a slider went along, or how long a rod, a spring or a rope is. 0 for all others.
 
+## Bend
+
+```blood
+@derive(Copy)
+pub enum Bend {
+    /// Not at all.
+    Stiff
+    /// Around a line, such as a knee.
+    Hinge { along: math.Vec3, least: f32, most: f32 }
+    /// It leans away from a line to every side and turns around itself, such as an arm in its shoulder.
+    /// Around `across` it leans by up to `leans.x`, and around what is across both by up to `leans.y`.
+    Shoulder { along: math.Vec3, across: math.Vec3, leans: math.Vec2, turns: f32 }
+}
+```
+
+How a limb moves against the one that it hangs on. All angles are 0 as somebody stands at rest.
+
+## Limb
+
+```blood
+pub struct Limb {
+    pub name: str
+    pub shape: Shape
+    /// Kilograms.
+    pub mass: f32
+    /// Where the shape has 0, and how it is turned, at rest.
+    pub position: math.Vec3
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    /// The number of the limb that it hangs on, which comes before it. The first one hangs on nothing.
+    pub on: Option<u64> = .None
+    /// Where the two are joined at rest.
+    pub joint: math.Vec3 = math.Vec3.ZERO
+    pub bend: Bend = .Stiff
+}
+```
+
+A part of somebody, such as a forearm.
+
+## Limbs
+
+```blood
+pub struct Limbs { priv all: Vec<Limb> }
+```
+
+All limbs of somebody.
+
+## LimbHit
+
+```blood
+@derive(Copy)
+pub struct LimbHit { pub limb: u64, pub distance: f32, pub at: math.Vec3, pub normal: math.Vec3 }
+```
+
+Which limb a ray met, and where.
+
+## Limbs.new
+
+```blood
+pub fn Limbs.new(all: Vec<Limb>) -> Option<Limbs>
+```
+
+These limbs, when they can be: the first hangs on nothing and each other one on one before it, and all
+have a size and a mass.
+
+## Limbs.person
+
+```blood
+pub fn Limbs.person(height: f32 = 1.8, mass: f32 = 75.0) -> Limbs requires height > 0.1 && mass > 0.0
+```
+
+Ten limbs of somebody who stands upright, looks towards `z` and lets the arms hang: `torso`, `head`, and
+left and right `upper_arm`, `lower_arm`, `thigh` and `shin`. Hands and feet belong to the last of each.
+
+## Limbs.len
+
+```blood
+pub fn Limbs.len(limbs: Limbs) -> u64
+```
+
+How many there are.
+
+## Limbs.limb
+
+```blood
+pub fn Limbs.limb(limbs: Limbs, i: u64) -> view Limb from { limbs } requires i < limbs.len()
+```
+
+One of them, to read.
+
+## Limbs.find
+
+```blood
+pub fn Limbs.find(
+    limbs: Limbs,
+    name: str,
+) -> Option<u64>
+```
+
+The number of the limb with this name.
+
+## Limbs.at_rest
+
+```blood
+pub fn Limbs.at_rest(limbs: Limbs, place: rubra.core.Placing) -> Vec<rubra.core.Placing>
+```
+
+Where each limb is while somebody stands at rest at a place. How large the place is does not count.
+
+## Limbs.cast
+
+```blood
+pub fn Limbs.cast(
+    limbs: Limbs,
+    places: [rubra.core.Placing],
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = FAR,
+) -> Option<LimbHit> requires places.len() == limbs.len()
+```
+
+The first limb that a ray from `from` in `direction` meets within `far` metres, while they are at
+`places`. None of them has to be in a world for that, so they cost nothing while nobody shoots.
+
+```blood
+if limbs.cast(places, muzzle, forward, 200.0) is .Some(hit) && hit.limb == head { points += 100 }
+```
+
 ## Line
 
 ```blood
@@ -1483,6 +1610,122 @@ pub fn World.travels(world: World, entity: rubra.core.Entity) -> bool
 ```
 
 Whether a body is still on its way to some stop.
+
+## Ragdoll
+
+```blood
+pub struct Ragdoll {
+    /// The entity of each limb, in the order of `Limbs`.
+    pub entities: Vec<rubra.core.Entity>
+}
+```
+
+The limbs of somebody as bodies of a world.
+
+## Ragdoll.new
+
+```blood
+pub fn Ragdoll.new(
+    mut world: World,
+    mut entities: rubra.core.Entities,
+    limbs: Limbs,
+    places: [rubra.core.Placing],
+    filter: Filter = Filter.PROP,
+) -> Ragdoll requires places.len() == limbs.len()
+```
+
+Puts limbs into a world, each at its place. They go through each other, and at first they follow, see
+`follow`.
+
+```blood
+let doll = rubra.physics.Ragdoll.new(mut world, mut entities, limbs, places)
+doll.fall(mut world)
+```
+
+## Ragdoll.remove
+
+```blood
+pub fn Ragdoll.remove(mut doll: Ragdoll, mut world: World, mut entities: rubra.core.Entities)
+```
+
+Takes all limbs out of the world, and gives their entities back.
+
+## Ragdoll.follow
+
+```blood
+pub fn Ragdoll.follow(
+    mut doll: Ragdoll,
+    mut world: World,
+    places: [rubra.core.Placing],
+    seconds: f32,
+) requires seconds > 0.0 && places.len() == doll.entities.len()
+```
+
+Brings the limbs to these places with the next step of `seconds`, and lets them push aside what is loose.
+Call it before each step. While they get up they come closer to the places from step to step, and while
+they fall nothing happens.
+
+## Ragdoll.fall
+
+```blood
+pub fn Ragdoll.fall(mut doll: Ragdoll, mut world: World)
+```
+
+Lets go of the limbs, with the speed that they have. They hang on each other by their joints.
+
+## Ragdoll.knock
+
+```blood
+pub fn Ragdoll.knock(
+    mut doll: Ragdoll,
+    mut world: World,
+    limb: u64,
+    push: math.Vec3,
+    at: math.Vec3,
+) requires limb < doll.entities.len()
+```
+
+Lets somebody fall as something hits one of their limbs with `push` newton seconds at a place.
+
+## Ragdoll.rise
+
+```blood
+pub fn Ragdoll.rise(mut doll: Ragdoll, mut world: World, seconds: f32 = 0.6) requires seconds > 0.0
+```
+
+Lets somebody who lies there come back into a movement within `seconds`. Go on calling `follow` for that.
+
+## Ragdoll.is_falling
+
+```blood
+pub fn Ragdoll.is_falling(doll: Ragdoll) -> bool
+```
+
+Whether nothing holds the limbs but their joints.
+
+## Ragdoll.is_rising
+
+```blood
+pub fn Ragdoll.is_rising(doll: Ragdoll) -> bool
+```
+
+Whether somebody is on the way back into a movement.
+
+## Ragdoll.places
+
+```blood
+pub fn Ragdoll.places(doll: Ragdoll, world: World, mut out: Vec<rubra.core.Placing>)
+```
+
+Where each limb is after the last step, into `out`, which is emptied before.
+
+## Ragdoll.limb_of
+
+```blood
+pub fn Ragdoll.limb_of(doll: Ragdoll, entity: rubra.core.Entity) -> Option<u64>
+```
+
+Which limb an entity is, such as that of a `Hit`.
 
 ## World.in_box
 

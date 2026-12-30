@@ -220,6 +220,26 @@ let _ = world.edit_joint(axle, { mut j => j.motor_speed = wind * 0.3 })
 With `hertz` they have a spring that drives them to `goal`, a shoulder one that brings it back to rest, and what holds firmly otherwise gives way. It swings so often in a second whatever
 hangs on it. `damping` says how much of that is lost: at 0 it swings on and on, and at 1 it comes back without swinging over.
 
+### Let somebody fall
+
+`Limbs` are the parts of somebody, given as they stand at rest: ten of them from `Limbs.person`, or your own from `Limbs.new`. A `Ragdoll` puts them into a world, where they follow a
+movement, fall when they are let go, and get up into the movement again.
+
+<!-- at hand: mut world: rubra.physics.World, mut entities: rubra.core.Entities, seconds: f32, shot: rubra.physics.Hit, forward: math.Vec3 -->
+```blood
+let limbs = rubra.physics.Limbs.person(1.8, 75.0)
+let places = limbs.at_rest(rubra.core.Placing.at(math.Vec3.new(0.0, 0.0, -2.0)))
+let doll = rubra.physics.Ragdoll.new(mut world, mut entities, limbs, places)
+// Before each step, while they move by themselves:
+doll.follow(mut world, places, seconds)
+if doll.limb_of(shot.entity) is .Some(limb) { doll.knock(mut world, limb, forward.scale(8.0), shot.at) }
+// Later, and `follow` in each step after that:
+doll.rise(mut world, 0.6)
+```
+
+`Limbs.cast` says which limb a ray meets while they are at some places. They need not be in a world for that, so a shot can know head, body, arm and leg of a hundred people who cost nothing
+while nobody shoots. `rubra.scene` does all of this for figures with bones.
+
 ### Send a lift
 
 <!-- at hand: mut world: rubra.physics.World, lift: rubra.core.Entity, low: math.Vec3, high: math.Vec3 -->
@@ -336,5 +356,5 @@ shows it again.
 
 | Stage | |
 |---:|---|
-| 8b | `physics.ragdolls`, `physics.cloth`, `physics.vehicles`, `physics.hit-shapes` |
+| 8b | `physics.cloth`, `physics.vehicles` |
 | 8c | `physics.terrain` |

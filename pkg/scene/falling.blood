@@ -1,0 +1,421 @@
+/// Somebody with a figure of bones: they fall limb by limb, get up again, and a shot knows which limb it met.
+namespace rubra.scene
+
+/// How far below the torso the ground is looked for, as a part of how high it is when somebody stands.
+priv const LOOKS_DOWN: f32 = 1.5
+/// So much further than a limb at rest an outstretched one may be from the middle of all.
+priv const STRETCHED: f32 = 1.6
+
+/// What `Stage.shoot` met.
+@derive(Copy)
+pub struct Shot {
+    /// With the thing itself in `entity`, also when a limb was met.
+    pub hit: rubra.physics.Hit
+    /// Its number in `Stage.limbs`, when the thing has any.
+    pub limb: Option<u64>
+}
+
+/// The limbs of one who has a figure.
+priv struct Bones {
+    limbs: rubra.physics.Limbs
+    /// Which node of the figure each limb goes along with, and where the limb is as seen from there.
+    nodes: Vec<u64>
+    offsets: Vec<rubra.core.Placing>
+    /// The middle of all at rest, as seen from the thing, and how far a limb may be from there.
+    middle: math.Vec3
+    reach: f32
+    doll: Option<rubra.physics.Ragdoll> = .None
+    /// Where the limbs were a step ago, and where they are now.
+    before: Vec<rubra.core.Placing> = []
+    now: Vec<rubra.core.Placing> = []
+    /// What somebody gets back when they stand up: legs, or a body.
+    build: Option<rubra.character.Build> = .None
+    body: Option<rubra.physics.Body> = .None
+}
+
+/// Finds the limbs of a thing's figure by the names of its bones, for `fall` and `shoot`. Ten are looked for:
+/// torso, head, and an upper and a lower arm, a thigh and a shin on each side. `mass` is that of somebody of
+/// 1.8 metres, and whoever is taller weighs more. Returns whether all bones were found, which works with the
+/// names that Blender, Mixamo and most others give them.
+///
+///     let _ = stage.give_limbs(hero)
+pub fn Stage.give_limbs(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    mass: f32 = 75.0,
+) -> bool requires mass > 0.0 {
+    let .Some(moving) = stage.moving.get(entity) else { return false }
+    let own = rubra.core.Placing {}
+    if stage.looks.get(entity) is .Some(look) { own = look.placing }
+    let figure: view rubra.model.Figure = stage.figures[moving.figure].figure
+    let .Some((limbs, nodes)) = limbs_of_figure(figure, own, mass) else { return false }
+    stage.give_own_limbs(entity, limbs, nodes)
+}
+
+/// The same with limbs of one's own, such as those of a horse. They are given in metres as the figure stands
+/// at rest, seen from the thing, and `nodes` has the node of the figure that each of them goes along with.
+pub fn Stage.give_own_limbs(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    limbs: rubra.physics.Limbs,
+    nodes: Vec<u64>,
+) -> bool {
+    let .Some(moving) = stage.moving.get(entity) else { return false }
+    let own = rubra.core.Placing {}
+    if stage.looks.get(entity) is .Some(look) { own = look.placing }
+    let figure: view rubra.model.Figure = stage.figures[moving.figure].figure
+    if nodes.len() != limbs.len() || nodes.any({ node => node >= figure.nodes.len() }) { return false }
+    let rest = figure.rest()
+    let places = limbs.at_rest(rubra.core.Placing {})
+    let offsets: Vec<rubra.core.Placing> = []
+    let (low, high) = (places[0].position, places[0].position)
+    for i in 0..places.len() {
+        offsets.push(within(on_top(own, placing_in(rest.in_model[nodes[i]])), places[i]))
+        low = low.min(places[i].position)
+        high = high.max(places[i].position)
+    }
+    let middle = low.add(high).scale(0.5)
+    let reach: f32 = 0.0
+    for i in 0..places.len() {
+        let far = places[i].position.distance(middle) + limbs.limb(i).shape.reach()
+        reach = std.num.max(reach, far)
+    }
+    drop_doll(mut stage, entity)
+    stage.bones.insert(entity, Bones {
+        limbs: limbs.clone()
+        nodes: nodes.clone()
+        offsets: move offsets
+        middle
+        reach: reach * STRETCHED
+    })
+}
+
+/// The limbs of a thing, such as for the name of the one that a `Shot` met.
+pub fn Stage.limbs(stage: Stage, entity: rubra.core.Entity) -> Option<view rubra.physics.Limbs> {
+    let .Some(bones) = stage.bones.get(entity) else { return .None }
+    .Some(bones.limbs)
+}
+
+/// Lets somebody with limbs fall down as they stand or run, and lie there until `rise`. They walk no more
+/// meanwhile, and their place goes along with the torso. Returns whether they have limbs.
+///
+///     if health == 0 { let _ = stage.fall(hero) }
+pub fn Stage.fall(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    if !stage.bones.has(entity) || stage.led.has(entity) { return false }
+    if is_down(stage, entity) { return true }
+    let places = limbs_in_world(mut stage, entity, 1.0)
+    if stage.bones.row(entity) is .Some(at) && stage.bones.rows[at].doll.is_some() {
+        // On the way up again.
+        let_doll_go(mut stage.bones.rows[at], mut stage.world)
+        lie_down(mut stage, entity)
+        return true
+    }
+    let velocity = if stage.world.body(entity) is .Some(body) { body.velocity } else { math.Vec3.ZERO }
+    lie_down(mut stage, entity)
+    let .Some(row) = stage.bones.row(entity) else { return false }
+    let doll = rubra.physics.Ragdoll.new(
+        mut stage.world,
+        mut stage.entities,
+        stage.bones.rows[row].limbs,
+        places.view_of(),
+    )
+    doll.fall(mut stage.world)
+    for limb in doll.entities {
+        let _ = stage.world.edit(limb, { mut body => body.velocity = velocity })
+        let _ = stage.limb_owners.insert(limb, entity)
+    }
+    stage.bones.rows[row].doll = .Some(move doll)
+    stage.bones.rows[row].before = places.clone()
+    stage.bones.rows[row].now = move places
+    true
+}
+
+/// Lets somebody fall whom a shot of `push` newton seconds hit, at that limb and place.
+///
+///     if stage.shoot(muzzle, forward) is .Some(shot) { let _ = stage.knock(shot, forward.scale(8.0)) }
+pub fn Stage.knock(mut stage: Stage, shot: Shot, push: math.Vec3) -> bool {
+    let entity = shot.hit.entity
+    if !stage.fall(entity) { return false }
+    let .Some(row) = stage.bones.row(entity) else { return false }
+    let limb = shot.limb ?? 0
+    if stage.bones.rows[row].doll is .Some(doll) {
+        let _ = stage.world.push_at(doll.entities[limb], push, shot.hit.at)
+    }
+    true
+}
+
+/// Lets somebody who fell come back into their movements within `seconds`, where they lie. Returns whether
+/// they had fallen.
+pub fn Stage.rise(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    seconds: f32 = 0.6,
+) -> bool requires seconds > 0.0 {
+    if !is_down(stage, entity) { return false }
+    let .Some(row) = stage.bones.row(entity) else { return false }
+    let (build, body) = (stage.bones.rows[row].build, std.mem.take(mut stage.bones.rows[row].body))
+    stage.bones.rows[row].build = .None
+    if stage.bones.rows[row].doll is .Some(doll) {
+        for limb in doll.entities { let _ = stage.world.edit(limb, { mut one => one.is_ghost = true }) }
+    }
+    lift_doll(mut stage.bones.rows[row], mut stage.world, seconds)
+    let .Some(now) = stage.places.at(entity, 1.0) else { return false }
+    if build is .Some(legs) { stand_up(mut stage, entity, legs, now) }
+    if body is .Some(own) {
+        stage.world.add(
+            entity,
+            rubra.physics.Body { position: now.position, rotation: now.rotation, ..own.clone() },
+        )
+    }
+    true
+}
+
+/// Whether somebody lies there, or is still falling.
+pub fn Stage.has_fallen(stage: Stage, entity: rubra.core.Entity) -> bool { is_down(stage, entity) }
+
+/// What a shot from `from` in `direction` meets first within `far` metres. Of those with limbs it is the
+/// limbs that count, as they are shown right now, and not the body with which they walk. That is only looked
+/// at here, so limbs take no time while nobody shoots.
+pub fn Stage.shoot(
+    mut stage: Stage,
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = rubra.physics.FAR,
+    search: rubra.physics.Search = rubra.physics.Search.SHOT,
+) -> Option<Shot> {
+    let .Some(along) = direction.try_normalize() else { return .None }
+    let best: Option<Shot> = .None
+    let left = far
+    let hits: Vec<rubra.physics.Hit> = []
+    stage.world.raycast_all(mut hits, from, along, far, search)
+    for hit in hits {
+        if stage.limb_owners.get(hit.entity) is .Some(owner) {
+            let who = owner.to_owned()
+            if search.skip == .Some(who) { continue }
+            let limb = limb_of(stage, who, hit.entity)
+            best = .Some(Shot { hit: rubra.physics.Hit { entity: who, ..hit }, limb })
+        } else if stage.bones.has(hit.entity) {
+            continue
+        } else {
+            best = .Some(Shot { hit, limb: .None })
+        }
+        left = hit.distance
+        break
+    }
+    for row in 0..stage.bones.len() {
+        let entity = stage.bones.owner(row)
+        if stage.bones.rows[row].doll.is_some() || search.skip == .Some(entity) { continue }
+        let .Some(place) = stage.placing(entity) else { continue }
+        let (middle, reach) = (stage.bones.rows[row].middle, stage.bones.rows[row].reach)
+        let way = place.position.add(place.rotation.mul_vec3(middle)).sub(from)
+        let ahead = std.f32.clamp(way.dot(along), 0.0, left)
+        if way.sub(along.scale(ahead)).length() > reach { continue }
+        if stage.world.body(entity) is .Some(body) && body.filter.layers & search.layers == 0 { continue }
+        let places = limbs_in_world(mut stage, entity, stage.part)
+        let met = stage.bones.rows[row].limbs.cast(places.view_of(), from, along, left)
+        let .Some(limb) = met else { continue }
+        left = limb.distance
+        best = .Some(Shot { hit: hit_at_limb(stage, entity, limb), limb: .Some(limb.limb) })
+    }
+    best
+}
+
+priv fn hit_at_limb(
+    stage: Stage,
+    entity: rubra.core.Entity,
+    limb: rubra.physics.LimbHit,
+) -> rubra.physics.Hit {
+    let (layers, tag) = if stage.world.body(entity) is .Some(body) {
+        (body.filter.layers, body.tag)
+    } else {
+        (0u32, 0u64)
+    }
+    rubra.physics.Hit {
+        entity
+        distance: limb.distance
+        at: limb.at
+        normal: limb.normal
+        material: rubra.physics.Material.FLESH
+        layers
+        tag
+        part: limb.limb.to_u32()
+        is_inside: false
+    }
+}
+
+priv fn limb_of(stage: Stage, owner: rubra.core.Entity, limb: rubra.core.Entity) -> Option<u64> {
+    let .Some(bones) = stage.bones.get(owner) else { return .None }
+    let .Some(doll) = bones.doll else { return .None }
+    doll.limb_of(limb)
+}
+
+priv fn is_down(stage: Stage, entity: rubra.core.Entity) -> bool {
+    let .Some(bones) = stage.bones.get(entity) else { return false }
+    let .Some(doll) = bones.doll else { return false }
+    doll.is_falling()
+}
+
+priv fn let_doll_go(mut bones: Bones, mut world: rubra.physics.World) {
+    let .Some(own) = std.mem.take(mut bones.doll) else { return }
+    let doll = move own
+    for limb in doll.entities { let _ = world.edit(limb, { mut body => body.is_ghost = false }) }
+    doll.fall(mut world)
+    bones.doll = .Some(move doll)
+}
+
+priv fn lift_doll(mut bones: Bones, mut world: rubra.physics.World, seconds: f32) {
+    let .Some(own) = std.mem.take(mut bones.doll) else { return }
+    let doll = move own
+    doll.rise(mut world, seconds)
+    bones.doll = .Some(move doll)
+}
+
+/// Bends everybody who fell as they lie, which needs to know where they are.
+priv fn bend_all(mut stage: Stage) {
+    for row in 0..stage.bones.len() {
+        if stage.bones.rows[row].doll.is_some() { let _ = strike_pose(mut stage, stage.bones.owner(row)) }
+    }
+}
+
+/// Takes the legs or the body of somebody away, and remembers them.
+priv fn lie_down(mut stage: Stage, entity: rubra.core.Entity) {
+    let .Some(row) = stage.bones.row(entity) else { return }
+    if stage.walkers.get(entity) is .Some(walker) {
+        stage.bones.rows[row].build = .Some(walker.build)
+        let _ = stage.walkers.remove(entity)
+    } else if stage.world.body(entity) is .Some(body) {
+        stage.bones.rows[row].body = .Some(body.to_owned())
+    }
+    let _ = stage.world.remove(entity)
+}
+
+/// Before each step: whoever gets up comes closer to their movement.
+priv fn lead_dolls(mut stage: Stage, seconds: f32) {
+    for row in 0..stage.bones.len() {
+        let is_rising = if stage.bones.rows[row].doll is .Some(doll) { !doll.is_falling() } else { false }
+        if !is_rising { continue }
+        let entity = stage.bones.owner(row)
+        let places = limbs_in_world(mut stage, entity, 1.0)
+        let .Some(own) = std.mem.take(mut stage.bones.rows[row].doll) else { continue }
+        let doll = move own
+        doll.follow(mut stage.world, places.view_of(), seconds)
+        stage.bones.rows[row].doll = .Some(move doll)
+    }
+}
+
+/// After each step: where the limbs are, and with them the thing. Whoever stands again needs no ragdoll any
+/// more.
+priv fn follow_dolls(mut stage: Stage) {
+    for row in 0..stage.bones.len() {
+        let entity = stage.bones.owner(row)
+        let is_over = false
+        if stage.bones.rows[row].doll is .Some(doll) {
+            is_over = !doll.is_falling() && !doll.is_rising()
+        } else {
+            continue
+        }
+        if is_over {
+            drop_doll(mut stage, entity)
+            continue
+        }
+        let places: Vec<rubra.core.Placing> = []
+        if stage.bones.rows[row].doll is .Some(doll) { doll.places(stage.world, mut places) }
+        std.mem.swap(mut stage.bones.rows[row].before, mut stage.bones.rows[row].now)
+        stage.bones.rows[row].now = move places
+        if is_down(stage, entity) { go_along(mut stage, row, entity) }
+    }
+}
+
+/// Brings the place of somebody who fell to the ground below their torso.
+priv fn go_along(mut stage: Stage, row: u64, entity: rubra.core.Entity) {
+    let .Some(before) = stage.places.at(entity, 1.0) else { return }
+    let torso = stage.bones.rows[row].now[0].position
+    let high = stage.bones.rows[row].limbs.limb(0).position.y
+    let up = before.rotation.mul_vec3(math.Vec3.Y)
+    let search = rubra.physics.Search { only_fixed: true, ..rubra.physics.Search {} }
+    let below = stage.world.raycast(torso, up.neg(), high * LOOKS_DOWN, search)
+    let drop = if below is .Some(ground) { std.num.min(ground.distance, high) } else { high }
+    let _ = stage.places.put(entity, rubra.core.Placing { position: torso.sub(up.scale(drop)), ..before })
+}
+
+priv fn drop_doll(mut stage: Stage, entity: rubra.core.Entity) {
+    let .Some(row) = stage.bones.row(entity) else { return }
+    let .Some(own) = std.mem.take(mut stage.bones.rows[row].doll) else { return }
+    let doll = move own
+    for limb in doll.entities { let _ = stage.limb_owners.remove(limb) }
+    doll.remove(mut stage.world, mut stage.entities)
+}
+
+/// Where each limb is in the movement that a thing shows.
+priv fn limbs_in_world(mut stage: Stage, entity: rubra.core.Entity, part: f32) -> Vec<rubra.core.Placing> {
+    strike_moves(mut stage, entity)
+    let all: Vec<rubra.core.Placing> = []
+    let .Some(bones) = stage.bones.get(entity) else { return all }
+    let .Some(moving) = stage.moving.get(entity) else { return all }
+    let .Some(standing) = stage.places.at(entity, part) else { return all }
+    let own = rubra.core.Placing {}
+    if stage.looks.get(entity) is .Some(look) { own = look.placing }
+    let outer = on_top(standing, own)
+    for i in 0..bones.nodes.len() {
+        let node = on_top(outer, placing_in(moving.pose.in_model[bones.nodes[i]]))
+        all.push(rubra.core.Placing { scale: math.Vec3.ONE, ..on_top(node, bones.offsets[i]) })
+    }
+    all
+}
+
+/// Bends a figure as the limbs of its ragdoll lie, `part` of the way from the last step to this one. Bones
+/// between the limbs stay as they were beside the one that they hang on.
+priv fn bend_like_doll(
+    figure: rubra.model.Figure,
+    bones: Bones,
+    outer: rubra.core.Placing,
+    part: f32,
+    mut pose: rubra.model.Pose,
+) {
+    for at in 0..figure.nodes.len() {
+        let parent = rubra.core.Placing {}
+        if figure.nodes[at].parent is .Some(above) { parent = placing_in(pose.in_model[above]) }
+        if bones.nodes.find_index({ node => node == at }) is .Some(limb) {
+            let place = rubra.core.Mix.mix(bones.before[limb], bones.now[limb], part)
+            // Where the node is in the world when the limb is there, and that as seen from its parent.
+            let size = outer.scale.mul(parent.scale).mul(pose.placings[at].scale)
+            let rotation = place.rotation.mul(bones.offsets[limb].rotation.conjugate())
+            let away = rotation.mul_vec3(bones.offsets[limb].position.mul(size))
+            let node = rubra.core.Placing { position: place.position.sub(away), rotation, scale: size }
+            let own = within(on_top(outer, parent), node)
+            pose.placings[at].rotation = own.rotation
+            // Only the first one goes somewhere. The others stay in their joints, so that nothing gets
+            // longer.
+            if limb == 0 { pose.placings[at].position = own.position }
+        }
+        let own = figure.nodes[at].slanted ?? pose.placings[at].to_mat4()
+        pose.in_model[at] = own
+        if figure.nodes[at].parent is .Some(above) { pose.in_model[at] = pose.in_model[above].mul(own) }
+    }
+}
+
+/// Where something is as seen from something else, when both are known in the world.
+priv fn within(outer: rubra.core.Placing, one: rubra.core.Placing) -> rubra.core.Placing {
+    let back = outer.rotation.conjugate()
+    rubra.core.Placing {
+        position: back.mul_vec3(one.position.sub(outer.position)).div(outer.scale)
+        rotation: back.mul(one.rotation)
+        scale: one.scale.div(outer.scale)
+    }
+}
+
+/// What a matrix does that does not slant.
+priv fn placing_in(m: math.Mat4) -> rubra.core.Placing {
+    let (x, y, z) = (first_three(m.x_axis), first_three(m.y_axis), first_three(m.z_axis))
+    let scale = math.Vec3.new(x.length(), y.length(), z.length())
+    let rotation = turn_of_axes(x.scale(1.0 / scale.x), y.scale(1.0 / scale.y), z.scale(1.0 / scale.z))
+    rubra.core.Placing { position: first_three(m.w_axis), rotation, scale }
+}
+
+/// The turn that takes the axes of the world to these.
+priv fn turn_of_axes(x: math.Vec3, y: math.Vec3, z: math.Vec3) -> math.Quat {
+    let axes = math.DMat3.from_cols(math.DVec3.from_f32(x), math.DVec3.from_f32(y), math.DVec3.from_f32(z))
+    math.DQuat.from_mat3(axes).to_f32().normalize_or_identity()
+}
+
+priv fn first_three(v: math.Vec4) -> math.Vec3 { math.Vec3 { x: v.x, y: v.y, z: v.z } }

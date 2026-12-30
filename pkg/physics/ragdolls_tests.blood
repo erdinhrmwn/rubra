@@ -1,0 +1,214 @@
+/// Ragdolls and limbs: they follow, fall, hang together, bend as people do, and get up again.
+namespace rubra.physics
+
+priv struct Faller { s: Scene, doll: Ragdoll, limbs: Limbs }
+
+/// Somebody who stands on the ground at a place.
+priv fn somebody(x: f32 = 0.0, y: f32 = 0.0) -> Faller {
+    let s = on_ground()
+    let limbs = Limbs.person()
+    let places = limbs.at_rest(rubra.core.Placing.at(vec(x, y, 0.0)))
+    let doll = Ragdoll.new(mut s.world, mut s.all, limbs, places)
+    Faller { s: move s, doll: move doll, limbs: move limbs }
+}
+
+/// How far the two ends of any joint are apart at most.
+priv fn worst_joint(f: Faller) -> f32 {
+    let worst: f32 = 0.0
+    f.s.world.each_joint({ _, joint =>
+        let (one, other) = (of(f.s, joint.one), of(f.s, joint.other))
+        let here = one.to_world(joint.on_one ?? math.Vec3.ZERO)
+        let there = other.to_world(joint.on_other ?? math.Vec3.ZERO)
+        worst = std.num.max(worst, here.distance(there))
+    })
+    worst
+}
+
+/// How far an elbow or a knee is bent.
+priv fn bent(f: Faller, name: str) -> f32 {
+    let i = f.limbs.find(name) ?? 0
+    f.s.world.joint_at(f.doll.joints[i - 1]) ?? 99.0
+}
+
+test "physics.ragdolls: ten limbs weigh what they should, and fall into a heap that lies still" {
+    let f = somebody()
+    assert f.limbs.len() == 10 && f.limbs.find("left_shin").is_some() && f.limbs.find("tail").is_none()
+    let mass: f32 = 0.0
+    for entity in f.doll.entities { mass += of(f.s, entity).mass }
+    assert abs(mass - 75.0) < 0.01
+    f.doll.fall(mut f.s.world)
+    let _ = f.s.world.push(f.doll.entities[0], vec(30.0, 0.0, 10.0))
+    for _ in 0..600 {
+        f.s.world.step(STEP)
+        // Joints give way by a few centimetres in the moment of a hard landing.
+        assert worst_joint(f) < 0.05
+        for name in [
+            "left_lower_arm"
+            "right_lower_arm"
+        ] { assert bent(f, name) > -0.25 && bent(f, name) < 2.65 }
+        for name in ["left_shin", "right_shin"] { assert bent(f, name) > -2.65 && bent(f, name) < 0.25 }
+    }
+    assert worst_joint(f) < 0.005
+    for entity in f.doll.entities {
+        let limb = of(f.s, entity)
+        assert limb.position.y > 0.02 && limb.position.y < 0.5 && f.s.world.sleeps(entity)
+    }
+}
+
+test "physics.ragdolls: heads, arms and legs lean no further than they may, however somebody tumbles" {
+    let f = somebody(0.0, 12.0)
+    f.doll.fall(mut f.s.world)
+    let chance = rubra.core.Random.new(4)
+    let head = f.limbs.find("head") ?? 0
+    for i in 0..400u64 {
+        if i % 40 == 0 {
+            let which = chance.below(10)
+            let place = of(f.s, f.doll.entities[which]).position
+            let _ = f.s.world.push_at(f.doll.entities[which], random_place(mut chance, 25.0), place)
+        }
+        f.s.world.step(STEP)
+        let up = of(f.s, f.doll.entities[0]).rotation.conjugate()
+            .mul(of(f.s, f.doll.entities[head]).rotation).mul_vec3(math.Vec3.Y)
+        assert up.y > std.f32.cos(0.7) - 0.15 && worst_joint(f) < 0.12
+    }
+}
+
+test "physics.ragdolls: limbs follow a movement exactly, and push aside what is in the way" {
+    let f = somebody()
+    let ball = put_in(mut f.s, Body.loose(.Ball(0.15), vec(1.5, 0.15, 0.1), 200.0))
+    for i in 1..=120u64 {
+        let turn = math.Quat.from_rotation_y(i.to_f32() * 0.01)
+        let place = rubra.core.Placing { rotation: turn, ..rubra.core.Placing.at(
+            vec(i.to_f32() * 0.02, 0.0, 0.0),
+        ) }
+        let places = f.limbs.at_rest(place)
+        f.doll.follow(mut f.s.world, places, STEP)
+        f.s.world.step(STEP)
+        for k in 0..places.len() {
+            let limb = of(f.s, f.doll.entities[k])
+            assert limb.position.distance(places[k].position) < 0.0005
+            assert angle_between(limb.rotation, places[k].rotation) < 0.002
+        }
+    }
+    assert of(f.s, ball).position.x > 2.0
+    // Let go, they go on as fast as they were.
+    f.doll.fall(mut f.s.world)
+    f.s.world.step(STEP)
+    assert abs(of(f.s, f.doll.entities[0]).velocity.x - 1.2) < 0.15
+}
+
+test "physics.ragdolls: a hit at one limb throws that one first, and the limb of a hit is known" {
+    let f = somebody()
+    let hand = f.limbs.find("left_lower_arm") ?? 0
+    let hit = f.s.world.raycast(vec(5.0, 0.9, 0.0), math.Vec3.NEG_X)
+    assert hit is .Some(met) && f.doll.limb_of(met.entity) == .Some(hand)
+    f.doll.knock(mut f.s.world, hand, vec(-6.0, 0.0, 0.0), vec(0.27, 0.9, 0.0))
+    f.s.world.step(STEP)
+    assert f.doll.is_falling()
+    let foot = f.limbs.find("right_shin") ?? 0
+    let (fast, slow) = (of(f.s, f.doll.entities[hand]).velocity, of(f.s, f.doll.entities[foot]).velocity)
+    assert fast.x < -0.8 && std.f32.abs(slow.x) < 0.3
+}
+
+test "physics.ragdolls: whoever lies there gets up into a movement, without a jump" {
+    let f = somebody()
+    f.doll.fall(mut f.s.world)
+    let _ = f.s.world.push(f.doll.entities[1], vec(20.0, 0.0, 0.0))
+    play(mut f.s, 240)
+    let standing = f.limbs.at_rest(rubra.core.Placing.at(vec(0.5, 0.0, 0.0)))
+    f.doll.follow(mut f.s.world, standing, STEP)
+    assert f.doll.is_falling()
+    f.doll.rise(mut f.s.world, 0.5)
+    let (before, now): (Vec<rubra.core.Placing>, Vec<rubra.core.Placing>) = ([], [])
+    f.doll.places(f.s.world, mut before)
+    for i in 0..30u64 {
+        assert f.doll.is_rising() || i > 28
+        f.doll.follow(mut f.s.world, standing, STEP)
+        f.s.world.step(STEP)
+        f.doll.places(f.s.world, mut now)
+        // Over half a second nothing goes further than a few centimetres in a step.
+        for k in 0..now.len() { assert now[k].position.distance(before[k].position) < 0.12 }
+        f.doll.places(f.s.world, mut before)
+    }
+    assert !f.doll.is_rising() && !f.doll.is_falling()
+    for k in 0..now.len() { assert now[k].position.distance(standing[k].position) < 0.001 }
+    // And may fall again.
+    f.doll.fall(mut f.s.world)
+    play(mut f.s, 240)
+    assert of(f.s, f.doll.entities[0]).position.y < 0.5
+    f.doll.remove(mut f.s.world, mut f.s.all)
+    assert f.s.world.len() == 1 && f.s.all.len() == 1
+}
+
+test "physics.ragdolls: a dragon of three limbs of one's own hangs together as it was told" {
+    let body = Limb {
+        name: "body"
+        shape: .Box(vec(0.5, 0.2, 0.2))
+        mass: 40.0
+        position: vec(0.0, 1.0, 0.0)
+    }
+    let tail = Limb {
+        name: "tail"
+        shape: .Tapered { half: 0.4, top: 0.1, bottom: 0.04 }
+        mass: 6.0
+        position: vec(-1.0, 1.0, 0.0)
+        rotation: math.Quat.from_rotation_z(-1.5707964)
+        on: .Some(0)
+        joint: vec(-0.5, 1.0, 0.0)
+        bend: .Shoulder {
+            along: math.Vec3.NEG_X
+            across: math.Vec3.Y
+            leans: math.Vec2.new(0.5, 0.5)
+            turns: 0.1
+        }
+    }
+    let horn = Limb {
+        name: "horn"
+        shape: .Ball(0.1)
+        mass: 1.0
+        position: vec(0.6, 1.2, 0.0)
+        on: .Some(0)
+        joint: vec(0.5, 1.2, 0.0)
+    }
+    let assert .Some(limbs) = Limbs.new([body, tail, horn])
+    // Without a first one, or with nobody to hang on, there are none.
+    assert Limbs.new([]).is_none() && Limbs.new([limbs.all[1].clone()]).is_none()
+    let s = on_ground()
+    let doll = Ragdoll.new(
+        mut s.world,
+        mut s.all,
+        limbs,
+        limbs.at_rest(rubra.core.Placing.at(vec(0.0, 1.0, 0.0))),
+    )
+    doll.fall(mut s.world)
+    play(mut s, 300)
+    let (trunk, end) = (of(s, doll.entities[0]), of(s, doll.entities[1]))
+    // The horn is part of it, and the tail hangs on where it did.
+    let point = trunk.to_body(of(s, doll.entities[2]).position)
+    assert point.distance(vec(0.6, 0.2, 0.0)) < 0.01
+    assert trunk.to_world(vec(-0.5, 0.0, 0.0)).distance(
+        end.to_world(end.to_body(end.position).add(vec(0.0, 0.5, 0.0))),
+    ) < 0.02
+}
+
+test "physics.hit-shapes: a shot knows head, body, arm and leg, and meets nobody who is not there" {
+    let limbs = Limbs.person()
+    let place = rubra.core.Placing { rotation: math.Quat.from_rotation_y(0.4), ..rubra.core.Placing.at(
+        vec(3.0, 1.0, -2.0),
+    ) }
+    let places = limbs.at_rest(place)
+    for i in 0..limbs.len() {
+        let limb = limbs.limb(i)
+        let target = place.position.add(place.rotation.mul_vec3(limb.position))
+        let along = place.rotation.mul_vec3(math.Vec3.Z)
+        let hit = limbs.cast(places, target.sub(along.scale(4.0)), along, 9.0)
+        assert hit is .Some(met) && met.limb == i && met.at.distance(target) < 0.15
+            && met.normal.dot(along) < -0.9
+        assert limbs.cast(places, target.sub(along.scale(4.0)), along, 2.0).is_none()
+    }
+    // Between the legs and beside the head there is nobody.
+    for gap in [vec(0.0, 0.3, 0.0), vec(0.2, 1.7, 0.0)] {
+        let from = place.position.add(place.rotation.mul_vec3(gap.add(vec(0.0, 0.0, 4.0))))
+        assert limbs.cast(places, from, place.rotation.mul_vec3(math.Vec3.NEG_Z), 9.0).is_none()
+    }
+}

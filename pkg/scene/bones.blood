@@ -1,0 +1,214 @@
+/// Finds the limbs of a figure by the names of its bones, and how thick they are by how long.
+namespace rubra.scene
+
+/// Thicknesses, as parts of how high the head is.
+priv const NECK_ABOVE: f32 = 0.06
+priv const HEAD_RADIUS: f32 = 0.06
+priv const ARM_RADIUS: f32 = 0.028
+priv const HAND_LENGTH: f32 = 0.09
+priv const FOREARM_RADIUS: f32 = 0.024
+priv const THIGH_RADIUS: f32 = 0.045
+priv const SHIN_RADIUS: f32 = 0.034
+priv const TORSO_DEPTH: f32 = 0.06
+/// What each limb weighs, as a part of all: torso, head, upper arm, lower arm, thigh, shin.
+priv const SHARES: [f32; 6] = [0.48, 0.08, 0.03, 0.025, 0.1, 0.065]
+/// How high the head bone of somebody of 1.8 metres is.
+priv const USUAL_HEAD: f32 = 1.55
+
+/// The ten limbs of a figure, and the node of each. `own` is how the figure is drawn at its thing.
+priv fn limbs_of_figure(
+    figure: rubra.model.Figure,
+    own: rubra.core.Placing,
+    mass: f32,
+) -> Option<(rubra.physics.Limbs, Vec<u64>)> {
+    let rest = figure.rest()
+    let .Some(hips) = middle_bone(figure, ["hips", "pelvis", "hip"]) else { return .None }
+    let .Some(head) = middle_bone(figure, ["head"]) else { return .None }
+    let nodes = [hips, head].to_vec()
+    for is_left in [false, true] {
+        let upper = side_bone(figure, is_left, ["upperarm", "uparm", "arm"], ["fore", "lower", "low"])
+        let lower = side_bone(figure, is_left, ["forearm", "lowerarm", "lowarm"], [])
+        let thigh = side_bone(figure, is_left, ["thigh", "upperleg", "upleg"], [])
+        let shin = side_bone(figure, is_left, ["shin", "calf", "lowerleg", "lowleg", "leg"], ["up", "thigh"])
+        for found in [upper, lower, thigh, shin] {
+            let .Some(node) = found else { return .None }
+            nodes.push(node)
+        }
+    }
+    let places = [ on_top(own, placing_in(rest.in_model[node])).position for node in nodes ]
+    let up = math.Vec3.Y
+    let high = places[1].y - std.f32.min(
+        end_of(figure, rest, own, nodes[5]).y,
+        end_of(figure, rest, own, nodes[9]).y,
+    )
+    // From the right leg to the left one, and what is ahead of somebody with these.
+    let .Some(to_left) = places[8].sub(places[4]).try_normalize() else { return .None }
+    let .Some(ahead) = to_left.cross(up).try_normalize() else { return .None }
+    if !(high > 0.01) { return .None }
+
+    let size = high / USUAL_HEAD
+    let whole = mass * size * size * size
+    let shoulders = places[2].add(places[6]).scale(0.5)
+    let wide = std.num.max(places[2].distance(places[6]) * 0.45, high * TORSO_DEPTH)
+    let trunk = shoulders.sub(places[0])
+    let turned = rubra.core.Placing {
+        position: places[0].add(trunk.scale(0.5))
+        rotation: turned_like(to_left, trunk.normalize_or_zero())
+    }
+    let half_trunk = std.num.max(trunk.length() / 2.0, high * TORSO_DEPTH)
+    let all: Vec<rubra.physics.Limb> = [
+        rubra.physics.Limb {
+            name: "torso"
+            shape: .Box(math.Vec3.new(wide, half_trunk, high * TORSO_DEPTH))
+            mass: whole * SHARES[0]
+            position: turned.position
+            rotation: turned.rotation
+        }
+        rubra.physics.Limb {
+            name: "head"
+            shape: .Capsule { half: high * HEAD_RADIUS * 0.4, radius: high * HEAD_RADIUS }
+            mass: whole * SHARES[1]
+            position: places[1].add(up.scale(high * NECK_ABOVE))
+            on: .Some(0)
+            joint: places[1]
+            bend: .Shoulder { along: up, across: to_left, leans: math.Vec2.new(0.7, 0.5), turns: 0.9 }
+        }
+    ]
+    for side in 0..2u64 {
+        let first = 2 + side * 4
+        let name = if side == 1 { "left" } else { "right" }
+        let hand = end_of(figure, rest, own, nodes[first + 1])
+        let foot = end_of(figure, rest, own, nodes[first + 3])
+        let forearm = hand.sub(places[first + 1])
+        let reach = hand.add(forearm.normalize_or_zero().scale(high * HAND_LENGTH))
+        let parts = [
+            ("${name}_upper_arm", places[first], places[first + 1], ARM_RADIUS, SHARES[2])
+            ("${name}_lower_arm", places[first + 1], reach, FOREARM_RADIUS, SHARES[3])
+            ("${name}_thigh", places[first + 2], places[first + 3], THIGH_RADIUS, SHARES[4])
+            ("${name}_shin", places[first + 3], foot, SHIN_RADIUS, SHARES[5])
+        ]
+        for i in 0..4u64 {
+            let (called, from, to, thick, share) = parts[i]
+            let .Some(along) = to.sub(from).try_normalize() else { return .None }
+            let radius = high * thick
+            // Elbows and knees bend around what is across the limb and the way ahead.
+            let hinge = along.cross(ahead).try_normalize() ?? to_left
+            let bend = match i {
+                0 => rubra.physics.Bend.Shoulder {
+                    along
+                    across: hinge
+                    leans: math.Vec2.new(2.0, 1.6)
+                    turns: 0.8
+                }
+                1 => rubra.physics.Bend.Hinge { along: hinge, least: 0.0, most: 2.4 }
+                2 => rubra.physics.Bend.Shoulder {
+                    along
+                    across: hinge
+                    leans: math.Vec2.new(1.5, 0.6)
+                    turns: 0.4
+                }
+                _ => rubra.physics.Bend.Hinge { along: hinge, least: -2.4, most: 0.0 }
+            }
+            let half = std.num.max(from.distance(to) / 2.0 - radius * 0.5, radius * 0.2)
+            all.push(rubra.physics.Limb {
+                name: called.clone()
+                shape: .Capsule { half, radius }
+                mass: whole * share
+                position: from.add(to).scale(0.5)
+                rotation: math.Quat.from_rotation_arc(math.Vec3.Y, along)
+                on: .Some(if i % 2 == 0 { 0 } else { all.len() - 1 })
+                joint: from
+                bend
+            })
+        }
+    }
+    let .Some(limbs) = rubra.physics.Limbs.new(all) else { return .None }
+    .Some((limbs.clone(), nodes))
+}
+
+/// Where a forearm or a shin ends: at the bone that hangs on it, or as far as the one above it is long.
+priv fn end_of(
+    figure: rubra.model.Figure,
+    rest: rubra.model.Pose,
+    own: rubra.core.Placing,
+    node: u64,
+) -> math.Vec3 {
+    let here = on_top(own, placing_in(rest.in_model[node])).position
+    for i in node + 1..figure.nodes.len() {
+        if figure.nodes[i].parent != .Some(node) { continue }
+        let there = on_top(own, placing_in(rest.in_model[i])).position
+        if there.distance(here) > 0.001 { return there }
+    }
+    let .Some(above) = figure.nodes[node].parent else { return here }
+    here.scale(2.0).sub(on_top(own, placing_in(rest.in_model[above])).position)
+}
+
+/// Turned so that `x` goes along one direction and `y` as nearly as it can along the other.
+priv fn turned_like(x: math.Vec3, y: math.Vec3) -> math.Quat {
+    let z = x.cross(y).try_normalize() ?? math.Vec3.Z
+    turn_of_axes(x, z.cross(x), z)
+}
+
+/// Whether a skin hangs on a node. A mesh may be called "head" as well. Where nothing has a skin every node
+/// counts.
+priv fn is_bone(figure: rubra.model.Figure, node: u64) -> bool {
+    figure.skins.is_empty() || figure.skins.any({ skin => skin.bones.any({ bone => bone.node == node }) })
+}
+
+/// The first bone in the tree that is called one of these, in the order of the words.
+priv fn middle_bone(figure: rubra.model.Figure, words: [str]) -> Option<u64> {
+    for word in words {
+        for i in 0..figure.nodes.len() {
+            if is_bone(figure, i) && plain_name(figure.nodes[i].name).ends_with(word) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// The first bone of one side whose name has one of the words and none of the others.
+priv fn side_bone(
+    figure: rubra.model.Figure,
+    is_left: bool,
+    words: [str],
+    others: [str],
+) -> Option<u64> {
+    for word in words {
+        for i in 0..figure.nodes.len() {
+            let name = figure.nodes[i].name
+            let .Some((rest, left)) = side_of(name) else { continue }
+            if !is_bone(figure, i) { continue }
+            if left != is_left || !rest.contains(word) || others.any({ other => rest.contains(other) }) {
+                continue
+            }
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// A name without the side that it says, and whether that is the left one: `LeftUpLeg`, `thigh.L` or
+/// `calf_l`.
+priv fn side_of(name: str) -> Option<(str, bool)> {
+    let plain = plain_name(name)
+    for (word, is_left) in [("left", true), ("right", false)] {
+        if plain.contains(word) { return .Some((plain.replace(word, ""), is_left)) }
+    }
+    let lower = std.text.ascii_lower_str(name)
+    for (letter, is_left) in [("l", true), ("r", false)] {
+        for mark in [".", "_", "-", " "] {
+            if lower.ends_with("$mark$letter") { return .Some((plain[0..plain.len() - 1].clone(), is_left)) }
+            if lower.starts_with("$letter$mark") { return .Some((plain[1..plain.len()].clone(), is_left)) }
+        }
+    }
+    .None
+}
+
+/// Only the letters and digits of a name, all small.
+priv fn plain_name(name: str) -> str {
+    let plain = ""
+    for one in std.text.ascii_lower_str(name).chars() {
+        let code: u32 = one
+        if code >= 'a' && code <= 'z' || code >= '0' && code <= '9' { std.text.push_char(mut plain, one) }
+    }
+    plain
+}

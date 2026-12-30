@@ -1,0 +1,149 @@
+/// Somebody with real bones falls, is shot at, and gets up.
+namespace rubra.scene
+
+/// The hero of an example, on a wide floor.
+priv fn hero_on_floor(
+) -> (Stage, rubra.core.Entity) needs { std.sys.Fs } fails { std.sys.IoError, rubra.model.Refused } {
+    let model = rubra.model.read(std.sys.Fs.read("examples/balls/models/hero.glb")?)?
+    let stage = Stage.new()
+    let floor = rubra.physics.Body.fixed(.Box(vec(30.0, 0.5, 30.0)), vec(0.0, -0.5, 0.0))
+    let _ = stage.add(move floor)
+    let hero = stage.add_walker(math.Vec3.ZERO)
+    let gaits = Gaits.find(model.figure)
+    let id = stage.keep_figure(move model.figure, gaits)
+    assert stage.give_figure(hero, id)
+    (move stage, hero)
+}
+
+/// Where a node of the figure is in the world as it is shown.
+priv fn bone_at(mut stage: Stage, entity: rubra.core.Entity, name: str) -> math.Vec3 {
+    let _ = strike_pose(mut stage, entity)
+    let (.Some(outer), .Some(moving)) = (placing_of_figure(stage, entity), stage.moving.get(entity)) else {
+        return math.Vec3.ZERO
+    }
+    let node = stage.figures[moving.figure].figure.find(name) ?? 0
+    on_top(outer, placing_in(moving.pose.in_model[node])).position
+}
+
+test "physics.ragdolls: the bones of a figure are found by their names, and are as thick as limbs are" {
+    provide { std.sys.Host } {
+        let (stage, hero) = hero_on_floor()?
+        assert stage.limbs(hero).is_none() && !stage.fall(hero)
+        assert stage.give_limbs(hero)
+        let assert .Some(limbs) = stage.limbs(hero)
+        assert limbs.len() == 10 && limbs.limb(0).name == "torso" && limbs.find("left_shin").is_some()
+        let (mass, highest, lowest): (f32, f32, f32) = (0.0, 0.0, 9.0)
+        for i in 0..limbs.len() {
+            mass += limbs.limb(i).mass
+            highest = std.num.max(highest, limbs.limb(i).position.y)
+            lowest = std.num.min(lowest, limbs.limb(i).position.y)
+        }
+        assert mass > 20.0 && mass < 130.0 && highest > 1.2 && lowest < 0.5 && lowest > 0.0
+    }
+    // The names that other programs give.
+    for (name, plain, is_left) in [
+        ("mixamorig:LeftUpLeg", "mixamorigupleg", true)
+        ("RightForeArm", "forearm", false)
+        ("thigh.L", "thigh", true)
+        ("calf_r", "calf", false)
+        ("L Clavicle", "clavicle", true)
+    ] {
+        assert side_of(name) == .Some((plain.clone(), is_left))
+    }
+    assert side_of("Pelvis").is_none() && side_of("Spine1").is_none()
+}
+
+test "physics.ragdolls: somebody who runs falls with that speed, lies there, and gets up to walk" {
+    provide { std.sys.Host } {
+        let (stage, hero) = hero_on_floor()?
+        assert stage.give_limbs(hero)
+        assert stage.steer(hero, vec(4.0, 0.0, 0.0))
+        for _ in 0..60 { stage.step() }
+        let standing = bone_at(mut stage, hero, "head")
+        let before = stage.world.len()
+        assert stage.fall(hero) && stage.has_fallen(hero) && !stage.is_standing(hero)
+        // Nothing jumps in the moment of the fall.
+        stage.step()
+        assert bone_at(mut stage, hero, "head").distance(standing) < 0.2
+        assert stage.world.len() == before + 9
+        for _ in 0..240 { stage.step() }
+        let head = bone_at(mut stage, hero, "head")
+        assert head.y < 0.6 && head.y > -0.05 && head.x > standing.x
+        // It is drawn like that as well.
+        stage.step()
+        let picture = rubra.draw.Picture.new()
+        stage.draw(rubra.camera.Camera.new(), mut picture)
+        let assert .Some(drawn) = stage.moving.get(hero)
+        let number = stage.figures[drawn.figure].figure.find("head") ?? 0
+        assert drawn.is_posed && placing_in(drawn.pose.in_model[number]).position.y < 0.7
+        // Its place is on the floor below, and no bone has gone away from its joint.
+        let place = stage.position(hero) ?? math.Vec3.ZERO
+        assert std.f32.abs(place.y) < 0.05 && place.distance(head) < 1.5
+        let (knee, foot) = (bone_at(mut stage, hero, "shin.L"), bone_at(mut stage, hero, "foot.L"))
+        let hip = bone_at(mut stage, hero, "thigh.L")
+        assert foot.y > -0.05 && knee.distance(foot) > 0.2 && knee.distance(foot) < 0.7
+        assert hip.distance(knee) < 0.7
+
+        assert stage.rise(hero, 0.5) && !stage.has_fallen(hero)
+        let last = bone_at(mut stage, hero, "head")
+        for _ in 0..40 {
+            stage.step()
+            let now = bone_at(mut stage, hero, "head")
+            assert now.distance(last) < 0.2
+            last = now
+        }
+        assert stage.world.len() == before && stage.limb_owners.len() == 0
+        assert bone_at(mut stage, hero, "head").y > 1.0 && stage.is_standing(hero)
+        let from = stage.position(hero) ?? math.Vec3.ZERO
+        assert stage.steer(hero, vec(2.0, 0.0, 0.0))
+        for _ in 0..60 { stage.step() }
+        assert (stage.position(hero) ?? math.Vec3.ZERO).x > from.x + 1.0
+    }
+}
+
+test "physics.hit-shapes: a shot meets the limb that is seen there, and throws somebody by it" {
+    provide { std.sys.Host } {
+        let (stage, hero) = hero_on_floor()?
+        assert stage.give_limbs(hero)
+        let wall = rubra.physics.Body.fixed(.Box(vec(10.0, 5.0, 0.5)), vec(0.0, 5.0, -5.0))
+        let wall = stage.add(move wall)
+        for _ in 0..20 { stage.step() }
+        let names = [
+            ("head", "head")
+            ("chest", "torso")
+            ("forearm.R", "right_lower_arm")
+            ("shin.L", "left_shin")
+        ]
+        for (node, limb) in names {
+            let at = bone_at(mut stage, hero, node)
+            // A little further along the bone than its joint.
+            let aim = if node == "head" { at.add(vec(0.0, 0.08, 0.0)) } else { at }
+            if node == "forearm.R" { aim = at.lerp(at.add(vec(0.0, -0.1, 0.0)), 1.0) }
+            if node == "shin.L" { aim = at.add(vec(0.0, -0.15, 0.0)) }
+            let shot = stage.shoot(vec(aim.x, aim.y, 6.0), math.Vec3.NEG_Z)
+            let assert .Some(met) = shot
+            let assert .Some(limbs) = stage.limbs(hero)
+            assert met.hit.entity == hero && met.limb == limbs.find(limb)
+            assert std.f32.abs(met.hit.at.z - aim.z) < 0.25 && met.hit.normal.z > 0.3
+        }
+        // Between the legs it goes through to the wall, though the body that walks is there.
+        let (left, right) = (bone_at(mut stage, hero, "shin.L"), bone_at(mut stage, hero, "shin.R"))
+        let gap = left.lerp(right, 0.5)
+        let through = stage.shoot(vec(gap.x, gap.y - 0.2, 6.0), math.Vec3.NEG_Z)
+        assert through is .Some(met) && met.hit.entity == wall && met.limb.is_none()
+        assert stage.world.raycast(vec(gap.x, gap.y - 0.2, 6.0), math.Vec3.NEG_Z) is .Some(body)
+            && body.entity == hero
+
+        let head = bone_at(mut stage, hero, "head").add(vec(0.0, 0.08, 0.0))
+        let assert .Some(shot) = stage.shoot(vec(head.x, head.y, 6.0), math.Vec3.NEG_Z)
+        assert stage.knock(shot, vec(0.0, 0.0, -20.0)) && stage.has_fallen(hero)
+        for _ in 0..10 { stage.step() }
+        assert bone_at(mut stage, hero, "head").z < head.z - 0.2
+        for _ in 0..200 { stage.step() }
+        // Whoever lies there can be shot as well.
+        let chest = bone_at(mut stage, hero, "chest")
+        let below = stage.shoot(chest.add(vec(0.0, 4.0, 0.0)), math.Vec3.NEG_Y)
+        assert below is .Some(met) && met.hit.entity == hero && met.limb.is_some()
+        assert stage.take_away(hero) && stage.world.len() == 2 && stage.limb_owners.len() == 0
+    }
+}

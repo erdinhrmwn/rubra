@@ -149,6 +149,123 @@ pub fn Stage.add_seen(
 Adds something that is only seen, and that everybody goes through, such as a sign or the top of a tree. Of
 a look without a form nothing is seen, as there is no body to take one from.
 
+## Shot
+
+```blood
+@derive(Copy)
+pub struct Shot {
+    /// With the thing itself in `entity`, also when a limb was met.
+    pub hit: rubra.physics.Hit
+    /// Its number in `Stage.limbs`, when the thing has any.
+    pub limb: Option<u64>
+}
+```
+
+What `Stage.shoot` met.
+
+## Stage.give_limbs
+
+```blood
+pub fn Stage.give_limbs(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    mass: f32 = 75.0,
+) -> bool requires mass > 0.0
+```
+
+Finds the limbs of a thing's figure by the names of its bones, for `fall` and `shoot`. Ten are looked for:
+torso, head, and an upper and a lower arm, a thigh and a shin on each side. `mass` is that of somebody of
+1.8 metres, and whoever is taller weighs more. Returns whether all bones were found, which works with the
+names that Blender, Mixamo and most others give them.
+
+```blood
+let _ = stage.give_limbs(hero)
+```
+
+## Stage.give_own_limbs
+
+```blood
+pub fn Stage.give_own_limbs(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    limbs: rubra.physics.Limbs,
+    nodes: Vec<u64>,
+) -> bool
+```
+
+The same with limbs of one's own, such as those of a horse. They are given in metres as the figure stands
+at rest, seen from the thing, and `nodes` has the node of the figure that each of them goes along with.
+
+## Stage.limbs
+
+```blood
+pub fn Stage.limbs(stage: Stage, entity: rubra.core.Entity) -> Option<view rubra.physics.Limbs>
+```
+
+The limbs of a thing, such as for the name of the one that a `Shot` met.
+
+## Stage.fall
+
+```blood
+pub fn Stage.fall(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Lets somebody with limbs fall down as they stand or run, and lie there until `rise`. They walk no more
+meanwhile, and their place goes along with the torso. Returns whether they have limbs.
+
+```blood
+if health == 0 { let _ = stage.fall(hero) }
+```
+
+## Stage.knock
+
+```blood
+pub fn Stage.knock(mut stage: Stage, shot: Shot, push: math.Vec3) -> bool
+```
+
+Lets somebody fall whom a shot of `push` newton seconds hit, at that limb and place.
+
+```blood
+if stage.shoot(muzzle, forward) is .Some(shot) { let _ = stage.knock(shot, forward.scale(8.0)) }
+```
+
+## Stage.rise
+
+```blood
+pub fn Stage.rise(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    seconds: f32 = 0.6,
+) -> bool requires seconds > 0.0
+```
+
+Lets somebody who fell come back into their movements within `seconds`, where they lie. Returns whether
+they had fallen.
+
+## Stage.has_fallen
+
+```blood
+pub fn Stage.has_fallen(stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Whether somebody lies there, or is still falling.
+
+## Stage.shoot
+
+```blood
+pub fn Stage.shoot(
+    mut stage: Stage,
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = rubra.physics.FAR,
+    search: rubra.physics.Search = rubra.physics.Search.SHOT,
+) -> Option<Shot>
+```
+
+What a shot from `from` in `direction` meets first within `far` metres. Of those with limbs it is the
+limbs that count, as they are shown right now, and not the body with which they walk. That is only looked
+at here, so limbs take no time while nobody shoots.
+
 ## FigureId
 
 ```blood
@@ -417,7 +534,8 @@ pub fn Stage.thing_of(stage: Stage, area: rubra.core.Entity) -> rubra.core.Entit
 ```
 
 The thing that an area belongs to. A thing of a level with a `body` and an `area` has two bodies, and an
-entity of its own for the second one. For every other entity it is that itself, so ask it of each visit.
+entity of its own for the second one. So does each limb of somebody who fell. For every other entity it is
+that itself, so ask it of each visit.
 
 ```blood
 for visit in stage.entered { let door = stage.thing_of(visit.area) }

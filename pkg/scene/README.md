@@ -267,6 +267,27 @@ The stops are as seen from where it is now, which is a stop as well when the way
 let _ = stage.give_spin(table, math.Vec3.new(0.0, 1.0, 0.0))
 ```
 
+### Let somebody fall, and shoot at limbs
+
+`give_limbs` finds torso, head, arms and legs of a figure by the names of its bones, as Blender, Mixamo and most others give them.
+
+<!-- at hand: mut stage: rubra.scene.Stage, hero: rubra.core.Entity, muzzle: math.Vec3, forward: math.Vec3, mut points: u32 -->
+```blood
+let _ = stage.give_limbs(hero)
+
+if stage.shoot(muzzle, forward) is .Some(shot) {
+    let is_head = if stage.limbs(shot.hit.entity) is .Some(limbs) { shot.limb == limbs.find("head") } else { false }
+    points += if is_head { 100 } else { 10 }
+    let _ = stage.knock(shot, forward.scale(8.0))
+}
+if stage.has_fallen(hero) { let _ = stage.rise(hero, 0.6) }
+```
+
+- `fall` lets somebody drop as they stand or run, and `knock` where a shot hit them. They cannot walk until `rise`, and `position` goes along with their torso.
+- `shoot` counts what is seen: a shot between the legs flies on, though the body that walks is there.
+- Limbs of somebody who fell are bodies of their own. `thing_of` says whose they are.
+- `give_own_limbs` takes any others, such as those of a horse.
+
 ### Build a level
 
 [docs/levels.md](../../docs/levels.md) says how a level is written. `level_reader` knows all components of Rubra, and a game names its own to it. `build` puts everything on the stage, and gives the entity of each of `level.things`.
