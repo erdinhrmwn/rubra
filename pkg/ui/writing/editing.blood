@@ -1,0 +1,194 @@
+/// What strokes and letters do to a text.
+namespace rubra.ui
+
+/// So many changes can be undone.
+priv const MOST_CHANGES: u64 = 200
+
+/// Does everything that the player did in the box since the last frame. Says whether the value is another
+/// one.
+priv fn write_into(mut ui: Ui, mut value: str, kind: TextKind) -> bool {
+    let w = std.mem.replace(mut ui.writing, no_writing())
+    // The game may have changed it meanwhile.
+    w.cursor = std.text.floor_char_boundary(value, std.num.min(w.cursor, value.len()))
+    w.anchor = std.text.floor_char_boundary(value, std.num.min(w.anchor, value.len()))
+    let is_changed = false
+    let strokes = std.mem.take(mut w.strokes)
+    for stroke in strokes {
+        if do_stroke(ui, mut w, mut value, kind, stroke) { is_changed = true }
+    }
+    strokes.clear()
+    w.strokes = move strokes
+    if !w.typed.is_empty() {
+        let typed = std.mem.take(mut w.typed)
+        if put_in(mut w, mut value, kind, typed, true) { is_changed = true }
+    }
+    if w.pasted.take() is .Some(text) {
+        if put_in(mut w, mut value, kind, text, false) { is_changed = true }
+    }
+    ui.writing = move w
+    is_changed
+}
+
+/// Does one stroke. Says whether the text is another one.
+priv fn do_stroke(ui: Ui, mut w: Writing, mut value: str, kind: TextKind, stroke: Stroke) -> bool {
+    match stroke {
+        .Go { goal, marks } => {
+            // Without marking, an arrow first goes to the end of what is marked.
+            let has_marked = w.anchor != w.cursor && !marks
+            if has_marked && goal is .Left | .Right {
+                let is_first = goal == .Left
+                let (from, past) = marked(w)
+                w.cursor = if is_first { from } else { past }
+            } else {
+                w.cursor = goal_of(ui, mut w, value, kind, goal)
+            }
+            if !marks { w.anchor = w.cursor }
+            has_gone(mut w, goal is .Up | .Down)
+            false
+        }
+        .Put { byte, marks } => {
+            w.cursor = value_byte(w, value, kind, byte)
+            if !marks { w.anchor = w.cursor }
+            has_gone(mut w, false)
+            false
+        }
+        .Word(byte) => {
+            let at = value_byte(w, value, kind, byte)
+            w.anchor = if kind.is_secret { 0 } else { word_start(value, at) }
+            w.cursor = if kind.is_secret { value.len() } else { word_end(value, at) }
+            has_gone(mut w, false)
+            false
+        }
+        .Line(byte) => {
+            let at = value_byte(w, value, kind, byte)
+            w.anchor = line_start(value, at)
+            w.cursor = line_end(value, at)
+            has_gone(mut w, false)
+            false
+        }
+        .All => {
+            w.anchor = 0
+            w.cursor = value.len()
+            has_gone(mut w, false)
+            false
+        }
+        .Erase(goal) => {
+            if w.anchor == w.cursor { w.anchor = goal_of(ui, mut w, value, kind, goal) }
+            put_in(mut w, mut value, kind, "", false)
+        }
+        .NewLine => put_in(mut w, mut value, kind, "\n", false)
+        .Copy => {
+            copy_marked(mut w, value, kind)
+            false
+        }
+        .Cut => copy_marked(mut w, value, kind) && put_in(mut w, mut value, kind, "", false)
+        .Paste => {
+            w.wants_paste = true
+            false
+        }
+        .Undo => undo(mut w, mut value)
+        .Redo => redo(mut w, mut value)
+    }
+}
+
+/// The cursor stands elsewhere, so it is seen at once, and what comes is a change of its own.
+priv fn has_gone(mut w: Writing, keeps_aside: bool) {
+    if !keeps_aside { w.aside = .None }
+    w.goes_on = false
+    w.has_moved = true
+    w.seconds = 0.0
+}
+
+/// The bytes that are marked, in order.
+priv fn marked(w: Writing) -> (u64, u64) {
+    (std.num.min(w.cursor, w.anchor), std.num.max(w.cursor, w.anchor))
+}
+
+priv fn copy_marked(mut w: Writing, value: str, kind: TextKind) -> bool {
+    let (from, past) = marked(w)
+    if from == past || kind.is_secret { return false }
+    w.copied = .Some(value[from..past].clone())
+    true
+}
+
+/// Puts letters in the place of what is marked, as many as are allowed. Says whether anything is different.
+priv fn put_in(mut w: Writing, mut value: str, kind: TextKind, letters: str, is_typed: bool) -> bool {
+    let (from, past) = marked(w)
+    let (left, right): (str, str) = (value[..from].clone(), value[past..].clone())
+    let added = allowed(kind, left, right, letters)
+    if from == past && added.is_empty() { return false }
+
+    let removed: str = value[from..past].clone()
+    value = "$left$added$right"
+    let long = added.len()
+    let last = w.done.len()
+    if is_typed && w.goes_on && removed.is_empty() && last > 0 {
+        w.done[last - 1].added.push(added)
+    } else {
+        if last == MOST_CHANGES { let _ = try w.done.remove(0) }
+        w.done.push(Change { at: from, removed, added })
+    }
+    w.undone.clear()
+    w.cursor = from + long
+    w.anchor = w.cursor
+    has_gone(mut w, false)
+    w.goes_on = is_typed
+    true
+}
+
+/// What of these letters may stand between two parts of a text.
+priv fn allowed(kind: TextKind, left: str, right: str, letters: str) -> str {
+    let room = kind.most
+    let there = std.text.grapheme_count(left) + std.text.grapheme_count(right)
+    room = if there < room { room - there } else { 0 }
+    let (kept, at): (str, u64) = ("", 0)
+    while at < letters.len() && room > 0 {
+        let past = std.text.next_grapheme(letters, at)
+        let letter: str = letters[at..past]
+        at = past
+        // What was copied on Windows ends its lines with two signs.
+        if letter == "\r\n" || letter == "\r" { letter = "\n" }
+        if letter == "\n" && kind.lines == 1 { letter = " " }
+        if letter == "," && kind.only == .Number { letter = "." }
+        if !is_allowed(kind.only, "$left$kept", right, letter) { continue }
+        kept.push(letter)
+        room -= 1
+    }
+    kept
+}
+
+priv fn is_allowed(only: Only, left: str, right: str, letter: str) -> bool {
+    if only == .Anything { return letter == "\n" || letter == "\t" || letter.byte(0) >= ' ' }
+    let has_sign = right.starts_with("-")
+    match letter {
+        "-" => left.is_empty() && !has_sign
+        "." => only == .Number && !has_sign && !left.contains(".") && !right.contains(".")
+        _ => letter.len() == 1 && letter.byte(0) >= '0' && letter.byte(0) <= '9' && !has_sign
+    }
+}
+
+priv fn undo(mut w: Writing, mut value: str) -> bool {
+    let .Ok(change) = try w.done.pop() else { return false }
+    swap_letters(mut w, mut value, change.at, change.added, change.removed)
+    w.undone.push(move change)
+    true
+}
+
+priv fn redo(mut w: Writing, mut value: str) -> bool {
+    let .Ok(change) = try w.undone.pop() else { return false }
+    swap_letters(mut w, mut value, change.at, change.removed, change.added)
+    w.done.push(move change)
+    true
+}
+
+/// Puts letters where others stood, and marks nothing. When the game has changed the text meanwhile, there
+/// may be fewer of them.
+priv fn swap_letters(mut w: Writing, mut value: str, at: u64, old: str, new: str) {
+    let from = std.text.floor_char_boundary(value, std.num.min(at, value.len()))
+    let past = std.text.floor_char_boundary(value, std.num.min(from + old.len(), value.len()))
+    let (left, right): (str, str) = (value[..from].clone(), value[past..].clone())
+    value = "$left$new$right"
+    w.cursor = from + new.len()
+    w.anchor = w.cursor
+    has_gone(mut w, false)
+}

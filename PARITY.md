@@ -180,20 +180,20 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `ui.basics` 6a: panels, labels, buttons, checkboxes, sliders, steppers, progress, tooltips
 - [x] `ui.looks` 6a: three styles, sizes, any font
 - [x] `ui.layout` 6a: rows and columns
-- [ ] `ui.text-boxes` 6b: one line and many: marking, copy, cut, paste, wrapping, undo, letters being composed
+- [x] `ui.text-boxes` 6b: one line and many: marking, copy, cut, paste, wrapping, undo, letters being composed
 - [x] `ui.scrolling` 6a: parts that scroll
 - [x] `ui.windows` 6a: windows that hold back what is behind, and things that pop up
-- [ ] `ui.dropdowns` 6b: choosing one of many
-- [ ] `ui.tabs` 6b: tabs
-- [ ] `ui.split-panes` 6b: panes with a border to drag
-- [ ] `ui.context-menus` 6b: menus at the pointer
-- [ ] `ui.colour-picker` 6b: a colour picker, also by number
-- [ ] `ui.long-lists` 6b: lists of any length
-- [ ] `ui.outlines` 6b: trees that open and close
+- [x] `ui.dropdowns` 6b: choosing one of many
+- [x] `ui.tabs` 6b: tabs
+- [x] `ui.split-panes` 6b: panes with a border to drag
+- [x] `ui.context-menus` 6b: menus at the pointer
+- [x] `ui.colour-picker` 6b: a colour picker, also by number
+- [x] `ui.long-lists` 6b: lists of any length
+- [x] `ui.outlines` 6b: trees that open and close
 - [x] `ui.gamepad` 6a: all of it with keys or a gamepad
-- [ ] `ui.anchors` 6b: things that hold on to an edge, a corner or the middle, for screens of every shape, and that keep clear of notches and round corners
-- [ ] `ui.languages` 6b: texts from a table for each language, with numbers and plurals, changed while the game runs, and a message for each text that is missing
-- [ ] `ui.for-everyone` 6b: subtitles for what is said and heard, with who or what it is, and colours to choose for those who mix some up. Nothing is said by its colour alone
+- [x] `ui.anchors` 6b: things that hold on to an edge, a corner or the middle, for screens of every shape, and that keep clear of notches and round corners
+- [x] `ui.languages` 6b: texts from a table for each language, with numbers and plurals, changed while the game runs, and a message for each text that is missing
+- [x] `ui.for-everyone` 6b: subtitles for what is said and heard, with who or what it is, and colours to choose for those who mix some up. Nothing is said by its colour alone
 
 ## Finding ways
 - [ ] `nav.grid` 9: the shortest way over a grid

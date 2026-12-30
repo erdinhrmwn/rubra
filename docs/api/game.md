@@ -3,14 +3,75 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/game/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Choice
+
+```blood
+@derive(Copy, Eq)
+pub enum Choice {
+    /// Speech is written: `settings.has_subtitles`, which `show_subtitles` follows.
+    Subtitles
+    /// Sounds are written: `settings.has_sound_texts`.
+    SoundTexts
+    /// Colours for those who mix some up: `settings.sight`, for `rubra.ui.sign_colours`.
+    Sight
+    /// The picture shakes and sways less: `settings.has_less_movement`.
+    LessMovement
+}
+```
+
+Something on the page "Accessibility". List what the game has a use for in `Play.choices`.
+
+## Play.let_switch
+
+```blood
+pub fn Play.let_switch<A: Copy + Eq>(mut play: Play<A>, act: A)
+```
+
+Lets players choose to press an act once in place of holding it, such as running or aiming. `Play.held`
+follows that by itself.
+
+```blood
+play.let_switch(.Run)
+```
+
+## Play.show_subtitles
+
+```blood
+pub fn Play.show_subtitles<A>(mut play: Play<A>, mut sheet: rubra.draw2d.Sheet)
+```
+
+Draws what `play.subtitles` was told, as far as the player wants to read it. Do it in each frame, when
+everything else is drawn. Time stands still for it while a menu is open.
+
+```blood
+play.subtitles.say("Who goes there?", who: "Guard", from: .Some(angle))
+play.show_subtitles(mut window.sheet)
+```
+
+## Play.choose_language
+
+```blood
+pub fn Play.choose_language<A>(mut play: Play<A>, code: str) needs { rubra.core.Files }
+```
+
+Shows another language from now on, one of `play.languages`, and keeps that.
+
+```blood
+play.choose_language("de")
+```
+
 ## Play.name_act
 
 ```blood
 pub fn Play.name_act<A: Copy + Eq>(mut play: Play<A>, act: A, name: str)
 ```
 
-Puts an act onto the page for keys, by a name for the player. Its keys are kept under this name as well.
-Acts that are left out keep their usual keys.
+Gives an act another name for the player than its own in the code. It is looked up in the language of the
+player like all texts. An empty name takes it off the page for keys, so that it keeps its usual ones.
+
+```blood
+play.name_act(.Use, "Open and take")
+```
 
 ## Play.called
 
@@ -326,11 +387,21 @@ A level is read again when any of its files was saved, also one with prefabs, a 
 Tiled.
 As long as all are good and nothing is saved it asks for no memory.
 
+## READY_TEXTS
+
+```blood
+pub const READY_TEXTS: [str; 36] = [
+```
+
+Every text of the ready pages, for whoever translates them. A file in `languages/` has a line for each,
+with what is behind `=` in its own language. The acts of a game come to these, and `ui.texts.missing`
+tells after a walk through all pages what is still not there.
+
 ## Page
 
 ```blood
 @derive(Copy, Eq, Show)
-pub enum Page { Playing, First, Paused, Settings, Keys, Own(u64) }
+pub enum Page { Playing, First, Paused, Settings, Keys, Accessibility, Own(u64) }
 ```
 
 What is open. `Own` are pages of the game, with numbers that it gives them.
@@ -383,6 +454,15 @@ pub struct Play<A> {
     pub can_quit: bool
     /// Which volumes the player can set. A game without wind and water leaves `Surroundings` out.
     pub volumes: Vec<rubra.audio.Bus>
+    /// What of the page "Accessibility" the game has a use for. It has none of these at the beginning, as a
+    /// choice that changes nothing is worse than none.
+    pub choices: Vec<Choice>
+    /// Whether the game pauses by itself when its window goes to the back.
+    pub pauses_in_back: bool
+    /// The languages that the game has files for. With more than one the player can choose.
+    pub languages: Vec<rubra.ui.Language>
+    /// What is said and heard, for `show_subtitles`.
+    pub subtitles: rubra.ui.Subtitles
     /// What went wrong with reading or keeping the settings, for the player. It stands on their page.
     pub problem: str
 }
@@ -402,7 +482,7 @@ level.advance(play.seconds)
 ## Play.new
 
 ```blood
-pub fn Play.new<A: Copy + Eq>(
+pub fn Play.new<A: Copy + Eq + std.Show>(
     title: str,
     move controls: rubra.input.Controls<A>,
 ) -> Play<A> needs { rubra.core.Files }
@@ -411,9 +491,10 @@ pub fn Play.new<A: Copy + Eq>(
 Menus that begin with the first one, and the settings as they were the last time. `controls` have the
 usual keys, to which the player can go back.
 
+Every act that has a key stands on the page for keys, by its own name: `RunLeft` as "Run left".
+
 ```blood
 let play = rubra.game.Play.new("Hop", move controls)
-play.name_act(.Jump, "Jump")
 ```
 
 ## Play.add_entry
@@ -475,11 +556,7 @@ if level.is_won() { play.open(.Own(WON)) }
 pub fn Play.pause<A>(mut play: Play<A>)
 ```
 
-Pauses the game, if no menu is open. Do it when the window is no longer in front:
-
-```blood
-if !window.is_in_front { play.pause() }
-```
+Pauses the game, if no menu is open, such as when something outside of it wants the player.
 
 ## Play.go_back
 
@@ -541,7 +618,7 @@ Whether an act began since the last frame. It keeps quiet while a menu is open, 
 pub fn Play.held<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: A) -> bool
 ```
 
-Whether an act is held.
+Whether an act is held, or switched on by a player who chose to press once in place of holding it.
 
 ## Play.released
 
@@ -587,6 +664,17 @@ pub struct Settings {
     /// How many times as large as usual, from 1 to 2.
     pub text_size: f32 = 1.0
     pub is_full_screen: bool = false
+    /// The language of the texts, such as "de", or nothing for English.
+    pub language: str = ""
+    /// Whether speech and sounds are written as well.
+    pub has_subtitles: bool = true
+    pub has_sound_texts: bool = false
+    /// Which colours the player tells apart, for `rubra.ui.sign_colours`.
+    pub sight: rubra.ui.Sight = .All
+    /// Whether the picture shall shake and sway less. The game sees to that itself.
+    pub has_less_movement: bool = false
+    /// Acts that are switched on and off with one press each, and not held, by their names in the code.
+    pub switched: Vec<str> = []
     /// Keys and buttons that the player has changed. It is empty as long as all are the usual ones.
     pub keys: Vec<ActKeys> = []
     /// Those for the pause.

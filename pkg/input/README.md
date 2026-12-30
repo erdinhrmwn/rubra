@@ -45,7 +45,7 @@ if input.source() is .Some(chosen) {
 }
 ```
 
-`called` gives the name of what fits the device that was used last. `Source.name` and `source_named` turn a source into text and back, for a file with settings.
+`actions` lists every action that has a key. `called` gives the name of what fits the device that was used last. `Source.name` and `source_named` turn a source into text and back, for a file with settings.
 
 ### Ask for a key or a button at once
 
@@ -98,7 +98,8 @@ input.rumble(0, rubra.input.Rumble { left: 1.0, right: 0.4, seconds: 0.2 })
 
 ### Let somebody write
 
-While `is_writing` is on, `text` has what was written in this frame, in any language, and `composing` what is still being put together, as in Japanese.
+While `is_writing` is on, `text` has what was written in this frame, in any language, and `composing` what is still being put together, as in Japanese. `writing_at` tells the system where that is. The boxes of
+[`rubra.ui`](../ui/README.md) do all of this.
 
 <!-- at hand: mut input: rubra.input.Input, mut name: str -->
 ```blood

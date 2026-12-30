@@ -6,7 +6,7 @@ priv const PAUSE: u64 = 0
 
 /// What is open. `Own` are pages of the game, with numbers that it gives them.
 @derive(Copy, Eq, Show)
-pub enum Page { Playing, First, Paused, Settings, Keys, Own(u64) }
+pub enum Page { Playing, First, Paused, Settings, Keys, Accessibility, Own(u64) }
 
 /// What the player wants from the game.
 @derive(Copy, Eq, Show)
@@ -51,6 +51,15 @@ pub struct Play<A> {
     pub can_quit: bool
     /// Which volumes the player can set. A game without wind and water leaves `Surroundings` out.
     pub volumes: Vec<rubra.audio.Bus>
+    /// What of the page "Accessibility" the game has a use for. It has none of these at the beginning, as a
+    /// choice that changes nothing is worse than none.
+    pub choices: Vec<Choice>
+    /// Whether the game pauses by itself when its window goes to the back.
+    pub pauses_in_back: bool
+    /// The languages that the game has files for. With more than one the player can choose.
+    pub languages: Vec<rubra.ui.Language>
+    /// What is said and heard, for `show_subtitles`.
+    pub subtitles: rubra.ui.Subtitles
     /// What went wrong with reading or keeping the settings, for the player. It stands on their page.
     pub problem: str
     priv page: Page
@@ -87,9 +96,10 @@ priv struct Entry { page: Page, text: str, leads: Leads }
 /// Menus that begin with the first one, and the settings as they were the last time. `controls` have the
 /// usual keys, to which the player can go back.
 ///
+/// Every act that has a key stands on the page for keys, by its own name: `RunLeft` as "Run left".
+///
 ///     let play = rubra.game.Play.new("Hop", move controls)
-///     play.name_act(.Jump, "Jump")
-pub fn Play.new<A: Copy + Eq>(
+pub fn Play.new<A: Copy + Eq + std.Show>(
     title: str,
     move controls: rubra.input.Controls<A>,
 ) -> Play<A> needs { rubra.core.Files } {
@@ -103,6 +113,10 @@ pub fn Play.new<A: Copy + Eq>(
         plays: .Playing
         can_quit: true
         volumes: [.All, .Music, .Effects, .Surroundings]
+        choices: []
+        pauses_in_back: true
+        languages: rubra.ui.languages()
+        subtitles: rubra.ui.Subtitles.new()
         problem
         page: .First
         behind: []
@@ -122,7 +136,9 @@ pub fn Play.new<A: Copy + Eq>(
         heard: .None
         fills_screen: false
     }
+    list_acts(mut play)
     recall_pause(mut play)
+    speak(mut play)
     play
 }
 
@@ -164,9 +180,7 @@ pub fn Play.open<A>(mut play: Play<A>, page: Page) {
     turn_to(mut play, page, "")
 }
 
-/// Pauses the game, if no menu is open. Do it when the window is no longer in front:
-///
-///     if !window.is_in_front { play.pause() }
+/// Pauses the game, if no menu is open, such as when something outside of it wants the player.
 pub fn Play.pause<A>(mut play: Play<A>) {
     if play.page == .Playing { play.open(.Paused) }
 }
@@ -205,22 +219,25 @@ pub fn Play.begin<A: Copy + Eq>(
     play.chosen = .None
     let was_playing = play.page == .Playing
     if play.waiting.is_some() { wait_for_key(mut play, mut input, seconds) }
+    if input.was_left && play.pauses_in_back { play.pause() }
     turn_pause(mut play, mut input)
     // A slider that makes itself larger would run away from under the pointer.
     if !play.ui.is_anything_held() { play.ui.size = play.settings.text_size }
+    play.ui.has_less_movement = play.settings.has_less_movement
 
     play.ui.begin(mut input, sheet, seconds)
     let wish: Wish = .Nothing
     match play.page {
         .Playing => play.ui.end(mut sheet)
         .Own(number) => { play.shown = .Some(number) }
-        .First | .Paused | .Settings | .Keys => {
+        .First | .Paused | .Settings | .Keys | .Accessibility => {
             wish = show_page(mut play, mut input)
             play.ui.end(mut sheet)
             input.take_all()
         }
     }
     if !play.ui.is_anything_held() { keep_settings(mut play) }
+    switch_acts(mut play, input)
     play.seconds = if was_playing && play.page == .Playing { seconds } else { 0.0 }
     wish
 }
@@ -263,9 +280,12 @@ pub fn Play.pressed<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: 
     play.is_playing() && play.controls.pressed(input, act)
 }
 
-/// Whether an act is held.
+/// Whether an act is held, or switched on by a player who chose to press once in place of holding it.
 pub fn Play.held<A: Copy + Eq>(play: Play<A>, input: rubra.input.Input, act: A) -> bool {
-    play.is_playing() && play.controls.held(input, act)
+    if !play.is_playing() { return false }
+    let line = play.acts.find_index({ one => one.act == act })
+    if line is .Some(at) && is_switched(play, at) { return play.acts[at].is_on }
+    play.controls.held(input, act)
 }
 
 /// Whether an act ended since the last frame.

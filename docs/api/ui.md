@@ -3,6 +3,289 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/ui/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Edges
+
+```blood
+@derive(Copy, Eq)
+pub struct Edges {
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub right: f32 = 0.0
+    pub bottom: f32 = 0.0
+    /// The radius of the corners of the screen.
+    pub corner: f32 = 0.0
+}
+```
+
+What of a window is covered, in points from each side: a notch, a line at the lower edge, rounded corners.
+The system knows it, and a television loses some of its edge as well.
+
+## Ui.held_at
+
+```blood
+pub fn Ui.held_at(
+    ui: Ui,
+    spot: rubra.draw2d.Spot,
+    wide: f32,
+    high: f32,
+    room: f32 = 12.0,
+) -> rubra.draw2d.Area
+```
+
+An area of this size at a place of the window, for something that the game draws itself, such as a map in
+a corner. It keeps clear of `ui.edges`, and `room` points away from them.
+
+```blood
+let map = ui.held_at(.UpperRight, 160.0, 160.0)
+```
+
+## ColourKind
+
+```blood
+pub struct ColourKind {
+    /// Whether it also says how solid the colour is.
+    pub has_solid: bool = false
+    /// A name of its own, for two with the same text in one panel. Nobody sees it.
+    pub name: str = ""
+}
+```
+
+What a colour picker can be told.
+
+## Ui.colour_picker
+
+```blood
+pub fn Ui.colour_picker(
+    mut ui: Ui,
+    text: str,
+    mut colour: rubra.core.Colour,
+    kind: ColourKind = ColourKind {},
+) -> bool
+```
+
+Lets the player choose a colour. It changes `colour`, and says whether it did.
+
+```blood
+if ui.colour_picker("Coat", mut coat) { hero.paint(coat) }
+```
+
+## number_of
+
+```blood
+pub fn number_of(colour: rubra.core.Colour) -> str
+```
+
+A colour as others write it: `#ff8000`, with two more signs for one that is not quite solid.
+
+## colour_of
+
+```blood
+pub fn colour_of(number: str) -> Option<rubra.core.Colour>
+```
+
+The colour of a number, with 3, 4, 6 or 8 signs and with # or without, or nothing when it is none.
+
+## Ui.dropdown
+
+```blood
+pub fn Ui.dropdown(mut ui: Ui, text: str, mut chosen: u64, choices: [str], name: str = "") -> bool
+```
+
+A box that shows one of several texts, and all of them when it is pressed. It changes `chosen`, the place
+in the list, and says whether it did. Left and right change it as well, without opening it.
+
+```blood
+if ui.dropdown("Shadows", mut shadows, ["Off", "Soft", "Sharp"]) { set_shadows(shadows) }
+```
+
+## OutlineKind
+
+```blood
+pub struct OutlineKind {
+    /// Whether nothing can lie below it, so that it has no arrow.
+    pub is_leaf: bool = false
+    /// Whether it is what the player has chosen. It gets a mark at its side.
+    pub is_chosen: bool = false
+    /// A name of its own, for two with the same text in one panel. Nobody sees it.
+    pub name: str = ""
+}
+```
+
+How a line of a tree stands in it.
+
+## Ui.entry
+
+```blood
+pub fn Ui.entry(mut ui: Ui, text: str, is_chosen: bool = false, name: str = "") -> bool
+```
+
+A line that can be pressed, such as one of a list. It says whether it was. What is chosen has a mark at
+its side.
+
+```blood
+for i in 0..names.len() {
+    if ui.entry(names[i], chosen == i, "name $i") { chosen = i }
+}
+```
+
+## Ui.outline_row
+
+```blood
+pub fn Ui.outline_row(
+    mut ui: Ui,
+    text: str,
+    depth: u64,
+    mut is_open: bool,
+    kind: OutlineKind = OutlineKind {},
+) -> bool
+```
+
+A line of a tree, as deep as `depth` says. The arrow before it, or right and left, change `is_open`: ask
+for what lies below only when it is `true`. It says whether the line itself was pressed.
+
+```blood
+if ui.outline_row("Trees", 0, mut is_open) { chosen = trees }
+if is_open && ui.outline_row("Oak", 1, mut nothing, is_leaf: true) { chosen = oak }
+```
+
+## Texts
+
+```blood
+pub struct Texts {
+    /// The language that is shown, such as "de" or "pt-BR". It is "en" at the beginning.
+    pub language: str
+    /// What a language lacks, each once.
+    pub missing: Vec<str>
+}
+```
+
+Texts by their English ones, or by names that the game gives them.
+
+`ui.texts` is one, and widgets look their texts up by themselves. What is missing in a language is shown
+in English, and told once in `missing`.
+
+## Language
+
+```blood
+pub struct Language {
+    /// Such as "de", which `Texts.choose` takes.
+    pub code: str
+    /// What it is called in itself, such as "Deutsch".
+    pub name: str
+}
+```
+
+A language that a game has a file for.
+
+## Texts.new
+
+```blood
+pub fn Texts.new() -> Texts
+```
+
+Only English, as the game has written it.
+
+## languages
+
+```blood
+pub fn languages() -> Vec<Language> needs { rubra.core.Files }
+```
+
+The languages that a game has files for, English always being the first, in the order of their codes.
+
+## Texts.choose
+
+```blood
+pub fn Texts.choose(
+    mut texts: Texts,
+    code: str,
+) needs { rubra.core.Files } fails { rubra.core.FileProblem }
+```
+
+Shows another language from now on, from the file `languages/CODE.txt`. Without one everything stays as it
+was. `languages/en.txt` is only needed for texts that have names, and for plural forms.
+
+```blood
+ui.texts.choose("de")?
+```
+
+## Texts.set
+
+```blood
+pub fn Texts.set(mut texts: Texts, code: str, move own: Map<str, str>, move english: Map<str, str>)
+```
+
+The same with tables that a program has already, such as from a file of its own.
+
+## Texts.fill
+
+```blood
+pub fn Texts.fill(mut texts: Texts, text: str, values: [(str, str)] = []) -> str
+```
+
+A text in the language of the player, with what stands in braces filled in.
+
+```blood
+ui.label(ui.texts.fill("{who} is waiting", [("who", name.clone())]))
+```
+
+## Texts.count
+
+```blood
+pub fn Texts.count(mut texts: Texts, name: str, number: u64, values: [(str, str)] = []) -> str
+```
+
+A text that goes with a number, in the form that the language has for it: "1 ball", "2 balls". A file has
+a line for each of its forms, such as `balls.one`. `{n}` in it becomes the number.
+
+```blood
+ui.label(ui.texts.count("balls", left))
+```
+
+## Texts.number
+
+```blood
+pub fn Texts.number(texts: Texts, value: f64, digits: u8 = 0) -> str
+```
+
+A number as the language writes it: 1234.5 is "1,234.5" in English, and "1.234,5" in German.
+
+## Rows
+
+```blood
+@derive(Copy, Eq)
+pub struct Rows { pub first: u64, pub past: u64 }
+```
+
+The rows of a list that have to be asked for: from `first` up to `past`, without that one.
+
+## Ui.begin_list
+
+```blood
+pub fn Ui.begin_list(mut ui: Ui, name: str, high: f32, count: u64, row_high: f32 = 0.0) -> Rows
+requires high > 0.0 && row_high >= 0.0
+```
+
+Begins a list of `count` rows, of which `high` points are seen. Ask for one thing for each row that comes
+back, such as an `entry` or a row of widgets, and then for `end_list`. All rows are as high as `row_high`
+says, or as an entry with one line. A list of a million rows costs as much as one of twenty.
+
+```blood
+let rows = ui.begin_list("names", 300.0, names.len())
+for i in rows.first..rows.past {
+    if ui.entry(names[i], i == chosen, "name $i") { chosen = i }
+}
+ui.end_list()
+```
+
+## Ui.end_list
+
+```blood
+pub fn Ui.end_list(mut ui: Ui)
+```
+
+Ends a list.
+
 ## Looks
 
 ```blood
@@ -87,6 +370,26 @@ pub fn contrast(one: rubra.core.Colour, other: rubra.core.Colour) -> f32
 
 How much two solid colours stand out from each other, from 1 for the same up to 21 for black and white.
 Text needs 4.5, and lines and signs 3.
+
+## Ui.begin_menu
+
+```blood
+pub fn Ui.begin_menu(mut ui: Ui, wide: f32) -> bool requires wide > 0.0
+```
+
+Begins the menu of the widget before it, if it is open. It opens with a right click there, with a finger
+that rests, with Shift and F10, or with the upper button of a gamepad. End it with `end_popup`.
+
+```blood
+if ui.entry(files[i], false, "file $i") { open(i) }
+if ui.begin_menu(150.0) {
+    if ui.entry("Delete") { delete(i) }
+    ui.end_popup()
+}
+
+```
+It closes when something in it is pressed. For something that the game draws itself, open one with
+`open_popup` and the place.
 
 ## Shows
 
@@ -176,6 +479,9 @@ pub struct PanelKind {
     /// Whether arrows and gamepads go into it. Without that it is only for the pointer, such as buttons
     /// beside a game that is played with the keys.
     pub has_keys: bool = true
+    /// Whether it is as wide or as high as the window lets it, such as a bar along the lower edge.
+    pub fills_wide: bool = false
+    pub fills_high: bool = false
 }
 ```
 
@@ -215,10 +521,12 @@ if is_asking {
 ## Ui.open_popup
 
 ```blood
-pub fn Ui.open_popup(mut ui: Ui, name: str)
+pub fn Ui.open_popup(mut ui: Ui, name: str, at: Option<math.Vec2> = .None)
 ```
 
-Opens what `begin_popup` with this name asks for in the same panel. Another one that is open closes.
+Opens what `begin_popup` with this name asks for in the same panel. Another one that is open closes. It
+lies below the widget before it, or at a place of the window, such as where something of the game was
+clicked.
 
 ## Ui.close_popup
 
@@ -339,6 +647,215 @@ ui.end(mut window.sheet)
 if map is .Some(area) { window.sheet.picture(picture, area) }
 ```
 
+## Sight
+
+```blood
+@derive(Copy, Eq, Show, std.Json)
+pub enum Sight {
+    All
+    /// Red looks dark, and like green.
+    RedWeak
+    /// Green looks like red.
+    GreenWeak
+    /// Blue looks like green, and yellow like pink.
+    BlueWeak
+}
+```
+
+Which colours a player tells apart. One man in twelve and one woman in two hundred do not have all.
+
+## SignColours
+
+```blood
+@derive(Copy, Eq)
+pub struct SignColours {
+    /// What helps, is a friend, or is done.
+    pub good: rubra.core.Colour
+    /// What harms or is an enemy.
+    pub bad: rubra.core.Colour
+    /// What needs a look.
+    pub careful: rubra.core.Colour
+    /// What is only told, such as a place to go to.
+    pub told: rubra.core.Colour
+}
+```
+
+Colours that mean something. Say it with a sign or a word as well: nothing should be told by its colour
+alone.
+
+## sign_colours
+
+```blood
+pub fn sign_colours(sight: Sight) -> SignColours
+```
+
+Four colours that this player can tell from each other.
+
+```blood
+let colours = rubra.ui.sign_colours(play.settings.sight)
+sheet.bar(area, health, rubra.draw2d.BarKind { colour: colours.good })
+```
+
+## seen_by
+
+```blood
+pub fn seen_by(colour: rubra.core.Colour, sight: Sight) -> rubra.core.Colour
+```
+
+What a colour looks like to somebody, for whoever draws a game and wants to know whether two of them can
+be told apart.
+
+## Looks.problems
+
+```blood
+pub fn Looks.problems(looks: Looks) -> Vec<str>
+```
+
+What in these looks is hard to read or to see, one sentence for each, or nothing. Text needs a contrast of
+4.5 to 1, and lines and signs need 3.
+
+```blood
+for problem in own_looks.problems() { std.sys.Stdio.eprintln(problem) }
+```
+
+## SplitKind
+
+```blood
+pub struct SplitKind {
+    /// How high both are together, in points.
+    pub high: f32 = 300.0
+    /// Whether the second one lies below the first, and not beside it.
+    pub is_below: bool = false
+    /// No pane gets smaller than this, in points.
+    pub least: f32 = 60.0
+}
+```
+
+How two panes lie.
+
+## Ui.begin_split
+
+```blood
+pub fn Ui.begin_split(mut ui: Ui, name: str, mut part: f32, kind: SplitKind = SplitKind {})
+requires kind.high > 0.0 && kind.least >= 0.0
+```
+
+Begins the first of two panes. `part` is how much of the room it has, from 0 to 1, and changes when the
+player drags the border. Each pane scrolls by itself.
+
+```blood
+ui.begin_split("editor", mut part, high: 400.0)
+ui.label("Things")
+ui.next_pane()
+ui.label("What can be set on them")
+ui.end_split()
+```
+
+## Ui.next_pane
+
+```blood
+pub fn Ui.next_pane(mut ui: Ui)
+```
+
+Goes on with the second pane.
+
+## Ui.end_split
+
+```blood
+pub fn Ui.end_split(mut ui: Ui)
+```
+
+Ends the second pane.
+
+## SaidBy
+
+```blood
+pub struct SaidBy {
+    /// Who or what it is, such as "Guard". It stands before the text.
+    pub who: str = ""
+    /// Where it comes from as one looks, in radians: 0 is ahead, and above 0 to the right. An arrow shows it.
+    pub from: Option<f32> = .None
+    /// Whether it is a sound and no speech. It stands in brackets, such as [A door creaks].
+    pub is_sound: bool = false
+    /// How long it stays. With 0 that follows from how long it is.
+    pub seconds: f32 = 0.0
+}
+```
+
+How something is said or heard.
+
+## Subtitles
+
+```blood
+pub struct Subtitles {
+    /// Whether speech is shown, and whether sounds are. Players choose both.
+    pub has_speech: bool
+    pub has_sounds: bool
+}
+```
+
+What is said and heard now. Keep one, tell it everything, and show it in each frame.
+
+```blood
+subtitles.say("Who goes there?", who: "Guard", from: .Some(angle))
+subtitles.say("A door creaks", is_sound: true, from: .Some(angle))
+// In every frame, when everything else is drawn:
+subtitles.show(mut ui, mut window.sheet, play.seconds)
+```
+
+## Subtitles.new
+
+```blood
+pub fn Subtitles.new() -> Subtitles
+```
+
+Nothing is said yet. Both kinds are shown.
+
+## Subtitles.say
+
+```blood
+pub fn Subtitles.say(mut subtitles: Subtitles, text: str, by: SaidBy = SaidBy {})
+```
+
+Something is said or heard. What is there already stays on, and only moves to where it comes from now.
+
+## Subtitles.clear
+
+```blood
+pub fn Subtitles.clear(mut subtitles: Subtitles)
+```
+
+Forgets everything, such as when a level ends.
+
+## Subtitles.show
+
+```blood
+pub fn Subtitles.show(
+    mut subtitles: Subtitles,
+    mut ui: Ui,
+    mut sheet: rubra.draw2d.Sheet,
+    seconds: f32,
+) requires seconds >= 0.0
+```
+
+Lets time go by, and draws what is said at the lower edge, in the looks, the size and the language of
+`ui`. The latest line is the lowest one.
+
+## Ui.tabs
+
+```blood
+pub fn Ui.tabs(mut ui: Ui, names: [str], mut chosen: u64, name: str = "tabs") -> bool
+requires !names.is_empty()
+```
+
+A row of tabs. It changes `chosen`, and says whether it did. Ask for what is on that page behind it.
+Control and Tab, or the shoulders of a gamepad, go to the next one from anywhere in the panel.
+
+```blood
+ui.tabs(["Picture", "Sound", "Keys"], mut page)
+if page == 0 { ui.slider("Brightness", mut brightness) }
+```
+
 ## Ui
 
 ```blood
@@ -352,6 +869,15 @@ pub struct Ui {
     pub is_off: bool
     /// On which side texts from here on stand. Each panel begins with `.Left`.
     pub align: rubra.draw2d.TextAlign
+    /// Whether texts from here on are shown as they are, and not looked up in `texts`, such as a name that a
+    /// player chose. Each panel begins with `false`.
+    pub is_as_written: bool
+    /// Whether nothing shall blink or move by itself, for whoever that makes sick or takes the attention of.
+    pub has_less_movement: bool
+    /// What of the window is covered by the system, so that panels keep clear of it.
+    pub edges: Edges
+    /// What is written in the language of the player. Every text of a widget is looked up in it.
+    pub texts: Texts
 
 
 }
@@ -440,6 +966,19 @@ pub fn Ui.is_held(ui: Ui) -> bool
 ```
 
 Whether the player holds the widget that was asked for last, such as a slider.
+
+## Ui.shows_text
+
+```blood
+pub fn Ui.shows_text(ui: Ui, text: str) -> bool
+```
+
+Whether a text stands on some widget now, as the player reads it, for tests of a game that walk through
+its menus. What is scrolled away counts as well.
+
+```blood
+assert ui.shows_text("Paused")
+```
 
 ## Ui.is_anything_held
 
@@ -543,3 +1082,112 @@ when it is chosen with keys for a moment.
 ui.slider("Field of view", mut degrees, from: 60.0, to: 110.0)
 ui.tip("A wide one shows more, and makes some people sick.")
 ```
+
+## Only
+
+```blood
+@derive(Copy, Eq)
+pub enum Only {
+    Anything
+    /// Digits, and a minus sign before them.
+    Whole
+    /// The same with one point, for which a comma works as well.
+    Number
+}
+```
+
+What may be written.
+
+## TextKind
+
+```blood
+pub struct TextKind {
+    /// So many lines are seen. With more than one, Enter begins a new line, and long lines wrap.
+    pub lines: u64 = 1
+    /// The most letters that fit in.
+    pub most: u64 = 10_000
+    pub only: Only = .Anything
+    /// Stands in the box while it is empty.
+    pub hint: str = ""
+    /// Shows a dot for each letter, and lets nobody copy it.
+    pub is_secret: bool = false
+    /// A name of its own, for two with the same text in one panel. Nobody sees it.
+    pub name: str = ""
+}
+```
+
+How a box is written in.
+
+## Ui.text_box
+
+```blood
+pub fn Ui.text_box(mut ui: Ui, text: str, mut value: str, kind: TextKind = TextKind {}) -> bool
+requires kind.lines > 0 && kind.most > 0
+```
+
+A box to write in, with a text above it. It changes `value`, and says whether it did.
+
+A click or Enter begins to write, and Enter, Escape, Tab or a click elsewhere ends it. With a gamepad the
+letters are chosen from a field.
+
+```blood
+ui.text_box("Name", mut name, most: 20, hint: "How shall others call you?")
+if ui.was_entered() { join(name) }
+```
+
+## Ui.was_entered
+
+```blood
+pub fn Ui.was_entered(ui: Ui) -> bool
+```
+
+Whether the player has just ended the box that was asked for last with Enter, such as to send what is in
+it.
+
+## Ui.is_writing
+
+```blood
+pub fn Ui.is_writing(ui: Ui) -> bool
+```
+
+Whether the player writes in a box now.
+
+## Ui.write_here
+
+```blood
+pub fn Ui.write_here(mut ui: Ui) requires !ui.items.is_empty()
+```
+
+Begins to write in the box that was asked for last, such as when its window opens. Do it once.
+
+## Ui.take_copied
+
+```blood
+pub fn Ui.take_copied(mut ui: Ui) -> Option<str>
+```
+
+What the player has copied or cut, once. Only the window can put it into the clipboard:
+
+```blood
+if ui.take_copied() is .Some(text) { let _ = rubra.macos.set_clipboard(text) }
+```
+
+## Ui.wants_paste
+
+```blood
+pub fn Ui.wants_paste(mut ui: Ui) -> bool
+```
+
+Whether the player wants to paste, once. Then give the text of the clipboard to `paste`:
+
+```blood
+if ui.wants_paste() { ui.paste(rubra.macos.clipboard() ?? "") }
+```
+
+## Ui.paste
+
+```blood
+pub fn Ui.paste(mut ui: Ui, text: str)
+```
+
+Writes a text where the cursor stands, as if the player had pasted it.

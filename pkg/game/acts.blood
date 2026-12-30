@@ -5,24 +5,69 @@ namespace rubra.game
 /// be meant, and none is left to say no with.
 priv const WAITING: f32 = 5.0
 
-/// An act of the game, and what the player calls it.
-priv struct Named<A> { act: A, name: str }
+/// An act of the game.
+priv struct Named<A> {
+    act: A
+    /// What it is called in the code, under which its keys are kept.
+    id: str
+    /// What the player calls it. Without any it is not shown.
+    name: str
+    /// Whether it may be switched in place of being held, and whether it is on then.
+    can_switch: bool
+    is_on: bool
+}
 
 /// A line of the page for keys that waits for one.
 @derive(Copy)
 priv struct Waiting { line: u64, seconds: f32 }
 
-/// Puts an act onto the page for keys, by a name for the player. Its keys are kept under this name as well.
-/// Acts that are left out keep their usual keys.
+/// Gives an act another name for the player than its own in the code. It is looked up in the language of the
+/// player like all texts. An empty name takes it off the page for keys, so that it keeps its usual ones.
+///
+///     play.name_act(.Use, "Open and take")
 pub fn Play.name_act<A: Copy + Eq>(mut play: Play<A>, act: A, name: str) {
-    play.acts.push(Named { act, name: name.clone() })
-    let line = play.acts.len() - 1
-    for one in play.settings.keys {
-        if one.act != name { continue }
-        let sources = sources_named(one.keys)
-        // One without any would be lost to the player.
-        if !sources.is_empty() { set_sources(mut play, line, sources) }
+    let line = play.acts.find_index({ one => one.act == act })
+    if line is .Some(at) { play.acts[at].name = name.clone() }
+}
+
+/// Puts every act that has a key onto the page, with the keys that the player gave it the last time.
+priv fn list_acts<A: Copy + Eq + std.Show>(mut play: Play<A>) {
+    let actions = play.usual.actions()
+    for i in 0..actions.len() {
+        let act = actions[i].clone()
+        let id = id_of("$act")
+        let name = spoken(id)
+        play.acts.push(Named { act, id: id.clone(), name, can_switch: false, is_on: false })
+        let line = play.acts.len() - 1
+        for one in play.settings.keys {
+            if one.act != id { continue }
+            let sources = sources_named(one.keys)
+            // One without any would be lost to the player.
+            if !sources.is_empty() { set_sources(mut play, line, sources) }
+        }
     }
+}
+
+/// The name of a choice without its type: "Jump" for "Act.Jump".
+priv fn id_of(shown: str) -> str {
+    let parts = shown.split(".")
+    parts[parts.len() - 1].clone()
+}
+
+/// A name of the code as one says it: "Run left" for "RunLeft".
+priv fn spoken(id: str) -> str {
+    let words = ""
+    for i in 0..id.len() {
+        let letter = id.byte(i)
+        let is_large = letter >= 'A' && letter <= 'Z'
+        // Of several large ones in a row only the first begins a word, as in "UseTNT".
+        let begins = i > 0 && is_large && !(id.byte(i - 1) >= 'A' && id.byte(i - 1) <= 'Z')
+        if begins { words.push(" ") }
+        let is_single = begins && (i + 1 == id.len() || id.byte(i + 1) >= 'a')
+        let part: str = id[i..i + 1].clone()
+        words.push(if is_single { std.text.ascii_lower_str(part) } else { part })
+    }
+    words
 }
 
 /// What to press for an act, as it is called on the device that was used last, such as for a hint.
@@ -84,7 +129,7 @@ priv fn use_usual_keys<A: Copy + Eq>(mut play: Play<A>) {
 priv fn note_keys<A: Copy + Eq>(mut play: Play<A>) {
     let keys: Vec<ActKeys> = []
     for line in 0..play.acts.len() {
-        keys.push(ActKeys { act: name_in_line(play, line), keys: names_in(play, line) })
+        keys.push(ActKeys { act: play.acts[line].id.clone(), keys: names_in(play, line) })
     }
     play.settings.keys = move keys
     play.settings.pause = names_in(play, play.acts.len())
@@ -126,7 +171,8 @@ priv fn give_source<A: Copy + Eq>(
     let old = first_on(own, is_on_pad(new))
     let pause = play.acts.len()
     if old.is_none() && sources_in(play, pause).contains(new) {
-        return "${called_now(mut input, new)} has to stay with Pause."
+        let key = called_now(mut play, mut input, new)
+        return play.ui.texts.fill("{key} has to stay with Pause.", [("key", key)])
     }
 
     let told = ""
@@ -135,20 +181,34 @@ priv fn give_source<A: Copy + Eq>(
         if other == line || !sources.contains(new) { continue }
         sources.retain({ source => source != new })
         let is_without = first_on(sources, is_on_pad(new)).is_none()
-        let has = names_now(mut input, sources)
+        let has = names_now(mut play, mut input, sources)
         if is_without && old is .Some(given) {
             sources.push(given)
-            has = called_now(mut input, given)
+            has = called_now(mut play, mut input, given)
         }
         set_sources(mut play, other, sources)
-        told = "$told${called_now(mut input, new)} was used for ${name_in_line(play, other)}, "
-        told.push("which has $has now. ")
+        if !told.is_empty() { told.push(" ") }
+        told.push(tell_loss(mut play, mut input, new, other, has))
     }
     own.retain({ source => is_on_pad(source) != is_on_pad(new) })
     own.push(new)
     set_sources(mut play, line, own)
     note_keys(mut play)
-    told.trim()
+    told
+}
+
+/// Says that an act has another key now, as the player wanted its old one for something else.
+priv fn tell_loss<A: Copy + Eq>(
+    mut play: Play<A>,
+    mut input: rubra.input.Input,
+    new: rubra.input.Source,
+    line: u64,
+    has: str,
+) -> str {
+    let key = called_now(mut play, mut input, new)
+    let act = play.ui.texts.fill(name_in_line(play, line))
+    let told = "{key} was used for {act}, which has {new} now."
+    play.ui.texts.fill(told, [("key", key), ("act", act), ("new", has.clone())])
 }
 
 priv fn first_on(sources: Vec<rubra.input.Source>, on_pad: bool) -> Option<rubra.input.Source> {
@@ -158,25 +218,37 @@ priv fn first_on(sources: Vec<rubra.input.Source>, on_pad: bool) -> Option<rubra
     .None
 }
 
-/// What stands on a key or a button, for a gamepad as its maker writes it.
-priv fn called_now(mut input: rubra.input.Input, source: rubra.input.Source) -> str {
+/// What stands on a key or a button, in the language of the player, and for a gamepad as its maker writes it.
+priv fn called_now<A>(
+    mut play: Play<A>,
+    mut input: rubra.input.Input,
+    source: rubra.input.Source,
+) -> str {
     let one: rubra.input.Controls<u64> = rubra.input.Controls.new()
     one.bind(PAUSE, source)
     let was_on_pad = input.is_on_pad
     input.is_on_pad = is_on_pad(source)
     let name = one.called(input, PAUSE)
     input.is_on_pad = was_on_pad
+    // What stands on most keys is a letter or a sign, which is the same everywhere.
+    if name.len() > 1 { name = play.ui.texts.fill(name) }
     // A key has an A on it as well.
-    if is_on_pad(source) { "Pad $name" } else { name }
+    if is_on_pad(source) { play.ui.texts.fill("Pad {button}", [("button", name)]) } else { name }
 }
 
-priv fn names_now(mut input: rubra.input.Input, sources: Vec<rubra.input.Source>) -> str {
-    if sources.is_empty() { return "none" }
-    let names: Vec<str> = []
+priv fn names_now<A>(
+    mut play: Play<A>,
+    mut input: rubra.input.Input,
+    sources: Vec<rubra.input.Source>,
+) -> str {
+    if sources.is_empty() { return play.ui.texts.fill("none") }
+    let names = ""
     for on_pad in [false, true] {
         for source in sources {
-            if is_on_pad(source) == on_pad { names.push(called_now(mut input, source)) }
+            if is_on_pad(source) != on_pad { continue }
+            if !names.is_empty() { names.push(", ") }
+            names.push(called_now(mut play, mut input, source))
         }
     }
-    std.text.join(names, ", ")
+    names
 }

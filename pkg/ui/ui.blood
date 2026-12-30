@@ -20,6 +20,15 @@ pub struct Ui {
     pub is_off: bool
     /// On which side texts from here on stand. Each panel begins with `.Left`.
     pub align: rubra.draw2d.TextAlign
+    /// Whether texts from here on are shown as they are, and not looked up in `texts`, such as a name that a
+    /// player chose. Each panel begins with `false`.
+    pub is_as_written: bool
+    /// Whether nothing shall blink or move by itself, for whoever that makes sick or takes the attention of.
+    pub has_less_movement: bool
+    /// What of the window is covered by the system, so that panels keep clear of it.
+    pub edges: Edges
+    /// What is written in the language of the player. Every text of a widget is looked up in it.
+    pub texts: Texts
 
     /// Everything of this frame and of the one before.
     priv items: Vec<Item>
@@ -42,11 +51,19 @@ pub struct Ui {
     /// Nothing below this rank can be used, as a window or something that popped up lies over it.
     priv lowest: u64
 
+    priv writing: Writing
+    /// Whether `Input.is_writing` was set here, and not by the game.
+    priv tells_writing: bool
+    /// Which shade of a colour the player points at: how strong and how bright it is.
+    priv shade: Option<(u64, math.Vec2)>
+    priv pickers: Vec<Picker>
     priv hand: Hand
     priv keys: Keys
     priv happened: Happened
-    /// The popup that is open, and whether it was opened since the last `begin`.
+    /// The popup that is open, where it lies when that is not below a widget, and whether it was opened since
+    /// the last `begin`.
     priv popup: Option<u64>
+    priv popup_at: Option<math.Vec2>
     priv is_popup_new: bool
 }
 
@@ -58,6 +75,12 @@ priv struct Happened {
     /// A slider, and how far it was put, from 0 to 1.
     slid: Option<(u64, f32)> = .None
     went_back: bool = false
+    /// The arrow before an entry was clicked, or left or right was pressed on it.
+    turned: Option<u64> = .None
+    /// So many tabs further.
+    tabbed: i64 = 0
+    /// A right click on something that has a menu, and where.
+    asked_menu: Option<(u64, math.Vec2)> = .None
 }
 
 /// Nothing is shown yet.
@@ -67,6 +90,10 @@ pub fn Ui.new(looks: Looks = Looks.DARK) -> Ui {
         size: 1.0
         is_off: false
         align: .Left
+        is_as_written: false
+        has_less_movement: false
+        edges: Edges {}
+        texts: Texts.new()
         items: []
         before: []
         open: []
@@ -80,10 +107,15 @@ pub fn Ui.new(looks: Looks = Looks.DARK) -> Ui {
         wide: 0.0
         high: 0.0
         lowest: 0
+        writing: no_writing()
+        tells_writing: false
+        shade: .None
+        pickers: []
         hand: Hand {}
         keys: Keys {}
         happened: Happened {}
         popup: .None
+        popup_at: .None
         is_popup_new: false
     }
 }
@@ -101,12 +133,16 @@ requires ui.size > 0.0 && seconds >= 0.0 {
     ui.is_begun = true
     ui.is_off = false
     ui.align = .Left
+    ui.is_as_written = false
     ui.wide = sheet.wide
     ui.high = sheet.high
     ui.happened = Happened {}
+    ui.shade = .None
+    forget_pickers(mut ui)
     forget_popup(mut ui)
 
     use_pointer(mut ui, mut input, seconds)
+    use_writing(mut ui, mut input, seconds)
     use_keys(mut ui, mut input, seconds)
 }
 
@@ -152,6 +188,20 @@ pub fn Ui.is_under_pointer(ui: Ui) -> bool { is_last(ui, ui.hand.over) }
 /// Whether the player holds the widget that was asked for last, such as a slider.
 pub fn Ui.is_held(ui: Ui) -> bool { is_last(ui, ui.hand.held) }
 
+/// Whether a text stands on some widget now, as the player reads it, for tests of a game that walk through
+/// its menus. What is scrolled away counts as well.
+///
+///     assert ui.shows_text("Paused")
+pub fn Ui.shows_text(ui: Ui, text: str) -> bool {
+    for item in ui.items {
+        let own: view str = ui.letters[item.from..item.past]
+        let begins = if item.kind == .Dropdown { item.value_from } else { item.past }
+        let shown: view str = ui.letters[begins..std.num.max(item.shown_past, begins)]
+        if own == text || shown == text { return true }
+    }
+    false
+}
+
 /// Whether the player holds anything that changes something for as long as that: a knob, a button, an arrow.
 /// A game saves its settings when that is over, and not in each frame of it.
 pub fn Ui.is_anything_held(ui: Ui) -> bool {
@@ -167,7 +217,13 @@ priv fn is_last(ui: Ui, mark: u64) -> bool {
 
 /// Lets keys and gamepads go on from the widget that was asked for last. Do this once, such as when a menu
 /// opens whose second button is the usual one.
-pub fn Ui.choose(mut ui: Ui) requires !ui.items.is_empty() { ui.keys.chosen = ui.items[ui.last].mark }
+pub fn Ui.choose(mut ui: Ui) requires !ui.items.is_empty() {
+    let old = find_mark(ui.items, ui.keys.chosen)
+    let is_higher = old != NONE && ui.items[old].rank < ui.items[ui.last].rank
+    if is_higher { leave_behind(mut ui, ui.keys.chosen) }
+    ui.keys.chosen = ui.items[ui.last].mark
+    ui.keys.shall_show = true
+}
 
 /// Closes a popup that the game no longer asks for.
 priv fn forget_popup(mut ui: Ui) {

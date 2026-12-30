@@ -1,8 +1,6 @@
 /// Gives everything its place: first how high each thing gets in the room that it has, then where it lies.
 namespace rubra.ui
 
-/// Points that stay free between the edge of the window and a panel.
-priv const MARGIN: f32 = 12.0
 /// How wide the bar beside what scrolls is, and how short it may get.
 priv const BAR_WIDE: f32 = 6.0
 priv const BAR_SHORTEST: f32 = 24.0
@@ -24,30 +22,33 @@ priv fn lay_out(mut ui: Ui, sheet: rubra.draw2d.Sheet) {
     for i in 0..ui.items.len() {
         if !is_surface(ui.items[i].kind) { continue }
         let asked = sized(ui, ui.items[i].asked)
-        let wide = std.f32.min(asked, std.f32.max(ui.wide - 2.0 * MARGIN, 1.0))
-        let least = sized(ui, ui.items[i].inner)
+        let safe = safe_area(ui)
+        let wide = if ui.items[i].fills_wide { safe.wide } else { std.f32.min(asked, safe.wide) }
+        let least = sized(ui, ui.items[i].inner.to_f32())
         let room = 2.0 * sized(ui, ui.looks.room)
         let inner = measure_children(mut ui, sheet, i, std.f32.max(wide - room, 1.0))
-        let most = std.f32.max(ui.high - 2.0 * MARGIN, 1.0)
-        ui.items[i].inner = inner
+        let most = safe.high
+        if ui.items[i].fills_high { least = most }
+        ui.items[i].inner = inner.to_f64()
         ui.items[i].area.wide = wide
         ui.items[i].area.high = std.f32.min(std.f32.max(inner + room, least), most)
     }
     place_all(mut ui)
+    show_cursor(mut ui)
     find_choosable(mut ui)
 }
 
 /// How high the things in a container get below each other.
 priv fn measure_children(mut ui: Ui, sheet: rubra.draw2d.Sheet, container: u64, wide: f32) -> f32 {
     let end = ui.items[container].end
-    let gap = sized(ui, ui.looks.gap)
     let high: f32 = 0.0
     let i = next_child(ui.items, container + 1, end)
     while i < end {
         measure(mut ui, sheet, i, wide)
         high += ui.items[i].area.high
-        i = next_child(ui.items, ui.items[i].end, end)
-        if i < end { high += gap }
+        let next = next_child(ui.items, ui.items[i].end, end)
+        if next < end { high += gap_behind(ui, i, next, end) }
+        i = next
     }
     high
 }
@@ -59,12 +60,15 @@ priv fn measure(mut ui: Ui, sheet: rubra.draw2d.Sheet, i: u64, wide: f32) {
     let control = sized(ui, ui.looks.control_high)
     let high = match item.kind {
         .Column => measure_children(mut ui, sheet, i, wide)
+        .Split => measure_split(mut ui, sheet, i, wide)
         .Row => measure_row(mut ui, sheet, i, wide)
         .Scroll => {
             let beside = sized(ui, BAR_WIDE + ui.looks.gap)
-            let inner = measure_children(mut ui, sheet, i, std.f32.max(wide - beside, 1.0))
+            let children = measure_children(mut ui, sheet, i, std.f32.max(wide - beside, 1.0))
+            let inner = if item.rows > 0 { list_high(ui, item) } else { children.to_f64() }
             ui.items[i].inner = inner
-            std.f32.min(inner, sized(ui, item.asked))
+            let asked = sized(ui, item.asked)
+            if item.is_pane { asked } else { std.f32.min(inner.to_f32(), asked) }
         }
         .Text | .Title => lay_text(mut ui, sheet, i, wide, item.align)
         .Button => {
@@ -87,6 +91,15 @@ priv fn measure(mut ui: Ui, sheet: rubra.draw2d.Sheet, i: u64, wide: f32) {
             let text = lay_text(mut ui, sheet, i, if is_beside { beside } else { wide }, .Left)
             if is_beside { std.f32.max(control, text) } else { text + sized(ui, BETWEEN_LINES) + control }
         }
+        .TextBox => measure_box(mut ui, sheet, i, wide)
+        .Entry => measure_entry(mut ui, sheet, i)
+        .Dropdown => measure_dropdown(mut ui, sheet, i, wide)
+        .Tab => {
+            let text = lay_text(mut ui, sheet, i, wide - sized(ui, ui.looks.gap), .Middle)
+            std.f32.max(control, text + control - line_high(ui))
+        }
+        .Handle => control
+        .Shades | .Sample => sized(ui, item.asked)
         .Progress => {
             let has_text = item.past > item.from
             let text = if has_text { lay_text(mut ui, sheet, i, wide, .Left) + sized(ui, 4.0) } else { 0.0 }
@@ -132,6 +145,8 @@ priv fn columns_of(ui: Ui, row: u64) -> u64 {
         count += 1
         i = next_child(ui.items, ui.items[i].end, item.end)
     }
+    // Tabs stand in as many lines as they need.
+    if item.asked > 0.0 { count = std.num.min(count, tabs_in_line(ui, item)) }
     std.num.max(count, 1)
 }
 
@@ -218,37 +233,25 @@ priv fn place_of(ui: Ui, item: Item) -> math.Vec2 {
     let (wide, high) = (item.area.wide, item.area.high)
     let place = math.Vec2.ZERO
     if item.kind == .Popup {
-        let beside = ui.items[item.parent].area
+        let beside = anchor_area(ui, ui.items[item.parent])
         let gap = sized(ui, 4.0)
         let below = beside.y + beside.high + gap
-        let has_room = below + high <= ui.high - MARGIN || beside.y < ui.high - beside.y - beside.high
+        let safe = safe_area(ui)
+        let has_room = below + high <= safe.y + safe.high || beside.y < ui.high - beside.y - beside.high
         place = math.Vec2.new(beside.x, if has_room { below } else { beside.y - gap - high })
+        if item.at is .Some(at) { place = at }
     } else if item.at is .Some(at) {
         place = at
     } else {
         place = spot_place(ui, item.spot, wide, high)
     }
-    let most = math.Vec2.new(ui.wide - MARGIN - wide, ui.high - MARGIN - high)
-    if item.at.is_some() && item.kind != .Popup { most = most.add(math.Vec2.splat(MARGIN)) }
-    let least = if item.at.is_some() { 0.0 } else { MARGIN }
+    // What the game puts somewhere may lie up to the very edge.
+    let is_put = item.at.is_some() && item.kind != .Popup
+    let within = if is_put { rubra.draw2d.Area.new(0.0, 0.0, ui.wide, ui.high) } else { safe_area(ui) }
+    let most = math.Vec2.new(within.x + within.wide - wide, within.y + within.high - high)
     // Whole points keep edges sharp on every display.
-    let x = std.f32.round(std.f32.max(std.f32.min(place.x, most.x), least))
-    math.Vec2.new(x, std.f32.round(std.f32.max(std.f32.min(place.y, most.y), least)))
-}
-
-priv fn spot_place(ui: Ui, spot: rubra.draw2d.Spot, wide: f32, high: f32) -> math.Vec2 {
-    let (right, bottom) = (ui.wide - MARGIN - wide, ui.high - MARGIN - high)
-    let x = match spot {
-        .UpperLeft | .Left | .LowerLeft => MARGIN
-        .Upper | .Middle | .Lower => (ui.wide - wide) / 2.0
-        .UpperRight | .Right | .LowerRight => right
-    }
-    let y = match spot {
-        .UpperLeft | .Upper | .UpperRight => MARGIN
-        .Left | .Middle | .Right => (ui.high - high) / 2.0
-        .LowerLeft | .Lower | .LowerRight => bottom
-    }
-    math.Vec2.new(x, y)
+    let x = std.f32.round(std.f32.max(std.f32.min(place.x, most.x), within.x))
+    math.Vec2.new(x, std.f32.round(std.f32.max(std.f32.min(place.y, most.y), within.y)))
 }
 
 /// Places what is in a container, whose upper left corner inside is at `x` and `y`.
@@ -258,9 +261,9 @@ priv fn place_children(mut ui: Ui, container: u64, x: f32, y: f32) {
     let down = y
     if is_scrolling(item.kind) {
         let most = most_offset(ui, item)
-        let offset = std.f32.clamp(item.offset, 0.0, most)
+        let offset = std.f64.clamp(item.offset, 0.0, most)
         ui.items[container].offset = offset
-        down -= offset
+        down -= offset.to_f32()
         if most > 0.0 {
             // Outside of the window nothing is seen anyway, also when both have nothing in common.
             let view = viewport(ui, item)
@@ -268,12 +271,16 @@ priv fn place_children(mut ui: Ui, container: u64, x: f32, y: f32) {
             scroll = container
         }
     }
-    let gap = sized(ui, ui.looks.gap)
+    if item.rows > 0 {
+        place_rows(mut ui, container, x, y, clip, scroll)
+        return
+    }
     let i = next_child(ui.items, container + 1, item.end)
     while i < item.end {
         place_item(mut ui, i, x, down, clip, scroll)
-        down += ui.items[i].area.high + gap
-        i = next_child(ui.items, ui.items[i].end, item.end)
+        let next = next_child(ui.items, ui.items[i].end, item.end)
+        down += ui.items[i].area.high + gap_behind(ui, i, next, item.end)
+        i = next
     }
 }
 
@@ -284,6 +291,7 @@ priv fn place_item(mut ui: Ui, i: u64, x: f32, y: f32, clip: rubra.draw2d.Area, 
     ui.items[i].scroll = scroll
     match ui.items[i].kind {
         .Row => place_row(mut ui, i)
+        .Split => place_split(mut ui, i)
         .Column | .Scroll => place_children(mut ui, i, x, y)
         _ => ()
     }
@@ -308,7 +316,7 @@ priv fn place_row(mut ui: Ui, row: u64) {
         i = first
         while i < past {
             let child = ui.items[i]
-            let is_at_top = child.kind is .Column | .Scroll | .Row
+            let is_at_top = child.kind is .Column | .Scroll | .Row | .Split | .Shades
             let down = if is_at_top { 0.0 } else { (line - child.area.high) / 2.0 }
             place_item(mut ui, i, x, y + down, item.clip, item.scroll)
             x += child.area.wide + gap

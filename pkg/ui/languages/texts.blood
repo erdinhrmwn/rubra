@@ -1,0 +1,229 @@
+/// The texts of a game in the language of the player.
+///
+/// A game writes its texts in English. Each other language is a file with a line for each text:
+///
+///     # German
+///     language = Deutsch
+///     Play = Spielen
+///     balls.one = 1 Ball
+///     balls.other = {n} Bälle
+namespace rubra.ui
+
+/// The folder for the files of languages, and what their names end with.
+priv const FOLDER: str = "languages"
+priv const ENDING: str = ".txt"
+/// The text that says how a language is called in itself.
+priv const OWN_NAME: str = "language"
+/// More texts than this are not told as missing.
+priv const MOST_MISSING: u64 = 1000
+/// So many texts that were put together last are known, so that nobody misses them in a file.
+priv const MOST_MADE: u64 = 64
+
+/// Texts by their English ones, or by names that the game gives them.
+///
+/// `ui.texts` is one, and widgets look their texts up by themselves. What is missing in a language is shown
+/// in English, and told once in `missing`.
+pub struct Texts {
+    /// The language that is shown, such as "de" or "pt-BR". It is "en" at the beginning.
+    pub language: str
+    /// What a language lacks, each once.
+    pub missing: Vec<str>
+    priv own: Map<str, str>
+    priv english: Map<str, str>
+    priv noted: Set<str>
+    /// Marks of texts that were made of others here, the latest over the oldest.
+    priv made: [u64; 64]
+    priv next_made: u64
+}
+
+/// A language that a game has a file for.
+pub struct Language {
+    /// Such as "de", which `Texts.choose` takes.
+    pub code: str
+    /// What it is called in itself, such as "Deutsch".
+    pub name: str
+}
+
+/// Only English, as the game has written it.
+pub fn Texts.new() -> Texts {
+    Texts {
+        language: "en"
+        missing: []
+        own: Map.new()
+        english: Map.new()
+        noted: Set.new()
+        made: [0; 64]
+        next_made: 0
+    }
+}
+
+/// The languages that a game has files for, English always being the first, in the order of their codes.
+pub fn languages() -> Vec<Language> needs { rubra.core.Files } {
+    let all: Vec<Language> = [Language { code: "en", name: "English" }]
+    for file in rubra.core.Files.list(FOLDER) {
+        if !file.ends_with(ENDING) { continue }
+        let code: str = file[FOLDER.len() + 1..file.len() - ENDING.len()].clone()
+        if code == "en" || code.contains("/") { continue }
+        let name = code.clone()
+        // One that cannot be read is told when it is chosen.
+        let table = (try table_in(file)).ok() ?? Map.new()
+        if table.get_view_str(OWN_NAME) is .Some(own) { name = own.to_owned() }
+        all.push(Language { code, name })
+    }
+    all
+}
+
+/// Shows another language from now on, from the file `languages/CODE.txt`. Without one everything stays as it
+/// was. `languages/en.txt` is only needed for texts that have names, and for plural forms.
+///
+///     ui.texts.choose("de")?
+pub fn Texts.choose(
+    mut texts: Texts,
+    code: str,
+) needs { rubra.core.Files } fails { rubra.core.FileProblem } {
+    let base = "$FOLDER/en$ENDING"
+    let english: Map<str, str> = Map.new()
+    if rubra.core.Files.stamp(base) != 0 { english = table_in(base)? }
+    let own: Map<str, str> = Map.new()
+    if code != "en" { own = table_in("$FOLDER/$code$ENDING")? }
+    texts.set(code, move own, move english)
+}
+
+/// The same with tables that a program has already, such as from a file of its own.
+pub fn Texts.set(mut texts: Texts, code: str, move own: Map<str, str>, move english: Map<str, str>) {
+    texts.own = move own
+    texts.english = move english
+    texts.language = code.clone()
+    texts.missing.clear()
+    texts.noted.clear()
+}
+
+/// A text in the language of the player, with what stands in braces filled in.
+///
+///     ui.label(ui.texts.fill("{who} is waiting", [("who", name.clone())]))
+pub fn Texts.fill(mut texts: Texts, text: str, values: [(str, str)] = []) -> str {
+    let made = ""
+    push_text(mut texts, mut made, text)
+    for (name, value) in values { made = made.replace("{$name}", value) }
+    note_made(mut texts, made)
+    made
+}
+
+/// A text that goes with a number, in the form that the language has for it: "1 ball", "2 balls". A file has
+/// a line for each of its forms, such as `balls.one`. `{n}` in it becomes the number.
+///
+///     ui.label(ui.texts.count("balls", left))
+pub fn Texts.count(mut texts: Texts, name: str, number: u64, values: [(str, str)] = []) -> str {
+    let made = ""
+    let form = plural_form(texts.language, number)
+    if texts.own.get_view_str("$name.$form") is .Some(text) {
+        made = text.to_owned()
+    } else if texts.own.get_view_str("$name.other") is .Some(text) {
+        made = text.to_owned()
+    } else {
+        if texts.language != "en" { note_missing(mut texts, "$name.$form") }
+        made = english_count(texts, name, number)
+    }
+    made = made.replace("{n}", texts.number(number.to_f64()))
+    for (key, value) in values { made = made.replace("{$key}", value) }
+    note_made(mut texts, made)
+    made
+}
+
+priv fn english_count(texts: Texts, name: str, number: u64) -> str {
+    let form = plural_form("en", number)
+    if texts.english.get_view_str("$name.$form") is .Some(text) { return text.to_owned() }
+    if texts.english.get_view_str("$name.other") is .Some(text) { return text.to_owned() }
+    "{n} $name"
+}
+
+/// A number as the language writes it: 1234.5 is "1,234.5" in English, and "1.234,5" in German.
+pub fn Texts.number(texts: Texts, value: f64, digits: u8 = 0) -> str {
+    let plain = ""
+    std.text.push_f64(mut plain, value, std.num.min(digits, 9))
+    let (group, point) = number_signs(texts.language)
+    let whole = plain.find(".") ?? plain.len()
+    let made = ""
+    for i in 0..whole {
+        let is_digit = plain.byte(i) >= '0'
+        let left = whole - i
+        if is_digit && i > 0 && plain.byte(i - 1) >= '0' && left % 3 == 0 { made.push(group) }
+        made.push(plain[i..i + 1])
+    }
+    if whole < plain.len() {
+        made.push(point)
+        made.push(plain[whole + 1..])
+    }
+    made
+}
+
+/// Adds a text to others in the language of the player, or in English when that lacks it.
+priv fn push_text(mut texts: Texts, mut to: str, text: str) {
+    if texts.own.get_view_str(text) is .Some(own) {
+        to.push(own)
+        return
+    }
+    if texts.language != "en" { note_missing(mut texts, text) }
+    if texts.english.get_view_str(text) is .Some(english) { to.push(english) } else { to.push(text) }
+}
+
+/// Notes once that a language lacks a text. Numbers and signs are the same in all of them.
+priv fn note_missing(mut texts: Texts, text: str) {
+    if texts.noted.contains(text) || texts.missing.len() >= MOST_MISSING { return }
+    if !has_letters(text) || is_made(texts, mark_of(text, 0)) { return }
+    let _ = texts.noted.insert(text.clone())
+    texts.missing.push(text.clone())
+}
+
+priv fn is_made(texts: Texts, mark: u64) -> bool {
+    for one in texts.made {
+        if one == mark { return true }
+    }
+    false
+}
+
+priv fn note_made(mut texts: Texts, text: str) {
+    let mark = mark_of(text, 0)
+    if is_made(texts, mark) { return }
+    texts.made[texts.next_made] = mark
+    texts.next_made = (texts.next_made + 1) % MOST_MADE
+}
+
+priv fn has_letters(text: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        if std.text.is_alphabetic(next.c) { return true }
+        at += next.len
+    }
+    false
+}
+
+/// Reads a file with a line for each text. A mistake is told with its line.
+priv fn table_in(file: str) -> Map<str, str> needs { rubra.core.Files } fails { rubra.core.FileProblem } {
+    let bytes = rubra.core.Files.read(file)?
+    let text = std.text.from_utf8(bytes) catch {
+        std.Malformed { at } => {
+            fail rubra.core.FileProblem { file: file.clone(), why: "it is no text at byte $at" }
+        }
+    }
+    let table: Map<str, str> = Map.new()
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let at = line.find("=") ?? line.len()
+        if at == 0 || at == line.len() {
+            let why = "line ${i + 1} has to be a text, = and what it is in this language: $line"
+            fail rubra.core.FileProblem { file: file.clone(), why }
+        }
+        let name = line[..at].trim()
+        let own = line[at + 1..].trim().replace("\\n", "\n")
+        if table.contains(name) {
+            fail rubra.core.FileProblem { file: file.clone(), why: "line ${i + 1} has \"$name\" once more" }
+        }
+        // One without anything behind it is not translated yet.
+        if !own.is_empty() { table.insert(name, own) }
+    }
+    table
+}

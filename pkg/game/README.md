@@ -12,7 +12,7 @@ A whole game with menus, a pause and settings: a ball that hops when Space is pr
 ```blood
 namespace hop
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 priv enum Act { Jump }
 
 priv struct Yard { stage: rubra.scene.Stage, ball: rubra.core.Entity }
@@ -23,7 +23,6 @@ pub fn main() -> u8 {
         let controls: rubra.input.Controls<Act> = rubra.input.Controls.new()
         controls.bind(.Jump, .Key(.Space))
         let play = rubra.game.Play.new("Hop", move controls)
-        play.name_act(.Jump, "Jump")
         let yard = new_yard()
         let camera = rubra.camera.Camera.new()
         while window.next_frame() {
@@ -65,16 +64,15 @@ Everything works with a mouse, with keys alone, with a gamepad alone and with a 
 - **`play.pressed`, `held`, `released` and `way`** ask for acts by the keys that the player has chosen. `play.called` says what to press, for a hint.
 - **What the game writes on the sheet lies over the menu**, as it comes later. So leave it out unless `play.is_playing()`.
 
-Three things only the window knows, in one line each. The loop of a game has them behind `begin`:
+- **When the window goes to the back, the game pauses by itself,** unless it says `play.pauses_in_back = false`.
+
+Two things only the window knows, in one line each. The loop of a game has them behind `begin`:
 
 <!-- at hand: mut play: rubra.game.Play<u8>, mut window: rubra.macos.Window; needs: rubra.macos.Host -->
 ```blood
 play.set_volumes(mut window.mixer)
 if play.wants_full_screen() is .Some(yes) { window.set_full_screen(yes) }
-if !window.is_in_front { play.pause() }
 ```
-
-A game that shall go on while its window is in the back leaves the last one out.
 
 ### Put pages of your own among them
 
@@ -127,16 +125,41 @@ if play.was_chosen(save) { saves += 1 }
 
 ### Let players change the keys
 
-Each act with a name has a line on the page for keys, with the pause as the last one. A player chooses it and presses whatever shall do it from now on: any key, a button of the mouse or of a gamepad.
+Each act that has a key gets a line on the page for keys, with the pause as the last one. It is called as in the code, `RunLeft` as "Run left". `play.name_act(.Use, "Open and take")` gives it another name, and an empty one takes it off the
+page. A player chooses a line and presses whatever shall do it from now on: any key, a button of the mouse or of a gamepad.
 
 - **It takes the place of what the act had on that kind of device.** So another key leaves the button of the gamepad as it is.
 - **What is taken already changes places,** and the page says so: "E was used for Use, which has Space now." Nothing is left without a key.
 - **Escape and Enter can be chosen as well.** Menus go on working with them, and the pause gets the old key of the act. Therefore no key means "no": who presses nothing for five seconds keeps the old one.
 - **"Usual keys"** brings back what the game had bound when it called `Play.new`.
 
+### Speak other languages
+
+With a file in `languages/`, as [`rubra.ui`](../ui/README.md#speak-the-language-of-the-player) reads them, the page for settings gets a choice of languages. Everything on the pages is looked up in it: ready texts, acts, entries, and
+whatever a page of the game says. `rubra.game.READY_TEXTS` lists the ready ones for whoever translates them.
+
+### Let everybody play
+
+A page "Accessibility" comes into the settings as soon as the game says what it has a use for:
+
+<!-- at hand: mut play: rubra.game.Play<u8>, mut sheet: rubra.draw2d.Sheet, angle: f32 -->
+```blood
+let run: u8 = 2
+play.choices = [.Subtitles, .SoundTexts, .Sight, .LessMovement]
+play.let_switch(run)
+
+// While the game goes on:
+play.subtitles.say("Who goes there?", who: "Guard", from: .Some(angle))
+play.show_subtitles(mut sheet)
+let colours = rubra.ui.sign_colours(play.settings.sight)
+let sway: f32 = if play.settings.has_less_movement { 0.0 } else { 1.0 }
+```
+
+`let_switch` lets players press an act once in place of holding it, such as running or aiming, and `play.held` follows that. The size of the text is among the settings of every game.
+
 ### Remember settings
 
-Volume for everything, music, effects and surroundings, the size of the text, full screen and keys are kept through `rubra.core.Files` as soon as they are changed, or when a slider is let go. `Play.new` has them again the
+Volume for everything, music, effects and surroundings, the size of the text, full screen, language, keys and what is on the page "Accessibility" are kept through `rubra.core.Files` as soon as they are changed, or when a slider is let go. `Play.new` has them again the
 next time.
 
 <!-- at hand: mut play: rubra.game.Play<u8> -->
@@ -244,7 +267,8 @@ developer.end(mut window.sheet)
 - Sticks cannot be given to an act, only buttons can. The Command keys stay with the system.
 - A key that causes two acts on purpose is one for each: giving another one to the first leaves the second as it is.
 - Two games with the same folder for data share their settings, which lie there as `settings`. That name is in `rubra.saves.names` too.
-- The menus are in English, until languages come with `ui.languages`.
+- Why something could not be read or written is told in English.
+- An act without any key is on no page. Bind one first.
 - Tried in tests and in pictures of the CPU, and not yet by hand in a window.
 
 ## How fast it is

@@ -9,6 +9,8 @@ priv const UNTIL_REPEAT: f32 = 0.4
 priv const BETWEEN_REPEATS: f32 = 0.08
 /// A click may miss the bar at the side by so many points.
 priv const BESIDE_BAR: f32 = 4.0
+/// Seconds that a finger rests until that means what a right click does.
+priv const UNTIL_MENU: f32 = 0.6
 /// A mouse that moves by less in a frame was only touched, and hides no ring.
 priv const SHAKING: f32 = 2.0
 
@@ -45,6 +47,8 @@ priv struct Hand {
     /// What is under the pointer, and for how many seconds.
     over: u64 = 0
     over_seconds: f32 = 0.0
+    /// Whether Shift is held, which marks up to a click in a text.
+    shift: bool = false
     /// Whether a game should leave the pointer alone.
     is_ours: bool = false
     /// Buttons of the mouse that went down on something of ours.
@@ -68,6 +72,7 @@ priv fn use_pointer(mut ui: Ui, mut input: rubra.input.Input, seconds: f32) {
     let is_mouse_here = input.pointer_mode != .Held
     let moved = read_move(mut ui, input, is_mouse_here)
     let was = ui.hand.place
+    ui.hand.shift = input.shift()
     ui.hand.place = moved.place
     let surface = if is_mouse_here || ui.hand.is_finger { surface_at(ui, moved.place) } else { NONE }
     // What lies over everything takes the pointer wherever it is.
@@ -76,6 +81,7 @@ priv fn use_pointer(mut ui: Ui, mut input: rubra.input.Input, seconds: f32) {
     if moved.went_down { go_down(mut ui, surface, is_ours) }
     if ui.hand.is_down && (moved.is_down || moved.came_up) { hold(mut ui, moved, was, seconds) }
     if ui.hand.is_down && !moved.is_down { come_up(mut ui, moved) }
+    if is_mouse_here && input.was_clicked(.Right) { ask_menu(mut ui, widget_at(ui, surface, moved.place)) }
     look_under(mut ui, surface, seconds)
 
     if is_mouse_here { turn_wheel(mut ui, input.wheel.y, surface) }
@@ -145,7 +151,8 @@ priv fn widget_at(ui: Ui, surface: u64, place: math.Vec2) -> u64 {
     if surface == NONE { return NONE }
     for i in surface..ui.before[surface].end {
         let item = ui.before[i]
-        if item.surface != surface || item.mark == 0 || is_scrolling(item.kind) { continue }
+        let is_around = is_scrolling(item.kind) || item.kind == .Split
+        if item.surface != surface || item.mark == 0 || is_around { continue }
         if seen_part(item) is .Some(area) && area.holds(place) { return i }
     }
     NONE
@@ -166,6 +173,10 @@ priv fn scroll_at(ui: Ui, surface: u64, place: math.Vec2) -> u64 {
 priv fn go_down(mut ui: Ui, surface: u64, is_ours: bool) {
     // A click beside what popped up closes it, and does nothing else.
     if ui.popup is .Some(mark) && (surface == NONE || ui.before[surface].mark != mark) { ui.popup = .None }
+    // A click anywhere else ends writing, but for one on the letters to choose from.
+    let widget = widget_at(ui, surface, ui.hand.place)
+    let is_same = widget != NONE && ui.before[widget].mark == ui.writing.mark
+    if !is_same && ui.popup.is_none() { stop_writing(mut ui) }
     if !is_ours { return }
 
     let place = ui.hand.place
@@ -192,13 +203,23 @@ priv fn go_down(mut ui: Ui, surface: u64, is_ours: bool) {
             return
         }
     }
-    let widget = widget_at(ui, surface, place)
-    if widget == NONE || ui.before[widget].is_off || !is_widget(ui.before[widget].kind) { return }
+    if widget == NONE || ui.before[widget].is_off { return }
+    if ui.before[widget].kind == .Shades {
+        ui.hand.held = ui.before[widget].mark
+        ui.hand.drag = .Slide
+    }
+    if !is_widget(ui.before[widget].kind) { return }
     ui.hand.held = ui.before[widget].mark
     ui.keys.chosen = ui.hand.held
     ui.keys.is_known = true
+    if ui.before[widget].kind == .TextBox {
+        let is_marking = ui.hand.shift && ui.writing.mark == ui.hand.held
+        click_text(mut ui, widget, is_marking)
+        return
+    }
     let is_on_track = slider_track(ui, ui.before[widget]).holds(place)
     if ui.before[widget].kind == .Slider && is_on_track && !ui.hand.is_finger { ui.hand.drag = .Slide }
+    if ui.before[widget].kind is .Handle { ui.hand.drag = .Slide }
 }
 
 /// What is held goes on: a knob follows, a part that scrolls is pulled, a stepper counts.
@@ -215,15 +236,33 @@ priv fn hold(mut ui: Ui, moved: Move, was: math.Vec2, seconds: f32) {
     }
     match ui.hand.drag {
         .Slide => { if held != NONE { slide_to(mut ui, held, moved.place) } }
-        .Pull => scroll_by(mut ui, find_mark(ui.before, ui.hand.scrolled), was.y - moved.place.y)
+        .Pull => scroll_by(mut ui, find_mark(ui.before, ui.hand.scrolled), (was.y - moved.place.y).to_f64())
         .Bar(grip) => pull_bar(mut ui, grip)
         .Nothing => {
             if held != NONE && ui.before[held].kind == .Stepper { repeat_step(mut ui, held, seconds) }
+            if held != NONE && ui.before[held].kind == .TextBox { drag_text(mut ui, held) }
+            // A finger that rests does what a right click does.
+            let rests = ui.hand.is_finger && ui.hand.seconds >= UNTIL_MENU
+            if rests && held != NONE && ui.before[held].has_menu {
+                ask_menu(mut ui, held)
+                ui.hand.held = 0
+            }
         }
     }
 }
 
 priv fn slide_to(mut ui: Ui, slider: u64, place: math.Vec2) {
+    match ui.before[slider].kind {
+        .Handle => {
+            pull_border(mut ui, slider, place)
+            return
+        }
+        .Shades => {
+            ui.shade = .Some((ui.before[slider].mark, shade_at(ui.before[slider].area, place)))
+            return
+        }
+        _ => ()
+    }
     let track = slider_track(ui, ui.before[slider])
     let knob = knob_radius(ui)
     let part = (place.x - track.x - knob) / std.f32.max(track.wide - 2.0 * knob, 1.0)
@@ -260,8 +299,31 @@ priv fn come_up(mut ui: Ui, moved: Move) {
     match ui.before[held].kind {
         .Slider => { if is_on_track { slide_to(mut ui, held, moved.place) } }
         .Stepper => { if !ui.hand.has_repeated { step_at(mut ui, held) } }
+        .TextBox | .Handle | .Shades => ()
+        .Entry => {
+            let item = ui.before[held]
+            let is_on_arrow = item.arrow != .None && moved.place.x < arrow_end(ui, item)
+            if is_on_arrow { ui.happened.turned = .Some(item.mark) } else {
+                ui.happened.pressed = .Some(item.mark)
+            }
+        }
         _ => { ui.happened.pressed = .Some(ui.before[held].mark) }
     }
+}
+
+/// Notes that the player wants the menu of something, if it has one.
+priv fn ask_menu(mut ui: Ui, number: u64) {
+    if number == NONE || !ui.before[number].has_menu { return }
+    ui.happened.asked_menu = .Some((ui.before[number].mark, ui.hand.place))
+}
+
+/// The same with keys: the menu lies at the lower left of what is chosen.
+priv fn ask_menu_of_chosen(mut ui: Ui) {
+    let at = find_mark(ui.before, ui.keys.chosen)
+    if at == NONE || !ui.before[at].has_menu { return }
+    let area = ui.before[at].area
+    let place = math.Vec2.new(area.x + sized(ui, ui.looks.gap), area.y + area.high)
+    ui.happened.asked_menu = .Some((ui.before[at].mark, place))
 }
 
 /// Notes what lies under the pointer, and for how long.
@@ -275,25 +337,27 @@ priv fn look_under(mut ui: Ui, surface: u64, seconds: f32) {
 /// Scrolls the innermost part under the pointer that can still go there, or the one around it.
 priv fn turn_wheel(mut ui: Ui, way: f32, surface: u64) {
     if way == 0.0 || surface == NONE { return }
+    let box = widget_at(ui, surface, ui.hand.place)
+    if box != NONE && turn_box(mut ui, box, way) { return }
     let part = scroll_at(ui, surface, ui.hand.place)
     while part != NONE {
-        if can_scroll(ui, ui.before[part], way) {
-            scroll_by(mut ui, part, way)
+        if can_scroll(ui, ui.before[part], way.to_f64()) {
+            scroll_by(mut ui, part, way.to_f64())
             return
         }
         part = ui.before[part].scroll
     }
 }
 
-priv fn can_scroll(ui: Ui, item: Item, way: f32) -> bool {
+priv fn can_scroll(ui: Ui, item: Item, way: f64) -> bool {
     if way > 0.0 { item.offset < most_offset(ui, item) } else { item.offset > 0.0 }
 }
 
 /// Scrolls something of the last frame, from where this frame takes over how far it is.
-priv fn scroll_by(mut ui: Ui, part: u64, way: f32) {
+priv fn scroll_by(mut ui: Ui, part: u64, way: f64) {
     if part == NONE { return }
     let most = most_offset(ui, ui.before[part])
-    ui.before[part].offset = std.f32.clamp(ui.before[part].offset + way, 0.0, most)
+    ui.before[part].offset = std.f64.clamp(ui.before[part].offset + way, 0.0, most)
 }
 
 priv fn pull_bar(mut ui: Ui, grip: f32) {
@@ -303,7 +367,7 @@ priv fn pull_bar(mut ui: Ui, grip: f32) {
     let view = viewport(ui, item)
     let free = view.high - thumb_of(ui, item).high
     let to = if free > 0.0 { within_one((ui.hand.place.y - grip - view.y) / free) } else { 0.0 }
-    scroll_by(mut ui, part, to * most_offset(ui, item) - item.offset)
+    scroll_by(mut ui, part, to.to_f64() * most_offset(ui, item) - item.offset)
 }
 
 /// Takes what of the pointer the game shall not see: whatever went down on something of ours, until it is up.

@@ -1,0 +1,149 @@
+/// Turns keys and clicks into strokes of the box in which is written, and keeps them from everybody else.
+namespace rubra.ui
+
+/// Clicks that come within so many seconds, and within so many points, belong together.
+priv const QUICK_CLICKS: f32 = 0.4
+
+/// Every key but those that change what others mean.
+priv const LETTER_KEYS: [rubra.input.Key; 62] = [
+    .A, .B, .C, .D, .E, .F, .G, .H, .I, .J, .K, .L, .M, .N, .O, .P, .Q, .R, .S, .T, .U, .V, .W, .X, .Y, .Z
+    .Digit0, .Digit1, .Digit2, .Digit3, .Digit4, .Digit5, .Digit6, .Digit7, .Digit8, .Digit9, .Space
+    .Enter, .Tab, .Escape, .Backspace, .Delete, .Insert, .Home, .End, .PageUp, .PageDown, .Up, .Down
+    .Left, .Right, .Minus, .Equals, .LeftBracket, .RightBracket, .Backslash, .Semicolon, .Apostrophe
+    .Grave, .Comma, .Period, .Slash
+]
+
+/// Keys that mean something together with Command or Control. All others are left to the game then.
+priv const SHORTCUT_KEYS: [rubra.input.Key; 16] = [
+    .A, .C, .X, .V, .Z, .Y, .Left, .Right, .Up, .Down, .Home, .End, .Backspace, .Delete, .Enter, .Tab
+]
+
+/// Takes in what was written, if the player writes in a box.
+priv fn use_writing(mut ui: Ui, mut input: rubra.input.Input, seconds: f32) {
+    ui.writing.entered = 0
+    ui.writing.since_click += seconds
+    ui.writing.seconds += seconds
+    let i = find_mark(ui.before, ui.writing.mark)
+    let is_new = !ui.writing.strokes.is_empty()
+    if i == NONE && !is_new || i != NONE && ui.before[i].is_off { stop_writing(mut ui) }
+    // The field of letters may have been closed.
+    if ui.writing.has_letters && ui.popup.is_none() { stop_writing(mut ui) }
+    if ui.writing.mark == 0 {
+        // Only whoever began it ends it, as a game may have boxes of its own.
+        if ui.tells_writing { input.is_writing = false }
+        ui.tells_writing = false
+        return
+    }
+
+    input.is_writing = true
+    ui.tells_writing = true
+    if i != NONE { input.writing_at = .Some(cursor_end(ui, ui.before[i])) }
+    ui.writing.typed.push(input.text)
+    input.text = ""
+    take_composing(mut ui, input)
+    // While letters are put together, arrows and Enter choose among words of the system.
+    if ui.writing.composing.is_empty() { read_strokes(mut ui, mut input) }
+    let is_shortcut = input.command() || input.control()
+    if is_shortcut {
+        for key in SHORTCUT_KEYS { input.take_key(key) }
+    } else {
+        for key in LETTER_KEYS { input.take_key(key) }
+    }
+}
+
+priv fn take_composing(mut ui: Ui, input: rubra.input.Input) {
+    let .Some(now) = input.composing else {
+        if !ui.writing.composing.is_empty() { ui.writing.composing = "" }
+        return
+    }
+    if now.text == ui.writing.composing && now.cursor == ui.writing.composing_cursor { return }
+    // The first of them takes the place of what is marked.
+    if ui.writing.composing.is_empty() && ui.writing.anchor != ui.writing.cursor {
+        ui.writing.strokes.push(.Erase(.Left))
+    }
+    ui.writing.composing = now.text.clone()
+    ui.writing.composing_cursor = now.cursor
+    ui.writing.seconds = 0.0
+    ui.writing.has_moved = true
+}
+
+priv fn read_strokes(mut ui: Ui, mut input: rubra.input.Input) {
+    let (marks, whole) = (input.shift(), input.command())
+    // Words are jumped over with Option on a Mac, and with Control elsewhere.
+    let by_word = input.alt() || input.control()
+    let is_shortcut = input.command() || input.control()
+    let i = find_mark(ui.before, ui.writing.mark)
+    let has_many = i != NONE && ui.before[i].lines > 1
+
+    let left: Goal = if whole { .LineStart } else if by_word { .WordLeft } else { .Left }
+    let right: Goal = if whole { .LineEnd } else if by_word { .WordRight } else { .Right }
+    let up: Goal = if whole { .First } else { .Up }
+    let down: Goal = if whole { .Last } else { .Down }
+    let home: Goal = if input.control() { .First } else { .LineStart }
+    let end: Goal = if input.control() { .Last } else { .LineEnd }
+    for (key, goal) in [
+        (rubra.input.Key.Left, left), (.Right, right), (.Up, up), (.Down, down), (.Home, home), (.End, end)
+    ] {
+        if input.was_repeated(key) { ui.writing.strokes.push(.Go { goal, marks }) }
+    }
+    if input.was_repeated(.Backspace) { ui.writing.strokes.push(.Erase(left)) }
+    if input.was_repeated(.Delete) { ui.writing.strokes.push(.Erase(right)) }
+    if is_shortcut { read_shortcuts(mut ui, input) }
+
+    if input.was_repeated(.Enter) && has_many && !is_shortcut {
+        ui.writing.strokes.push(.NewLine)
+        return
+    }
+    let mark = ui.writing.mark
+    let has_entered = input.was_pressed(.Enter)
+    if !has_entered && !input.was_pressed(.Escape) && !input.was_pressed(.Tab) { return }
+    // What was written in this frame still has to get to the game.
+    ui.writing.ends = true
+    if has_entered { ui.writing.entered = mark }
+    if has_entered { ui.keys.enter = true }
+    if input.was_pressed(.Escape) { ui.keys.escape = true }
+    ui.keys.has_ring = true
+    if input.was_pressed(.Tab) { go_on(mut ui, input.shift()) }
+}
+
+priv fn read_shortcuts(mut ui: Ui, input: rubra.input.Input) {
+    let shift = input.shift()
+    if input.was_pressed(.A) { ui.writing.strokes.push(.All) }
+    if input.was_pressed(.C) { ui.writing.strokes.push(.Copy) }
+    if input.was_pressed(.X) { ui.writing.strokes.push(.Cut) }
+    if input.was_pressed(.V) { ui.writing.strokes.push(.Paste) }
+    if input.was_repeated(.Z) { ui.writing.strokes.push(if shift { .Redo } else { .Undo }) }
+    if input.was_repeated(.Y) { ui.writing.strokes.push(.Redo) }
+}
+
+/// The pointer or a finger goes down in a box: one click puts the cursor there, two mark the word, and three
+/// the line.
+priv fn click_text(mut ui: Ui, box: u64, marks: bool) {
+    let item = ui.before[box]
+    let is_quick = ui.writing.since_click < QUICK_CLICKS && ui.writing.mark == item.mark
+    let clicks = if is_quick { ui.writing.clicks % 3 + 1 } else { 1 }
+    if ui.writing.mark != item.mark {
+        start_writing(mut ui, item.mark, false)
+        ui.writing.strokes.clear()
+    }
+    ui.writing.clicks = clicks
+    ui.writing.since_click = 0.0
+    let byte = byte_under(ui, item, ui.hand.place)
+    ui.writing.strokes.push(match clicks {
+        2 => .Word(byte)
+        3 => .Line(byte)
+        _ => .Put { byte, marks }
+    })
+}
+
+/// The pointer goes on in a box: what lies on its way is marked.
+priv fn drag_text(mut ui: Ui, box: u64) {
+    if ui.writing.clicks > 1 || ui.hand.place == ui.hand.from { return }
+    ui.writing.strokes.push(.Put { byte: byte_under(ui, ui.before[box], ui.hand.place), marks: true })
+}
+
+/// The byte of what is shown in a box at a place of the window.
+priv fn byte_under(ui: Ui, item: Item, place: math.Vec2) -> u64 {
+    if item.is_hint || item.shown_layout >= ui.layouts.len() { return 0 }
+    ui.layouts[item.shown_layout].byte_at(place.sub(value_place(ui, item)))
+}

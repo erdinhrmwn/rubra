@@ -1,0 +1,233 @@
+/// Boxes to write in: one line or many, in every script that `rubra.draw2d` can show.
+///
+/// The text stays with the game. `Ui` only knows in which box is written, where the cursor stands, and what
+/// can be undone there.
+namespace rubra.ui
+
+/// What may be written.
+@derive(Copy, Eq)
+pub enum Only {
+    Anything
+    /// Digits, and a minus sign before them.
+    Whole
+    /// The same with one point, for which a comma works as well.
+    Number
+}
+
+/// How a box is written in.
+pub struct TextKind {
+    /// So many lines are seen. With more than one, Enter begins a new line, and long lines wrap.
+    pub lines: u64 = 1
+    /// The most letters that fit in.
+    pub most: u64 = 10_000
+    pub only: Only = .Anything
+    /// Stands in the box while it is empty.
+    pub hint: str = ""
+    /// Shows a dot for each letter, and lets nobody copy it.
+    pub is_secret: bool = false
+    /// A name of its own, for two with the same text in one panel. Nobody sees it.
+    pub name: str = ""
+}
+
+/// A place that the cursor goes to.
+@derive(Copy, Eq)
+priv enum Goal { Left, Right, WordLeft, WordRight, LineStart, LineEnd, Up, Down, First, Last }
+
+/// Something that the player did in a box, up to when the game asks for it.
+@derive(Copy)
+priv enum Stroke {
+    /// Goes somewhere, and marks what lies on the way.
+    Go { goal: Goal, marks: bool }
+    /// Takes away what is marked, or what lies up to there.
+    Erase(Goal)
+    /// The cursor goes to a byte of what is shown, by a click.
+    Put { byte: u64, marks: bool }
+    /// Marks the word or the line there.
+    Word(u64)
+    Line(u64)
+    All
+    NewLine
+    Copy
+    Cut
+    Paste
+    Undo
+    Redo
+}
+
+/// Something that was changed: these letters were taken away there, and those came in their place.
+priv struct Change { at: u64, removed: str, added: str }
+
+/// The box in which is written.
+priv struct Writing {
+    /// Its mark, or 0 when there is none.
+    mark: u64
+    cursor: u64
+    /// Where marking began. It is where the cursor is when nothing is marked.
+    anchor: u64
+    /// How far aside the cursor wants to be when it goes up and down.
+    aside: Option<f32>
+    typed: str
+    strokes: Vec<Stroke>
+    undone: Vec<Change>
+    done: Vec<Change>
+    /// Whether the next letter belongs to the last change, so that a word is undone as one.
+    goes_on: bool
+    /// Letters that are being put together, and where the cursor stands in them.
+    composing: str
+    composing_cursor: u64
+    /// Seconds since the cursor moved, and whether it has to come into view.
+    seconds: f32
+    has_moved: bool
+    /// Clicks at one place that came quickly, and how long ago the last one was.
+    clicks: u64
+    since_click: f32
+    copied: Option<str>
+    pasted: Option<str>
+    wants_paste: bool
+    /// The box that was left with Enter in this frame.
+    entered: u64
+    /// Whether writing ends once the game has got everything.
+    ends: bool
+    /// Whether letters are chosen with a gamepad, and in capitals.
+    has_letters: bool
+    is_large: bool
+}
+
+priv fn no_writing() -> Writing {
+    Writing {
+        mark: 0
+        cursor: 0
+        anchor: 0
+        aside: .None
+        typed: ""
+        strokes: []
+        undone: []
+        done: []
+        goes_on: false
+        composing: ""
+        composing_cursor: 0
+        seconds: 0.0
+        has_moved: false
+        clicks: 0
+        since_click: std.f32.INFINITY
+        copied: .None
+        pasted: .None
+        wants_paste: false
+        entered: 0
+        ends: false
+        has_letters: false
+        is_large: false
+    }
+}
+
+/// A box to write in, with a text above it. It changes `value`, and says whether it did.
+///
+/// A click or Enter begins to write, and Enter, Escape, Tab or a click elsewhere ends it. With a gamepad the
+/// letters are chosen from a field.
+///
+///     ui.text_box("Name", mut name, most: 20, hint: "How shall others call you?")
+///     if ui.was_entered() { join(name) }
+pub fn Ui.text_box(mut ui: Ui, text: str, mut value: str, kind: TextKind = TextKind {}) -> bool
+requires kind.lines > 0 && kind.most > 0 {
+    let item = Item { kind: .TextBox, lines: kind.lines, is_secret: kind.is_secret }
+    let number = add_widget(mut ui, item, text, kind.name)
+    let mark = ui.items[number].mark
+    ui.items[number].offset = offset_before(ui, mark)
+    let before = find_mark(ui.before, mark)
+    if before != NONE { ui.items[number].aside = ui.before[before].aside }
+
+    let is_here = ui.writing.mark == mark && !ui.is_off
+    let is_changed = is_here && write_into(mut ui, mut value, kind)
+    if ui.writing.mark == mark && ui.is_off { stop_writing(mut ui) }
+    show_value(mut ui, number, value, kind, is_here)
+    if is_here && ui.writing.has_letters { ask_for_letters(mut ui) }
+    if is_here && ui.writing.ends { stop_writing(mut ui) }
+    ui.last = number
+    is_changed
+}
+
+/// Whether the player has just ended the box that was asked for last with Enter, such as to send what is in
+/// it.
+pub fn Ui.was_entered(ui: Ui) -> bool { is_last(ui, ui.writing.entered) }
+
+/// Whether the player writes in a box now.
+pub fn Ui.is_writing(ui: Ui) -> bool { ui.writing.mark != 0 }
+
+/// Begins to write in the box that was asked for last, such as when its window opens. Do it once.
+pub fn Ui.write_here(mut ui: Ui) requires !ui.items.is_empty() {
+    start_writing(mut ui, ui.items[ui.last].mark, false)
+    ui.keys.chosen = ui.items[ui.last].mark
+}
+
+/// What the player has copied or cut, once. Only the window can put it into the clipboard:
+///
+///     if ui.take_copied() is .Some(text) { let _ = rubra.macos.set_clipboard(text) }
+pub fn Ui.take_copied(mut ui: Ui) -> Option<str> { ui.writing.copied.take() }
+
+/// Whether the player wants to paste, once. Then give the text of the clipboard to `paste`:
+///
+///     if ui.wants_paste() { ui.paste(rubra.macos.clipboard() ?? "") }
+pub fn Ui.wants_paste(mut ui: Ui) -> bool {
+    let is_wanted = ui.writing.wants_paste
+    ui.writing.wants_paste = false
+    is_wanted
+}
+
+/// Writes a text where the cursor stands, as if the player had pasted it.
+pub fn Ui.paste(mut ui: Ui, text: str) { ui.writing.pasted = .Some(text.clone()) }
+
+priv fn start_writing(mut ui: Ui, mark: u64, has_letters: bool) {
+    if ui.writing.mark == mark { return }
+    stop_writing(mut ui)
+    ui.writing.mark = mark
+    ui.writing.has_letters = has_letters
+    ui.writing.strokes.push(.All)
+    if has_letters { open_marked(mut ui, letters_mark(mark), .None) }
+}
+
+/// Ends writing. What can be undone is forgotten with it.
+priv fn stop_writing(mut ui: Ui) {
+    if ui.writing.mark == 0 { return }
+    if ui.writing.has_letters && ui.popup == Option<u64>.Some(letters_mark(ui.writing.mark)) {
+        ui.popup = .None
+    }
+    let was = std.mem.replace(mut ui.writing, no_writing())
+    // Whoever copies something and leaves right away still has it.
+    ui.writing.copied = was.copied.take()
+    ui.writing.wants_paste = was.wants_paste
+    ui.writing.entered = was.entered
+}
+
+/// Puts what is seen in a box into the letters of this frame: the text with what is still being put together,
+/// dots in place of a secret, or the hint.
+priv fn show_value(mut ui: Ui, number: u64, value: str, kind: TextKind, is_here: bool) {
+    let has_composing = is_here && !ui.writing.composing.is_empty()
+    ui.items[number].is_hint = value.is_empty() && !has_composing
+    if ui.items[number].is_hint {
+        let _ = keep_text(mut ui, kind.hint)
+    } else if kind.is_secret {
+        for _ in 0..std.text.grapheme_count(value) { ui.letters.push(DOT) }
+    } else if has_composing {
+        let at = ui.writing.cursor
+        let (left, right): (view str, view str) = (value[..at], value[at..])
+        ui.letters.push(left)
+        ui.letters.push(ui.writing.composing)
+        ui.letters.push(right)
+    } else {
+        ui.letters.push(value)
+    }
+    ui.items[number].shown_past = ui.letters.len()
+    if is_here { ui.items[number].cursor = shown_byte(ui, value, kind, ui.writing.cursor) }
+    if is_here { ui.items[number].anchor = shown_byte(ui, value, kind, ui.writing.anchor) }
+}
+
+/// Stands for each letter of a secret.
+priv const DOT: str = "•"
+
+/// The byte of what is shown for a byte of the value. Letters that are being put together stand between both
+/// sides of the cursor.
+priv fn shown_byte(ui: Ui, value: str, kind: TextKind, byte: u64) -> u64 {
+    if kind.is_secret { return std.text.grapheme_count(value[..byte]) * DOT.len() }
+    if ui.writing.composing.is_empty() || byte < ui.writing.cursor { return byte }
+    byte + if byte == ui.writing.cursor { ui.writing.composing_cursor } else { ui.writing.composing.len() }
+}

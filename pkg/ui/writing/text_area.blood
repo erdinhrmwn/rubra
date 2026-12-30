@@ -1,0 +1,196 @@
+/// How a box to write in is measured and drawn.
+namespace rubra.ui
+
+/// Points between the edge of a box and its text, above and below, when it has many lines.
+priv const BOX_ROOM: f32 = 8.0
+/// How wide the cursor is, and for how long it is seen and then not.
+priv const CURSOR_WIDE: f32 = 2.0
+priv const BLINK: f32 = 0.55
+/// How solid the colour behind marked letters is, from 0 to 1. The letters have to be read on it.
+priv const MARKED: f32 = 0.35
+
+/// Lays out the text above a box and what is in it, and says how high both get.
+priv fn measure_box(mut ui: Ui, sheet: rubra.draw2d.Sheet, i: u64, wide: f32) -> f32 {
+    let item = ui.items[i]
+    let above: f32 = 0.0
+    if item.past > item.from { above = lay_text(mut ui, sheet, i, wide, .Left) + sized(ui, BETWEEN_LINES) }
+
+    let size = sized(ui, ui.looks.text_size)
+    let within = std.f32.max(wide - 2.0 * sized(ui, ui.looks.gap), 1.0)
+    let widest: Option<f32> = if item.lines > 1 { .Some(within) } else { .None }
+    let style = rubra.draw2d.TextStyle { size, widest }
+    ui.items[i].shown_layout = lay(mut ui, sheet, item.past, item.shown_past, style, ui.looks.fonts)
+    if item.lines == 1 { return above + sized(ui, ui.looks.control_high) }
+    above + line_high(ui) * item.lines.to_f32() + 2.0 * sized(ui, BOX_ROOM)
+}
+
+/// The box itself, below its text.
+priv fn box_area(ui: Ui, item: Item) -> rubra.draw2d.Area {
+    let area = item.area
+    if item.text_layout >= ui.layouts.len() { return area }
+    let above = ui.layouts[item.text_layout].high + sized(ui, BETWEEN_LINES)
+    rubra.draw2d.Area.new(area.x, area.y + above, area.wide, area.high - above)
+}
+
+/// Where the text in a box is seen.
+priv fn value_area(ui: Ui, item: Item) -> rubra.draw2d.Area {
+    let area = box_area(ui, item)
+    let beside = sized(ui, ui.looks.gap)
+    let above = if item.lines > 1 { sized(ui, BOX_ROOM) } else { sized(ui, 2.0) }
+    let (wide, high) = (area.wide - 2.0 * beside, area.high - 2.0 * above)
+    rubra.draw2d.Area.new(area.x + beside, area.y + above, wide, high)
+}
+
+/// The upper left corner of the text in a box, which may lie outside of what is seen.
+priv fn value_place(ui: Ui, item: Item) -> math.Vec2 {
+    let area = value_area(ui, item)
+    if item.lines > 1 { return math.Vec2.new(area.x, area.y - item.offset.to_f32()) }
+    let high = ui.layouts[item.shown_layout].high
+    math.Vec2.new(area.x - item.aside, area.y + (area.high - high) / 2.0)
+}
+
+/// How far the text in a box can be moved up, when it has more lines than are seen.
+priv fn most_in_box(ui: Ui, item: Item) -> f32 {
+    if item.shown_layout >= ui.layouts.len() || item.lines <= 1 { return 0.0 }
+    let over = ui.layouts[item.shown_layout].high - value_area(ui, item).high
+    if over > 0.5 { over } else { 0.0 }
+}
+
+/// Moves the lines of a box with the wheel, up to its ends. Says whether it did.
+priv fn turn_box(mut ui: Ui, box: u64, way: f32) -> bool {
+    let item = ui.before[box]
+    if item.kind != .TextBox { return false }
+    let to = std.f64.clamp(item.offset + way.to_f64(), 0.0, most_in_box(ui, item).to_f64())
+    ui.before[box].offset = to
+    to != item.offset
+}
+
+/// Moves the text in each box so far that the cursor is seen, and no further than there is text.
+priv fn show_cursor(mut ui: Ui) {
+    for i in 0..ui.items.len() {
+        let item = ui.items[i]
+        if item.kind != .TextBox { continue }
+        let area = value_area(ui, item)
+        let layout: view rubra.draw2d.Layout = ui.layouts[item.shown_layout]
+        let (aside, offset) = (item.aside, item.offset.to_f32())
+        let cursor = layout.cursor(item.cursor)
+        let most_aside = std.f32.max(layout.wide + CURSOR_WIDE * ui.size - area.wide, 0.0)
+        if ui.writing.mark == item.mark && ui.writing.has_moved && !item.is_hint {
+            let (x, bottom) = (cursor.top.x, cursor.top.y + cursor.high)
+            aside = std.f32.clamp(aside, std.f32.min(x - area.wide + CURSOR_WIDE * ui.size, x), x)
+            offset = std.f32.clamp(offset, std.f32.min(bottom - area.high, cursor.top.y), cursor.top.y)
+        }
+        ui.items[i].aside = if item.lines > 1 { 0.0 } else { std.f32.clamp(aside, 0.0, most_aside) }
+        ui.items[i].offset = std.f32.clamp(offset, 0.0, most_in_box(ui, item)).to_f64()
+    }
+    ui.writing.has_moved = false
+}
+
+priv fn draw_box(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item) {
+    let looks = ui.looks
+    let area = box_area(ui, item)
+    let round = sized(ui, looks.round)
+    let is_here = ui.writing.mark == item.mark
+    if !item.is_off { sheet.area(area, looks.panel, round) }
+    let thick = sized(ui, if is_here { 2.0 } else { 1.0 })
+    let edge = if item.is_off { looks.control } else if is_here { looks.accent } else { looks.faint }
+    sheet.frame(area, edge, thick, round)
+    if !is_here || item.is_hint { return }
+
+    let before = sheet.cut
+    cut_value(ui, mut sheet, item)
+    draw_marked(ui, mut sheet, item)
+    sheet.cut = before
+}
+
+/// Lets nothing of a long text out of its box.
+priv fn cut_value(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item) {
+    let area = grown(value_area(ui, item), sized(ui, CURSOR_WIDE))
+    let layout: view rubra.draw2d.Layout = ui.layouts[item.shown_layout]
+    if layout.wide <= area.wide && layout.high <= area.high { return }
+    let within = area.common(item.clip) ?? rubra.draw2d.Area.new(area.x, area.y, 0.0, 0.0)
+    sheet.cut = .Some(within)
+}
+
+/// Draws a colour behind each letter that is marked, whichever way it runs, line by line.
+priv fn draw_marked(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item) {
+    let (from, past) = (std.num.min(item.cursor, item.anchor), std.num.max(item.cursor, item.anchor))
+    if from == past { return }
+    let layout: view rubra.draw2d.Layout = ui.layouts[item.shown_layout]
+    let place = value_place(ui, item)
+    let colour = ui.looks.accent.fade(MARKED)
+    for line in layout.lines {
+        if line.to < from || line.from >= past { continue }
+        // Neighbours are drawn as one, as there are many of them, and seams would be seen.
+        let (left, right): (f32, f32) = (0.0, 0.0)
+        for k in line.first..line.past {
+            let letter = layout.letters[k]
+            if letter.from < from || letter.from >= past || letter.is_mark { continue }
+            let x = place.x + letter.place.x
+            if x > right + 0.5 || right == left {
+                draw_stretch(mut sheet, left, right, place.y + line.top, layout.line_high, colour)
+                left = x
+            }
+            right = x + letter.wide
+        }
+        draw_stretch(mut sheet, left, right, place.y + line.top, layout.line_high, colour)
+    }
+}
+
+priv fn draw_stretch(
+    mut sheet: rubra.draw2d.Sheet,
+    left: f32,
+    right: f32,
+    y: f32,
+    high: f32,
+    colour: rubra.core.Colour,
+) {
+    if right > left { sheet.area(rubra.draw2d.Area.new(left, y, right - left, high), colour) }
+}
+
+/// Draws the text in a box, a line below what is still being put together, and the cursor.
+priv fn draw_value(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item) {
+    let before = sheet.cut
+    cut_value(ui, mut sheet, item)
+    let layout: view rubra.draw2d.Layout = ui.layouts[item.shown_layout]
+    let place = value_place(ui, item)
+    let colour = if item.is_off || item.is_hint { ui.looks.faint } else { ui.looks.text }
+    sheet.layout(layout, place, colour, ui.looks.fonts)
+    if ui.writing.mark == item.mark && !item.is_off {
+        draw_composed(ui, mut sheet, item, place)
+        // Who wants less movement sees it all the time.
+        let phase = std.f32.rem_euclid(ui.writing.seconds, 2.0 * BLINK)
+        if ui.has_less_movement || phase < BLINK { draw_cursor(ui, mut sheet, item, place) }
+    }
+    sheet.cut = before
+}
+
+priv fn draw_cursor(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item, place: math.Vec2) {
+    let cursor = ui.layouts[item.shown_layout].cursor(if item.is_hint { 0 } else { item.cursor })
+    let wide = sized(ui, CURSOR_WIDE)
+    let at = place.add(cursor.top)
+    sheet.area(rubra.draw2d.Area.new(at.x - wide / 2.0, at.y, wide, cursor.high), ui.looks.accent)
+}
+
+/// The lower end of the cursor, in points of the window.
+priv fn cursor_end(ui: Ui, item: Item) -> math.Vec2 {
+    if item.shown_layout >= ui.layouts.len() { return math.Vec2.new(item.area.x, item.area.y) }
+    let cursor = ui.layouts[item.shown_layout].cursor(if item.is_hint { 0 } else { item.cursor })
+    value_place(ui, item).add(cursor.top).add(math.Vec2.new(0.0, cursor.high))
+}
+
+priv fn draw_composed(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item, place: math.Vec2) {
+    let long = ui.writing.composing.len()
+    if long == 0 || item.is_hint { return }
+    let layout: view rubra.draw2d.Layout = ui.layouts[item.shown_layout]
+    let from = item.cursor - std.num.min(ui.writing.composing_cursor, item.cursor)
+    for line in layout.lines {
+        for k in line.first..line.past {
+            let letter = layout.letters[k]
+            if letter.is_mark || letter.from < from || letter.from >= from + long { continue }
+            let y = place.y + line.base + sized(ui, 3.0)
+            let below = rubra.draw2d.Area.new(place.x + letter.place.x, y, letter.wide, sized(ui, 1.0))
+            sheet.area(below, ui.looks.text)
+        }
+    }
+}

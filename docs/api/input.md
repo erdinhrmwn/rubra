@@ -62,6 +62,14 @@ pub fn Controls.sources<A: Copy + Eq>(controls: Controls<A>, action: A) -> Vec<S
 
 Everything that causes an action.
 
+## Controls.actions
+
+```blood
+pub fn Controls.actions<A: Copy + Eq>(controls: Controls<A>) -> Vec<A>
+```
+
+Every action that something causes, each once, in the order in which they were first bound.
+
 ## Controls.held
 
 ```blood
@@ -392,6 +400,11 @@ pub struct Input {
     /// Whether the player writes, so that keys become letters. The game sets it while a field for text is
     /// open.
     pub is_writing: bool
+    /// Where the player writes, for the list of words that a system shows beside letters that are being put
+    /// together. A field for text sets it to the lower end of its cursor, in points like the mouse.
+    pub writing_at: Option<math.Vec2>
+    /// Whether the window went to the back since the last frame, so that everything was let go.
+    pub was_left: bool
     /// Whether the player used a gamepad last, so that a hint shows its button and not a key.
     pub is_on_pad: bool
 }

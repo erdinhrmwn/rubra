@@ -1,0 +1,148 @@
+/// Where the cursor goes: by letters, words, lines, and up and down in what is shown.
+namespace rubra.ui
+
+/// The byte of the value for one of what is shown, where dots may stand for letters, and others may still be
+/// put together.
+priv fn value_byte(w: Writing, value: str, kind: TextKind, shown: u64) -> u64 {
+    if kind.is_secret {
+        let byte: u64 = 0
+        for _ in 0..shown / DOT.len() {
+            if byte < value.len() { byte = std.text.next_grapheme(value, byte) }
+        }
+        return byte
+    }
+    let (at, more) = (w.cursor, w.composing.len())
+    let byte = if shown <= at { shown } else if shown >= at + more { shown - more } else { at }
+    std.text.floor_char_boundary(value, std.num.min(byte, value.len()))
+}
+
+/// The byte that the cursor goes to.
+priv fn goal_of(ui: Ui, mut w: Writing, value: str, kind: TextKind, goal: Goal) -> u64 {
+    let at = w.cursor
+    match goal {
+        .Left => if runs_left(ui, w) { letter_after(value, at) } else { letter_before(value, at) }
+        .Right => if runs_left(ui, w) { letter_before(value, at) } else { letter_after(value, at) }
+        // The words of a secret are nobody's business.
+        .WordLeft => {
+            if kind.is_secret { return 0 }
+            if runs_left(ui, w) { word_after(value, at) } else { word_before(value, at) }
+        }
+        .WordRight => {
+            if kind.is_secret { return value.len() }
+            if runs_left(ui, w) { word_before(value, at) } else { word_after(value, at) }
+        }
+        .LineStart => seen_line(ui, w, value, false)
+        .LineEnd => seen_line(ui, w, value, true)
+        .Up => above_or_below(ui, mut w, value, true)
+        .Down => above_or_below(ui, mut w, value, false)
+        .First => 0
+        .Last => value.len()
+    }
+}
+
+/// What was shown of the box in the last frame, by its place in `Ui.before`, if it was laid out then.
+priv fn shown_before(ui: Ui, w: Writing) -> u64 {
+    let i = find_mark(ui.before, w.mark)
+    if i == NONE || ui.before[i].shown_layout >= ui.layouts.len() { NONE } else { i }
+}
+
+/// Whether the text around the cursor runs to the left, so that the next letter stands there.
+priv fn runs_left(ui: Ui, w: Writing) -> bool {
+    let i = shown_before(ui, w)
+    if i == NONE || ui.before[i].is_hint { return false }
+    ui.layouts[ui.before[i].shown_layout].cursor(ui.before[i].cursor).is_leftward
+}
+
+priv fn letter_before(value: str, at: u64) -> u64 {
+    if at == 0 { 0 } else { std.text.prev_grapheme(value, at) }
+}
+
+priv fn letter_after(value: str, at: u64) -> u64 {
+    if at >= value.len() { value.len() } else { std.text.next_grapheme(value, at) }
+}
+
+/// Whether a letter is a part of a word.
+priv fn is_in_word(value: str, at: u64) -> bool {
+    if at >= value.len() { return false }
+    let letter = std.text.decode_char(value, at).c
+    std.text.is_alphanumeric(letter) || letter == '_' || letter == '\''
+}
+
+/// Over what is no word, and then over the word.
+priv fn word_after(value: str, at: u64) -> u64 {
+    let i = at
+    while i < value.len() && !is_in_word(value, i) { i = letter_after(value, i) }
+    word_end(value, i)
+}
+
+priv fn word_before(value: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && !is_in_word(value, letter_before(value, i)) { i = letter_before(value, i) }
+    word_start(value, i)
+}
+
+priv fn word_start(value: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && is_in_word(value, letter_before(value, i)) { i = letter_before(value, i) }
+    i
+}
+
+priv fn word_end(value: str, at: u64) -> u64 {
+    let i = at
+    while is_in_word(value, i) { i = letter_after(value, i) }
+    i
+}
+
+/// Where the paragraph around a byte begins, and where it ends.
+priv fn line_start(value: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && value.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+priv fn line_end(value: str, at: u64) -> u64 {
+    let i = at
+    while i < value.len() && value.byte(i) != '\n' { i += 1 }
+    i
+}
+
+/// Where the line begins or ends that the cursor stands in, as it is seen.
+priv fn seen_line(ui: Ui, w: Writing, value: str, is_end: bool) -> u64 {
+    let i = shown_before(ui, w)
+    if i == NONE || ui.before[i].is_secret || ui.before[i].is_hint {
+        return if is_end { line_end(value, w.cursor) } else { line_start(value, w.cursor) }
+    }
+    let layout: view rubra.draw2d.Layout = ui.layouts[ui.before[i].shown_layout]
+    let line = layout.lines[layout.cursor(ui.before[i].cursor).line]
+    let from = std.num.min(line.from, value.len())
+    if !is_end { return std.text.floor_char_boundary(value, from) }
+    end_of_line(value, line)
+}
+
+/// The last place in a line that is seen. Behind the last letter of one that wraps, the cursor would stand at
+/// the start of the next one.
+priv fn end_of_line(value: str, line: rubra.draw2d.TextLine) -> u64 {
+    let past = std.text.floor_char_boundary(value, std.num.min(line.to, value.len()))
+    let is_wrapped = past < value.len() && value.byte(past) != '\n' && past > line.from
+    if is_wrapped { letter_before(value, past) } else { past }
+}
+
+/// The byte above or below the cursor, as far aside as where going up and down began. Above the first line
+/// is the beginning, and below the last one the end.
+priv fn above_or_below(ui: Ui, mut w: Writing, value: str, is_up: bool) -> u64 {
+    let i = shown_before(ui, w)
+    if i == NONE || ui.before[i].is_secret || ui.before[i].is_hint {
+        return if is_up { 0 } else { value.len() }
+    }
+
+    let layout: view rubra.draw2d.Layout = ui.layouts[ui.before[i].shown_layout]
+    let cursor = layout.cursor(ui.before[i].cursor)
+    let x = w.aside ?? cursor.top.x
+    w.aside = .Some(x)
+    if is_up && cursor.line == 0 { return 0 }
+    if !is_up && cursor.line + 1 >= layout.lines.len() { return value.len() }
+    let line = if is_up { cursor.line - 1 } else { cursor.line + 1 }
+    let y = layout.lines[line].top + layout.line_high / 2.0
+    let byte = layout.byte_at(math.Vec2.new(x, y))
+    std.num.min(byte, end_of_line(value, layout.lines[line]))
+}
