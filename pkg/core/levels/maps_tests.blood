@@ -1,0 +1,158 @@
+namespace rubra.core
+
+@derive(Copy, std.Json)
+priv struct TestFlatArea { ball: Option<f32> = .None, box: Option<Pair> = .None }
+
+/// A reader for flat levels, without a game.
+priv fn flat_reader() -> LevelReader {
+    let reader = LevelReader.new()
+    reader.component<TestFlatArea>("area", ["ball", "box"])
+    reader
+}
+
+priv const TWO_TILES: str = "[tile.stone]\nmark = '#'\n[tile.vine]\nmark = 'é'\n[prefab.coin]\nmark = 'o'\n"
+
+/// Reads a flat level with two tiles and a coin, and `text` from the ninth line on.
+priv fn read_flat_test(text: str) -> Level fails { BadLevel } {
+    flat_reader().read_text("a.toml", std.bytes.of_str("rubra = 1\nflat = true\n$TWO_TILES$text"))?
+}
+
+priv fn wrong_map(text: str) -> str {
+    match try read_flat_test("[map.a]\n$text") {
+        .Ok(_) => ""
+        .Err(bad) => bad.text()
+    }
+}
+
+/// The names of the tiles in a row, and `.` where there is none.
+priv fn row_of(level: Level, map: LevelMap, y: u64) -> str {
+    let out = ""
+    for x in 0..map.wide {
+        let tile = map.tile_at(x, y)
+        if tile is .Some(i) { out.push(level.tiles[i].name[0..1]) } else { out.push(".") }
+    }
+    out
+}
+
+test "game.levels: the yard of the format page has its tiles, pictures and coins" {
+    let text = provide { std.sys.Host } { test_level("yard.toml")? }
+    let level = flat_reader().read_text("levels/yard.toml", text)?
+    assert level.is_flat && level.maps.len() == 1 && level.sheets.len() == 1
+    let sheet: view TileSheet = level.sheets[0]
+    assert sheet.name == "yard" && sheet.picture == "yard.png" && sheet.wide == 16 && sheet.high == 16
+
+    let names = [ tile.name.clone() for tile in level.tiles ]
+    assert names == ["stone", "plank", "water"]
+    let (stone, plank, water) = (0u64, 1u64, 2u64)
+    assert level.tiles[stone].solid == .Full && level.tiles[plank].solid == .Platform
+    assert level.tiles[water].solid == .No && level.tiles[water].numbers == [3u32, 4, 5]
+    assert level.tiles[water].seconds == 0.2 && level.tiles[water].sheet == .Some(0)
+    assert level.tiles[stone].numbers == [0u32] && level.tiles[stone].material == "concrete"
+
+    let map: view LevelMap = level.maps[0]
+    assert map.wide == 24 && map.high == 5 && map.tile == 1.0
+    assert row_of(level, map, 0) == "........................"
+    assert row_of(level, map, 1) == "..................ppppp."
+    assert row_of(level, map, 4) == "sssssssssssswwwsssssssss"
+    // Beyond the edges there is nothing.
+    assert map.tile_at(24, 4) == .None && map.tile_at(0, 5) == .None
+
+    let ids = [ thing.id.clone() for thing in level.things ]
+    assert ids == ["ground/20_0", "ground/7_3", "ground/20_3"]
+    // In the middle of its tile, half a metre from the edges.
+    assert level.things[0].at == math.Vec3.new(20.5, 0.5, 0.0)
+    let area = level.component<TestFlatArea>(level.things[0], "area").get()?
+    assert area.ball == .Some(0.3) && level.from_prefab("coin") == [0, 1, 2]
+}
+
+test "game.levels: a flat level has two numbers for a place and one for a turn" {
+    let level = read_flat_test("[thing.a]\nat = [3, -4]\nturn = 90\narea.box = [2, 1]")?
+    let a: view Thing = level.things[0]
+    assert a.at == math.Vec3.new(3.0, -4.0, 0.0)
+    assert a.turn.x == 0.0 && a.turn.y == 0.0 && std.f32.abs(a.turn.z - std.f32.PI / 2.0) < 0.0001
+    let area = level.component<TestFlatArea>(a, "area").get()?
+    assert area.box == .Some(Pair { vec: math.Vec2.new(2.0, 1.0) })
+}
+
+test "game.levels: maps lie in the order of the file, with tiles of their own size" {
+    let back = "[map.back]\nat = [10, 20]\ntile = 2\nrows = '''\n#.\n.o'''\n"
+    let level = read_flat_test("$back[map.front]\ntile = 0.5\nrows = 'o é'\n[thing.a]")?
+    assert level.maps[0].name == "back" && level.maps[1].name == "front"
+    assert row_of(level, level.maps[0], 0) == "s." && row_of(level, level.maps[1], 0) == "..v"
+    let ids = [ thing.id.clone() for thing in level.things ]
+    assert ids == ["a", "back/1_1", "front/0_0"]
+    // One and a half tiles of 2 metres to the right and down.
+    assert level.things[1].at == math.Vec3.new(13.0, 23.0, 0.0)
+    assert level.things[2].at == math.Vec3.new(0.25, 0.25, 0.0)
+    assert level.find("back/1_1") == .Some(1) && level.find("back/0_0") == .None
+    assert level.mistake_in(level.things[1], "area", "why").line == 14
+}
+
+test "game.levels: rows end the same way on every system" {
+    let level = read_flat_test("[map.a]\ntile = 1\nrows = '''\r\n#o\r\n##\r\n'''")?
+    let map: view LevelMap = level.maps[0]
+    assert map.wide == 2 && map.high == 2 && row_of(level, map, 0) == "s." && row_of(level, map, 1) == "ss"
+}
+
+test "game.levels: an unknown mark is told with its row and how far in it stands" {
+    assert wrong_map("tile = 1\nrows = '''\n#é.\n#éx\n'''")
+        == "a.toml:13: at place 3 of this row stands \"x\", the mark of no tile and no prefab"
+    // Written with signs all rows stand in one line of the file.
+    assert wrong_map("tile = 1\nrows = \"##\\n#x\"\n[thing.z]")
+        == "a.toml:11: at place 2 of this row stands \"x\", the mark of no tile and no prefab"
+}
+
+test "game.levels: rows of different length are told, each with its line" {
+    assert wrong_map("tile = 1\nrows = '''\n###\n##\n\n####\n'''").lines()
+        == [
+            "a.toml:13: this row has 2 marks, and the first one has 3"
+            "a.toml:14: this row has 0 marks, and the first one has 3"
+            "a.toml:15: this row has 4 marks, and the first one has 3"
+        ]
+}
+
+test "game.levels: a map needs rows, and tiles of some size" {
+    assert wrong_map("tile = 1") == "a.toml:9: \"map.a\" needs a \"rows\""
+    assert wrong_map("tile = 1\nrows = ''") == "a.toml:11: \"map.a.rows\" has no marks"
+    assert wrong_map("tile = 0\nrows = '#'") == "a.toml:10: \"map.a.tile\" has to be more than 0 metres"
+    assert wrong_map("tile = 1\nrow = '#'") == "a.toml:11: \"map.a\" has no \"row\". Did you mean \"rows\"?"
+}
+
+test "game.levels: a mark is one sign that stands for one thing" {
+    for mark in ["", "ab", " ", "\\t", "éé"] {
+        assert wrong_map("rows = '#'\ntile = 1\n[tile.b]\nmark = \"$mark\"")
+            == "a.toml:13: a \"mark\" has to be one letter, digit or sign in quotes"
+    }
+    let said = wrong_map("rows = '#'\ntile = 1\n[tile.b]\nmark = \".\"")
+    assert said.starts_with("a.toml:13: \".\" is no \"mark\"")
+    assert wrong_map("rows = '#'\ntile = 1\n[tile.b]\nmark = \"o\"")
+        == "a.toml:8: the mark \"o\" is there twice"
+    assert wrong_map("rows = '#'\ntile = 1\n[tile.b]\nmark = \"é\"")
+        == "a.toml:13: the mark \"é\" is there twice"
+}
+
+test "game.levels: a tile shows pictures that are there" {
+    let begin = "rows = '#'\ntile = 1\n"
+    let sheet = "$begin[tiles.yard]\npicture = 'yard.png'\nsize = [16, 16]\n[tile.b]\nmark = 'b'\n"
+    let name = "\"tile.b.picture\""
+    let full_or_platform = "has to be \"full\" or \"platform\", and this is \"ful\""
+    assert wrong_map("${sheet}picture = { from = \"yrd\", number = 1 }")
+        == "a.toml:17: there is no picture \"yrd\" in \"tiles\". Did you mean \"yard\"?"
+    assert wrong_map("${sheet}picture = { from = \"yard\" }")
+        == "a.toml:17: $name needs either a \"number\" or \"numbers\""
+    assert wrong_map("${sheet}picture = { from = \"yard\", number = 1, numbers = [1], seconds = 1 }")
+        == "a.toml:17: $name needs either a \"number\" or \"numbers\""
+    assert wrong_map("${sheet}picture = { from = \"yard\", numbers = [1, 2] }")
+        == "a.toml:17: $name needs \"seconds\" above 0, for how long each number is shown"
+    assert wrong_map("${sheet}solid = \"ful\"")
+        == "a.toml:17: \"tile.b.solid\" $full_or_platform. Did you mean \"full\"?"
+    assert wrong_map("${sheet}color = 5") == "a.toml:17: \"tile.b\" has no \"color\""
+    assert wrong_map("rows = '#'\ntile = 1\n[tiles.a]\npicture = \"a.png\"\nsize = [16.5, 0]")
+        == "a.toml:14: \"tiles.a.size\" has to be two whole numbers of dots, such as [16, 16]"
+}
+
+test "game.levels: maps and their marks are only for flat levels" {
+    for text in ["[tiles.a]", "[tile.a]", "[map.a]", "[prefab.a]\nmark = \"a\""] {
+        assert mistakes_in("rubra = 1\ngame.seconds = 1\n$text").contains("is only for flat levels")
+    }
+}

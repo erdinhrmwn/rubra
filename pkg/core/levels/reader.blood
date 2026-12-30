@@ -1,0 +1,237 @@
+/// Reads levels from files, and refuses those with mistakes. The format is told in docs/levels.md.
+namespace rubra.core
+
+/// The version of the format that this reads.
+pub const LEVEL_VERSION: u64 = 1
+
+/// Larger files are refused before anything in them is looked at.
+priv const LARGEST_LEVEL: u64 = 16 * 1024 * 1024
+
+/// What may stand at the top of a file.
+priv const TOP_NAMES: [str; 10] = [
+    "rubra", "flat", "view", "game", "land", "prefab", "thing", "tiles", "tile", "map"
+]
+
+/// Reads levels, and knows the structs into which their components go. A stage names those of Rubra, and a
+/// game its own, each once. After that one reader reads as many levels as wanted, also the same one again
+/// after its file was saved.
+///
+///     let reader = rubra.core.LevelReader.new()
+///     reader.component<Coin>("coin")
+///     reader.game<Rules>()
+///     let level = reader.read("levels/harbour.toml")?
+pub struct LevelReader {
+    /// Whether only flat levels are taken, or only those in 3D. Without this both are.
+    pub wants_flat: Option<bool>
+    priv known: Vec<Known>
+    priv view: Vec<Known>
+    priv game: Vec<Known>
+}
+
+/// A reader that knows no components yet.
+pub fn LevelReader.new() -> LevelReader { LevelReader { wants_flat: .None, known: [], view: [], game: [] } }
+
+/// Names a component, and the struct that it is read into. What the file does not say gets the usual value
+/// of the struct, and a field without one has to be in the file. Whatever else is in the file, is written in
+/// another way or has a name that the struct does not have is a mistake with its line.
+///
+/// Of values in `shapes` a component has only one, and that of a thing takes the place of that of its
+/// prefab.
+///
+///     @derive(std.Json)
+///     pub struct Coin { pub worth: u32 = 5 }
+///
+///     reader.component<Coin>("coin")
+///     reader.component<Area>("area", ["ball", "box"])
+pub fn LevelReader.component<T: std.Json>(
+    mut reader: LevelReader,
+    name: str,
+    shapes: Vec<str> = [],
+) {
+    let is_a_free_name = is_free_name(reader, name)
+    assert is_a_free_name
+    reader.known.push(known_as<T>(name, shapes))
+}
+
+/// Names the struct for the table `game`, with whatever this game wants to know about a level.
+pub fn LevelReader.game<T: std.Json>(mut reader: LevelReader) {
+    assert reader.game.is_empty()
+    reader.game.push(known_as<T>("game"))
+}
+
+/// Names the struct for the table `view`, with where a level is seen from at first. A stage does this for
+/// its camera.
+pub fn LevelReader.view<T: std.Json>(mut reader: LevelReader) {
+    assert reader.view.is_empty()
+    reader.view.push(known_as<T>("view"))
+}
+
+/// Whether a component can still have this name.
+priv fn is_free_name(reader: LevelReader, name: str) -> bool {
+    let is_taken = reader.known.any({ one => one.name == name })
+    is_good_id(name) && !is_taken && !is_taken_by_all(name)
+}
+
+/// Whether every thing has something of this name already.
+priv fn is_taken_by_all(name: str) -> bool {
+    for own in OWN_NAMES {
+        if own == name { return true }
+    }
+    for later in LATER_NAMES {
+        if later == name { return true }
+    }
+    name == "mark"
+}
+
+/// Reads the level in a file of the game.
+pub fn LevelReader.read(reader: LevelReader, file: str) -> Level needs { Files } fails { BadLevel } {
+    let bytes = Files.read(file) catch {
+        FileProblem { why, .. } => fail BadLevel { mistakes: [whole_file(file, why)] }
+    }
+    reader.read_text(file, bytes)?
+}
+
+/// Reads a level out of the bytes of a file. `file` is only the name that mistakes call it by.
+pub fn LevelReader.read_text(reader: LevelReader, file: str, text: [u8]) -> Level fails { BadLevel } {
+    if text.len() > LARGEST_LEVEL {
+        fail BadLevel { mistakes: [whole_file(file, "a file of a level has no more than 16 MB")] }
+    }
+    let written = read_written(text) catch {
+        toml.Error { line, msg, .. } => {
+            fail BadLevel { mistakes: [Mistake { file: file.clone(), line, why: msg }] }
+        }
+    }
+    let work = Work { found: no_findings(), notes: no_findings(), json: std.bytes.Bytes.new(), spots: [] }
+    if !check_version(written, mut work) { fail refusal(file, text, work.found) }
+    let is_flat = read_flat(written, mut work)
+    if !check_kind(written, reader, is_flat, mut work) { fail refusal(file, text, work.found) }
+    check_top(written, is_flat, mut work)
+
+    let building = no_building()
+    read_prefabs(written, reader.known, is_flat, mut building, mut work)
+    read_things(written, reader.known, is_flat, mut building, mut work)
+    let maps = if is_flat { read_maps(written, mut building, mut work) } else { no_maps() }
+    let view = read_own(written, "view", reader.view, false, mut work)
+    let game = read_own(written, "game", reader.game, true, mut work)
+    if !work.found.all.is_empty() { fail refusal(file, text, work.found) }
+
+    let Building { things, parts, prefab_names, names, tags, ids, .. } = move building
+    let Maps { sheets, tiles, maps: all_maps, .. } = move maps
+    Level {
+        file: file.clone()
+        version: LEVEL_VERSION
+        is_flat
+        things
+        sheets
+        tiles
+        maps: all_maps
+        notes: mistakes_of(file, text, work.notes)
+        text: text.to_vec()
+        json: work.json
+        parts
+        known: [ one.name.clone() for one in reader.known ]
+        prefabs: prefab_names
+        names
+        tags
+        ids
+        view
+        game
+    }
+}
+
+priv fn no_findings() -> Findings { Findings { all: [], has_more: false } }
+
+priv fn refusal(file: str, text: [u8], found: Findings) -> BadLevel {
+    BadLevel { mistakes: mistakes_of(file, text, found), has_more: found.has_more }
+}
+
+/// Whether the file is written in a version that this can read. Nothing else is said about one that is not.
+priv fn check_version(written: Written, mut work: Work) -> bool {
+    let .Some(node) = child_of(written, TOP, "rubra") else {
+        tell(mut work.found, 0, "\"rubra = 1\" is missing at the top, the version of the format")
+        return false
+    }
+    let is_number = written.nodes[node].what == .Number
+    let version = if is_number { number_of(written, node) ?? 0.0 } else { 0.0 }
+    if version > LEVEL_VERSION.to_f32() && version == std.f32.floor(version) {
+        let shown = shown_value(written, node)
+        let why = "this level has version $shown of the format. It takes a newer Rubra"
+        tell_at(written, node, mut work, why)
+        return false
+    }
+    if version != LEVEL_VERSION.to_f32() {
+        let shown = shown_value(written, node)
+        let why = "\"rubra\" is the version of the format and has to be 1, and this is $shown"
+        tell_at(written, node, mut work, why)
+        return false
+    }
+    true
+}
+
+priv fn read_flat(written: Written, mut work: Work) -> bool {
+    let .Some(node) = child_of(written, TOP, "flat") else { return false }
+    if written.nodes[node].what == .Flag { return text_of(written, node) == "true" }
+    let why = "\"flat\" has to be true or false, and this is ${shown_value(written, node)}"
+    tell_at(written, node, mut work, why)
+    false
+}
+
+/// Whether whoever reads takes flat levels, or those in 3D. For the other kind every place in the file would
+/// be a mistake, so only this is told.
+priv fn check_kind(written: Written, reader: LevelReader, is_flat: bool, mut work: Work) -> bool {
+    let .Some(wants_flat) = reader.wants_flat else { return true }
+    if wants_flat == is_flat { return true }
+    let node = child_of(written, TOP, "flat") ?? child_of(written, TOP, "rubra") ?? TOP
+    let why: str = if is_flat {
+        "this level is flat. rubra.scene2d builds those, and rubra.scene only those in 3D"
+    } else {
+        "this level is in 3D. rubra.scene builds those, and rubra.scene2d only those with \"flat = true\""
+    }
+    tell_at(written, node, mut work, why)
+    false
+}
+
+/// Finds what has no place at the top of a file, and what only flat levels have.
+priv fn check_top(written: Written, is_flat: bool, mut work: Work) {
+    for node in children_of(written, TOP) {
+        let name = name_of(written, node)
+        match name {
+            "rubra" | "flat" | "view" | "game" | "prefab" | "thing" => {}
+            "tiles" | "tile" | "map" => if !is_flat { tell_flat(written, node, mut work) }
+            "land" => tell_later(written, node, mut work, "levels in several files")
+            _ => {
+                if is_enough(written, node, mut work) { return }
+                let near = suggestion(name, TOP_NAMES.to_vec())
+                let why = "nothing at the top of a level is called \"${shortened(name)}\"$near"
+                tell_at(written, node, mut work, why)
+            }
+        }
+    }
+}
+
+/// Reads the table `view` or `game`. With `is_needed` its struct wants to be read also when the file does
+/// not have the table, so that a value that has to be there is missed.
+priv fn read_own(
+    written: Written,
+    name: str,
+    known: Vec<Known>,
+    is_needed: bool,
+    mut work: Work,
+) -> Option<Part> {
+    let table = child_of(written, TOP, name)
+    if known.is_empty() {
+        if table is .Some(node) { tell_at(written, node, mut work, "nobody asks this level for a \"$name\"") }
+        return .None
+    }
+    let from = work.json.len()
+    work.spots.clear()
+    if table is .Some(node) {
+        write_value(written, node, mut work)
+    } else {
+        if !is_needed { return .None }
+        work.spots.push(Spot { json: from, node: TOP })
+        work.json.push_str("{}")
+    }
+    let _ = check_table(written, known[0], name, 1, from, false, mut work)
+    .Some(Part { known: 0, from: from.to_u32(), to: work.json.len().to_u32() })
+}

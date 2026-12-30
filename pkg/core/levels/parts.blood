@@ -1,0 +1,127 @@
+/// Tables of a level as the structs that a game reads them into. Each becomes JSON, with a prefab already
+/// below its thing, as Blood has a reader for that which fills in usual values.
+namespace rubra.core
+
+/// How many bytes of JSON all things of a level may have together. A prefab with a path of a million stops
+/// that is placed 20,000 times would need more memory than there is, from a small file.
+priv const MOST_JSON: u64 = 64 * 1024 * 1024
+
+/// A table with a name, and whether its values fit the struct that a game reads it into. When they do,
+/// `again` becomes what the struct is as JSON.
+priv struct Known {
+    name: str
+    /// Values that take the place of one another.
+    shapes: Vec<str>
+    check: fn([u8], mut str) -> Option<std.json.Bad>
+}
+
+priv fn known_as<T: std.Json>(name: str, shapes: Vec<str> = []) -> Known {
+    Known {
+        name: name.clone()
+        shapes: shapes.clone()
+        check: { bytes, mut again => check_as<T>(bytes, mut again) }
+    }
+}
+
+priv fn check_as<T: std.Json>(bytes: [u8], mut again: str) -> Option<std.json.Bad> {
+    match try std.json.decode_bytes<T>(bytes) {
+        .Ok(value) => {
+            again = std.json.encode(value)
+            .None
+        }
+        .Err(bad) => .Some(bad.clone())
+    }
+}
+
+/// What is needed while a level is read.
+priv struct Work {
+    found: Findings
+    /// What does not stop it.
+    notes: Findings
+    /// All tables as JSON, one behind the other. Things that change nothing share that of their prefab.
+    json: std.bytes.Bytes
+    /// For the table that is written at the moment: which value of the file begins at which byte.
+    spots: Vec<Spot>
+    /// How many more bytes may be read a second time to find out whether a name is known. See `is_known`.
+    patience: u64 = MOST_JSON
+    /// Names for which that was found out, such as `body.tags`.
+    proven: Vec<str> = []
+}
+
+@derive(Copy)
+priv struct Spot { json: u64, node: u64 }
+
+/// Writes a value as JSON.
+priv fn write_value(written: Written, node: u64, mut work: Work) {
+    work.spots.push(Spot { json: work.json.len(), node })
+    match written.nodes[node].what {
+        .Text => std.json.push_str_with(mut work.json, text_of(written, node), .{})
+        .Number => write_number(text_of(written, node), mut work.json)
+        .Flag => work.json.push_str(text_of(written, node))
+        .Useless => work.json.push_str("null")
+        .List => {
+            work.json.push_byte('[')
+            for child in children_of(written, node) {
+                write_comma(mut work.json)
+                write_value(written, child, mut work)
+            }
+            work.json.push_byte(']')
+        }
+        .Table => {
+            work.json.push_byte('{')
+            for child in children_of(written, node) { write_field(written, child, mut work) }
+            work.json.push_byte('}')
+        }
+    }
+}
+
+priv fn write_field(written: Written, node: u64, mut work: Work) {
+    write_name(written, node, mut work.json)
+    write_value(written, node, mut work)
+}
+
+priv fn write_name(written: Written, node: u64, mut out: std.bytes.Bytes) {
+    write_comma(mut out)
+    std.json.push_str_with(mut out, name_of(written, node), .{})
+    out.push_byte(':')
+}
+
+/// A comma, unless this is the first one of its table or list.
+priv fn write_comma(mut out: std.bytes.Bytes) {
+    let last = out.byte(out.len() - 1)
+    if last != '{' && last != '[' { out.push_byte(',') }
+}
+
+priv fn write_number(text: str, mut out: std.bytes.Bytes) {
+    let first = text.byte(0)
+    let is_plain = first != '+' && (first != '0' || text.len() < 3) && !text.contains("_")
+    if is_plain { out.push_str(text) } else { out.push_str(plain_number(text)) }
+}
+
+/// Writes a table of a prefab with that of a thing above it: value by value, and what the thing says goes
+/// first. A list is one value. When the thing has a shape, that of the prefab is left out.
+priv fn write_merged(written: Written, below: u64, above: u64, shapes: Vec<str>, mut work: Work) {
+    let is_table = written.nodes[below].what == .Table && written.nodes[above].what == .Table
+    if !is_table {
+        write_value(written, above, mut work)
+        return
+    }
+    let has_shape = shapes.any({ shape => child_of(written, above, shape).is_some() })
+    work.spots.push(Spot { json: work.json.len(), node: above })
+    work.json.push_byte('{')
+    for child in children_of(written, below) {
+        let name = name_of(written, child)
+        if child_of(written, above, name) is .Some(other) {
+            write_name(written, child, mut work.json)
+            write_merged(written, child, other, [], mut work)
+        } else {
+            let is_replaced = has_shape && shapes.any({ shape => shape == name })
+            if !is_replaced { write_field(written, child, mut work) }
+        }
+    }
+    for child in children_of(written, above) {
+        let is_new = child_of(written, below, name_of(written, child)).is_none()
+        if is_new { write_field(written, child, mut work) }
+    }
+    work.json.push_byte('}')
+}

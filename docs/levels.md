@@ -3,7 +3,7 @@
 How a level is written down. Stage 6a reads the first half of this, 6b the rest, the editor of stage 15 writes it, and stage 18 loads it in squares. It is settled as a whole before the
 first of them, because every level that was made would have to change with it. Whole sizes, degrees and things that stand still were agreed on 29 December 2026.
 
-**Nothing of this is built yet.** What was tried is [at the end](#what-was-tried).
+**Built so far** is the reading of what [6a](#which-stage-does-what) has, in [`rubra.core`](../pkg/core/README.md). What was tried before that is [at the end](#what-was-tried).
 
 ## What it has to do
 
@@ -369,4 +369,5 @@ On 29 December 2026 with Blood 0.0.26 and its package `toml` 0.1.0, on a MacBook
 - The same map of 24 by 9 tiles, once in rows and once from Tiled 1.12.2, was read into the tiles of `rubra.draw2d` and `rubra.physics2d`. Both had the same tiles and the same five things in the same places, and what fell onto it lay on
   the floor and on the planks where it should. One mark that was changed changed one line of the file.
 
-Not tried: classes, properties and turned tiles from Tiled, files from LDtk, reading a component by such a derive, prefabs that are placed, and how long a level of 200,000 things takes.
+Not tried: classes, properties and turned tiles from Tiled, files from LDtk, reading a component by such a derive, prefabs in one another, and how long a level of 200,000 things takes that come from
+prefabs with parts.

@@ -1,0 +1,316 @@
+/// Whether what stands in a table is what a game reads it into, and if not, a sentence on what is wrong.
+namespace rubra.core
+
+/// How much of a text is repeated in a sentence.
+priv const SHOWN: u64 = 40
+
+/// A name that is in the file, and maybe not in the struct: where its value begins and ends in the JSON of
+/// the file, and where the table around it begins in that of the struct.
+@derive(Copy)
+priv struct Odd { value: u64, end: u64, table: u64 }
+
+/// Checks the table that was written last, which begins at `from` in the JSON. `name` is what mistakes call
+/// it, and its values have more than `depth` names above them in the file. Returns whether nothing is
+/// missing in it.
+///
+/// In a prefab a missing value is no mistake yet, as the thing can have it.
+priv fn check_table(
+    written: Written,
+    known: Known,
+    name: str,
+    depth: u64,
+    from: u64,
+    is_prefab: bool,
+    mut work: Work,
+) -> bool {
+    if has_useless(written, name, depth, mut work) { return true }
+    let json = work.json.view_range(from, work.json.len()).to_vec()
+    let run = known.check
+    let again = ""
+    if run(json, mut again) is .Some(bad) {
+        if bad.found == .Missing && is_prefab { return false }
+        let node = node_at(work, from + bad.at)
+        if is_enough(written, node, mut work) { return true }
+        let path = path_of(written, node, name, depth)
+        if bad.found == .Missing {
+            tell_missing(written, known, json, bad, from, path, mut work)
+        } else {
+            tell_at(written, node, mut work, wrong_kind(written, node, bad, path))
+        }
+        return true
+    }
+
+    let odd: Vec<Odd> = []
+    // Both were just written, so there is nothing in them that cannot be read.
+    let _ = try find_odd(std.json.Cursor.new(json), std.json.Cursor.new(again), 0, 0, mut odd)
+    for one in odd { check_odd(written, known, name, depth, from, json, again, one, mut work) }
+    true
+}
+
+/// Whether there is a date or a number without an end in the table, and tells so. JSON has neither.
+priv fn has_useless(written: Written, name: str, depth: u64, mut work: Work) -> bool {
+    let is_there = false
+    for i in 0..work.spots.len() {
+        let node = work.spots[i].node
+        if written.nodes[node].what != .Useless { continue }
+        is_there = true
+        let path = path_of(written, node, name, depth)
+        tell_at(written, node, mut work, "\"$path\" cannot be ${shown_value(written, node)}")
+    }
+    is_there
+}
+
+/// Finds all names of `mine` that `known` does not have. The two begin at these bytes of the whole JSON.
+priv fn find_odd(
+    mine: std.json.Cursor,
+    known: std.json.Cursor,
+    mine_at: u64,
+    known_at: u64,
+    mut odd: Vec<Odd>,
+) fails { std.json.Bad } {
+    let (left, right) = (mine, known)
+    let kind = mine.kind()?
+    if kind != known.kind()? { return }
+    if kind == .Array {
+        while left.next_elem()? is .Some(one) {
+            let .Some(other) = right.next_elem()? else { return }
+            let one_at = mine_at + begin_of(left, one)?
+            find_odd(one, other, one_at, known_at + begin_of(right, other)?, mut odd)?
+        }
+    }
+    if kind != .Object { return }
+    while left.next_field()? is .Some(field) {
+        let value_at = mine_at + begin_of(left, field.value)?
+        if field_like(known, mut right, field.key_raw)? is .Some(other) {
+            find_odd(field.value, other, value_at, known_at + begin_of(right, other)?, mut odd)?
+        } else {
+            odd.push(Odd { value: value_at, end: mine_at + left.offset(), table: known_at })
+        }
+    }
+}
+
+/// Where a value begins that a cursor has just gone past. Nothing here was written with spaces.
+priv fn begin_of(after: std.json.Cursor, value: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    after.offset() - value.raw()?.len()
+}
+
+/// The value with this name, looked for from `next` on and then from the beginning. Mostly the names are in
+/// the same order, and then it is the next one.
+priv fn field_like(
+    table: std.json.Cursor,
+    mut next: std.json.Cursor,
+    name: [u8],
+) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    for _ in 0..2 {
+        while next.next_field()? is .Some(field) {
+            if field.key_raw == name { return .Some(field.value) }
+        }
+        next = table
+    }
+    .None
+}
+
+/// Tells about a name that nobody knows. Some only look like that: an older name that a struct still takes,
+/// or a value that it leaves out when it is empty.
+priv fn check_odd(
+    written: Written,
+    known: Known,
+    name: str,
+    depth: u64,
+    from: u64,
+    json: [u8],
+    again: str,
+    odd: Odd,
+    mut work: Work,
+) {
+    let node = node_at(work, from + odd.value)
+    if is_enough(written, node, mut work) { return }
+    let path = path_of(written, node, name, depth)
+    if work.proven.contains(path) { return }
+    if is_known(known, json, name_of(written, node), odd, mut work.patience) {
+        work.proven.push(path)
+        return
+    }
+    let home = path_of(written, written.nodes[node].parent.to_u64(), name, depth)
+    let names = names_in_json(std.bytes.of_str(again)[odd.table..])
+    let wrong = name_of(written, node)
+    tell_at(written, node, mut work, "\"$home\" has no \"$wrong\"${suggestion(wrong, names)}")
+}
+
+/// Whether a struct knows this name. A name that it knows must not be there twice, and any other may.
+priv fn is_known(known: Known, json: [u8], name: str, odd: Odd, mut patience: u64) -> bool {
+    if patience < json.len() { return false }
+    patience -= json.len()
+    let twice = std.bytes.Bytes.with_capacity(json.len() + odd.end - odd.value + name.len() + 4)
+    twice.push_bytes(json[..odd.end])
+    twice.push_byte(',')
+    std.json.push_str_with(mut twice, name, .{})
+    twice.push_byte(':')
+    twice.push_bytes(json[odd.value..])
+    let run = known.check
+    let again = ""
+    run(twice.view_of(), mut again).is_some()
+}
+
+/// The names of a table, without those whose signs JSON writes otherwise.
+priv fn names_in_json(json: [u8]) -> Vec<str> {
+    let names: Vec<str> = []
+    let table = std.json.Cursor.new(json)
+    while true {
+        let next = table.next_field() catch { std.json.Bad { .. } => return names }
+        let .Some(field) = next else { break }
+        names.push(field.key_str() catch { std.json.Bad { .. } => continue })
+    }
+    names
+}
+
+/// The value of the file that byte `at` of the JSON came from.
+priv fn node_at(work: Work, at: u64) -> u64 {
+    let (low, high) = (0u64, work.spots.len())
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if work.spots[middle].json <= at { low = middle } else { high = middle }
+    }
+    work.spots[low].node
+}
+
+/// What a value is called in a sentence, such as `path.speed`: the names above it without the first `depth`,
+/// behind `name`.
+priv fn path_of(written: Written, node: u64, name: str, depth: u64) -> str {
+    let names: Vec<str> = []
+    let at = node
+    while at != TOP {
+        names.push(name_of(written, at).to_owned())
+        at = written.nodes[at].parent.to_u64()
+    }
+    let out = "$name"
+    let left = if names.len() > depth { names.len() - depth } else { 0 }
+    while left > 0 {
+        left -= 1
+        // What is in a list has no name.
+        if !names[left].is_empty() { out.push(".${names[left]}") }
+    }
+    out
+}
+
+/// A value has to be there and is not. Maybe it is, under a name with a letter too much.
+priv fn tell_missing(
+    written: Written,
+    known: Known,
+    json: [u8],
+    bad: std.json.Bad,
+    from: u64,
+    path: str,
+    mut work: Work,
+) {
+    let wanted = bad.field.clone() ?? ""
+    let names = names_in_json(json[bad.at..])
+    if nearest(wanted, names) is .Some(near) && is_mistyped(known, json, bad.at, names[near], wanted) {
+        let value = bad.at + (value_in(json[bad.at..], names[near]) catch { std.json.Bad { .. } => 0 })
+        let why = "\"$path\" has no \"${names[near]}\". Did you mean \"$wanted\"?"
+        tell_at(written, node_at(work, from + value), mut work, why)
+        return
+    }
+    tell_at(written, node_at(work, from + bad.at), mut work, "\"$path\" needs a \"$wanted\"")
+}
+
+/// Where the value with this name begins in a table of JSON.
+priv fn value_in(json: [u8], name: str) -> u64 fails { std.json.Bad } {
+    let table = std.json.Cursor.new(json)
+    while table.next_field()? is .Some(field) {
+        if field.key_eq(name) { return begin_of(table, field.value)? }
+    }
+    0
+}
+
+/// Whether `name` in the table at byte `table` was meant to be `wanted`. With that name there it is not
+/// missing any more, and neither is `name`, or it would be a value of its own.
+priv fn is_mistyped(known: Known, json: [u8], table: u64, name: str, wanted: str) -> bool {
+    let changed = std.bytes.Bytes.with_capacity(json.len() + wanted.len())
+    changed.push_bytes(json[..table])
+    changed.push_byte('{')
+    let left = std.json.Cursor.new(json[table..])
+    while true {
+        let next = left.next_field() catch { std.json.Bad { .. } => return false }
+        let .Some(field) = next else { break }
+        write_comma(mut changed)
+        if field.key_eq(name) {
+            std.json.push_str_with(mut changed, wanted, .{})
+        } else {
+            changed.push_byte('"')
+            changed.push_bytes(field.key_raw)
+            changed.push_byte('"')
+        }
+        changed.push_byte(':')
+        changed.push_bytes(field.value.raw() catch { std.json.Bad { .. } => return false })
+    }
+    changed.push_byte('}')
+    changed.push_bytes(json[table + left.offset()..])
+    let run = known.check
+    let again = ""
+    let .Some(bad) = run(changed.view_of(), mut again) else { return true }
+    if bad.found != .Missing { return true }
+    let still = bad.field ?? ""
+    still != wanted && still != name
+}
+
+/// A value is there, and is something else than it has to be.
+priv fn wrong_kind(written: Written, node: u64, bad: std.json.Bad, path: str) -> str {
+    if bad.expected == "a unique field" { return "\"$path\" is there twice, under an older name as well" }
+    let is_text = written.nodes[node].what == .Text
+    let shown = shown_value(written, node)
+    let wanted = wanted_kind(bad.expected)
+    if bad.expected == "f32" && written.nodes[node].what == .Number {
+        return "\"$path\" is $shown, and no number here can be that large"
+    }
+    if wanted.is_empty() { return "\"$path\" cannot be $shown" }
+    let words = if is_text { suggestion(text_of(written, node), words_in(wanted)) } else { "" }
+    "\"$path\" has to be $wanted, and this is $shown$words"
+}
+
+/// How a sentence says what a value has to be. Of a type of the game there is only the name, which says
+/// nothing to somebody who makes a level.
+priv fn wanted_kind(expected: str) -> str {
+    match expected {
+        "u8" => "a whole number from 0 to 255"
+        "u16" => "a whole number from 0 to 65535"
+        "u32" => "a whole number from 0 to 4294967295"
+        "u64" => "a whole number from 0 up"
+        "i8" => "a whole number from -128 to 127"
+        "i16" => "a whole number from -32768 to 32767"
+        "i32" => "a whole number from -2147483648 to 2147483647"
+        "i64" => "a whole number"
+        "f32" | "f64" => "a number"
+        "bool" => "true or false"
+        "str" => "a text in quotes"
+        _ => if expected.contains(" ") { expected.clone() } else { "" }
+    }
+}
+
+/// The words in quotes in a sentence.
+priv fn words_in(text: str) -> Vec<str> {
+    let pieces = text.split("\"")
+    [ pieces[i].clone() for i in 0..pieces.len() if i % 2 == 1 ]
+}
+
+priv fn shown_value(written: Written, node: u64) -> str {
+    match written.nodes[node].what {
+        .Table => "a table"
+        .List => "a list of ${written.nodes[node].count}"
+        .Text => "\"${shortened(text_of(written, node))}\""
+        .Number | .Flag | .Useless => shortened(text_of(written, node))
+    }
+}
+
+/// Text of the file as it may stand in a sentence: not too long, and on one line.
+priv fn shortened(text: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    for letter in text.chars() {
+        let code: u32 = letter
+        count += 1
+        if count > SHOWN { return "$out..." }
+        if code < 32 || code == 127 { out.push(" ") } else { out.push_char(letter) }
+    }
+    out
+}

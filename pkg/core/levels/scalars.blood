@@ -1,0 +1,81 @@
+/// Single values as they are written in TOML: texts in four kinds of quotes, numbers in many forms.
+namespace rubra.core
+
+/// Gives a node the value that stands in the file from `from` to `to`.
+priv fn fill_scalar(mut written: Written, node: u64, from: u64, to: u64) {
+    let first = written.text.byte(from)
+    if first == '"' || first == '\'' {
+        written.nodes[node].what = .Text
+        fill_text(mut written, node, from, to)
+        return
+    }
+    written.nodes[node].from = from.to_u32()
+    written.nodes[node].to = to.to_u32()
+    written.nodes[node].what = match first {
+        't' | 'f' => What.Flag
+        _ => if is_useful(written.text[from..to]) { What.Number } else { What.Useless }
+    }
+}
+
+/// Whether what is neither a text nor `true` or `false` is a number that ends.
+priv fn is_useful(text: str) -> bool {
+    if text.contains("inf") || text.contains("nan") || text.contains(":") { return false }
+    // A date has its first line after four digits. A number has one there only after an `e`.
+    !(text.len() > 4 && text.byte(4) == '-' && is_digit(text.byte(3)))
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// A text that is written as it is meant stays where it is. Any other is put behind the file.
+priv fn fill_text(mut written: Written, node: u64, from: u64, to: u64) {
+    let whole: view str = written.text[from..to]
+    let is_plain = whole.byte(0) == '\''
+    let is_long = whole.len() >= 6 && whole.starts_with(if is_plain { "'''" } else { "\"\"\"" })
+    if !is_plain && whole.contains("\\") {
+        let meant = meant_by(whole)
+        let start = written.text.len()
+        written.text.push(meant)
+        written.nodes[node].from = start.to_u32()
+        written.nodes[node].to = written.text.len().to_u32()
+        return
+    }
+    let edge = if is_long { 3u64 } else { 1 }
+    let start = from + edge
+    // The first line break of a long text does not count.
+    let inside: view str = whole[edge..]
+    if is_long && inside.starts_with("\r\n") { start += 2 }
+    if is_long && inside.starts_with("\n") { start += 1 }
+    written.nodes[node].from = start.to_u32()
+    written.nodes[node].to = (to - edge).to_u32()
+}
+
+/// What a text with signs such as `\n` and `\u0041` means.
+priv fn meant_by(quoted: str) -> str {
+    // The file was found good before, and so is each part of it.
+    let table = toml.parse_with("v = $quoted", .V1_0) catch { toml.Error { .. } => return "" }
+    table.get_str("v") ?? ""
+}
+
+/// A number as JSON has it: without `_` and `+`, and not in hexadecimal.
+priv fn plain_number(text: str) -> str {
+    let bare = "$text"
+    if bare.contains("_") || bare.contains("+") { bare = bare.replace("_", "").replace("+", "") }
+    if bare.len() < 3 || bare.byte(0) != '0' { return bare }
+    let radix: u8 = match bare.byte(1) {
+        'x' => 16
+        'o' => 8
+        'b' => 2
+        _ => return bare
+    }
+    let number = std.num.parse_i64_radix(bare[2..], radix) catch { std.Malformed { .. } | std.Overflow => 0 }
+    "$number"
+}
+
+/// A number of the file, or nothing when it is no number, or too large for 32 bits.
+priv fn number_of(written: Written, node: u64) -> Option<f32> {
+    if written.nodes[node].what != .Number { return .None }
+    let raw = text_of(written, node)
+    let plain = plain_number(raw)
+    let number = std.num.parse_f32(plain) catch { std.Malformed { .. } => return .None }
+    if std.f32.is_finite(number) { .Some(number) } else { .None }
+}

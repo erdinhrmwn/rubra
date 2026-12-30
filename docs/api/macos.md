@@ -174,8 +174,8 @@ pub fn Window.open_link(mut w: Window, address: str) -> bool needs { Host }
 
 Opens an address in the browser, or a letter to somebody in the program for mail. Returns whether it did.
 
-It only takes what `rubra.core.is_link` allows, and only within a second after the player pressed a key or a button
-in this window, once for each time. So no level opens pages by itself.
+It only takes what `rubra.core.is_link` allows, and only within a second after the player pressed a key or
+a button in this window, once for each time. So no level opens pages by itself.
 
 ```blood
 if is_clicked { let _ = window.open_link("https://example.org/coins") }

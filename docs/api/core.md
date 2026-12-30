@@ -827,6 +827,437 @@ pub layer Files.Memory(files: MemoryFiles): Files {
 
 The service for files, out of memory.
 
+## Level
+
+```blood
+pub struct Level {
+    /// The name of its file.
+    pub file: str
+    /// The version of the format that it is written in.
+    pub version: u64
+    /// Whether it is flat, with `x` to the right and `y` down.
+    pub is_flat: bool
+    /// Everything that is there: first what has an id, in the order of the file, and then what the marks of
+    /// the maps put there, row by row.
+    pub things: Vec<Thing>
+    /// Pictures with many small ones in them, for `tiles`.
+    pub sheets: Vec<TileSheet>
+    pub tiles: Vec<LevelTile>
+    /// The maps, the first one furthest behind.
+    pub maps: Vec<LevelMap>
+    /// What whoever made it may want to know, and what does not stop it.
+    pub notes: Vec<Mistake>
+}
+```
+
+A level as it stands in its file, with all prefabs applied. `LevelReader.read` makes it, and a stage
+builds from it as often as it likes.
+
+## Thing
+
+```blood
+pub struct Thing {
+    /// By this it is found, whatever else about it changes. What the mark of a map put there has the name of
+    /// the map with its column and row, such as `ground/20_0`.
+    pub id: str
+    /// In metres. When it hangs on another thing, this is where on that. In a flat level `z` is 0.
+    pub at: math.Vec3
+    /// In radians, around `x`, `y` and `z` in that order. In a flat level only `z` counts, with the clock.
+    pub turn: math.Vec3
+    /// The number in `Level.things` of the one that it hangs on. That one may come later.
+    pub on: Option<u64>
+}
+```
+
+Something that is there. Its name, tags, prefab and components are asked of the level.
+
+## Thing.placing
+
+```blood
+pub fn Thing.placing(thing: Thing) -> Placing
+```
+
+Where the thing is and how it is turned, in 3D, for a `Tree` or a body.
+
+## Level.component
+
+```blood
+pub fn Level.component<T: std.Json>(level: Level, thing: Thing, name: str) -> Option<T>
+```
+
+A component of a thing, with what its prefab says about it, or nothing when it has none.
+
+```blood
+if level.component<Coin>(thing, "coin") is .Some(coin) { worth += coin.worth }
+
+```
+It is the struct that was named for it with `LevelReader.component`. A name that was not given there, or
+another struct, stops the program.
+
+## Level.game
+
+```blood
+pub fn Level.game<T: std.Json>(level: Level) -> T requires level.game.is_some()
+```
+
+What the table `game` says, as the struct that was named with `LevelReader.game`. Without that table it
+has its usual values.
+
+## Level.view
+
+```blood
+pub fn Level.view<T: std.Json>(level: Level) -> Option<T>
+```
+
+What the table `view` says, as the struct that was named with `LevelReader.view`, or nothing when the
+level does not say from where it is seen.
+
+## Level.name
+
+```blood
+pub fn Level.name(level: Level, thing: Thing) -> str
+```
+
+The name that people gave a thing, or an empty text.
+
+## Level.prefab
+
+```blood
+pub fn Level.prefab(level: Level, thing: Thing) -> Option<str>
+```
+
+The prefab that a thing is made from.
+
+## Level.tags
+
+```blood
+pub fn Level.tags(level: Level, thing: Thing) -> Vec<str>
+```
+
+The words by which a game finds many things at once.
+
+## Level.find
+
+```blood
+pub fn Level.find(level: Level, id: str) -> Option<u64>
+```
+
+The number in `things` of the one with this id.
+
+```blood
+let start = if level.find("start") is .Some(i) { level.things[i].at } else { math.Vec3.ZERO }
+```
+
+## Level.from_prefab
+
+```blood
+pub fn Level.from_prefab(level: Level, name: str) -> Vec<u64>
+```
+
+The numbers in `things` of all that are made from this prefab, in order.
+
+## Level.with_tag
+
+```blood
+pub fn Level.with_tag(level: Level, tag: str) -> Vec<u64>
+```
+
+The numbers in `things` of all that have this tag, in order.
+
+## Level.mistake_in
+
+```blood
+pub fn Level.mistake_in(level: Level, thing: Thing, value: str, why: str) -> Mistake
+```
+
+A mistake that only whoever uses the level can find, with the line of a value of a thing, also when its
+prefab has that value. Of a value that is not there it is the line of what is around it.
+
+```blood
+level.mistake_in(thing, "body.material", "there is no material \"wod\"")
+```
+
+## Level.mistake
+
+```blood
+pub fn Level.mistake(level: Level, path: str, why: str) -> Mistake
+```
+
+Such a mistake with the line of what stands at a path of the file, such as `game.seconds` or
+`tile.stone.material`. When nothing of it is there, it is about the file as a whole.
+
+```blood
+level.mistake("thing.hero", "a level needs a hero")
+```
+
+## TileSheet
+
+```blood
+pub struct TileSheet {
+    pub name: str
+    /// The file of the picture.
+    pub picture: str
+    /// How large each small one is, in dots.
+    pub wide: u32
+    pub high: u32
+}
+```
+
+A picture with many small ones in it, side by side.
+
+## Solid
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum Solid {
+    /// It is only a picture.
+    No
+    /// From all sides.
+    Full
+    /// To jump up through, and stand on.
+    Platform
+}
+```
+
+Whether somebody can stand on a tile.
+
+## LevelTile
+
+```blood
+pub struct LevelTile {
+    pub name: str
+    /// The number in `Level.sheets` of its picture. Without one it cannot be seen.
+    pub sheet: Option<u64>
+    /// Which of the small pictures it shows, counted row by row from 0. Several are shown in turn.
+    pub numbers: Vec<u32>
+    /// How long each of them is shown.
+    pub seconds: f32
+    pub solid: Solid
+    /// What it is made of, with the name of a material in the package for physics, or an empty text.
+    pub material: str
+}
+```
+
+A tile that the maps of a level are made of.
+
+## LevelMap
+
+```blood
+pub struct LevelMap {
+    pub name: str
+    /// Where its upper left corner is, in metres.
+    pub at: math.Vec2
+    /// How long a side of a tile is, in metres.
+    pub tile: f32
+    /// How many tiles it has along both sides.
+    pub wide: u64
+    pub high: u64
+}
+```
+
+A map of square tiles. What its marks put there as things is in `Level.things`.
+
+## LevelMap.tile_at
+
+```blood
+pub fn LevelMap.tile_at(map: LevelMap, x: u64, y: u64) -> Option<u64>
+```
+
+The number in `Level.tiles` of the tile at a place, counted from the upper left corner, or nothing when
+none is there.
+
+## Mistake
+
+```blood
+@derive(Eq)
+pub struct Mistake {
+    pub file: str
+    /// Counted from 1, or 0 when it is about the file as a whole.
+    pub line: u64
+    pub why: str
+}
+```
+
+Something in a file that is wrong, or only worth a word.
+
+## Mistake.text
+
+```blood
+pub fn Mistake.text(mistake: Mistake) -> str
+```
+
+All of it in one line, such as `levels/harbour.toml:40: there is no prefab "crete"`.
+
+## BadLevel
+
+```blood
+@derive(Eq)
+pub struct BadLevel {
+    pub mistakes: Vec<Mistake>
+    /// Whether there are more than those.
+    pub has_more: bool = false
+}
+```
+
+Why a level is not used: up to 20 mistakes, in the order of the file.
+
+## BadLevel.new
+
+```blood
+pub fn BadLevel.new(move mistakes: Vec<Mistake>) -> BadLevel requires !mistakes.is_empty()
+```
+
+A refusal out of mistakes in any order, such as those that a stage finds while it builds a level. Those
+that stand furthest above are kept.
+
+## BadLevel.text
+
+```blood
+pub fn BadLevel.text(bad: BadLevel) -> str
+```
+
+One line for each mistake, to be printed or shown.
+
+## LEVEL_VERSION
+
+```blood
+pub const LEVEL_VERSION: u64 = 1
+```
+
+The version of the format that this reads.
+
+## LevelReader
+
+```blood
+pub struct LevelReader {
+    /// Whether only flat levels are taken, or only those in 3D. Without this both are.
+    pub wants_flat: Option<bool>
+}
+```
+
+Reads levels, and knows the structs into which their components go. A stage names those of Rubra, and a
+game its own, each once. After that one reader reads as many levels as wanted, also the same one again
+after its file was saved.
+
+```blood
+let reader = rubra.core.LevelReader.new()
+reader.component<Coin>("coin")
+reader.game<Rules>()
+let level = reader.read("levels/harbour.toml")?
+```
+
+## LevelReader.new
+
+```blood
+pub fn LevelReader.new() -> LevelReader
+```
+
+A reader that knows no components yet.
+
+## LevelReader.component
+
+```blood
+pub fn LevelReader.component<T: std.Json>(
+    mut reader: LevelReader,
+    name: str,
+    shapes: Vec<str> = [],
+)
+```
+
+Names a component, and the struct that it is read into. What the file does not say gets the usual value
+of the struct, and a field without one has to be in the file. Whatever else is in the file, is written in
+another way or has a name that the struct does not have is a mistake with its line.
+
+Of values in `shapes` a component has only one, and that of a thing takes the place of that of its
+prefab.
+
+```blood
+@derive(std.Json)
+pub struct Coin { pub worth: u32 = 5 }
+
+reader.component<Coin>("coin")
+reader.component<Area>("area", ["ball", "box"])
+```
+
+## LevelReader.game
+
+```blood
+pub fn LevelReader.game<T: std.Json>(mut reader: LevelReader)
+```
+
+Names the struct for the table `game`, with whatever this game wants to know about a level.
+
+## LevelReader.view
+
+```blood
+pub fn LevelReader.view<T: std.Json>(mut reader: LevelReader)
+```
+
+Names the struct for the table `view`, with where a level is seen from at first. A stage does this for
+its camera.
+
+## LevelReader.read
+
+```blood
+pub fn LevelReader.read(reader: LevelReader, file: str) -> Level needs { Files } fails { BadLevel }
+```
+
+Reads the level in a file of the game.
+
+## LevelReader.read_text
+
+```blood
+pub fn LevelReader.read_text(reader: LevelReader, file: str, text: [u8]) -> Level fails { BadLevel }
+```
+
+Reads a level out of the bytes of a file. `file` is only the name that mistakes call it by.
+
+## Triple
+
+```blood
+@derive(Copy, Eq)
+pub struct Triple { pub vec: math.Vec3 }
+```
+
+Three numbers in a list, such as `at = [0, 1.5, -2]`, for a component of a level in 3D.
+
+## Pair
+
+```blood
+@derive(Copy, Eq)
+pub struct Pair { pub vec: math.Vec2 }
+```
+
+Two numbers in a list, such as `box = [4, 0.5]`, for a component of a flat level.
+
+## FileName
+
+```blood
+@derive(Eq)
+pub struct FileName { pub name: str }
+```
+
+The name of a model, picture or sound in the folder of the game. One that could lead out of it, as
+`check_name` finds, is refused while the level is read.
+
+## read_word
+
+```blood
+pub fn read_word(bytes: [u8], mut at: u64, words: [str]) -> u64 fails { std.json.Bad }
+```
+
+Reads one word out of a few, for a component that has a choice, and returns its number. Whoever writes
+another word is told all of them, and which one was probably meant.
+
+```blood
+impl std.Json for Mood {
+    fn from_json_at(bytes: [u8], mut at: u64, _: u64) -> Mood fails { std.json.Bad } {
+        if rubra.core.read_word(bytes, mut at, ["calm", "angry"])? == 0 { .Calm } else { .Angry }
+    }
+    // The others are one line each.
+}
+```
+
 ## is_link
 
 ```blood

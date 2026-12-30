@@ -1,0 +1,212 @@
+/// A level that was read and found good: what is there, where, and what it is like.
+namespace rubra.core
+
+/// No prefab, no name, no tags, in the lists of a level.
+priv const NOTHING: u32 = 0xFFFF_FFFF
+
+/// A level as it stands in its file, with all prefabs applied. `LevelReader.read` makes it, and a stage
+/// builds from it as often as it likes.
+pub struct Level {
+    /// The name of its file.
+    pub file: str
+    /// The version of the format that it is written in.
+    pub version: u64
+    /// Whether it is flat, with `x` to the right and `y` down.
+    pub is_flat: bool
+    /// Everything that is there: first what has an id, in the order of the file, and then what the marks of
+    /// the maps put there, row by row.
+    pub things: Vec<Thing>
+    /// Pictures with many small ones in them, for `tiles`.
+    pub sheets: Vec<TileSheet>
+    pub tiles: Vec<LevelTile>
+    /// The maps, the first one furthest behind.
+    pub maps: Vec<LevelMap>
+    /// What whoever made it may want to know, and what does not stop it.
+    pub notes: Vec<Mistake>
+    priv text: Vec<u8>
+    priv json: std.bytes.Bytes
+    priv parts: Vec<Part>
+    priv known: Vec<str>
+    priv prefabs: Vec<str>
+    priv names: Vec<str>
+    priv tags: Vec<Vec<str>>
+    /// From an id to the number of its thing. Things of maps are not in it.
+    priv ids: std.BTreeMap<str, u64>
+    priv view: Option<Part>
+    priv game: Option<Part>
+}
+
+/// Something that is there. Its name, tags, prefab and components are asked of the level.
+pub struct Thing {
+    /// By this it is found, whatever else about it changes. What the mark of a map put there has the name of
+    /// the map with its column and row, such as `ground/20_0`.
+    pub id: str
+    /// In metres. When it hangs on another thing, this is where on that. In a flat level `z` is 0.
+    pub at: math.Vec3
+    /// In radians, around `x`, `y` and `z` in that order. In a flat level only `z` counts, with the clock.
+    pub turn: math.Vec3
+    /// The number in `Level.things` of the one that it hangs on. That one may come later.
+    pub on: Option<u64>
+    priv prefab: u32
+    priv name: u32
+    priv tags: u32
+    priv first_part: u32
+    priv end_part: u32
+    /// Where it stands in the file.
+    priv place: u32
+}
+
+/// The table of a component as JSON, as a part of `Level.json`.
+@derive(Copy)
+priv struct Part { known: u32, from: u32, to: u32 }
+
+/// Where the thing is and how it is turned, in 3D, for a `Tree` or a body.
+pub fn Thing.placing(thing: Thing) -> Placing {
+    let rotation = math.Quat.from_euler(.Xyz, thing.turn.x, thing.turn.y, thing.turn.z)
+    Placing { rotation, ..Placing.at(thing.at) }
+}
+
+/// A component of a thing, with what its prefab says about it, or nothing when it has none.
+///
+///     if level.component<Coin>(thing, "coin") is .Some(coin) { worth += coin.worth }
+///
+/// It is the struct that was named for it with `LevelReader.component`. A name that was not given there, or
+/// another struct, stops the program.
+pub fn Level.component<T: std.Json>(level: Level, thing: Thing, name: str) -> Option<T> {
+    let was_named_before = level.known.contains(name)
+    assert was_named_before
+    for i in thing.first_part.to_u64()..thing.end_part.to_u64() {
+        let part = level.parts[i]
+        if level.known[part.known.to_u64()] == name { return .Some(struct_of<T>(level.json, part)) }
+    }
+    .None
+}
+
+/// What the table `game` says, as the struct that was named with `LevelReader.game`. Without that table it
+/// has its usual values.
+pub fn Level.game<T: std.Json>(level: Level) -> T requires level.game.is_some() {
+    struct_of<T>(level.json, level.game ?? Part { known: 0, from: 0, to: 0 })
+}
+
+/// What the table `view` says, as the struct that was named with `LevelReader.view`, or nothing when the
+/// level does not say from where it is seen.
+pub fn Level.view<T: std.Json>(level: Level) -> Option<T> {
+    let .Some(part) = level.view else { return .None }
+    .Some(struct_of<T>(level.json, part))
+}
+
+priv fn struct_of<T: std.Json>(json: std.bytes.Bytes, part: Part) -> T {
+    let read = try std.json.decode_bytes<T>(json.view_range(part.from.to_u64(), part.to.to_u64()))
+    the_struct_that_was_named(read.ok())
+}
+
+/// Every table was read into its struct before the level was found good. So nothing comes out only when a
+/// game asks for another struct, and that stops it here.
+priv fn the_struct_that_was_named<T>(move read: Option<T>) -> T requires read.is_some() {
+    match move read {
+        .Some(value) => value
+        .None => the_struct_that_was_named(.None)
+    }
+}
+
+/// The name that people gave a thing, or an empty text.
+pub fn Level.name(level: Level, thing: Thing) -> str {
+    if thing.name == NOTHING { "" } else { level.names[thing.name.to_u64()].clone() }
+}
+
+/// The prefab that a thing is made from.
+pub fn Level.prefab(level: Level, thing: Thing) -> Option<str> {
+    if thing.prefab == NOTHING { .None } else { .Some(level.prefabs[thing.prefab.to_u64()].clone()) }
+}
+
+/// The words by which a game finds many things at once.
+pub fn Level.tags(level: Level, thing: Thing) -> Vec<str> {
+    if thing.tags == NOTHING { [] } else { level.tags[thing.tags.to_u64()].clone() }
+}
+
+/// The number in `things` of the one with this id.
+///
+///     let start = if level.find("start") is .Some(i) { level.things[i].at } else { math.Vec3.ZERO }
+pub fn Level.find(level: Level, id: str) -> Option<u64> {
+    // Only what a map put there has such an id, and hardly anybody asks for that.
+    if id.contains("/") { return level.things.find_index({ thing => thing.id == id }) }
+    level.ids.get_cloned(id)
+}
+
+/// The numbers in `things` of all that are made from this prefab, in order.
+pub fn Level.from_prefab(level: Level, name: str) -> Vec<u64> {
+    let .Some(prefab) = level.prefabs.find_index({ one => one == name }) else { return [] }
+    [ i for i in 0..level.things.len() if level.things[i].prefab.to_u64() == prefab ]
+}
+
+/// The numbers in `things` of all that have this tag, in order.
+pub fn Level.with_tag(level: Level, tag: str) -> Vec<u64> {
+    let has_it = [ tags.contains(tag) for tags in level.tags ]
+    let out: Vec<u64> = []
+    for i in 0..level.things.len() {
+        let tags = level.things[i].tags
+        if tags != NOTHING && has_it[tags.to_u64()] { out.push(i) }
+    }
+    out
+}
+
+/// A mistake that only whoever uses the level can find, with the line of a value of a thing, also when its
+/// prefab has that value. Of a value that is not there it is the line of what is around it.
+///
+///     level.mistake_in(thing, "body.material", "there is no material \"wod\"")
+pub fn Level.mistake_in(level: Level, thing: Thing, value: str, why: str) -> Mistake {
+    let written = read_written(level.text) catch { toml.Error { .. } => return whole_file(level.file, why) }
+    let path = value.split(".")
+    let place = thing.place.to_u64()
+    let deepest: u64 = 0
+    // The thing itself goes first. What a map put there has no table of its own.
+    if child_of(written, TOP, "thing") is .Some(things) && child_of(written, things, thing.id) is .Some(own) {
+        let node = follow(written, own, path)
+        deepest = steps_between(written, own, node)
+        if deepest > 0 { place = place_of(written, node) }
+    }
+    if level.prefab(thing) is .Some(prefab) {
+        let below = follow(written, TOP, ["prefab", prefab])
+        let node = follow(written, below, path)
+        if steps_between(written, below, node) > deepest { place = place_of(written, node) }
+    }
+    mistake_at(level, place, why)
+}
+
+/// Such a mistake with the line of what stands at a path of the file, such as `game.seconds` or
+/// `tile.stone.material`. When nothing of it is there, it is about the file as a whole.
+///
+///     level.mistake("thing.hero", "a level needs a hero")
+pub fn Level.mistake(level: Level, path: str, why: str) -> Mistake {
+    let written = read_written(level.text) catch { toml.Error { .. } => return whole_file(level.file, why) }
+    let names = path.split(".")
+    let node = follow(written, TOP, names)
+    let steps = steps_between(written, TOP, node)
+    // A table such as `thing` only stands in front of names, and has no line of its own.
+    let is_group = steps == 1 && names.len() > 1 && names[0] != "game" && names[0] != "view"
+    if steps == 0 || is_group { return whole_file(level.file, why) }
+    mistake_at(level, place_of(written, node), why)
+}
+
+/// How many names lead from a table to a value in it.
+priv fn steps_between(written: Written, table: u64, node: u64) -> u64 {
+    let count: u64 = 0
+    let at = node
+    while at != table {
+        count += 1
+        at = written.nodes[at].parent.to_u64()
+    }
+    count
+}
+
+priv fn whole_file(file: str, why: str) -> Mistake {
+    Mistake { file: file.clone(), line: 0, why: why.clone() }
+}
+
+priv fn mistake_at(level: Level, place: u64, why: str) -> Mistake {
+    let line: u64 = 1
+    for i in 0..std.num.min(place, level.text.len()) {
+        if level.text[i] == '\n' { line += 1 }
+    }
+    Mistake { file: level.file.clone(), line, why: why.clone() }
+}

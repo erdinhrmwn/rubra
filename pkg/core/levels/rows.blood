@@ -1,0 +1,172 @@
+/// The rows of a map, mark by mark.
+namespace rubra.core
+
+/// A row of a map: its marks, and where it stands in the file.
+@derive(Copy)
+priv struct Row { from: u64, to: u64, wide: u64, place: u64 }
+
+/// Turns the rows of a map into tiles and things. `count` is how many tiles all maps before it have.
+priv fn read_map(
+    written: Written,
+    node: u64,
+    values: MapValues,
+    mut count: u64,
+    mut maps: Maps,
+    mut to: Building,
+    mut work: Work,
+) {
+    let name = name_of(written, node).to_owned()
+    if !(values.tile > 0.0) {
+        let tile = child_of(written, node, "tile") ?? node
+        tell_at(written, tile, mut work, "\"map.$name.tile\" has to be more than 0 metres")
+        return
+    }
+    let value = child_of(written, node, "rows") ?? node
+    let rows = rows_of(written, value)
+    if rows.is_empty() || rows[0].wide == 0 {
+        tell_at(written, value, mut work, "\"map.$name.rows\" has no marks")
+        return
+    }
+    let wide = rows[0].wide
+    if !are_equal(rows, mut work) { return }
+
+    // Counted before there is memory for them.
+    count += wide * rows.len()
+    if count > MOST_TILES {
+        let why = "with this map there are $count tiles, and a level has no more than $MOST_TILES"
+        tell_at(written, node, mut work, why)
+        return
+    }
+    let placed = things_in(written, value, maps.marks) + to.things.len()
+    if placed > MOST_PLACED {
+        let why = "with this map there are $placed things, and a level has no more than $MOST_PLACED"
+        tell_at(written, node, mut work, why)
+        return
+    }
+
+    let map = LevelMap {
+        name
+        at: values.at.vec
+        tile: values.tile
+        wide
+        high: rows.len()
+        all: Vec.with_capacity(wide * rows.len())
+    }
+    for y in 0..rows.len() { read_marks(written, rows[y], y, maps.marks, mut map, mut to, mut work) }
+    maps.maps.push(map)
+}
+
+/// The lines of a text, without the empty one behind the last line break.
+priv fn rows_of(written: Written, value: u64) -> Vec<Row> {
+    let node = written.nodes[value]
+    let (at, end) = (node.from.to_u64(), node.to.to_u64())
+    // Behind the file are only texts with signs such as `\n`, whose rows all stand in the line of the text.
+    let is_in_file = at < written.end
+    let rows: Vec<Row> = []
+    let begin = at
+    let wide: u64 = 0
+    for i in at..end {
+        let c = written.text.byte(i)
+        if c == '\n' {
+            push_row(mut rows, begin, i, wide, written)
+            begin = i + 1
+            wide = 0
+        } else if c & 0xC0 != 0x80 && c != '\r' {
+            // Of a letter with several bytes only the first one counts.
+            wide += 1
+        }
+    }
+    if begin < end { push_row(mut rows, begin, end, wide, written) }
+    if !is_in_file {
+        for row in mut rows { row.place = node.at.to_u64() }
+    }
+    rows
+}
+
+priv fn push_row(mut rows: Vec<Row>, from: u64, end: u64, wide: u64, written: Written) {
+    let has_return = end > from && written.text.byte(end - 1) == '\r'
+    let to = if has_return { end - 1 } else { end }
+    rows.push(Row { from, to, wide, place: from })
+}
+
+/// Whether all rows are equally long. A row that is not would push aside whatever comes after the gap.
+priv fn are_equal(rows: Vec<Row>, mut work: Work) -> bool {
+    let wide = rows[0].wide
+    let is_good = true
+    for row in rows {
+        if row.wide == wide { continue }
+        is_good = false
+        tell(mut work.found, row.place, "this row has ${row.wide} marks, and the first one has $wide")
+    }
+    is_good
+}
+
+/// How many marks of a map stand for things.
+priv fn things_in(written: Written, value: u64, marks: Marks) -> u64 {
+    let node = written.nodes[value]
+    let count: u64 = 0
+    let at = node.from.to_u64()
+    while at < node.to.to_u64() {
+        let end = end_of_letter(written.text, at)
+        let mark: view str = written.text[at..end]
+        if code_of(marks, mark) & IS_PREFAB != 0 { count += 1 }
+        at = end
+    }
+    count
+}
+
+/// Where the letter that begins at a byte ends.
+priv fn end_of_letter(text: str, at: u64) -> u64 {
+    let end = at + 1
+    while end < text.len() && text.byte(end) & 0xC0 == 0x80 { end += 1 }
+    end
+}
+
+priv fn read_marks(
+    written: Written,
+    row: Row,
+    y: u64,
+    marks: Marks,
+    mut map: LevelMap,
+    mut to: Building,
+    mut work: Work,
+) {
+    let at = row.from
+    let x: u64 = 0
+    while at < row.to {
+        let end = end_of_letter(written.text, at)
+        let mark: view str = written.text[at..end]
+        let code = code_of(marks, mark)
+        let is_thing = code & IS_PREFAB != 0
+        map.all.push(if code >= FIRST_TILE && !is_thing { code - 1 } else { 0 })
+        if is_thing { place_mark(row, map, code & ~IS_PREFAB, x, y, mut to) }
+        if code == UNKNOWN_MARK && is_wanted(work.found, row.place) {
+            let shown = shortened(mark)
+            let why = "at place ${x + 1} of this row stands \"$shown\", the mark of no tile and no prefab"
+            tell(mut work.found, row.place, why)
+        } else if code == UNKNOWN_MARK {
+            work.found.has_more = true
+        }
+        x += 1
+        at = end
+    }
+}
+
+/// Puts a thing in the middle of a tile.
+priv fn place_mark(row: Row, map: LevelMap, number: u32, x: u64, y: u64, mut to: Building) {
+    let below = to.prefabs[number.to_u64()]
+    let right = map.at.x + (x.to_f32() + 0.5) * map.tile
+    let down = map.at.y + (y.to_f32() + 0.5) * map.tile
+    to.things.push(Thing {
+        id: "${map.name}/${x}_$y"
+        at: math.Vec3.new(right, down, 0.0)
+        turn: math.Vec3.ZERO
+        on: .None
+        prefab: number
+        name: below.name
+        tags: below.tags
+        first_part: below.first_part
+        end_part: below.end_part
+        place: row.place.to_u32()
+    })
+}

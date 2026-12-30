@@ -1,0 +1,263 @@
+namespace rubra.core
+
+/// Structs like those that a stage and a game would name.
+@derive(std.Json)
+priv struct TestBody {
+    box: Option<Triple> = .None
+    ball: Option<f32> = .None
+    kind: TestKind = .Fixed
+    material: str = "wood"
+    density: Option<f32> = .None
+}
+
+@derive(Copy, std.Json) @std.Json(rename_all: "snake_case")
+priv enum TestKind { Fixed, Loose, Driven }
+
+@derive(std.Json)
+priv struct TestLook {
+    model: Option<FileName> = .None
+    box: Option<Triple> = .None
+    ball: Option<f32> = .None
+    colour: Colour = Colour.WHITE
+}
+
+@derive(Copy, std.Json)
+priv struct TestArea { ball: Option<f32> = .None, box: Option<Triple> = .None }
+
+@derive(std.Json)
+priv struct TestPath { stops: Vec<Triple>, speed: f32 = 1.0, wait: f32 = 0.0 }
+
+@derive(Copy, std.Json)
+priv struct TestCoin { worth: u32 = 1 }
+
+@derive(std.Json)
+priv struct TestDoor {
+    /// Without a usual value, so a level has to say it.
+    leads_to: str
+    @std.Json(alias: "secs") seconds: f32 = 1.0
+    @std.Json(omit_empty) keys: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct TestGame { title: str = "", seconds: u32 }
+
+@derive(Copy, std.Json)
+priv struct TestView { at: Triple, tilt: f32 = 0.0, distance: f32 = 4.0 }
+
+/// Everything that the levels in the tests use.
+priv fn test_reader() -> LevelReader {
+    let reader = LevelReader.new()
+    let shapes: Vec<str> = ["box", "ball"]
+    reader.component<TestBody>("body", shapes)
+    reader.component<TestLook>("look", ["model", "box", "ball"])
+    reader.component<TestArea>("area", shapes)
+    reader.component<TestPath>("path")
+    reader.component<TestCoin>("coin")
+    reader.component<TestDoor>("door")
+    reader.game<TestGame>()
+    reader.view<TestView>()
+    reader
+}
+
+priv const TEST_GAME: str = "[game]\nseconds = 9\n"
+
+/// Reads a level in 3D that has what every one of these needs, with `text` from the fourth line on.
+priv fn read_test(text: str) -> Level fails { BadLevel } {
+    test_reader().read_text("a.toml", std.bytes.of_str("rubra = 1\n$TEST_GAME$text"))?
+}
+
+/// A level from `testdata/`.
+priv fn test_level(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("pkg/core/testdata/$name")?
+}
+
+/// A component that has to be there.
+priv fn got<T: std.Json>(level: Level, thing: u64, name: str) -> T fails { std.NotFound } {
+    level.component<T>(level.things[thing], name).get()?
+}
+
+test "game.levels: the harbour of the format page is there as it is written" {
+    let text = provide { std.sys.Host } { test_level("harbour.toml")? }
+    let level = test_reader().read_text("levels/harbour.toml", text)?
+    assert level.version == 1 && !level.is_flat && level.notes.is_empty()
+    let ids = [ thing.id.clone() for thing in level.things ]
+    assert ids == ["quay", "ferry", "k3f9a2mx", "b7wq4e2c", "start"]
+    let game = level.game<TestGame>()
+    assert game.title == "The harbour" && game.seconds == 75
+    let view = level.view<TestView>().get()?
+    assert view.at.vec == math.Vec3.new(0.0, 1.0, 10.0) && view.tilt == -24.0 && view.distance == 9.0
+
+    let quay: view Thing = level.things[0]
+    let ferry: view Thing = level.things[1]
+    let crate: view Thing = level.things[2]
+    let coin: view Thing = level.things[3]
+    let start: view Thing = level.things[4]
+    assert level.name(quay) == "The quay" && level.name(ferry) == ""
+    assert quay.at == math.Vec3.new(0.0, -0.5, 0.0) && start.at == math.Vec3.new(0.0, 0.0, 10.0)
+    assert level.prefab(crate) == .Some("crate") && level.prefab(ferry) == .None
+    assert coin.on == .Some(1) && crate.on == .None
+
+    let path = got<TestPath>(level, 1, "path")?
+    assert path.stops.len() == 1 && path.stops[0].vec == math.Vec3.new(6.8, 0.0, 0.0)
+    assert path.speed == 2.5 && path.wait == 1.5
+    let body = got<TestBody>(level, 0, "body")?
+    // Whole sizes, as in the file, and what nobody says has its usual value.
+    assert body.box == .Some(Triple { vec: math.Vec3.new(24.0, 1.0, 24.0) }) && body.kind is .Fixed
+    // A thing without components is a place.
+    assert level.component<TestBody>(start, "body").is_none()
+}
+
+test "game.levels: turns are written in degrees, around x, then y, then z" {
+    let level = read_test("[thing.a]\nturn = [90, 0, 0]\n[thing.b]\nat = [1, 2, 3]\nturn = [90, 90, 0]\n")?
+    assert std.f32.abs(level.things[0].turn.x - std.f32.PI / 2.0) < 0.0001
+    // Around x by a quarter, y goes to z. Then around its own y, which now is z, x goes to z of the thing.
+    let up = level.things[0].placing().rotation.mul_vec3(math.Vec3.Y)
+    assert up.sub(math.Vec3.Z).length() < 0.0001
+    let placing = level.things[1].placing()
+    let turned = placing.rotation.mul_vec3(math.Vec3.X)
+    assert turned.sub(math.Vec3.Y).length() < 0.0001 && placing.position == math.Vec3.new(1.0, 2.0, 3.0)
+}
+
+test "game.levels: what a thing says goes first, value by value, and a prefab says the rest" {
+    let level = read_test(
+        """
+        [prefab.ball]
+        name = "A ball"
+        tags = ["round", "toy"]
+        body = { ball = 0.3, kind = "loose", density = 200 }
+        path = { stops = [[1, 0, 0], [2, 0, 0]], speed = 3 }
+        look = { ball = 0.3, colour = "gold" }
+
+        [thing.plain]
+        is = "ball"
+
+        [thing.other]
+        is = "ball"
+        name = "Mine"
+        tags = ["heavy"]
+        body.density = 900
+        path.stops = [[5, 0, 0]]
+        coin = {}
+
+        [thing.square]
+        is = "ball"
+        body.box = [1, 2, 3]
+        look.model = "crate"
+        """,
+    )?
+    let plain = got<TestBody>(level, 0, "body")?
+    assert plain.ball == .Some(0.3) && plain.kind is .Loose && plain.density == .Some(200.0)
+    assert level.name(level.things[0]) == "A ball" && level.tags(level.things[0]) == ["round", "toy"]
+
+    let heavy = got<TestBody>(level, 1, "body")?
+    assert heavy.ball == .Some(0.3) && heavy.kind is .Loose && heavy.density == .Some(900.0)
+    let path = got<TestPath>(level, 1, "path")?
+    // A list is one value, and the speed beside it stays.
+    assert path.stops.len() == 1 && path.stops[0].vec.x == 5.0 && path.speed == 3.0
+    assert level.name(level.things[1]) == "Mine" && level.tags(level.things[1]) == ["heavy"]
+    assert got<TestCoin>(level, 1, "coin")?.worth == 1
+
+    // A shape takes the place of another, and nothing else goes with it.
+    let square = got<TestBody>(level, 2, "body")?
+    assert square.ball.is_none() && square.box.is_some() && square.kind is .Loose
+    let look = got<TestLook>(level, 2, "look")?
+    assert look.ball.is_none() && look.model == .Some(FileName { name: "crate" })
+    assert look.colour == Colour.GOLD
+}
+
+test "game.levels: a prefab may lack what each of its things says" {
+    let prefab = "[prefab.gate]\ndoor = { seconds = 2 }\n"
+    let level = read_test("$prefab[thing.a]\nis = \"gate\"\ndoor.leads_to = \"attic\"\n")?
+    let door = got<TestDoor>(level, 0, "door")?
+    assert door.leads_to == "attic" && door.seconds == 2.0
+}
+
+test "game.levels: things are found by id, by prefab and by tag" {
+    let level = read_test(
+        """
+        [prefab.coin]
+        tags = ["shiny"]
+        [prefab.crate]
+        [thing.b]
+        is = "coin"
+        [thing.a]
+        is = "crate"
+        tags = ["old", "shiny"]
+        [thing.c]
+        is = "coin"
+        tags = []
+        """,
+    )?
+    assert level.find("a") == .Some(1) && level.find("c") == .Some(2) && level.find("coin") == .None
+    assert level.from_prefab("coin") == [0, 2] && level.from_prefab("crate") == [1]
+    assert level.from_prefab("tree") == []
+    assert level.with_tag("shiny") == [0, 1] && level.with_tag("old") == [1] && level.with_tag("new") == []
+}
+
+test "game.levels: a component means the same on one line and as a table of its own" {
+    let one = read_test("[thing.a]\npath = { stops = [[1, 2, 3]], speed = 2 }\n")?
+    let other = read_test("[thing.a.path]\nspeed = 2\nstops = [\n  [1, 2, 3], # here\n]\n[thing.a]\n")?
+    let dotted = try read_test("thing.a.path.speed = 2\nthing.a.path.stops = [[1, 2, 3]]\n")
+    for level in [one, other] {
+        let path = got<TestPath>(level, 0, "path")?
+        assert path.speed == 2.0 && path.stops[0].vec == math.Vec3.new(1.0, 2.0, 3.0)
+    }
+    // Below a table every name belongs to that table, so this is a value of the game.
+    assert dotted.is_err()
+}
+
+test "game.levels: numbers and texts are read in every form that TOML has" {
+    let level = read_test(
+        """
+        [thing.a]
+        at = [+1_000, 0xFF, -2.5e-1]
+        name = "A \\"good\\" caf\\u00e9"
+        [thing.b]
+        at = [0o17, 0b101, 1e2]
+        name = 'C:\\no signs'
+        [thing."c"]
+        coin = { "worth" = 1_0 }
+        """,
+    )?
+    assert level.things[0].at == math.Vec3.new(1000.0, 255.0, -0.25)
+    assert level.things[1].at == math.Vec3.new(15.0, 5.0, 100.0)
+    assert level.name(level.things[0]) == "A \"good\" café" && level.name(level.things[1]) == "C:\\no signs"
+    assert got<TestCoin>(level, 2, "coin")?.worth == 10
+}
+
+test "game.levels: colours have a number or a name" {
+    let texts = ["#0a0B0c", "dark_blue", "white"]
+    let colours = [Colour.new(10, 11, 12), Colour.DARK_BLUE, Colour.WHITE]
+    for i in 0..texts.len {
+        let text = "\"${texts[i]}\""
+        assert std.json.decode<Colour>(text)? == colours[i]
+        assert std.json.decode<Colour>(std.json.encode(colours[i]))? == colours[i]
+    }
+    for text in ["#12345", "#1234567", "#12345g", "#1234é", "Gold", "", "#+12345"] {
+        assert (try std.json.decode<Colour>("\"$text\"")).is_err()
+    }
+}
+
+test "game.levels: a level that was saved again is read again by the same reader" {
+    let files = MemoryFiles.new()
+    let reader = test_reader()
+    provide { Files.Memory(files) } {
+        files.put("levels/a.toml", std.bytes.of_str("rubra = 1\ngame.seconds = 5\n"))
+        assert reader.read("levels/a.toml")?.game<TestGame>().seconds == 5
+        files.put("levels/a.toml", std.bytes.of_str("rubra = 1\ngame.seconds = 6\n"))
+        assert reader.read("levels/a.toml")?.game<TestGame>().seconds == 6
+        let gone = try reader.read("levels/b.toml")
+        assert gone is .Err(bad) && bad.text() == "levels/b.toml: there is no such file"
+    }
+    files.close()
+}
+
+test "game.levels: places are read from JSON of any layout, with neither more nor less numbers" {
+    let place = std.json.decode<Triple>(" [ 1 ,\n2.5,\t-3e1 ] ")?
+    assert place.vec == math.Vec3.new(1.0, 2.5, -30.0)
+    assert std.json.decode<Triple>(std.json.encode(place))? == place
+    assert std.json.decode<Pair>("[1, 2]")?.vec == math.Vec2.new(1.0, 2.0)
+    for text in ["[1, 2]", "[1, 2, 3, 4]", "[1, 2, \"3\"]", "[]", "5", "[1, 2, 3", "[1 2 3]", "null", ""] {
+        assert (try std.json.decode<Triple>(text)).is_err()
+    }
+}

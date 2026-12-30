@@ -1,0 +1,122 @@
+namespace rubra.core
+
+/// How many broken files the reader has to get through, as `better.files` in PARITY.md says of others.
+priv const BROKEN: u64 = 10_000
+
+/// A level with so many things, half of them made from a prefab and each with values of its own.
+priv fn many_things(count: u64) -> str {
+    let text = "rubra = 1\n$TEST_GAME[prefab.crate]\nbody = { box = [1, 1, 1], kind = \"loose\" }\n"
+    for i in 0..count {
+        text.push("\n[thing.crate_$i]\nat = [${i % 100}, 0.5, ${i / 100}]\nturn = [0, 45, 0]\n")
+        text.push(if i % 2 == 0 { "is = \"crate\"\nbody.density = $i\n" } else { "coin = { worth = $i }\n" })
+        if i > 0 { text.push("on = \"crate_${i - 1}\"\n") }
+    }
+    text
+}
+
+test "game.levels: a file with 20,000 things is read, and one more is refused" {
+    let level = test_reader().read_text("a.toml", std.bytes.of_str(many_things(20_000)))?
+    assert level.things.len() == 20_000 && level.find("crate_19999") == .Some(19_999)
+    // Every one hangs on the one before, so that a ring would have to be looked for all the way.
+    assert level.things[19_999].on == .Some(19_998)
+    assert got<TestBody>(level, 19_998, "body")?.density == .Some(19_998.0)
+    assert got<TestCoin>(level, 19_999, "coin")?.worth == 19_999
+    let more = mistakes_in(many_things(20_001))
+    assert more.ends_with(": a file has no more than 20000 things, and this one has 20001")
+}
+
+test "game.levels: a file of more than 16 MB is refused before it is looked at" {
+    let text = Vec.filled<u8>(16 * 1024 * 1024 + 1, '#')
+    let .Err(bad) = try test_reader().read_text("a.toml", text) else { fail std.NotFound {} }
+    assert bad.text() == "a.toml: a file of a level has no more than 16 MB"
+    // The largest one is only a comment without a version.
+    text.truncate(16 * 1024 * 1024)
+    let .Err(other) = try test_reader().read_text("a.toml", text) else { fail std.NotFound {} }
+    assert other.mistakes[0].line == 1
+}
+
+test "game.levels: a level has no more than 200,000 things and 4,000,000 tiles" {
+    let head = "rubra = 1\nflat = true\n[tile.a]\nmark = \"#\"\n[prefab.b]\nmark = \"o\"\n"
+    let full = "[map.a]\ntile = 1\nrows = \"${"o".repeat(200_000)}\"\n"
+    let level = flat_reader().read_text("a.toml", std.bytes.of_str("$head$full"))?
+    assert level.things.len() == 200_000 && level.things[199_999].id == "a/199999_0"
+    let with_one = refused_by(flat_reader(), "$head$full[thing.x]")
+    assert with_one == "a.toml:7: with this map there are 200001 things, and a level has no more than 200000"
+
+    let row = "${"#".repeat(2_000)}\n"
+    let half = "tile = 1\nrows = '''\n${row.repeat(1_000)}'''\n"
+    assert refused_by(flat_reader(), "$head[map.a]\n$half[map.b]\n$half") == ""
+    let too_much = refused_by(flat_reader(), "$head[map.a]\n$half[map.b]\n$half[map.c]\ntile = 1\nrows = '#'")
+    assert too_much.contains("with this map there are 4000001 tiles, and a level has no more than 4000000")
+}
+
+test "game.levels: a large prefab that is placed often is refused before memory runs out" {
+    // Each thing changes the body of its prefab, so each needs one of its own, with a megabyte in it.
+    let text = "[prefab.a]\nbody.material = \"${"a".repeat(1024 * 1024)}\"\n"
+    for i in 0..100 { text.push("[thing.t$i]\nis = \"a\"\nbody.density = $i\n") }
+    assert wrong(text).contains("the components of all things take more than 64 MB")
+}
+
+/// Damages up to three places, with whatever has a meaning in TOML and in levels.
+priv fn break_some(bytes: [u8], mut chance: Random) -> Vec<u8> {
+    let broken = bytes.to_vec()
+    for _ in 0..=chance.below(3) {
+        if broken.is_empty() { return broken }
+        let at = chance.below(broken.len())
+        match chance.below(6) {
+            0 => broken[at] ^= 1u8 << chance.below(8).to_u8()
+            1 => broken[at] = "[]{}\"'=.,\n#-_o "[chance.below(15)..].byte(0)
+            2 => if chance.below(8) == 0 { broken.truncate(at) }
+            3 => broken[at] = "0123456789e"[chance.below(11)..].byte(0)
+            4 => {
+                // The end moves to the front, so that something is missing in the middle.
+                let gap = std.num.min(chance.below(12), broken.len() - at)
+                for i in at..broken.len() - gap { broken[i] = broken[i + gap] }
+                broken.truncate(broken.len() - gap)
+            }
+            _ => {
+                // A piece from elsewhere, which mostly is a word that has a meaning.
+                let from = chance.below(broken.len())
+                let count = std.num.min(chance.below(12), broken.len() - std.num.max(at, from))
+                for i in 0..count { broken[at + i] = broken[from + i] }
+            }
+        }
+    }
+    broken
+}
+
+/// Uses all that a stage would, and returns how many of the damaged files were read all the same.
+priv fn survivors(reader: LevelReader, good: [u8], count: u64) -> u64 {
+    let chance = Random.new(count)
+    let read_all_the_same: u64 = 0
+    for _ in 0..count {
+        let broken = break_some(good, mut chance)
+        let lines = broken.count({ c => c == '\n' }) + 1
+        match try reader.read_text("a.toml", broken) {
+            .Ok(level) => {
+                read_all_the_same += 1
+                for thing in level.things {
+                    assert std.f32.is_finite(thing.at.length()) && std.f32.is_finite(thing.turn.length())
+                    assert level.mistake_in(thing, "area.ball", "why").line <= lines
+                }
+            }
+            .Err(bad) => {
+                assert !bad.mistakes.is_empty() && bad.mistakes.len() <= 20
+                let last: u64 = 1
+                for mistake in bad.mistakes {
+                    assert mistake.line >= last && mistake.line <= lines + 1 && !mistake.why.is_empty()
+                    last = mistake.line
+                }
+            }
+        }
+    }
+    read_all_the_same
+}
+
+test "game.levels: 10,000 damaged levels stop nothing" {
+    let (harbour, yard) = provide { std.sys.Host } { (test_level("harbour.toml")?, test_level("yard.toml")?) }
+    let deep = survivors(test_reader(), harbour, BROKEN / 2)
+    let read_all_the_same = deep + survivors(flat_reader(), yard, BROKEN / 2)
+    // Damage in a comment or to a number still is a level, and damage to a name mostly is none.
+    assert read_all_the_same > BROKEN / 20 && read_all_the_same < BROKEN * 19 / 20
+}
