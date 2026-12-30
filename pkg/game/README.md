@@ -91,6 +91,29 @@ for file in watch.saved(seconds) {
 }
 ```
 
+### Stop time, and see where it goes
+
+For whoever makes the game. A game that is given to others leaves these calls out.
+
+<!-- at hand: mut developer: rubra.game.Developer, mut window: rubra.headless.Window, mut stage: rubra.scene.Stage, camera: rubra.camera.Camera; needs: std.sys.Clock -->
+```blood
+let seconds = developer.begin(window.input, window.seconds)
+developer.part("rules")
+stage.advance(seconds)
+developer.part("picture")
+stage.draw(camera, mut window.picture)
+developer.end(mut window.sheet)
+```
+
+| Key | |
+|---|---|
+| F1 | Shows how long each part of the last 240 frames took, or hides it. The lines are where 120 and 60 frames a second would be missed |
+| F2 | The game stands still, or goes on |
+| F3 | One step of a sixtieth of a second |
+| F4 | Half as fast, a quarter, a tenth, and as usual again |
+
+`DeveloperKeys` takes other keys. `developer.average("rules")` gives the time of a part for a test.
+
 ## How it is meant
 
 - **It knows no stage**, neither the one for 3D nor the flat one, so both kinds of games can have it.
@@ -116,4 +139,4 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 6 | `sys.umbrella`, `game.developer` |
+| 6 | `sys.umbrella` |

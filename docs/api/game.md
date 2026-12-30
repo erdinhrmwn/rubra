@@ -140,6 +140,92 @@ pub fn Assets.text(mut assets: Assets, name: str) -> str needs { rubra.core.File
 
 A text, such as a level or a table. It is read each time, and is empty when it is missing.
 
+## DeveloperKeys
+
+```blood
+@derive(Copy)
+pub struct DeveloperKeys {
+    /// Shows the graph, or hides it.
+    pub shows: rubra.input.Key = .F1
+    /// Lets the game stand still, or go on.
+    pub pauses: rubra.input.Key = .F2
+    /// Goes on by one step, and stands still again.
+    pub steps: rubra.input.Key = .F3
+    /// Half as fast, a quarter, a tenth, and as fast as usual again.
+    pub slows: rubra.input.Key = .F4
+}
+```
+
+What each key does.
+
+## Developer
+
+```blood
+pub struct Developer {
+    pub keys: DeveloperKeys
+    pub is_shown: bool
+    pub is_paused: bool
+    /// How fast the time of the game goes: 1 is as usual.
+    pub speed: f32
+}
+```
+
+What helps to make a game.
+
+```blood
+let developer = rubra.game.Developer.new()
+// In every frame:
+let seconds = developer.begin(window.input, window.seconds)
+developer.part("rules")
+game.advance(seconds)
+developer.part("picture")
+game.draw(mut window.picture)
+developer.end(mut window.sheet)
+```
+
+## Developer.new
+
+```blood
+pub fn Developer.new(keys: DeveloperKeys = DeveloperKeys {}) -> Developer
+```
+
+The game goes on as usual, and nothing is shown until its key is pressed.
+
+## Developer.begin
+
+```blood
+pub fn Developer.begin(mut developer: Developer, input: rubra.input.Input, seconds: f32) -> f32
+```
+
+Begins a frame. Returns how much time passes in the game: `seconds` as usual, less when it goes slowly,
+and 0 while it stands still.
+
+## Developer.part
+
+```blood
+pub fn Developer.part(mut developer: Developer, name: str) needs { std.sys.Clock }
+```
+
+From now on time counts for this part of the frame, until the next one or the end. The same name may come
+more than once in a frame.
+
+## Developer.average
+
+```blood
+pub fn Developer.average(developer: Developer, name: str) -> f32
+```
+
+How long a part took on average in the last frames, up to 240 of them, in thousandths of a second.
+
+## Developer.end
+
+```blood
+pub fn Developer.end(mut developer: Developer, mut sheet: rubra.draw2d.Sheet) needs { std.sys.Clock }
+```
+
+Ends a frame, and writes the graph into the upper right corner when it is shown. Each column is a frame,
+and its colours are the parts. The lines are where 120 and 60 frames a second would be missed.
+
 ## Watch
 
 ```blood

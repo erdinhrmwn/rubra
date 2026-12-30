@@ -1,0 +1,122 @@
+namespace rubra.game
+
+/// Lets a frame of the clock for tests pass, with so many thousandths of a second for each part.
+priv fn play_frame(mut developer: Developer, parts: [(str, i64)]) needs {
+    std.sys.Clock
+    std.sys.Clock.TestControl
+} {
+    let _ = developer.begin(rubra.input.Input.new(), 1.0 / 60.0)
+    for (name, took) in parts {
+        developer.part(name)
+        std.sys.Clock.Test.advance(std.time.millis(took))
+    }
+}
+
+/// What the game gets in a frame in which a key is pressed.
+priv fn after_key(mut developer: Developer, key: rubra.input.Key) -> f32 {
+    let input = rubra.input.Input.new()
+    input.press(key)
+    developer.begin(input, 0.02)
+}
+
+test "game.developer: the game stands still, goes on by one step, and goes on" {
+    let developer = Developer.new()
+    let nothing = rubra.input.Input.new()
+    assert developer.begin(nothing, 0.02) == 0.02
+    assert after_key(mut developer, .F2) == 0.0 && developer.begin(nothing, 0.02) == 0.0
+    assert after_key(mut developer, .F3) == ONE_STEP && developer.begin(nothing, 0.02) == 0.0
+    assert after_key(mut developer, .F2) == 0.02
+    // A single step also makes a game stand still that was going on.
+    assert after_key(mut developer, .F3) == ONE_STEP && developer.begin(nothing, 0.02) == 0.0
+}
+
+test "game.developer: it goes slower with each press, and then as usual again" {
+    let developer = Developer.new()
+    for wanted in [0.01f32, 0.005, 0.002, 0.02, 0.01] {
+        assert (after_key(mut developer, .F4) - wanted).abs() < 0.000_01
+    }
+    // Keys of one's own take the place of the usual ones.
+    let own = Developer.new(DeveloperKeys { pauses: .P })
+    assert after_key(mut own, .F2) == 0.02 && after_key(mut own, .P) == 0.0
+}
+
+test "game.developer: each part of a frame is measured, also when it comes twice" {
+    provide { std.sys.Clock.Test } {
+        let developer = Developer.new()
+        let sheet = rubra.draw2d.Sheet.new(800.0, 600.0)
+        for _ in 0..10 {
+            play_frame(mut developer, [("rules", 2), ("picture", 5), ("rules", 1)])
+            developer.end(mut sheet)
+            // What comes after the end belongs to no part.
+            std.sys.Clock.Test.advance(std.time.millis(50))
+        }
+        assert (developer.average("rules") - 3.0).abs() < 0.01
+        assert (developer.average("picture") - 5.0).abs() < 0.01 && developer.average("nothing") == 0.0
+        // Old frames are forgotten.
+        for _ in 0..FRAMES {
+            play_frame(mut developer, [("rules", 1)])
+            developer.end(mut sheet)
+        }
+        assert (developer.average("rules") - 1.0).abs() < 0.01 && developer.average("picture") == 0.0
+        assert sheet.is_empty()
+    }
+}
+
+test "game.developer: the graph is there when it is asked for, as high as the frame was long" {
+    provide { std.sys.Clock.Test } {
+        let developer = Developer.new()
+        let _ = after_key(mut developer, .F1)
+        let sheet = rubra.draw2d.Sheet.new(800.0, 600.0)
+        play_frame(mut developer, [("rules", 2), ("picture", 5)])
+        developer.end(mut sheet)
+        assert !sheet.is_empty()
+        // Above the names, the column of this frame is all that has the colour of its part.
+        let (floor, wanted) = (12.0 + EDGE + GRAPH_HIGH, COLOURS[1].to_light())
+        let (highest, lowest): (f32, f32) = (600.0, 0.0)
+        for corner in sheet.kept_corners() {
+            let light = std.simd.f32x4.to_array(corner.light)
+            let y = std.simd.f32x4.lane(corner.place_and_uv, 1)
+            let is_column = (light[0] - wanted.x).abs() < 0.001 && (light[2] - wanted.z).abs() < 0.001
+            if !is_column || y > floor + 0.5 { continue }
+            highest = std.f32.min(highest, y)
+            lowest = std.f32.max(lowest, y)
+        }
+        // Boxes are drawn a little larger, for their soft edges.
+        assert (floor - highest - 7.0 * POINTS_OF_MS).abs() < 1.6
+        assert (floor - lowest - 2.0 * POINTS_OF_MS).abs() < 1.6
+        assert after_key(mut developer, .F1) == 0.02 && !developer.is_shown
+    }
+}
+
+test "game.developer: more parts than there is room for are counted with the last one" {
+    provide { std.sys.Clock.Test } {
+        let developer = Developer.new()
+        play_frame(mut developer, [
+            ("a", 1), ("b", 1), ("c", 1), ("d", 1), ("e", 1), ("f", 1), ("g", 1), ("h", 1), ("i", 1), ("j", 1)
+        ])
+        developer.end(mut rubra.draw2d.Sheet.new())
+        assert (developer.average("h") - 3.0).abs() < 0.01 && developer.average("j") == 0.0
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn play_hidden(mut developer: Developer, mut sheet: rubra.draw2d.Sheet, input: rubra.input.Input) needs {
+    std.sys.Clock
+} {
+    for _ in 0..10 {
+        let _ = developer.begin(input, 0.01)
+        developer.part("rules")
+        developer.part("picture")
+        developer.end(mut sheet)
+    }
+}
+
+test "game.developer: as long as the graph is hidden, no frame asks for memory" {
+    provide { std.sys.Clock.Test } {
+        let developer = Developer.new()
+        let (sheet, input) = (rubra.draw2d.Sheet.new(), rubra.input.Input.new())
+        play_frame(mut developer, [("rules", 1), ("picture", 1)])
+        play_hidden(mut developer, mut sheet, input)
+        assert developer.names.len() == 2
+    }
+}

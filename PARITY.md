@@ -245,7 +245,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `game.settings` 6a: volumes, text size, full screen and keys that are remembered
 - [ ] `game.menus` 6a: ready menus for start, pause, settings and keys, with pages of the game's own among them
 - [x] `game.sheet` 4: text, bars and pictures over the game, in a few words
-- [ ] `game.developer` 6c: for whoever makes the game: pause, single steps, slow motion, and how long each part of a frame took, as a graph
+- [x] `game.developer` 6c: for whoever makes the game: pause, single steps, slow motion, and how long each part of a frame took, as a graph
 - [ ] `game.feet` 8: feet that stand on slopes and stairs, with hips that follow
 - [ ] `game.streaming` 18: the squares of a large world come before somebody gets there and go behind them, within the memory that the game allows
 - [ ] `game.far-people` 18: people who are far away go on with their day in few and simple steps, and are where they should be when somebody comes near
