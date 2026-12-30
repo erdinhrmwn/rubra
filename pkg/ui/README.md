@@ -207,7 +207,6 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 6a | `ui.basics`, `ui.looks`, `ui.layout`, `ui.scrolling`, `ui.windows`, `ui.gamepad`: built, and ticked once the stage is checked |
 | 6b | `ui.text-boxes`, `ui.dropdowns`, `ui.tabs`, `ui.split-panes`, `ui.context-menus`, `ui.colour-picker`, `ui.long-lists`, `ui.outlines`, `ui.anchors`, `ui.languages`, `ui.for-everyone` |
 | 6 | `game.menus`, `game.settings` |
 

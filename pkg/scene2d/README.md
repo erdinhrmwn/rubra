@@ -229,11 +229,3 @@ Not measured yet. A frame that goes on as before asks for no memory.
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.physics2d`](../physics2d/README.md) and [`rubra.draw2d`](../draw2d/README.md), and `math` of Blood's own packages. Nothing for 3D comes along.
-
-## What is missing
-
-A level from a file does not become a stage yet. How flat levels are written is settled in [docs/levels.md](../../docs/levels.md#flat-levels). Each name is a line of [PARITY.md](../../PARITY.md).
-
-| Stage | |
-|---:|---|
-| 6 | `game.flat-stage` |
