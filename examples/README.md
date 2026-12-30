@@ -16,7 +16,7 @@ No game is said to be possible before 6a, even when all of its parts are there: 
 | [Coins](coins/README.md) (done) | Walk about and pick up coins, in one file, and send the meadow to a friend | 6a |
 | [Breakout](breakout/README.md) | A flat game with sharp text, a bat and bricks: five levels that can be drawn in an editor for text while it runs | 6a |
 | [Shooting range](range/README.md) (done) | Hit targets that pop up, for points and time, in first person, and watch the round again | 6c |
-| The demo | One scene for each thing that Rubra can do: `show.features` | 8 |
+| [A tour](tour/README.md) (done) | One scene for each thing that Rubra can do, nineteen in all: `show.features` | 8c |
 
 ## Flat games
 

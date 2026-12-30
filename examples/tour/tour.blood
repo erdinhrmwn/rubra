@@ -1,0 +1,348 @@
+/// The tour itself: which scene is shown, and what all of them share.
+namespace tour
+
+/// All scenes in the order in which they are shown.
+@derive(Copy, Eq)
+pub enum Scene {
+    Stacks, Shapes, Joints, Falling, Car, Cloth, Walking
+    Lamps, Mirrors, Materials, Skies, Water, Sparks, OwnShader
+    Flat, FlatPhysics, Menus, Sound, Loading
+}
+
+pub const SCENES: [Scene; 19] = [
+    .Stacks, .Shapes, .Joints, .Falling, .Car, .Cloth, .Walking
+    .Lamps, .Mirrors, .Materials, .Skies, .Water, .Sparks, .OwnShader
+    .Flat, .FlatPhysics, .Menus, .Sound, .Loading
+]
+
+/// Everything that is remembered from one frame to the next.
+pub struct Tour {
+    pub scene: Scene
+    /// What a helper is to load, and which room is to be caught for mirrors. The loop of the window sees to
+    /// both.
+    pub wants: Vec<rubra.game.Wanted>
+    pub catches: Option<rubra.draw.SurroundingsId>
+    priv stage: rubra.scene.Stage
+    priv camera: rubra.camera.Camera
+    /// What the camera looks at.
+    priv goal: math.Vec3
+    /// Seconds since the scene began.
+    priv age: f32
+    priv dice: rubra.core.Random
+    /// Things of the scene that it wants to find again.
+    priv things: Vec<rubra.core.Entity>
+    priv kept: Kept
+    priv look: Looks
+    priv sparks: Vec<rubra.draw.Particles>
+    priv stream: rubra.draw.Stream
+    priv trail: rubra.draw.Trail
+    priv marks: rubra.draw.Marks
+    priv trees: Vec<rubra.draw.Spot>
+    priv flat: FlatWorld
+    priv ui: rubra.ui.Ui
+    priv choices: Choices
+    priv sounds: Vec<rubra.audio.Sound>
+    priv voice: Option<rubra.audio.Voice>
+    /// What the helper has loaded.
+    priv loads: rubra.game.Assets
+}
+
+/// What lies in the picture for this scene alone, and goes with it.
+priv struct Kept {
+    meshes: Vec<rubra.draw.MeshId> = []
+    materials: Vec<rubra.draw.MaterialId> = []
+    images: Vec<rubra.draw.ImageId> = []
+    shaders: Vec<rubra.draw.ShaderId> = []
+    rooms: Vec<rubra.draw.SurroundingsId> = []
+}
+
+/// What several scenes show, and stays.
+priv struct Looks {
+    hero: rubra.draw.ModelId
+    figure: Option<rubra.scene.FigureId>
+    cube: rubra.draw.MeshId
+    cone: rubra.draw.MeshId
+    pillar: rubra.draw.MeshId
+}
+
+/// Everything is loaded that more than one scene needs.
+pub fn Tour.new(
+    mut picture: rubra.draw.Picture,
+    mut mixer: rubra.audio.Mixer,
+) -> Tour needs { rubra.core.Files } {
+    let assets = rubra.game.Assets.new()
+    let stage = rubra.scene.Stage.new()
+    let figure: Option<rubra.scene.FigureId> = .None
+    if assets.read_model(HERO) is .Some(hero) {
+        let gaits = rubra.scene.Gaits.find(hero.figure)
+        figure = .Some(stage.keep_figure(move hero.figure, gaits))
+    }
+    let look = Looks {
+        hero: assets.model(mut picture, HERO)
+        figure
+        cube: picture.keep(rubra.draw.cube_mesh())
+        cone: picture.keep(rubra.draw.cone_mesh())
+        pillar: picture.keep(rubra.draw.cylinder_mesh())
+    }
+    let sounds = [ mixer.add(rubra.audio.Clip.made(kind)) for kind in MADE_SOUNDS ]
+    let tour = Tour {
+        scene: .Stacks
+        wants: []
+        catches: .None
+        stage
+        camera: rubra.camera.Camera.new()
+        goal: math.Vec3.ZERO
+        age: 0.0
+        dice: rubra.core.Random.new(1)
+        things: []
+        kept: Kept {}
+        look
+        sparks: []
+        stream: rubra.draw.Stream.new(0.0)
+        trail: rubra.draw.Trail.new()
+        marks: rubra.draw.Marks.new(200)
+        trees: []
+        flat: FlatWorld.new()
+        ui: rubra.ui.Ui.new()
+        choices: Choices {}
+        sounds
+        voice: .None
+        loads: rubra.game.Assets.new()
+    }
+    tour.go_to(.Stacks, mut picture, mut mixer)
+    tour
+}
+
+priv const HERO: str = "models/hero.glb"
+
+/// Lets go of the scene that is shown, and begins another one.
+pub fn Tour.go_to(
+    mut tour: Tour,
+    scene: Scene,
+    mut picture: rubra.draw.Picture,
+    mut mixer: rubra.audio.Mixer,
+) {
+    leave(mut tour, mut picture, mut mixer)
+    tour.scene = scene
+    tour.age = 0.0
+    tour.dice = rubra.core.Random.new(1)
+    tour.goal = vec(0.0, 1.0, 0.0)
+    tour.camera = rubra.camera.Camera.new()
+    tour.camera.distance = 12.0
+    tour.camera.tilt = -0.35
+    picture.sky = .Coloured(rubra.draw.ColouredSky {})
+    picture.sun(vec(-0.5, -1.0, -0.4))
+    picture.fog = rubra.draw.Fog {}
+    match scene {
+        .Stacks => begin_stacks(mut tour)
+        .Shapes => begin_shapes(mut tour)
+        .Joints => begin_joints(mut tour)
+        .Falling => begin_falling(mut tour)
+        .Car => begin_car(mut tour, mut picture)
+        .Cloth => begin_cloth(mut tour)
+        .Walking => begin_walking(mut tour)
+        .Lamps => begin_lamps(mut tour, mut picture)
+        .Mirrors => begin_mirrors(mut tour, mut picture)
+        .Materials => begin_materials(mut tour, mut picture)
+        .Skies => begin_skies(mut tour)
+        .Water => begin_water(mut tour, mut picture)
+        .Sparks => begin_sparks(mut tour, mut picture)
+        .OwnShader => begin_own_shader(mut tour, mut picture)
+        .Flat => ()
+        .FlatPhysics => tour.flat.begin()
+        .Menus => { tour.choices = Choices {} }
+        .Sound => begin_sound(mut tour, mut mixer)
+        .Loading => begin_loading(mut tour)
+    }
+}
+
+/// Everything that only this scene needed is dropped, so that a long tour needs no more memory than a short
+/// one.
+priv fn leave(mut tour: Tour, mut picture: rubra.draw.Picture, mut mixer: rubra.audio.Mixer) {
+    let kept = std.mem.replace(mut tour.kept, Kept {})
+    for one in kept.rooms { let _ = picture.drop_surroundings(one) }
+    for one in kept.materials { let _ = picture.drop_material(one) }
+    for one in kept.shaders { let _ = picture.drop_shader(one) }
+    for one in kept.images { let _ = picture.drop_image(one) }
+    for one in kept.meshes { let _ = picture.drop(one) }
+    let _ = tour.loads.forget(mut picture, HERO)
+    tour.stage.clear()
+    tour.things.clear()
+    tour.sparks.clear()
+    tour.trees.clear()
+    tour.wants.clear()
+    tour.catches = .None
+    tour.stream = rubra.draw.Stream.new(0.0)
+    tour.trail = rubra.draw.Trail.new()
+    tour.marks = rubra.draw.Marks.new(200)
+    tour.flat.clear()
+    if tour.voice.take() is .Some(voice) { mixer.stop(voice, 0.2) }
+    mixer.set_effects(.Effects, [])
+}
+
+/// Takes in what a helper has loaded.
+pub fn Tour.take_in(
+    mut tour: Tour,
+    mut picture: rubra.draw.Picture,
+    mut sheet: rubra.draw2d.Sheet,
+    mut mixer: rubra.audio.Mixer,
+    move made: rubra.game.Made,
+) {
+    // Whoever has gone on meanwhile does not want it any more.
+    if tour.scene != .Loading { return }
+    tour.loads.receive(mut picture, mut sheet, mut mixer, move made)
+}
+
+/// Lets a frame pass.
+pub fn Tour.frame(
+    mut tour: Tour,
+    mut input: rubra.input.Input,
+    sheet: rubra.draw2d.Sheet,
+    mut mixer: rubra.audio.Mixer,
+    seconds: f32,
+) {
+    tour.age += seconds
+    // The next scene begins when it is drawn, as it needs the picture.
+    if input.was_either_pressed(.Right, .RightShoulder) && !drives(tour) { tour.choices.steps = .Some(1) }
+    if input.was_either_pressed(.Left, .LeftShoulder) && !drives(tour) { tour.choices.steps = .Some(-1) }
+    if input.was_pressed(.PageDown) || input.was_pressed(.N) { tour.choices.steps = .Some(1) }
+    if input.was_pressed(.PageUp) || input.was_pressed(.B) { tour.choices.steps = .Some(-1) }
+    if input.was_pressed(.R) { tour.choices.steps = .Some(0) }
+
+    if tour.scene != .Menus && (input.is_clicking(.Left) || input.is_on_pad) {
+        tour.camera.look(input, seconds)
+    } else if !drives(tour) {
+        tour.camera.turn += seconds * 0.08
+    }
+    let acts = input.was_either_pressed(.Space, .South)
+    match tour.scene {
+        .Stacks if acts => throw_ball(mut tour)
+        .Shapes if acts => drop_shapes(mut tour, 12)
+        .Joints if acts => throw_ball(mut tour)
+        .Falling if acts => push_over(mut tour)
+        .Car => drive(mut tour, input)
+        .Cloth if acts => throw_ball(mut tour)
+        .Walking => walk(mut tour, acts)
+        .Sparks => step_sparks(mut tour, acts, seconds)
+        .FlatPhysics => tour.flat.step(acts, seconds)
+        .Menus => show_menus(mut tour, mut input, sheet, seconds)
+        .Sound => play_sounds(mut tour, mut mixer, acts)
+        .Loading if acts => { tour.choices.forgets = true }
+        _ => ()
+    }
+    tour.stage.advance(seconds)
+    if tour.scene == .Car { follow_car(mut tour) }
+    tour.camera.follow(tour.goal, seconds)
+}
+
+/// The arrows steer the car, so there only N and B lead on.
+priv fn drives(tour: Tour) -> bool { tour.scene == .Car }
+
+/// Draws the scene, and what it is called.
+pub fn Tour.draw(
+    mut tour: Tour,
+    mut picture: rubra.draw.Picture,
+    mut sheet: rubra.draw2d.Sheet,
+    mut mixer: rubra.audio.Mixer,
+) needs { rubra.core.Files } {
+    if tour.choices.steps.take() is .Some(steps) {
+        let now = place_in_tour(tour.scene)
+        let next = (now.to_i64() + steps + SCENES.len().to_i64()) % SCENES.len().to_i64()
+        tour.go_to(SCENES[next.to_u64()], mut picture, mut mixer)
+    }
+    picture.seconds = tour.age
+    tour.stage.draw(tour.camera, mut picture)
+    match tour.scene {
+        .Joints => draw_joints(tour, mut picture)
+        .Car => draw_trees(tour, mut picture)
+        .Lamps => draw_lamps(tour, mut picture)
+        .Mirrors => draw_mirrors(mut tour, mut picture)
+        .Materials => draw_materials(tour, mut picture)
+        .Skies => draw_skies(tour, mut picture)
+        .Water => draw_water(tour, mut picture)
+        .Sparks => draw_sparks(mut tour, mut picture)
+        .OwnShader => draw_own_shader(tour, mut picture)
+        .Flat => draw_flat(tour, mut sheet)
+        .FlatPhysics => tour.flat.draw(mut sheet)
+        .Menus => tour.ui.draw(mut sheet)
+        .Sound => draw_sound(tour, mut picture)
+        .Loading => draw_loading(mut tour, mut picture, mut sheet)
+        _ => ()
+    }
+    let (name, says) = words_for(tour.scene)
+    let number = place_in_tour(tour.scene) + 1
+    let white = rubra.core.Colour.WHITE
+    sheet.area(rubra.draw2d.Area.new(0.0, 0.0, sheet.wide, 74.0), rubra.core.Colour.BLACK.with_alpha(140))
+    sheet.text("$name", math.Vec2.new(20.0, 10.0), 26.0, white)
+    sheet.text(says, math.Vec2.new(20.0, 44.0), 16.0, white.with_alpha(210))
+    sheet.label("$number of ${SCENES.len()}", .UpperRight, 18.0, white)
+    let ways = if drives(tour) { "N next   B back" } else { "Left and right: another scene" }
+    sheet.label("$ways   R again   Drag to look around   Esc leaves", .Lower, 15.0, white)
+}
+
+/// What a scene is called, and what can be done in it.
+priv fn words_for(scene: Scene) -> (str, str) {
+    match scene {
+        .Stacks => ("Stacks", "A pyramid that stands, and falls asleep. Space throws a ball at it.")
+        .Shapes => (
+            "Shapes",
+            "Balls, boxes, capsules, cylinders, ramps, stones and hammers. Space drops more.",
+        )
+        .Joints => ("Joints", "A bridge on hinges, a spring, a motor and a pendulum. Space throws a ball.")
+        .Falling => ("Falling down", "Somebody falls down the stairs, limb by limb. Space pushes them again.")
+        .Car => ("A car on land", "Arrows drive, Space is the hand brake, and F digs a hole behind the car.")
+        .Cloth => ("Cloth and ropes", "A flag, a blanket over a ball, and a rope. Space throws a ball.")
+        .Walking => (
+            "Walking",
+            "Feet that stand on stairs, and movements that go over into each other. Space jumps.",
+        )
+        .Lamps => ("Lamps", "Lamps that shine everywhere and spot lights, each with its shadows.")
+        .Mirrors => ("Mirrors", "Wet ground and chrome show what stands around them.")
+        .Materials => ("Materials", "From rough to smooth, from paint to metal, and with clear coat.")
+        .Skies => ("Skies", "A day with sun, evening, stars, northern lights, and fog in the morning.")
+        .Water => (
+            "Water and glass",
+            "Waves with foam where they meet something, coloured glass, and leaves in wind.",
+        )
+        .Sparks => (
+            "Sparks, smoke and marks",
+            "Everything that flies for a moment. Space throws a spark that leaves a mark.",
+        )
+        .OwnShader => ("Shaders of your own", "One text in WGSL moves the corners and paints the dots.")
+        .Flat => (
+            "Flat pictures",
+            "Shapes, lines, curves and text that are sharp at any size, with bloom on top.",
+        )
+        .FlatPhysics => ("Flat physics", "The same care in two dimensions. Space drops more.")
+        .Menus => ("Menus", "Buttons, sliders, lists and colours, for the mouse, the keys and a gamepad.")
+        .Sound => ("Sound", "It comes from the ball. Space plays another one that was made from waves.")
+        .Loading => (
+            "Loading beside the game",
+            "A helper reads a model while the ring goes on. Space forgets it and asks again.",
+        )
+    }
+}
+
+priv fn place_in_tour(scene: Scene) -> u64 {
+    let place: u64 = 0
+    while place + 1 < SCENES.len() && SCENES[place] != scene { place += 1 }
+    place
+}
+
+priv fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv const STONE: rubra.core.Colour = rubra.core.Colour { r: 120, g: 128, b: 118 }
+
+/// Level ground, whose top is at the height 0.
+priv fn add_ground(mut tour: Tour, colour: rubra.core.Colour = STONE) {
+    let _ = tour.stage.add_block(vec(0.0, -0.5, 0.0), vec(400.0, 1.0, 400.0), colour)
+}
+
+/// Throws a heavy ball from the camera to what it looks at.
+priv fn throw_ball(mut tour: Tour) {
+    let eye = tour.camera.eye()
+    let way = eye.goal.sub(eye.place).normalize_or_zero()
+    let ball = rubra.physics.Body.loose(.Ball(0.35), eye.place.add(way), 4000.0)
+    ball.velocity = way.scale(22.0)
+    let _ = tour.stage.add(move ball, rubra.scene.Look { colour: rubra.core.Colour.ORANGE })
+}

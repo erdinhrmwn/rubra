@@ -2,21 +2,23 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stages 0 to 8b are built. Whole games can be made for a Mac and for browsers, played, and given to others.
+**Now:** stages 0 to 8c are built. Whole games can be made for a Mac and for browsers, played, and given to others.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; pictures with `rubra.shader`, `rubra.draw` and
   `rubra.metal`, and the same ones on the CPU with `rubra.headless`; models with `rubra.model`, whose figures bend on the card and walk without sliding feet; flat pictures, text and effects with `rubra.draw2d`, and flat physics with joints and runners
   with `rubra.physics2d`; sound and music with `rubra.audio`, mixed on a thread of its own; `rubra.input`, `rubra.camera`,
   and a window, sound and files on a Mac with `rubra.macos`. Games come together with `rubra.scene` and `rubra.scene2d`, levels from files, menus and widgets with `rubra.ui`, saves with `rubra.saves`, and
   settings, models by their name and tools for developers with `rubra.game`. `rubra new`, `rubra play` and `rubra share` begin, play and give away a game.
-- **To play:** [Collect the Balls](examples/balls/README.md), [Coins](examples/coins/README.md), [Breakout](examples/breakout/README.md) and the [Shooting range](examples/range/README.md).
+- **To play:** [Collect the Balls](examples/balls/README.md), [Coins](examples/coins/README.md), [Breakout](examples/breakout/README.md), the [Shooting range](examples/range/README.md), and [a tour](examples/tour/README.md) with a scene for each thing that there is.
 - **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The hall in
   `bench/` with 100 figures that bones bend takes 2.46 ms for a picture, and 4.26 ms in the rival at its fastest. Flat physics is faster in all seven scenes, in the pit by little, and 20,000 sprites with 200 texts are a draw with the rival at its fastest,
   which draws them without smooth edges. The numbers are on the pages of the packages.
 - **In a browser:** the same games with [`rubra.web`](pkg/web/README.md), through WebGPU or WebGL 2. `rubra serve` shows one on this computer, and `rubra share NAME --web` packs it for a host of games. The hall takes 2.83 ms there, and 4.38 ms in the rival.
 - **Physics in 3D** also has every shape, ground from meshes and heights, joints, going back to an earlier moment, and steps on several threads.
 - **On that stand** ragdolls that fall and get up, shots that know the limb they met, cars, cloth and rope, and feet on slopes and stairs.
-- **Next:** stage 8c, land, light, and work beside the game. Stage 12 or 13 can come first as well.
+- **Land and light:** land from heights or a picture with trees and stones on it, lamps that throw shadows, and mirrors that show what stands around them.
+- **Beside the game** a helper loads models, pictures and sounds, and what is dropped is gone from memory and from the card.
+- **Next:** stage 9, ways. Stage 12 or 13 can come first as well.
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
@@ -51,7 +53,9 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
   hulls, compounds and hills beside the fastest rival, and long chains with heavy loads, which give way
 - [x] 8b. What stands on it: 31 December 2026, the commit after `d038d05`. Not tested: cars and ragdolls by hand and by eye in a game that runs, figures with bones that are named in another language, cloth
   beside a rival. Known to be slow: a cloth of many thousand points, and shots at crowds of figures, each of which is posed for them
-- [ ] 8c. Land, light, and work beside the game
+- [x] 8c. Land, light, and work beside the game: 31 December 2026, the commit after `1d7237a`. Not tested: the tour by hand and by ear, land of more than 385 by 385 heights in a game that runs, Safari and Firefox, and mirrors, lamps
+  and land beside a rival. Known to be slow: a lamp with shadows draws everything around it once more, and one that shines everywhere six times; changing land hands all of its heights to the physics again; and a browser, which has one thread,
+  holds up a frame while it unpacks what was asked for
 - [ ] 9. Ways
 - [ ] 10. Linux and Windows
 - [ ] 11. Phones

@@ -1,0 +1,151 @@
+/// Every scene is played for a while in a window that is not there.
+namespace tour
+
+priv const STEP: f32 = 1.0 / 60.0
+
+/// Lets a frame pass as the loop of the window does, with whatever the helper has made.
+priv fn pass(
+    mut window: rubra.headless.Window,
+    mut tour: Tour,
+    mut helper: rubra.core.Helper<rubra.game.Wanted, rubra.game.Made>,
+) needs { rubra.core.Files } fails { rubra.headless.Problem } {
+    window.step = STEP
+    let _ = window.next_frame()
+    while tour.wants.try_pop() is .Some(wanted) { helper.begin(move wanted) }
+    if helper.take() is .Some(made) {
+        tour.take_in(mut window.picture, mut window.sheet, mut window.mixer, move made)
+    }
+    tour.frame(mut window.input, window.sheet, mut window.mixer, window.seconds)
+    tour.draw(mut window.picture, mut window.sheet, mut window.mixer)
+    if tour.catches.take() is .Some(room) { window.catch(room)? }
+    window.show()
+}
+
+priv fn tour_files() -> rubra.core.MemoryFiles needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files = rubra.core.MemoryFiles.new()
+    files.put(HERO, std.sys.Fs.read("examples/tour/$HERO")?)
+    files
+}
+
+priv fn small_window() -> rubra.headless.Window {
+    let window = rubra.headless.open("Tour", 160.0, 100.0)
+    window.picture.mirror_dots = 16
+    window.picture.shadows.dots = 256
+    window.picture.shadows.lamp_dots = 64
+    window
+}
+
+/// Goes to the next scene with a key.
+priv fn go_on(
+    mut window: rubra.headless.Window,
+    mut tour: Tour,
+    mut helper: rubra.core.Helper<rubra.game.Wanted, rubra.game.Made>,
+) needs { rubra.core.Files } fails { rubra.headless.Problem } {
+    window.input.press(.N)
+    pass(mut window, mut tour, mut helper)?
+    window.input.release(.N)
+}
+
+test "show.features: every scene goes on for a while, does what Space asks, and looks like no other" {
+    provide { std.sys.Host } {
+        let files = tour_files()?
+        let seen: Vec<u64> = []
+        let shown: Vec<Scene> = []
+        let problem: Option<rubra.headless.Problem> = .None
+        provide { rubra.core.Files.Memory(files), std.tasks.PoolTasks } {
+            rubra.core.with_helper<rubra.game.Wanted, rubra.game.Made>({ mut helper =>
+                let window = small_window()
+                let tour = Tour.new(mut window.picture, mut window.mixer)
+                let went = try {
+                    for _ in SCENES {
+                        for frame in 0..80u64 {
+                            if frame == 20 { window.input.press(.Space) }
+                            if frame == 24 { window.input.release(.Space) }
+                            pass(mut window, mut tour, mut helper)?
+                        }
+                        shown.push(tour.scene)
+                        seen.push(window.shoot()?.sum())
+                        go_on(mut window, mut tour, mut helper)?
+                    }
+                    // The last one leads back to the first.
+                    assert tour.scene == .Stacks
+                }
+                if went is .Err(why) { problem = .Some(why) }
+            })
+        }
+        files.close()
+        assert problem.is_none()
+        assert shown == SCENES
+        for i in 0..seen.len() {
+            for k in 0..i { assert seen[i] != seen[k] }
+        }
+    }
+}
+
+test "draw.release: going through all scenes again and again needs no more memory" {
+    provide { std.sys.Host } {
+        let files = tour_files()?
+        let sizes: Vec<[u64; 4]> = []
+        let problem: Option<rubra.headless.Problem> = .None
+        provide { rubra.core.Files.Memory(files), std.tasks.PoolTasks } {
+            rubra.core.with_helper<rubra.game.Wanted, rubra.game.Made>({ mut helper =>
+                let window = small_window()
+                let tour = Tour.new(mut window.picture, mut window.mixer)
+                let went = try {
+                    for _ in 0..4u64 {
+                        for _ in SCENES {
+                            // Long enough for the helper to be done, however busy the computer is.
+                            for _ in 0..4u64 { pass(mut window, mut tour, mut helper)? }
+                            while helper.waiting() > 0 { pass(mut window, mut tour, mut helper)? }
+                            go_on(mut window, mut tour, mut helper)?
+                        }
+                        let picture: view rubra.draw.Picture = window.picture
+                        sizes.push([
+                            picture.kept().len()
+                            picture.kept_images().len()
+                            picture.kept_materials().len()
+                            picture.kept_shaders().len()
+                        ])
+                    }
+                }
+                if went is .Err(why) { problem = .Some(why) }
+            })
+        }
+        files.close()
+        assert problem.is_none()
+        assert sizes.len() == 4 && sizes[3] == sizes[1]
+    }
+}
+
+test "show.features: the car of the tour drives over the land, and a hole is dug behind it" {
+    provide { std.sys.Host } {
+        let files = tour_files()?
+        provide { rubra.core.Files.Memory(files) } {
+            let window = small_window()
+            let tour = Tour.new(mut window.picture, mut window.mixer)
+            tour.go_to(.Car, mut window.picture, mut window.mixer)
+            window.step = STEP
+            window.input.press(.Up)
+            let begin = tour.stage.position(tour.things[1]) ?? math.Vec3.ZERO
+            for frame in 0..240u64 {
+                let _ = window.next_frame()
+                if frame == 200 { window.input.press(.F) }
+                tour.frame(mut window.input, window.sheet, mut window.mixer, window.seconds)
+            }
+            let end = tour.stage.position(tour.things[1]) ?? math.Vec3.ZERO
+            assert end.distance(begin) > 15.0
+            let assert .Some(land) = tour.stage.terrains.get(tour.things[0])
+            let before = rubra.draw.Terrain.of_heights(
+                hills(),
+                LAND,
+                vec(1.0, 26.0, 1.0),
+            ) ?? rubra.draw.Terrain.nothing()
+            let deepest: f32 = 0.0
+            for i in 0..land.heights().len() {
+                deepest = std.f32.max(deepest, before.heights()[i] - land.heights()[i])
+            }
+            assert deepest > 0.6 && deepest < 1.3
+        }
+        files.close()
+    }
+}

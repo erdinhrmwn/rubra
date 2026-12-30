@@ -266,7 +266,7 @@ What both engines have around their packages. It lies in `tools/` and `examples/
 - [x] `tool.web` 7: build a game for the browser, and serve it on this computer
 - [ ] `tool.site` 12: the website, made from what the repository says
 - [x] `show.smallest` 6a: the smallest programs: a picture without a window, a window, physics alone, and a game to begin from
-- [ ] `show.features` 8c: one demo with a scene for each thing that Rubra can do
+- [x] `show.features` 8c: one demo with a scene for each thing that Rubra can do
 - [x] `show.games` 6a: whole games: "Collect the Balls", a small collecting game, and Breakout
 
 ## Making games and giving them away
