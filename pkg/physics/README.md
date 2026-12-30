@@ -236,6 +236,18 @@ It takes along who stands on it, and is at each stop when it should be. Give a d
 `world.follow_tree(tree, seconds)` brings what is driven to where a `rubra.core.Tree` has it, and `world.lead_tree(mut tree)` puts into the tree where loose bodies went, so that a hat
 goes along with its head.
 
+### Use several threads
+
+`step_on_threads` does the same as `step`, and ends with exactly the same numbers on one thread as on many, also inside a single large pile.
+
+<!-- at hand: mut world: rubra.physics.World -->
+```blood
+provide { std.tasks.PoolTasks } { world.step_on_threads(1.0 / 60.0) }
+```
+
+For that contacts are worked on in another order, which `World.for_threads` turns on. A world with it goes another way than one without, so set it for all players of a game or for none.
+Stacks stand as well, but a pyramid of 210 boxes whose rows fall onto each other spreads by 4 cm in place of 2.
+
 ### Go back to where the game was
 
 A snapshot is the whole world as bytes. Steps after `restore` go on with exactly the same numbers, so a game can go back to where it was and play that again with what another player did
@@ -284,7 +296,7 @@ A joint shows where it holds both, and the line that it turns around or goes alo
 - Beyond some kilometres from the middle the numbers get coarse: 1 mm at 8 km.
 - What is no number any more is taken out before the next step, and `world.lost` names it.
 - A snapshot has everything in it, also the ground: with a mesh of 100,000 triangles that is some 2.2 MB. It is for the same version of this package.
-- A world is stepped on one thread.
+- More threads help from about a thousand things on that touch: 1.3 times as fast on four of them, and 1.7 times with 4,000. In a browser there is one.
 
 ## How fast it is
 
@@ -308,7 +320,7 @@ which measures it again. The delta is how much longer the rival takes; below 10%
 | 1,000 compounds of two boxes in a pit | 1.111 | 1.166 | +5% | 1.742 | +57% |
 | A ray at that heap, in nanoseconds | 185 | 203 | +10% | 286 | +55% |
 
-What was not compared: many threads, which Rubra does not use yet.
+What was not compared: many threads.
 
 Every box in the five stacks ends up as high as in Rapier, to 0.5 cm. To the side they are up to 10.0 cm apart in the pyramid of 465 and 7.4 cm in the tower of 40, and there the boxes of
 Rapier went further from where they began than those of Rubra: 7.2 cm against 4.7, and 5.1 against 2.8. In the pyramid of 210 it is the other way round, with 2.1 against 2.3. `rubra measure`
@@ -322,6 +334,5 @@ shows it again.
 
 | Stage | |
 |---:|---|
-| 8a | `physics.threads` |
 | 8b | `physics.ragdolls`, `physics.cloth`, `physics.vehicles`, `physics.hit-shapes` |
 | 8c | `physics.terrain` |

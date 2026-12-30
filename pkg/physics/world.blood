@@ -51,6 +51,11 @@ pub struct World {
     /// Whether what has come to rest is left alone, which saves most of the work. Turn it off where slow
     /// things should drift on for ever.
     pub may_sleep: bool
+    /// Whether contacts are worked on in an order in which several threads can do that, see
+    /// `step_on_threads`. A world goes the same way on any number of threads then, but not quite as one
+    /// without this, and a large pyramid settles by some centimetres more. Set it for all players of a game
+    /// or for none.
+    pub for_threads: bool
     /// Who began to touch whom in the last step, who no longer does, and who was hit hard. Read them after
     /// each step and not once a frame, as a frame may have several steps or none.
     pub began: Vec<Meeting>
@@ -111,6 +116,15 @@ pub struct World {
     priv seats: Vec<Seats>
     priv is_seated: bool
     priv taken: Vec<u64>
+    /// Each patch that is worked on, with its colour above it, and where the batches of each colour end.
+    priv coloured: Vec<u64>
+    priv colours: Vec<u32>
+    /// The same for joints.
+    priv joint_colours: Vec<u32>
+    priv is_coloured: bool
+    /// From how many batches and joints on several threads are used. Only tests change it.
+    priv worth_threads: u64
+    priv spare_holdings: Vec<Holding>
     priv batches: Vec<Batch>
     priv grips: Vec<Grip>
     priv group: Vec<u32>
@@ -142,6 +156,7 @@ pub fn World.new() -> World {
         gravity: EARTH
         surfaces: Surfaces.new()
         may_sleep: true
+        for_threads: false
         began: []
         ended: []
         hits: []
@@ -181,6 +196,12 @@ pub fn World.new() -> World {
         seats: []
         is_seated: false
         taken: []
+        coloured: []
+        colours: []
+        joint_colours: []
+        is_coloured: false
+        worth_threads: WORTH_THREADS
+        spare_holdings: []
         batches: []
         grips: []
         group: []
@@ -461,6 +482,19 @@ priv fn keep_ready(mut list: Vec<u32>, count: u64) {
 
 /// Moves everything on by `seconds`, best the same each time and no more than 1/30.
 pub fn World.step(mut world: World, seconds: f32) requires seconds > 0.0 {
+    begin_all(mut world, seconds)
+    for i in 0..world.links.len() { meet(mut world, i, seconds) }
+    let h = seconds / SUBSTEPS.to_f32()
+    get_ready(mut world, seconds, h)
+    lay_out_all(mut world, h)
+    solve_all(mut world, h)
+    move_all(mut world)
+    carry_back(mut world)
+    end_all(mut world, seconds)
+}
+
+/// Everything before it is looked at who touches whom.
+priv fn begin_all(mut world: World, seconds: f32) {
     world.began.clear()
     world.hits.clear()
     // Who parted since the last step, as somebody was taken out, is told together with those of this one.
@@ -476,18 +510,24 @@ pub fn World.step(mut world: World, seconds: f32) requires seconds > 0.0 {
     for i in 0..world.moving.len() { begin_step(mut world, world.moving[i].to_u64(), seconds) }
     poke_joined(mut world)
     find_near(mut world)
-    for i in 0..world.links.len() { meet(mut world, i, seconds) }
-    wake_poked(mut world, seconds)
+}
 
-    let h = seconds / SUBSTEPS.to_f32()
-    if !world.is_seated { seat_all(mut world) }
+/// Everything after that and before the small steps of `h` seconds.
+priv fn get_ready(mut world: World, seconds: f32, h: f32) {
+    wake_poked(mut world, seconds)
+    if !world.is_seated || world.is_coloured != world.for_threads { seat_all(mut world) }
     if !world.pulls.is_empty() { add_pulls(mut world, h) }
     hold_all(mut world, h)
-    lay_out_all(mut world, h)
-    solve_all(mut world, h)
+}
+
+/// Brings all bodies to where the small steps moved them.
+priv fn move_all(mut world: World) {
     for i in 0..world.moving.len() { end_step(mut world, world.moving[i].to_u64()) }
     hold_above_ground(mut world)
-    carry_back(mut world)
+}
+
+/// Everything after the small steps, when everybody is in place and contacts know how hard they pushed.
+priv fn end_all(mut world: World, seconds: f32) {
     tell_pieces(mut world)
     let_go(mut world, seconds)
     if world.may_sleep { rest(mut world, seconds) }

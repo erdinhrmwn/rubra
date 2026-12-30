@@ -1,0 +1,129 @@
+/// Several threads: the same numbers as on one, and stacks that hold as well.
+namespace rubra.physics
+
+/// Many things that fall into each other within four walls.
+priv fn pit(seed: u64, count: u64) -> Scene {
+    let s = on_ground()
+    for side in [-1.0f32, 1.0] {
+        let _ = put_in(mut s, Body.fixed(.Box(vec(1.0, 5.0, 8.0)), vec(6.0 * side, 5.0, 0.0)))
+        let _ = put_in(mut s, Body.fixed(.Box(vec(8.0, 5.0, 1.0)), vec(0.0, 5.0, 6.0 * side)))
+    }
+    let chance = rubra.core.Random.new(seed)
+    for i in 0..count {
+        let at = vec(chance.between(-4.0, 4.0), 1.0 + (i / 20).to_f32() * 1.1, chance.between(-4.0, 4.0))
+        let shape = if i % 3 == 0 {
+            Shape.Ball(0.4)
+        } else if i % 3 == 1 {
+            Shape.Box(vec(0.4, 0.3, 0.5))
+        } else {
+            Shape.Cylinder { half: 0.3, radius: 0.4 }
+        }
+        let body = Body.loose(move shape, at, 500.0)
+        let _ = put_in(
+            mut s,
+            Body { rotation: some_turn(mut chance), bounce: if i % 7 == 0 { 0.6 } else { 0.0 }, ..body },
+        )
+    }
+    s
+}
+
+/// The same as `story`, on some threads.
+priv fn story_on(mut world: World, steps: u64, threads: u64) -> Vec<u64> needs { std.tasks.Tasks } {
+    world.worth_threads = 1
+    let all: Vec<u64> = []
+    for _ in 0..steps {
+        world.step_on_threads(STEP, threads)
+        all.push(world.sum())
+        let told = FIRST_SUM
+        for list in 0..3u64 {
+            let these = world.hits.clone()
+            if list == 0 { these = world.began.clone() }
+            if list == 1 { these = world.ended.clone() }
+            for one in these {
+                told = summed(told, number_of(one.a) ^ number_of(one.b) << 7)
+                told = summed(told, both_bits(one.at.x, one.speed))
+            }
+        }
+        world.each_joint(
+            { e, _ => told = summed(told, (world.load(e) ?? NO_LOAD).force.y.to_bits().to_u64()) },
+        )
+        all.push(told)
+    }
+    all
+}
+
+test "physics.threads: any number of threads ends with exactly the same bits as one" {
+    provide { std.tasks.PoolTasks } {
+        assert std.tasks.Tasks.width() > 1
+        for scene in 0..3u64 {
+            let made = if scene == 0 { pit(3, 400) } else if scene == 1 { busy(9, 0) } else { net_of_knots() }
+            let start = made.world.snapshot()
+            let one = World.new()
+            assert refusal(mut one, start) is .None
+            let wanted = story_on(mut one, 150, 1)
+            // More threads than there are cores have to wait for each other, and still come to an end.
+            for threads in [2u64, 3, 4, 12] {
+                let other = World.new()
+                assert refusal(mut other, start) is .None
+                assert story_on(mut other, 150, threads) == wanted
+                assert other.snapshot() == one.snapshot()
+            }
+        }
+    }
+}
+
+test "physics.threads: a world may change between one thread and many in the middle of a game" {
+    provide { std.tasks.PoolTasks } {
+        let (one, other) = (pit(5, 300), pit(5, 300))
+        one.world.for_threads = true
+        other.world.worth_threads = 1
+        for i in 0..200u64 {
+            one.world.step(STEP)
+            if i % 3 == 0 { other.world.step_on_threads(STEP) } else { other.world.step(STEP) }
+            assert one.world.sum() == other.world.sum()
+        }
+    }
+}
+
+test "physics.threads: stacks hold in the order for threads as well" {
+    let s = on_ground()
+    s.world.for_threads = true
+    s.world.may_sleep = false
+    let places = pyramid(20)
+    let boxes = [ put_in(mut s, crate_at(p.x, p.y, p.z)) for p in places ]
+    for y in 0..20u64 { let _ = put_in(mut s, crate_at(20.0, 0.5 + y.to_f32(), 0.0)) }
+    play(mut s, 900)
+    for i in 0..places.len() {
+        let away = of(s, boxes[i]).position.sub(places[i])
+        assert away.y > -0.15 && std.f32.hypot(away.x, away.z) < 0.06
+    }
+    assert s.world.raycast(vec(20.0, 30.0, 0.0), math.Vec3.NEG_Y) is .Some(top) && top.at.y > 19.85
+}
+
+/// A net of rods that something falls into.
+priv fn net_of_knots() -> Scene {
+    let s = empty_scene()
+    let knots: Vec<rubra.core.Entity> = []
+    let wide: u64 = 20
+    for i in 0..wide * wide {
+        let (x, z) = ((i % wide).to_f32() * 0.25 - 2.5, (i / wide).to_f32() * 0.25 - 2.5)
+        let is_rim = i % wide == 0 || i % wide == wide - 1 || i / wide == 0 || i / wide == wide - 1
+        let knot = Body.loose(.Ball(0.06), vec(x, 0.0, z), 800.0)
+        knots.push(put_in(mut s, if is_rim { Body { kind: .Fixed, ..knot } } else { knot }))
+    }
+    for i in 0..wide * wide {
+        let place = of(s, knots[i]).position
+        for (is_there, other) in [(i % wide + 1 < wide, i + 1), (i / wide + 1 < wide, i + wide)] {
+            if !is_there { continue }
+            let next = of(s, knots[other]).position
+            let _ = join_in(mut s, Joint.rod(knots[i], place, knots[other], next))
+        }
+    }
+    for i in 0..5u64 {
+        let _ = put_in(
+            mut s,
+            Body.loose(.Ball(0.4), vec(i.to_f32() * 0.5 - 1.0, 1.0 + i.to_f32(), 0.2), 30.0),
+        )
+    }
+    s
+}

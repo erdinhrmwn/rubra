@@ -143,9 +143,15 @@ priv fn stand_of(state: State, axes: Pose, locks: Locks) -> Stand {
 /// Decides which patches are worked on together. That only changes when one comes or goes, or somebody
 /// wakes or falls asleep.
 ///
+/// Decides who is worked on together, in one of two orders.
+priv fn seat_all(mut world: World) {
+    world.is_coloured = world.for_threads
+    if world.for_threads { colour_all(mut world) } else { seat_in_order(mut world) }
+}
+
 /// Each goes into the first open batch in which neither of its loose bodies sits. A batch that is full is
 /// closed, and another one opens in its place. So patches stay nearly in the order of their links.
-priv fn seat_all(mut world: World) {
+priv fn seat_in_order(mut world: World) {
     world.is_seated = true
     world.seats.clear()
     world.taken.clear()
@@ -195,12 +201,15 @@ priv fn seat(mut world: World, mut open: [Seats; 64], mut used: u64, patch: u32,
 }
 
 priv fn lay_out_all(mut world: World, h: f32) {
-    world.batches.clear()
-    world.grips.clear()
+    let (batches, grips) = (std.mem.take(mut world.batches), std.mem.take(mut world.grips))
+    batches.clear()
+    grips.clear()
     let soft = spring_of(CONTACT_HERTZ, h)
     // Against something that never moves contacts can be twice as stiff.
     let firm = spring_of(CONTACT_HERTZ * 2.0, h)
-    for i in 0..world.seats.len() { lay_out(mut world, world.seats[i], soft, firm) }
+    for i in 0..world.seats.len() { lay_out(mut batches, mut grips, world, world.seats[i], soft, firm) }
+    world.batches = move batches
+    world.grips = move grips
 }
 
 @inline(always)
@@ -266,7 +275,14 @@ priv fn by_spot(p: simd<f32, 4>, q: simd<f32, 4>, r: simd<f32, 4>, s: simd<f32, 
 }
 
 /// Turns up to four patches into a batch.
-priv fn lay_out(mut world: World, seats: Seats, soft: Spring, firm: Spring) {
+priv fn lay_out(
+    mut batches: Vec<Batch>,
+    mut grips: Vec<Grip>,
+    world: World,
+    seats: Seats,
+    soft: Spring,
+    firm: Spring,
+) {
     let at = seats.patches
     let p: view Patch = world.patches[at[0].to_u64()]
     let q: view Patch = world.patches[at[1].to_u64()]
@@ -325,7 +341,7 @@ priv fn lay_out(mut world: World, seats: Seats, soft: Spring, firm: Spring) {
     let least_away = numbers([p.least_away, q.least_away, r.least_away, s.least_away])
     let count = std.num.max(std.num.max(p.count, q.count), std.num.max(r.count, s.count)).to_u64()
     let rub = beside(p.rub, q.rub, r.rub, s.rub)
-    let first = world.grips.len()
+    let first = grips.len()
     let is_apart = false
     let all_u = by_spot(p.u, q.u, r.u, s.u)
     let all_v = by_spot(p.v, q.v, r.v, s.v)
@@ -339,7 +355,7 @@ priv fn lay_out(mut world: World, seats: Seats, soft: Spring, firm: Spring) {
         let here = fma(u, lift_u, fma(v, lift_v, lifts))
         let tips_u = fma(u, tip_uu, fma(v, tip_uv, lift_u))
         let tips_v = fma(u, tip_uv, fma(v, tip_vv, lift_v))
-        world.grips.push(Grip {
+        grips.push(Grip {
             u
             v
             gap: now
@@ -358,7 +374,7 @@ priv fn lay_out(mut world: World, seats: Seats, soft: Spring, firm: Spring) {
         across,
     ) + dot(lever_a.1, turn_a.1) + dot(lever_b.1, turn_b.1)
     let slides_v = dot(each_times(gives, side), side) + dot(lever_a.2, turn_a.2) + dot(lever_b.2, turn_b.2)
-    world.batches.push(Batch {
+    batches.push(Batch {
         a
         b
         patches: at
@@ -397,37 +413,41 @@ priv fn lay_out(mut world: World, seats: Seats, soft: Spring, firm: Spring) {
 
 /// Carries the pushes back to the patches for the next step, and tells who began to touch.
 priv fn carry_back(mut world: World) {
-    for i in 0..world.batches.len() {
-        let batch: view Batch = world.batches[i]
-        let (rub, total, patches) = (batch.rub, batch.total, batch.patches)
-        let (hardest, fastest) = (same(0.0), same(0.0))
-        let pushes: [simd<f32, 4>; 4] = [ZEROS; 4]
-        for k in 0..batch.count {
-            let grip: view Grip = world.grips[batch.first + k]
-            pushes[k] = grip.push
-            hardest = larger(hardest, grip.most_push)
-            fastest = larger(fastest, grip.closing)
-        }
-        let by_patch = exchanged(pushes[0], pushes[1], pushes[2], pushes[3])
-        let rubs = exchanged(rub.0, rub.1, rub.2, same(0.0))
-        let (all_pushes, all_rubs) = (
-            [by_patch.0, by_patch.1, by_patch.2, by_patch.3],
-            [rubs.0, rubs.1, rubs.2, rubs.3],
-        )
-        for lane in 0..4 {
-            let at = patches[lane].to_u64()
-            if at == 0 { continue }
-            world.patches[at].push = all_pushes[lane]
-            world.patches[at].rub = all_rubs[lane]
-            world.patches[at].total = std.simd.f32x4.lane(total, lane)
-            if world.patches[at].touches || std.simd.f32x4.lane(hardest, lane) <= 0.0 { continue }
-            world.patches[at].touches = true
-            let speed = std.simd.f32x4.lane(fastest, lane)
-            if is_whole_pair(world.patches[at]) {
-                tell_began(mut world, at, speed)
-            } else {
-                world.patches[at].met_at = std.num.max(speed, HARDLY)
-            }
+    let (batches, grips) = (std.mem.take(mut world.batches), std.mem.take(mut world.grips))
+    for i in 0..batches.len() { carry_batch(mut world, batches[i], grips) }
+    world.batches = move batches
+    world.grips = move grips
+}
+
+priv fn carry_batch(mut world: World, batch: Batch, grips: [Grip]) {
+    let (rub, total, patches) = (batch.rub, batch.total, batch.patches)
+    let (hardest, fastest) = (same(0.0), same(0.0))
+    let pushes: [simd<f32, 4>; 4] = [ZEROS; 4]
+    for k in 0..batch.count {
+        let grip: view Grip = grips[batch.first + k]
+        pushes[k] = grip.push
+        hardest = larger(hardest, grip.most_push)
+        fastest = larger(fastest, grip.closing)
+    }
+    let by_patch = exchanged(pushes[0], pushes[1], pushes[2], pushes[3])
+    let rubs = exchanged(rub.0, rub.1, rub.2, same(0.0))
+    let (all_pushes, all_rubs) = (
+        [by_patch.0, by_patch.1, by_patch.2, by_patch.3],
+        [rubs.0, rubs.1, rubs.2, rubs.3],
+    )
+    for lane in 0..4 {
+        let at = patches[lane].to_u64()
+        if at == 0 { continue }
+        world.patches[at].push = all_pushes[lane]
+        world.patches[at].rub = all_rubs[lane]
+        world.patches[at].total = std.simd.f32x4.lane(total, lane)
+        if world.patches[at].touches || std.simd.f32x4.lane(hardest, lane) <= 0.0 { continue }
+        world.patches[at].touches = true
+        let speed = std.simd.f32x4.lane(fastest, lane)
+        if is_whole_pair(world.patches[at]) {
+            tell_began(mut world, at, speed)
+        } else {
+            world.patches[at].met_at = std.num.max(speed, HARDLY)
         }
     }
 }
