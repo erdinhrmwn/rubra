@@ -149,6 +149,25 @@ pub fn Stage.add_seen(
 Adds something that is only seen, and that everybody goes through, such as a sign or the top of a tree. Of
 a look without a form nothing is seen, as there is no body to take one from.
 
+## Stage.give_wheels
+
+```blood
+pub fn Stage.give_wheels(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    move vehicle: rubra.physics.Vehicle,
+    wheel: Look = Look {},
+) -> bool
+```
+
+Puts a loose thing on wheels. Drive it with `stage.vehicles`. Each wheel is seen as `wheel`, with its axle
+along `x`, or as a black tyre of the right size. Returns whether the thing is loose.
+
+```blood
+let _ = stage.give_wheels(car, rubra.physics.Vehicle.car(half))
+let _ = stage.vehicles.edit(car, { mut c => c.gas = window.input.arrows().y })
+```
+
 ## Shot
 
 ```blood
@@ -695,6 +714,8 @@ pub struct Stage {
     /// Those whose figure is from `keep_acting`, and where each is in its states. Set numbers and flags in
     /// here that only the game knows, and tell a signal with `tell`. `give_figure` puts them in.
     pub actors: rubra.core.Store<rubra.model.Actor>
+    /// Those on wheels, from `give_wheels`. Give gas, brake and steer in here.
+    pub vehicles: rubra.core.Store<rubra.physics.Vehicle>
     /// How long a step is, how many there were, and how many a long frame may have at most.
     pub steps: rubra.core.Steps
 

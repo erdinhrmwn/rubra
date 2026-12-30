@@ -1,0 +1,256 @@
+/// Cars that stand, drive, turn, brake, slip and jump as cars do.
+namespace rubra.physics
+
+priv struct Trip3 { s: Scene, body: rubra.core.Entity, car: Vehicle }
+
+priv const HALF_CAR: math.Vec3 = math.Vec3 { x: 0.9, y: 0.35, z: 2.1 }
+
+/// A car of 1,200 kg on a wide floor of some material.
+priv fn car_on(material: Material) -> Trip3 {
+    let s = empty_scene()
+    let floor = Body.fixed(.Box(vec(2000.0, 1.0, 2000.0)), math.Vec3.NEG_Y)
+    let _ = put_in(mut s, floor.made_of(s.world.surfaces, material))
+    let body = put_in(mut s, Body.loose(.Box(HALF_CAR), vec(0.0, 0.8, 0.0), 1.0).with_mass(1200.0))
+    let t = Trip3 { s: move s, body, car: Vehicle.car(HALF_CAR) }
+    ride(mut t, 90)
+    t
+}
+
+priv fn ride(mut t: Trip3, steps: u64) {
+    for _ in 0..steps {
+        let _ = t.car.drive(mut t.s.world, t.body, STEP)
+        t.s.world.step(STEP)
+    }
+}
+
+priv fn pace(t: Trip3) -> f32 { t.car.speed(of(t.s, t.body)) }
+
+/// How steeply it stands: 1 is level.
+priv fn level(t: Trip3) -> f32 { of(t.s, t.body).rotation.mul_vec3(math.Vec3.Y).y }
+
+test "physics.vehicles: a car stands level on its springs and falls asleep" {
+    let t = car_on(Material.PLAIN)
+    let load: f32 = 0.0
+    for rolling in t.car.rolling {
+        assert rolling.ground.is_some() && abs(rolling.load - 2943.0) < 150.0 && rolling.slip == 0.0
+        load += rolling.load
+    }
+    assert abs(load - 1200.0 * 9.81) < 100.0 && level(t) > 0.9999
+    let high = of(t.s, t.body).position.y
+    ride(mut t, 240)
+    assert t.s.world.sleeps(t.body) && abs(of(t.s, t.body).position.y - high) < 0.01
+    assert of(t.s, t.body).position.distance(vec(0.0, high, 0.0)) < 0.02
+    // Its wheels touch the floor right where they are drawn.
+    let wheel = t.car.placing(0, of(t.s, t.body))
+    assert abs(wheel.position.y - t.car.wheels[0].radius) < 0.02 && wheel.position.x > 0.5
+        && wheel.position.z > 1.0
+    t.car.gas = 1.0
+    ride(mut t, 30)
+    assert !t.s.world.sleeps(t.body) && pace(t) > 1.0
+}
+
+test "physics.vehicles: it speeds up as its motor allows, rolls out, and goes backwards" {
+    let t = car_on(Material.PLAIN)
+    t.car.gas = 1.0
+    ride(mut t, 60)
+    // No more than the motor pulls with, or the rear tyres hold.
+    assert pace(t) > 3.6 && pace(t) < 7.6
+    ride(mut t, 540)
+    // With 110 kW and without losses it would be 42.8 m/s after ten seconds.
+    assert pace(t) > 33.0 && pace(t) < 42.8
+    let wheel = t.car.rolling[2]
+    assert abs(wheel.spin * t.car.wheels[2].radius - pace(t)) < 0.5
+    t.car.gas = 0.0
+    let fast = pace(t)
+    ride(mut t, 300)
+    assert pace(t) < fast - 0.5 && pace(t) > fast - 3.0
+    assert abs(of(t.s, t.body).position.x) < 0.5 && level(t) > 0.999
+
+    let back = car_on(Material.PLAIN)
+    back.car.gas = -0.5
+    ride(mut back, 120)
+    assert pace(back) < -3.0 && back.car.rolling[0].spin < 0.0
+}
+
+test "physics.vehicles: brakes stop it as soon as its tyres can, later on ice, and then its wheels lock" {
+    let ways: Vec<f32> = []
+    for material in [Material.PLAIN, Material.ICE] {
+        let t = car_on(material)
+        let _ = t.s.world.edit(t.body, { mut body => body.velocity = vec(0.0, 0.0, 20.0) })
+        ride(mut t, 5)
+        let from = of(t.s, t.body).position.z
+        t.car.brake = 1.0
+        ride(mut t, 20)
+        let slips = t.car.rolling.all({ one => one.slip > 5.0 })
+        assert slips == (material == Material.ICE)
+        for _ in 0..1200 {
+            if pace(t) > 0.05 { ride(mut t, 1) }
+        }
+        ways.push(of(t.s, t.body).position.z - from)
+        assert abs(of(t.s, t.body).position.x) < 0.5
+        ride(mut t, 60)
+        assert abs(pace(t)) < 0.02
+    }
+    // v² / 2 g is 20 metres where the friction is 1. The brakes are a little weaker than that here.
+    assert ways[0] > 13.0 && ways[0] < 26.0 && ways[1] > 60.0 && ways[1] < 110.0
+}
+
+test "physics.vehicles: it goes around the circle that its front wheels point along" {
+    for side in [1.0f32, -1.0] {
+        let t = car_on(Material.PLAIN)
+        t.car.steer = side
+        let (low, high) = (math.Vec3.splat(9999.0), math.Vec3.splat(-9999.0))
+        for i in 0..1500u64 {
+            t.car.gas = if pace(t) < 4.0 { 0.3 } else { 0.0 }
+            ride(mut t, 1)
+            if i < 300 { continue }
+            low = low.min(of(t.s, t.body).position)
+            high = high.max(of(t.s, t.body).position)
+        }
+        let wide = high.x - low.x
+        // The rear axle goes around at long / tan(angle), with 2.73 m between the axles.
+        let radius = 2.73 / std.f32.tan(
+            t.car.most_steer + (t.car.fast_steer - t.car.most_steer) * std.f32.sqrt(0.1),
+        )
+        assert abs(wide / 2.0 - radius) < radius * 0.2
+        // To the left is where `x` grows.
+        assert (high.x + low.x) * side > 0.0 && level(t) > 0.99
+        let (inner, outer) = if side > 0.0 { (0u64, 1u64) } else { (1u64, 0u64) }
+        assert abs(t.car.rolling[inner].steer) > abs(t.car.rolling[outer].steer) + 0.03
+    }
+}
+
+test "physics.vehicles: a hand brake in a fast curve makes the rear slide out" {
+    let t = car_on(Material.PLAIN)
+    let _ = t.s.world.edit(t.body, { mut body => body.velocity = vec(0.0, 0.0, 18.0) })
+    ride(mut t, 10)
+    t.car.steer = 1.0
+    ride(mut t, 20)
+    t.car.hand_brake = 1.0
+    let (widest, lowest): (f32, f32) = (0.0, 1.0)
+    for _ in 0..90 {
+        ride(mut t, 1)
+        let body = of(t.s, t.body)
+        let way = body.velocity.normalize_or_zero()
+        let nose = body.rotation.mul_vec3(math.Vec3.Z)
+        if body.velocity.length() > 3.0 { widest = std.num.max(
+            widest,
+            std.f32.acos(std.f32.clamp(way.dot(nose), -1.0, 1.0)),
+        ) }
+        lowest = std.num.min(lowest, level(t))
+    }
+    assert widest > 0.5 && lowest > 0.95
+    // Without it the nose goes nearly where the car does.
+    let calm = car_on(Material.PLAIN)
+    let _ = calm.s.world.edit(calm.body, { mut body => body.velocity = vec(0.0, 0.0, 18.0) })
+    ride(mut calm, 10)
+    calm.car.steer = 0.6
+    ride(mut calm, 60)
+    let body = of(calm.s, calm.body)
+    assert body.velocity.normalize_or_zero().dot(body.rotation.mul_vec3(math.Vec3.Z)) > 0.97
+}
+
+test "physics.vehicles: parked on a hill it stays, and without a hand on it it rolls down" {
+    let s = empty_scene()
+    let tilt = math.Quat.from_rotation_x(0.25)
+    let floor = Body.fixed(.Box(vec(50.0, 1.0, 100.0)), tilt.mul_vec3(math.Vec3.NEG_Y))
+    let _ = put_in(mut s, Body { rotation: tilt, ..floor })
+    let chassis = Body.loose(.Box(HALF_CAR), tilt.mul_vec3(vec(0.0, 0.8, 0.0)), 1.0).with_mass(1200.0)
+    let body = put_in(mut s, Body { rotation: tilt, ..chassis })
+    let t = Trip3 { s: move s, body, car: Vehicle.car(HALF_CAR) }
+    t.car.hand_brake = 1.0
+    ride(mut t, 120)
+    let from = of(t.s, t.body).position
+    // Whoever gets out leaves it in gear.
+    t.car.hand_brake = 0.0
+    ride(mut t, 600)
+    assert of(t.s, t.body).position.distance(from) < 0.05
+    let _ = t.s.world.push(t.body, tilt.mul_vec3(vec(0.0, 0.0, 600.0)))
+    ride(mut t, 240)
+    assert of(t.s, t.body).position.distance(from) > 3.0
+}
+
+test "physics.vehicles: kerbs, bumps and a jump off a ramp are survived on four wheels" {
+    let t = car_on(Material.PLAIN)
+    for i in 0..6u64 {
+        let z = 12.0 + i.to_f32() * 3.0
+        let _ = put_in(mut t.s, Body.fixed(.Box(vec(3.0, 0.06, 0.3)), vec(0.0, 0.0, z)))
+    }
+    let ramp = Hull.wedge(vec(3.0, 0.5, 3.0))
+    let _ = put_in(
+        mut t.s,
+        Body {
+            rotation: math.Quat.from_rotation_y(std.f32.PI)
+            ..Body.fixed(.Hull(ramp), vec(0.0, 0.5, 45.0))
+        },
+    )
+    let (highest, lowest): (f32, f32) = (0.0, 1.0)
+    let was_in_air = false
+    for _ in 0..600 {
+        t.car.gas = if pace(t) < 14.0 { 1.0 } else { 0.0 }
+        ride(mut t, 1)
+        highest = std.num.max(highest, of(t.s, t.body).position.y)
+        lowest = std.num.min(lowest, level(t))
+        if t.car.rolling.all({ one => one.ground.is_none() }) { was_in_air = true }
+    }
+    assert was_in_air && highest > 1.6 && highest < 4.5 && lowest > 0.8
+    assert of(t.s, t.body).position.z > 60.0 && level(t) > 0.999
+}
+
+test "physics.vehicles: a bicycle leans into its curve, or falls over" {
+    for balance in [1500.0f32, 0.0] {
+        let s = on_ground()
+        let frame = Body.loose(.Box(vec(0.12, 0.4, 0.6)), vec(0.0, 0.85, 0.0), 1.0).with_mass(90.0)
+        let body = put_in(
+            mut s,
+            Body { velocity: vec(0.0, 0.0, 6.0), rotation: math.Quat.from_rotation_z(0.03), ..frame },
+        )
+        let front = Wheel { at: vec(0.0, -0.45, 0.55), radius: 0.33, travel: 0.1, hertz: 3.0, steers: 1.0 }
+        let rear = Wheel { at: vec(0.0, -0.45, -0.55), radius: 0.33, travel: 0.1, hertz: 3.0, drives: 1.0 }
+        let bike = Vehicle {
+            balance
+            pull: 200.0
+            drag: 10.0
+            power: 400.0
+            most_steer: 0.25
+            ..Vehicle.new([front, rear])
+        }
+        let t = Trip3 { s: move s, body, car: move bike }
+        ride(mut t, 60)
+        t.car.gas = 0.5
+        t.car.steer = 0.7
+        ride(mut t, 150)
+        let up = of(t.s, t.body).rotation.mul_vec3(math.Vec3.Y)
+        if balance == 0.0 {
+            assert up.y < 0.6
+            continue
+        }
+        // To the left, where the middle of the circle is.
+        let left = of(t.s, t.body).rotation.mul_vec3(math.Vec3.X)
+        assert up.y > 0.8 && up.y < 0.999 && left.y < -0.03
+        assert pace(t) > 4.0
+    }
+}
+
+test "physics.vehicles: a car on a loose raft pushes it back as it sets off, and both count" {
+    let s = empty_scene()
+    s.world.gravity = vec(0.0, -9.81, 0.0)
+    let _ = put_in(mut s, Body { friction: 0.0, ..Body.fixed(.Box(vec(500.0, 1.0, 500.0)), math.Vec3.NEG_Y) })
+    let raft = put_in(
+        mut s,
+        Body {
+            friction: 0.0
+            ..Body.loose(.Box(vec(3.0, 0.2, 10.0)), vec(0.0, 0.2, 0.0), 1.0).with_mass(3000.0)
+        },
+    )
+    let _ = s.world.edit(raft, { mut body => body.friction = 0.02 })
+    let body = put_in(mut s, Body.loose(.Box(HALF_CAR), vec(0.0, 1.2, 0.0), 1.0).with_mass(1200.0))
+    let t = Trip3 { s: move s, body, car: Vehicle.car(HALF_CAR) }
+    t.car.wheels[2].grip = 5.0
+    t.car.wheels[3].grip = 5.0
+    ride(mut t, 60)
+    t.car.gas = 0.3
+    ride(mut t, 60)
+    let (one, other) = (of(t.s, t.body).velocity.z, of(t.s, raft).velocity.z)
+    assert one > 0.5 && other < -0.1 && abs(1200.0 * one + 3000.0 * other) < 600.0
+}

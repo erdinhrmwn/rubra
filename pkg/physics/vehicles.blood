@@ -1,0 +1,401 @@
+/// Cars and others on wheels. The body is a loose thing like any other, and its wheels are springs that feel
+/// for the ground below them and tyres that hold it there, up to as much as they can.
+///
+/// A vehicle drives towards the `z` of its body, and its `y` is up.
+namespace rubra.physics
+
+/// Where a wheel feels for the ground, ahead of its middle and behind it, as parts of its radius.
+priv const FEELERS: [f32; 3] = [0.0, 0.6, -0.6]
+/// Slower than this a brake holds a vehicle where it is, in metres per second.
+priv const CREEP: f32 = 0.05
+/// How much of its hold a tyre keeps that slides.
+priv const SLIDING_PART: f32 = 0.75
+/// How fast a wheel comes to the speed of the ground, or away from it when it slips, in a second.
+priv const WHEEL_CHANGE: f32 = 12.0
+/// The least that counts as weight on a wheel, as the ground may be met at a slant.
+priv const LEAST_UPRIGHT: f32 = 0.2
+
+/// A wheel, as seen from the body of its vehicle.
+@derive(Copy)
+pub struct Wheel {
+    /// The middle of the wheel when its spring is pressed together as far as it goes.
+    pub at: math.Vec3
+    pub radius: f32 = 0.35
+    pub width: f32 = 0.25
+    /// How far the spring lets it down from there.
+    pub travel: f32 = 0.25
+    /// How often the vehicle bobs on its springs in a second, and how much of that is lost: at 1 it does not
+    /// swing on.
+    pub hertz: f32 = 2.2
+    pub damping: f32 = 0.55
+    /// How far it turns with the steering, as a part of `Vehicle.most_steer`. Below 0 it turns the other way,
+    /// as rear wheels do that steer as well.
+    pub steers: f32 = 0.0
+    /// Its part of the motor's pull, and of the brakes. The hand brake only works on some.
+    pub drives: f32 = 0.0
+    pub brakes: f32 = 1.0
+    pub has_hand_brake: bool = false
+    /// How well the tyre holds, beside the friction of the ground: 1 is a road car.
+    pub grip: f32 = 1.0
+}
+
+/// What a wheel does since the last `drive`.
+@derive(Copy)
+pub struct Rolling {
+    /// What it stands on, if it does.
+    pub ground: Option<rubra.core.Entity> = .None
+    pub material: Material = Material.PLAIN
+    /// Where it touches the ground, and the way out of that.
+    pub at: math.Vec3 = math.Vec3.ZERO
+    pub normal: math.Vec3 = math.Vec3.Y
+    /// How far the spring lets it down now.
+    pub down: f32 = 0.0
+    /// Newtons with which it stands on the ground.
+    pub load: f32 = 0.0
+    /// Radians, for a picture: how it is steered, and how far it has turned.
+    pub steer: f32 = 0.0
+    pub turned: f32 = 0.0
+    /// Radians per second. Faster than the ground goes by when it spins, and slower when it is locked.
+    pub spin: f32 = 0.0
+    /// How fast the tyre slides over the ground, in metres per second. For marks, smoke and squealing.
+    pub slip: f32 = 0.0
+}
+
+/// Something on wheels. Set `gas`, `brake`, `hand_brake` and `steer` as somebody drives, and call `drive`
+/// before each step of the world.
+pub struct Vehicle {
+    /// Forwards up to 1, and backwards down to -1.
+    pub gas: f32 = 0.0
+    /// From 0 to 1.
+    pub brake: f32 = 0.0
+    pub hand_brake: f32 = 0.0
+    /// From -1 for right to 1 for left.
+    pub steer: f32 = 0.0
+
+    pub wheels: Vec<Wheel>
+    /// What each wheel does now, in the same order.
+    pub rolling: Vec<Rolling>
+    /// The most that the motor pulls with, in newtons, and its power in watts, which counts when it is fast.
+    pub pull: f32 = 9000.0
+    pub power: f32 = 110_000.0
+    /// The most that all brakes together hold with, in newtons, and what rolls out without gas.
+    pub stops: f32 = 10_000.0
+    pub drag: f32 = 200.0
+    /// How far the front wheels turn when it stands, in radians, and at `fast` metres per second and more.
+    pub most_steer: f32 = 0.6
+    pub fast_steer: f32 = 0.12
+    pub fast: f32 = 40.0
+    /// How fast they get there, in radians per second.
+    pub steer_speed: f32 = 2.5
+    /// How much it leans in curves, from 0 for not at all to 1 for as much as it really would.
+    pub roll: f32 = 0.4
+    /// For what has wheels in one line: how strongly it keeps upright, in newton metres for each radian. It
+    /// leans into curves then.
+    pub balance: f32 = 0.0
+}
+
+/// A vehicle with these wheels.
+pub fn Vehicle.new(wheels: Vec<Wheel>) -> Vehicle {
+    for wheel in wheels {
+        assert wheel.radius > 0.0 && wheel.travel >= 0.0 && wheel.hertz > 0.0 && wheel.damping >= 0.0
+    }
+    Vehicle { wheels: wheels.clone(), rolling: [ Rolling { down: wheel.travel } for wheel in wheels ] }
+}
+
+/// A car whose body is a box with half of this size. The front wheels steer, and the rear ones drive.
+///
+///     let half = math.Vec3.new(0.9, 0.35, 2.1)
+///     world.add(car, rubra.physics.Body.loose(.Box(half), place, 1.0).with_mass(1200.0))
+///     let vehicle = rubra.physics.Vehicle.car(half)
+pub fn Vehicle.car(half: math.Vec3, radius: f32 = 0.35) -> Vehicle requires half.x > 0.0 && half.y > 0.0
+    && half.z > 0.0 && radius > 0.0 {
+    let wheels: Vec<Wheel> = []
+    for (ahead, side) in [(1.0f32, 1.0f32), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+        let is_front = ahead > 0.0
+        wheels.push(Wheel {
+            at: math.Vec3.new(half.x * 0.88 * side, -half.y * 0.5, half.z * 0.65 * ahead)
+            radius
+            width: radius * 0.65
+            travel: radius * 0.7
+            steers: if is_front { 1.0 } else { 0.0 }
+            drives: if is_front { 0.0 } else { 0.5 }
+            brakes: if is_front { 0.3 } else { 0.2 }
+            has_hand_brake: !is_front
+        })
+    }
+    Vehicle.new(wheels)
+}
+
+/// Lets a vehicle drive during the next step of `seconds`. `entity` is its loose body. Call it before each
+/// step. Returns whether there is such a body.
+pub fn Vehicle.drive(
+    mut car: Vehicle,
+    mut world: World,
+    entity: rubra.core.Entity,
+    seconds: f32,
+) -> bool requires seconds > 0.0 && car.rolling.len() == car.wheels.len() {
+    let .Some(slot) = loose_slot(world, entity) else { return false }
+    if world.states[slot].sleeps {
+        // Whoever parked it is left alone until somebody gives gas.
+        if car.gas == 0.0 { return true }
+        wake(mut world, slot)
+    }
+    let pose = world.states[slot].pose
+    let ahead_speed = world.bodies[slot].velocity.dot(pose.z)
+    turn_wheels(mut car, std.f32.abs(ahead_speed), seconds)
+
+    let search = Search { ..Search.like(world.bodies[slot].filter) }
+    search.skip = .Some(entity)
+    let standing: u64 = 0
+    for i in 0..car.wheels.len() {
+        feel_ground(mut car.rolling[i], world, car.wheels[i], pose, search)
+        if car.rolling[i].ground.is_some() { standing += 1 }
+    }
+    for i in 0..car.wheels.len() {
+        if car.rolling[i].ground.is_some() {
+            hold_wheel(mut car, mut world, slot, i, standing, seconds)
+        } else {
+            spin_free(mut car, i, ahead_speed, seconds)
+        }
+        car.rolling[i].turned = within_a_turn(car.rolling[i].turned + car.rolling[i].spin * seconds)
+    }
+    if car.balance > 0.0 && standing > 0 { keep_upright(car, mut world, slot, ahead_speed) }
+    true
+}
+
+/// How fast it goes the way it looks, in metres per second. Below 0 it goes backwards.
+pub fn Vehicle.speed(car: Vehicle, body: Body) -> f32 {
+    let _ = car
+    body.velocity.dot(body.rotation.mul_vec3(math.Vec3.Z))
+}
+
+/// Where a wheel is, how it is steered and how far it has turned, to draw it with its axle along `x`.
+pub fn Vehicle.placing(
+    car: Vehicle,
+    wheel: u64,
+    body: Body,
+) -> rubra.core.Placing requires wheel < car.wheels.len() {
+    let rolling = car.rolling[wheel]
+    let at = car.wheels[wheel].at.sub(math.Vec3.Y.scale(rolling.down))
+    let turn = math.Quat.from_rotation_y(rolling.steer).mul(math.Quat.from_rotation_x(rolling.turned))
+    rubra.core.Placing { position: body.to_world(at), rotation: body.rotation.mul(turn) }
+}
+
+/// Brings the wheels to where the steering wants them. In a curve the inner one turns more, as its circle is
+/// smaller.
+priv fn turn_wheels(mut car: Vehicle, speed: f32, seconds: f32) {
+    let part = std.f32.clamp(speed / car.fast, 0.0, 1.0)
+    let most = car.most_steer + (car.fast_steer - car.most_steer) * std.f32.sqrt(part)
+    let wanted = std.f32.clamp(car.steer, -1.0, 1.0) * most
+    // The line across which it turns goes through the middle of the wheels that do not steer.
+    let (fixed, count): (f32, f32) = (0.0, 0.0)
+    for wheel in car.wheels {
+        if wheel.steers == 0.0 {
+            fixed += wheel.at.z
+            count += 1.0
+        }
+    }
+    if count > 0.0 { fixed /= count }
+    for i in 0..car.wheels.len() {
+        let wheel = car.wheels[i]
+        let angle = wanted * wheel.steers
+        let long = std.f32.abs(wheel.at.z - fixed)
+        if angle != 0.0 && count > 0.0 && long > 0.0 {
+            let radius = long / std.f32.tan(std.f32.abs(angle))
+            // To the left lies `x`.
+            let side = if angle > 0.0 { wheel.at.x } else { -wheel.at.x }
+            let own = std.f32.atan2(long, std.num.max(radius - side, 0.05))
+            angle = if angle > 0.0 { own } else { -own }
+        }
+        let most_now = car.steer_speed * seconds
+        let change = std.f32.clamp(angle - car.rolling[i].steer, -most_now, most_now)
+        car.rolling[i].steer += change
+    }
+}
+
+/// Finds the ground below a wheel with three rays, so that it rolls over an edge as something round does.
+priv fn feel_ground(mut rolling: Rolling, world: World, wheel: Wheel, pose: Pose, search: Search) {
+    rolling.ground = .None
+    rolling.load = 0.0
+    let down = pose.y.neg()
+    let (sine, cosine) = std.f32.sin_cos(rolling.steer)
+    let ahead = pose.z.scale(cosine).add(pose.x.scale(sine))
+    // From a radius above the wheel at its highest, so that it does not begin below the ground.
+    let top = placed(pose, wheel.at).add(pose.y.scale(wheel.radius))
+    let least = wheel.travel
+    for part in FEELERS {
+        let bottom = wheel.radius * std.f32.sqrt(1.0 - part * part)
+        let from = top.add(ahead.scale(part * wheel.radius))
+        let hit = world.raycast(from, down, wheel.radius + wheel.travel + bottom, search)
+        let .Some(met) = hit else { continue }
+        let height = met.distance - wheel.radius - bottom
+        if height >= least || met.normal.dot(pose.y) < LEAST_UPRIGHT { continue }
+        least = std.num.max(height, 0.0)
+        rolling.ground = .Some(met.entity)
+        rolling.material = met.material
+        rolling.at = met.at
+        rolling.normal = met.normal
+    }
+    rolling.down = least
+}
+
+/// Pushes a vehicle up at a wheel with its spring, and along the ground as far as the tyre holds.
+priv fn hold_wheel(
+    mut car: Vehicle,
+    mut world: World,
+    slot: u64,
+    i: u64,
+    standing: u64,
+    seconds: f32,
+) {
+    let (wheel, rolling) = (car.wheels[i], car.rolling[i])
+    let state: view State = world.states[slot]
+    let (pose, middle) = (state.pose, state.middle)
+    let on = slot_in(world, rolling.ground ?? NOBODY) ?? 0
+    let gone = speed_at(world, slot, rolling.at).sub(speed_at(world, on, rolling.at))
+
+    // The spring carries its part of the vehicle.
+    let mass = world.bodies[slot].mass / car.wheels.len().to_f32()
+    let omega = 2.0 * std.f32.PI * wheel.hertz
+    let pressed = wheel.travel - rolling.down
+    let closing = -gone.dot(rolling.normal)
+    let force = mass * (omega * omega * pressed + 2.0 * wheel.damping * omega * closing)
+    // At its end it is as hard as the ground.
+    if rolling.down <= 0.0 && closing > 0.0 { force += mass * closing / seconds }
+    let load = std.num.max(force, 0.0)
+
+    let (sine, cosine) = std.f32.sin_cos(rolling.steer)
+    let heading = pose.z.scale(cosine).add(pose.x.scale(sine))
+    let ahead = heading.sub(rolling.normal.scale(heading.dot(rolling.normal))).normalize_or_zero()
+    let side = quick_cross(rolling.normal, ahead)
+    let (along, across) = (gone.dot(ahead), gone.dot(side))
+    // What its weight would add in this step on a slope has to be held as well, or it creeps down.
+    let falls = world.gravity.scale(world.bodies[slot].weightiness * seconds)
+    let (along_soon, across_soon) = (along + falls.dot(ahead), across + falls.dot(side))
+    let share = 1.0 / std.num.max(standing, 1).to_f32()
+    // Along the ground it is pushed higher up than where the tyre is, or it would fall over in every curve.
+    // What leans into its curve is held by that at the ground, where its weight pulls the other way.
+    let roll = if car.balance > 0.0 { 1.0 } else { car.roll }
+    let up_there = rolling.at.add(pose.y.scale(middle.sub(rolling.at).dot(pose.y) * (1.0 - roll)))
+
+    // What the driver wants, and what it takes to stop.
+    let wanted = motor_pull(car, along) * wheel.drives
+    let whole_brake = std.f32.clamp(car.brake, 0.0, 1.0) * car.stops * wheel.brakes
+    if wheel.has_hand_brake { whole_brake += std.f32.clamp(car.hand_brake, 0.0, 1.0) * car.stops * 0.5 }
+    let slows = whole_brake + car.drag * share
+    // A parked car does not roll away.
+    if car.gas == 0.0 && std.f32.abs(along) < CREEP { slows += car.stops * share }
+    let to_rest = std.f32.abs(along_soon) * mass_along(world, slot, up_there, ahead) * share / seconds
+    let brake = std.num.min(slows, to_rest)
+    let pull_ahead = wanted - std.f32.copysign(brake, along_soon)
+    let pull_aside = -across_soon * mass_along(world, slot, up_there, side) * share / seconds
+
+    let holds = load * wheel.grip * std.f32.sqrt(world.bodies[on].friction / Surface {}.friction)
+    let asked = std.f32.hypot(pull_ahead, pull_aside)
+    // A brake that would hold harder than the tyre can locks the wheel.
+    let is_locked = whole_brake > holds && std.f32.abs(along) > CREEP
+    let slides = asked > holds || is_locked
+    if slides {
+        if is_locked {
+            // It slides on the way it goes, whichever way the wheel points.
+            let fast = std.num.max(std.f32.hypot(along, across), CREEP)
+            pull_ahead = -along / fast * holds * SLIDING_PART
+            pull_aside = -across / fast * holds * SLIDING_PART
+        } else {
+            let part = holds * SLIDING_PART / asked
+            pull_ahead *= part
+            pull_aside *= part
+        }
+    }
+    let ground_push = ahead.scale(pull_ahead).add(side.scale(pull_aside))
+
+    pull_quietly(mut world, slot, rolling.normal.scale(load), rolling.at)
+    pull_quietly(mut world, slot, ground_push, up_there)
+    if world.states[on].is_loose {
+        pull_on(mut world, on, rolling.normal.scale(-load).sub(ground_push), quick_cross(
+            rolling.at.sub(world.states[on].middle),
+            rolling.normal.scale(-load).sub(ground_push),
+        ))
+    }
+
+    // How fast the wheel turns: with the ground, unless it is locked or spins.
+    let rolls = along / wheel.radius
+    let goal = rolls
+    if is_locked { goal = 0.0 }
+    let spins = slides && !is_locked && std.f32.abs(wanted) > holds * SLIDING_PART
+    if spins { goal = rolls + std.f32.copysign(8.0 / wheel.radius, wanted) }
+    let change = std.num.min(WHEEL_CHANGE * seconds, 1.0)
+    let spin = if slides { rolling.spin + (goal - rolling.spin) * change } else { rolls }
+    car.rolling[i].spin = spin
+    car.rolling[i].load = load
+    car.rolling[i].slip = if slides { std.f32.hypot(spin * wheel.radius - along, across) } else { 0.0 }
+}
+
+/// What the motor pulls with at this speed. It only slows down what goes the other way.
+priv fn motor_pull(car: Vehicle, along: f32) -> f32 {
+    let gas = std.f32.clamp(car.gas, -1.0, 1.0)
+    let speed = std.f32.abs(along)
+    let most = if gas * along > 0.0
+        && speed > 1.0 { std.num.min(car.pull, car.power / speed) } else { car.pull }
+    gas * most
+}
+
+/// A wheel in the air turns with the motor, or runs out.
+priv fn spin_free(mut car: Vehicle, i: u64, speed: f32, seconds: f32) {
+    let wheel = car.wheels[i]
+    let goal = car.rolling[i].spin * 0.9
+    if car.gas != 0.0 && wheel.drives > 0.0 { goal = std.f32.copysign(
+        std.f32.abs(speed) + 15.0,
+        car.gas,
+    ) / wheel.radius }
+    let is_held = car.brake > 0.0 && wheel.brakes > 0.0 || car.hand_brake > 0.0 && wheel.has_hand_brake
+    if is_held { goal = 0.0 }
+    car.rolling[i].spin += (goal - car.rolling[i].spin) * std.num.min(WHEEL_CHANGE * 0.25 * seconds, 1.0)
+    car.rolling[i].slip = 0.0
+}
+
+/// Holds something with its wheels in one line upright, and leans it into its curves.
+priv fn keep_upright(car: Vehicle, mut world: World, slot: u64, speed: f32) {
+    let state: view State = world.states[slot]
+    let pose = state.pose
+    let up = world.gravity.neg().try_normalize() ?? math.Vec3.Y
+    let turning = world.bodies[slot].spin.dot(up)
+    // As far as the push outwards and the weight together point.
+    let lean = std.f32.atan2(speed * turning, std.num.max(world.gravity.length(), 0.1))
+    let wanted = math.Quat.from_axis_angle(pose.z, -lean).mul_vec3(up)
+    let away = quick_cross(pose.y, wanted).dot(pose.z)
+    let spin = world.bodies[slot].spin.dot(pose.z)
+    let inertia = 1.0 / std.num.max(state.inv_inertia.z, 0.000001)
+    let damping = 2.0 * std.f32.sqrt(car.balance * inertia)
+    world.pulls.push(Pull {
+        slot: slot.to_u32()
+        force: math.Vec3.ZERO
+        torque: pose.z.scale(car.balance * away - damping * spin)
+    })
+}
+
+/// Pulls at a body without waking it for longer than it moves by itself, so that a parked car falls asleep.
+priv fn pull_quietly(mut world: World, slot: u64, force: math.Vec3, at: math.Vec3) {
+    let torque = quick_cross(at.sub(world.states[slot].middle), force)
+    if !force.is_finite() || !torque.is_finite() { return }
+    world.pulls.push(Pull { slot: slot.to_u32(), force, torque })
+}
+
+/// How fast a point of a body moves.
+priv fn speed_at(world: World, slot: u64, point: math.Vec3) -> math.Vec3 {
+    let body: view Body = world.bodies[slot]
+    body.velocity.add(quick_cross(body.spin, point.sub(world.states[slot].middle)))
+}
+
+/// How heavy a body feels when it is pushed at a point along a line.
+priv fn mass_along(world: World, slot: u64, point: math.Vec3, line: math.Vec3) -> f32 {
+    let state: view State = world.states[slot]
+    let lever = quick_cross(point.sub(state.middle), line)
+    let turns = turned_under(world, slot, lever).dot(lever)
+    1.0 / std.num.max(state.inv_mass + turns, 0.0000001)
+}
+
+priv fn within_a_turn(angle: f32) -> f32 {
+    let whole = 2.0 * std.f32.PI
+    angle - whole * std.f32.floor(angle / whole)
+}

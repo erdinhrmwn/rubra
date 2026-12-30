@@ -2255,6 +2255,157 @@ world.step_on_threads(1.0 / 60.0)
 ```
 Whoever calls it needs `std.tasks.Tasks`, for which `main` provides `std.tasks.PoolTasks`.
 
+## Wheel
+
+```blood
+@derive(Copy)
+pub struct Wheel {
+    /// The middle of the wheel when its spring is pressed together as far as it goes.
+    pub at: math.Vec3
+    pub radius: f32 = 0.35
+    pub width: f32 = 0.25
+    /// How far the spring lets it down from there.
+    pub travel: f32 = 0.25
+    /// How often the vehicle bobs on its springs in a second, and how much of that is lost: at 1 it does not
+    /// swing on.
+    pub hertz: f32 = 2.2
+    pub damping: f32 = 0.55
+    /// How far it turns with the steering, as a part of `Vehicle.most_steer`. Below 0 it turns the other way,
+    /// as rear wheels do that steer as well.
+    pub steers: f32 = 0.0
+    /// Its part of the motor's pull, and of the brakes. The hand brake only works on some.
+    pub drives: f32 = 0.0
+    pub brakes: f32 = 1.0
+    pub has_hand_brake: bool = false
+    /// How well the tyre holds, beside the friction of the ground: 1 is a road car.
+    pub grip: f32 = 1.0
+}
+```
+
+A wheel, as seen from the body of its vehicle.
+
+## Rolling
+
+```blood
+@derive(Copy)
+pub struct Rolling {
+    /// What it stands on, if it does.
+    pub ground: Option<rubra.core.Entity> = .None
+    pub material: Material = Material.PLAIN
+    /// Where it touches the ground, and the way out of that.
+    pub at: math.Vec3 = math.Vec3.ZERO
+    pub normal: math.Vec3 = math.Vec3.Y
+    /// How far the spring lets it down now.
+    pub down: f32 = 0.0
+    /// Newtons with which it stands on the ground.
+    pub load: f32 = 0.0
+    /// Radians, for a picture: how it is steered, and how far it has turned.
+    pub steer: f32 = 0.0
+    pub turned: f32 = 0.0
+    /// Radians per second. Faster than the ground goes by when it spins, and slower when it is locked.
+    pub spin: f32 = 0.0
+    /// How fast the tyre slides over the ground, in metres per second. For marks, smoke and squealing.
+    pub slip: f32 = 0.0
+}
+```
+
+What a wheel does since the last `drive`.
+
+## Vehicle
+
+```blood
+pub struct Vehicle {
+    /// Forwards up to 1, and backwards down to -1.
+    pub gas: f32 = 0.0
+    /// From 0 to 1.
+    pub brake: f32 = 0.0
+    pub hand_brake: f32 = 0.0
+    /// From -1 for right to 1 for left.
+    pub steer: f32 = 0.0
+
+    pub wheels: Vec<Wheel>
+    /// What each wheel does now, in the same order.
+    pub rolling: Vec<Rolling>
+    /// The most that the motor pulls with, in newtons, and its power in watts, which counts when it is fast.
+    pub pull: f32 = 9000.0
+    pub power: f32 = 110_000.0
+    /// The most that all brakes together hold with, in newtons, and what rolls out without gas.
+    pub stops: f32 = 10_000.0
+    pub drag: f32 = 200.0
+    /// How far the front wheels turn when it stands, in radians, and at `fast` metres per second and more.
+    pub most_steer: f32 = 0.6
+    pub fast_steer: f32 = 0.12
+    pub fast: f32 = 40.0
+    /// How fast they get there, in radians per second.
+    pub steer_speed: f32 = 2.5
+    /// How much it leans in curves, from 0 for not at all to 1 for as much as it really would.
+    pub roll: f32 = 0.4
+    /// For what has wheels in one line: how strongly it keeps upright, in newton metres for each radian. It
+    /// leans into curves then.
+    pub balance: f32 = 0.0
+}
+```
+
+Something on wheels. Set `gas`, `brake`, `hand_brake` and `steer` as somebody drives, and call `drive`
+before each step of the world.
+
+## Vehicle.new
+
+```blood
+pub fn Vehicle.new(wheels: Vec<Wheel>) -> Vehicle
+```
+
+A vehicle with these wheels.
+
+## Vehicle.car
+
+```blood
+pub fn Vehicle.car(half: math.Vec3, radius: f32 = 0.35) -> Vehicle requires half.x > 0.0 && half.y > 0.0
+&& half.z > 0.0 && radius > 0.0
+```
+
+A car whose body is a box with half of this size. The front wheels steer, and the rear ones drive.
+
+```blood
+let half = math.Vec3.new(0.9, 0.35, 2.1)
+world.add(car, rubra.physics.Body.loose(.Box(half), place, 1.0).with_mass(1200.0))
+let vehicle = rubra.physics.Vehicle.car(half)
+```
+
+## Vehicle.drive
+
+```blood
+pub fn Vehicle.drive(
+    mut car: Vehicle,
+    mut world: World,
+    entity: rubra.core.Entity,
+    seconds: f32,
+) -> bool requires seconds > 0.0 && car.rolling.len() == car.wheels.len()
+```
+
+Lets a vehicle drive during the next step of `seconds`. `entity` is its loose body. Call it before each
+step. Returns whether there is such a body.
+
+## Vehicle.speed
+
+```blood
+pub fn Vehicle.speed(car: Vehicle, body: Body) -> f32
+```
+
+How fast it goes the way it looks, in metres per second. Below 0 it goes backwards.
+
+## Vehicle.placing
+
+```blood
+pub fn Vehicle.placing(
+    car: Vehicle,
+    wheel: u64,
+    body: Body,
+) -> rubra.core.Placing requires wheel < car.wheels.len()
+```
+
+Where a wheel is, how it is steered and how far it has turned, to draw it with its axle along `x`.
+
 ## World
 
 ```blood

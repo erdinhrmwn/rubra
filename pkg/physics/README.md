@@ -220,6 +220,27 @@ let _ = world.edit_joint(axle, { mut j => j.motor_speed = wind * 0.3 })
 With `hertz` they have a spring that drives them to `goal`, a shoulder one that brings it back to rest, and what holds firmly otherwise gives way. It swings so often in a second whatever
 hangs on it. `damping` says how much of that is lost: at 0 it swings on and on, and at 1 it comes back without swinging over.
 
+### Drive a car
+
+A `Vehicle` puts a loose body on wheels, which are springs with tyres. It drives towards the `z` of its body. `Vehicle.car` makes one for a box of any size, and `Vehicle.new` takes any
+wheels: six of them, two in a line that `balance` keeps upright, or a trailer without a motor on a `Joint.ball`.
+
+<!-- at hand: mut world: rubra.physics.World, car: rubra.core.Entity, gas: f32, brake: f32, steer: f32, seconds: f32 -->
+```blood
+let half = math.Vec3.new(0.9, 0.35, 2.1)
+world.add(car, rubra.physics.Body.loose(.Box(half), math.Vec3.Y, 1.0).with_mass(1200.0))
+let vehicle = rubra.physics.Vehicle.car(half)
+
+// Before each step:
+vehicle.gas = gas
+vehicle.brake = brake
+vehicle.steer = steer
+let _ = vehicle.drive(mut world, car, seconds)
+```
+
+`gas` goes from -1 to 1, and `steer` from -1 for right to 1 for left. `Vehicle.placing` says where to draw a wheel, and `Vehicle.rolling` how each one stands: on what, how hard, and how fast
+it slips, for marks, smoke and squealing. What a wheel holds with is its `grip` and the friction of the ground, so ice is slippery. In `rubra.scene` a call of `give_wheels` does the rest.
+
 ### Let somebody fall
 
 `Limbs` are the parts of somebody, given as they stand at rest: ten of them from `Limbs.person`, or your own from `Limbs.new`. A `Ragdoll` puts them into a world, where they follow a
@@ -311,6 +332,7 @@ A joint shows where it holds both, and the line that it turns around or goes alo
 - Joints push one after the other and give way a little: a chain of 30 links gets 3% longer under its own weight, 4% with ten times the weight of a link at its end, and 15% with a hundred
   times. Heavier links or fewer of them hold better.
 - What whirls at 30 m/s one metre from its hinge is 3 cm further out than it should be, and loses half of its speed in ten seconds.
+- A vehicle has no gears, and its body alone meets what stands in the way: a wheel feels only for the ground below it.
 - A hinge knows its angle only within half a turn, so its limits lie there as well. A shoulder leans by at least 0.01 radians.
 - Ground has one side, the one from which its triangles go against the clock. Whoever is behind it falls on. It cannot fall itself, nor be part of a compound.
 - Of something fast only the middle is kept from going through the ground within a step. The rest of it is pushed out in the next one.
@@ -356,5 +378,5 @@ shows it again.
 
 | Stage | |
 |---:|---|
-| 8b | `physics.cloth`, `physics.vehicles` |
+| 8b | `physics.cloth` |
 | 8c | `physics.terrain` |

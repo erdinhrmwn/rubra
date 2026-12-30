@@ -288,6 +288,25 @@ if stage.has_fallen(hero) { let _ = stage.rise(hero, 0.6) }
 - Limbs of somebody who fell are bodies of their own. `thing_of` says whose they are.
 - `give_own_limbs` takes any others, such as those of a horse.
 
+### Drive a car
+
+<!-- at hand: mut stage: rubra.scene.Stage, window: rubra.headless.Window -->
+```blood
+let half = math.Vec3.new(0.9, 0.35, 2.1)
+let car = stage.add(rubra.physics.Body.loose(.Box(half), math.Vec3.Y, 1.0).with_mass(1200.0))
+let _ = stage.give_wheels(car, rubra.physics.Vehicle.car(half))
+
+// In each frame:
+let arrows = window.input.arrows()
+let _ = stage.vehicles.edit(car, { mut c =>
+    c.gas = arrows.y
+    c.steer = -arrows.x
+    c.hand_brake = if window.input.is_down(.Space) { 1.0 } else { 0.0 }
+})
+```
+
+Black tyres are seen, or the look that `give_wheels` gets, such as a model whose axle lies along `x`. `stage.vehicles.get(car)` tells how each wheel rolls and slips.
+
 ### Build a level
 
 [docs/levels.md](../../docs/levels.md) says how a level is written. `level_reader` knows all components of Rubra, and a game names its own to it. `build` puts everything on the stage, and gives the entity of each of `level.things`.
