@@ -10,7 +10,7 @@ Pages without a link are not written yet. They come with the stage behind them.
 | [Vectors and turns](vectors.md) | say where something is, and where it goes | 1 |
 | [When something is wrong](wrong.md) | look up a message, or what is seen on the screen | 3 |
 | [Making assets](assets.md) | make a crate with its wood, and know the tool for everything else | 6a |
-| [Trees, rocks and plants](plants.md) | plant a small wood | 6a |
+| [Trees, rocks and plants](plants.md) | plant a small wood, also on hills | 6a |
 | [Surfaces and skies](surfaces.md) | have grass, bricks and clouds, and pack them for the card | 6a |
 | [Animals and monsters](creatures.md) | let a skeleton walk, and find a fox, a horse and a dragon | 6a |
 | [Making sounds](making-sounds.md) | have clicks, coins and a song of one's own | 6a |

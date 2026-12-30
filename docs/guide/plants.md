@@ -1,6 +1,6 @@
 # Trees, rocks and plants
 
-At the end of this page your crate stands in a small wood with a thousand things in it.
+At the end of this page your crate stands in a small wood, and the wood on hills.
 
 | From | What | In Rubra |
 |---|---|---|
@@ -60,6 +60,47 @@ for _ in 0..80 {
 - **The number in `Random.new` is the wood.** The same number gives the same trees in the same places, so a level needs to keep nothing else.
 - A wood of 1,186 trees, rocks, flowers and ferns took the card of an M5 9 ms, at 1200 by 700 dots.
 
+## The same wood on hills
+
+A `Terrain` is land from heights. This one has 129 of them in each direction, a metre apart, and is level in the middle, where one begins:
+
+```blood
+priv fn hills() -> rubra.draw.Terrain {
+    let heights: Vec<f32> = []
+    for row in 0..129u64 {
+        for column in 0..129u64 {
+            let (x, z) = (column.to_f32() - 64.0, row.to_f32() - 64.0)
+            let rise = std.num.clamp(std.f32.sqrt(x * x + z * z) / 30.0 - 0.2, 0.0, 1.0)
+            heights.push(rise * (2.0 + 2.0 * std.f32.sin(x * 0.15) * std.f32.cos(z * 0.15)))
+        }
+    }
+    rubra.draw.Terrain.of_heights(heights, 129) ?? rubra.draw.Terrain.nothing()
+}
+```
+
+Take out the ground that the game had, and the loop from above. `land` is `hills()`:
+
+<!-- at hand: mut stage: rubra.scene.Stage, oak: rubra.draw.ModelId, move land: rubra.draw.Terrain -->
+```blood
+let trees = land.spread(rubra.draw.Spread {
+    count: 80,
+    apart: 4.0,
+    most_slope: 0.5,
+    sunk: 0.1,
+    free: [(math.Vec3.ZERO, 8.0)],
+})
+let _ = stage.add_terrain(move land, rubra.scene.Look { colour: rubra.core.Colour.GREEN })
+for tree in trees {
+    let look = rubra.scene.Look.model(oak, 4.0 * tree.placing.scale.x)
+    look.placing.rotation = tree.placing.rotation
+    look.placing.position = math.Vec3.new(0.0, -1.5, 0.0)
+    let place = tree.placing.position.add(math.Vec3.new(0.0, 1.5, 0.0))
+    stage.add(rubra.physics.Body.fixed(.Box(math.Vec3.new(0.25, 1.5, 0.25)), place), look)
+}
+```
+
+`spread` leaves out what is too steep, and what is `free`: here eight metres around the beginning. Land can also come from a picture, and be dug while one plays: [`rubra.draw`](../../pkg/draw/README.md#land).
+
 ## The colours of Kenney
 
 Without the lines that change `colour` the trees are pale. The files of this kit have the numbers of a screen where glTF wants amounts of light. The power of 2.2 sets that right. Do it for this kit alone: whatever else you load has the
@@ -67,7 +108,7 @@ right numbers, and would get too dark.
 
 ## What comes later
 
-Leaves that move in the wind are there already, as a shader in [`rubra.draw`](../../pkg/draw/README.md). Land with hills comes in stage 8c, and with it `draw.scatter`, which puts trees by height and slope. Grass over wide land is in stage 18.
+Leaves that move in the wind are there already, as a shader in [`rubra.draw`](../../pkg/draw/README.md). Grass over wide land comes in stage 18.
 
 ## Try this
 
