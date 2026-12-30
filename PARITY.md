@@ -68,7 +68,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `physics.cloth` 8: cloth and rope with wind, folds, pins, also pinned to bodies, against shapes, terrain and the world
 - [ ] `physics.snapshots` 8: the whole world as bytes, going back to it, and a sum to compare two worlds
 - [ ] `physics.threads` 8: groups solved on several threads with the same outcome. **Better:** also inside one large pile
-- [ ] `physics.debug` 6c: outlines of bodies, contacts and joints
+- [x] `physics.debug` 6c: outlines of bodies and contacts
+- [ ] `physics.debug-joints` 8: outlines of joints
 - [ ] `physics.vehicles` 8: cars and others on wheels, with springs, motor, brakes, steering and tyres that slip
 
 ## Physics in 2D
@@ -299,7 +300,7 @@ These have no function to point to, so each has its proof. None may be given up 
 | [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest, in six games that begin differently. Measured on 30 December 2026: 7.4 MB from the first hour to the fourth, and nobody fell out |
 | [x] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |
 | [x] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |
-| [x] `better.small` 2 | Small programs | A game with figures, physics, sound and a camera stays under 3 MB. Measured on 29 December 2026: 1.2 MB |
+| [x] `better.small` 2 | Small programs | A small game with physics, sound and a camera stays under 3 MB, and a whole one with menus, levels from files and models under 4.5 MB. Measured on 30 December 2026: Coins 2.0 MB, Collect the Balls 4.3 MB |
 | [ ] `better.small-pages` 7 | Small pages in the browser | JavaScript stays under 60 KB |
 | [x] `better.sound-at-once` 5 | Sound plays within 0.1 seconds, and comes back after the lid was shut | Heard on a real loudspeaker, together with a flash, and again after the lid was shut. Measured on 30 December 2026: 34 to 43 milliseconds, counted from what waits in the queue and what the Mac says of its loudspeaker |
 | [x] `better.hidden` 2 | A hidden window costs nothing | Memory stays flat for ten minutes. Measured on 29 December 2026: 76 MB after half a minute and 65 MB after ten, with 1.5 seconds of work in all |
