@@ -34,11 +34,11 @@ The mixer knows no loudspeaker. The packages for each system, such as [rubra.mac
 `Clip.open` takes the bytes of WAV, FLAC, QOA, Ogg Vorbis or MP3, and tells which it is from the bytes themselves. A clip is ready in memory, so it suits what is short and
 played often.
 
-<!-- at hand: mut mixer: rubra.audio.Mixer, bytes: Vec<u8>, seconds: f32 -->
+<!-- at hand: mut mixer: rubra.audio.Mixer, bytes: Vec<u8>, seconds: f32; needs: std.sys.Stdio -->
 ```blood
 let clip = rubra.audio.Clip.open(bytes) catch {
     rubra.audio.BadFile { why } => {
-        dbg(why.clone())
+        std.sys.Stdio.eprintln(why)
         rubra.audio.Clip.made(.Blip)
     }
 }

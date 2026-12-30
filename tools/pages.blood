@@ -5,6 +5,7 @@
 ///
 ///     <!-- at hand: mut world: rubra.physics.World, crate: rubra.core.Entity -->
 ///
+/// A line above a program like "It prints `1 falls`" is held against what the program prints.
 /// What it needs of the system comes behind that, as in `; needs: rubra.macos.Host -->`.
 /// which holds for all pieces below it. A program below `<!-- opens a window -->` is compiled and not run, as
 /// nobody is there to close it.
@@ -14,6 +15,7 @@ namespace tools
 priv const PIECES: str = "dist/pages/all"
 priv const AT_HAND: str = "<!-- at hand: "
 priv const OPENS_WINDOW: str = "<!-- opens a window -->"
+priv const PRINTS: str = "It prints `"
 
 /// Code from a page, the line where it begins, and the name it gets.
 priv struct Piece {
@@ -23,6 +25,8 @@ priv struct Piece {
     code: str
     at_hand: str
     opens_window: bool
+    /// What the page says that a program prints.
+    prints: Option<str>
 }
 
 priv fn check_pages() needs { std.sys.Host } fails { Stop } {
@@ -42,10 +46,10 @@ priv fn check_pages() needs { std.sys.Host } fails { Stop } {
     let is_good = says_yes(["check", PIECES, "--all-errors"], pieces)?
     for piece in pieces {
         if !is_good || !is_program(piece) || piece.opens_window { continue }
-        is_good = says_yes(["run", "pages.${piece.name}.main"], pieces)?
+        is_good = runs_as_said(piece, pieces)?
     }
     std.sys.Fs.remove_tree(PIECES) catch { _ => fail Stop { why: "cannot take $PIECES away" } }
-    if !is_good { fail Stop { why: "code on a page does not work" } }
+    if !is_good { fail Stop { why: "code on a page does not work, or not as the page says" } }
     say("pages: ${pieces.len()} pieces of code work")
 }
 
@@ -79,11 +83,27 @@ priv fn says_yes(words: Vec<str>, pieces: Vec<Piece>) -> bool needs { std.sys.Ho
     false
 }
 
+/// Whether a program ends well, and prints what its page says.
+priv fn runs_as_said(piece: Piece, pieces: Vec<Piece>) -> bool needs { std.sys.Host } fails { Stop } {
+    let entry = "pages.${piece.name}.main"
+    let .Some(wanted) = piece.prints else { return says_yes(["run", entry], pieces)? }
+    let done = std.sys.Process.run_status(command_of([blood_name(), "run", entry.clone()])) catch {
+        why => fail Stop { why: "cannot run Blood: $why" }
+    }
+    // Once more for what Blood has to say about it.
+    if !(done.status is .Code(0)) { return says_yes(["run", entry], pieces)? }
+    if done.stdout.trim() == wanted { return true }
+    let printed = done.stdout.trim()
+    say("${piece.page}:${piece.line}: the page says `$wanted`, and the program prints `$printed`")
+    false
+}
+
 /// The pieces of Blood in a page.
 priv fn pieces_of(page: str, text: str) -> Vec<Piece> {
     let found: Vec<Piece> = []
     let code: Option<str> = .None
     let (at_hand, opens_window) = ("", false)
+    let prints: Option<str> = .None
     let begun: u64 = 0
     let lines = text.lines()
     for i in 0..lines.len() {
@@ -91,6 +111,7 @@ priv fn pieces_of(page: str, text: str) -> Vec<Piece> {
         let .Some(so_far) = code.clone() else {
             if line.starts_with(AT_HAND) { at_hand = line.replace(AT_HAND, "").replace(" -->", "") }
             if line == OPENS_WINDOW { opens_window = true }
+            if text_printed(line) is .Some(words) { prints = .Some(words) }
             if line == "```blood" {
                 code = .Some("")
                 begun = i + 2
@@ -107,14 +128,23 @@ priv fn pieces_of(page: str, text: str) -> Vec<Piece> {
                 code: so_far
                 at_hand: hand
                 opens_window
+                prints: prints.clone()
             })
             code = .None
             opens_window = false
+            prints = .None
             continue
         }
         code = .Some("$so_far$line\n")
     }
     found
+}
+
+/// What stands between the backticks after "It prints".
+priv fn text_printed(line: str) -> Option<str> {
+    let parts = line.split(PRINTS)
+    if parts.len() < 2 || !parts[1].contains("`") { return .None }
+    .Some(parts[1].split("`")[0].clone())
 }
 
 /// A name for a file and a namespace, such as `pkg_physics_readme_12`.
@@ -128,14 +158,25 @@ priv fn name_of(page: str, line: u64) -> str {
     "${out}_$line"
 }
 
-priv fn is_program(piece: Piece) -> bool { piece.code.starts_with("namespace ") }
+priv fn is_program(piece: Piece) -> bool { namespace_of(piece.code) is .Some(_) }
+
+/// Where the line with the namespace of a program begins. Only remarks may stand above it.
+priv fn namespace_of(code: str) -> Option<u64> {
+    let at: u64 = 0
+    for line in code.lines() {
+        if line.starts_with("namespace ") { return .Some(at) }
+        if !line.is_empty() && !line.starts_with("//") { return .None }
+        at += line.len() + 1
+    }
+    .None
+}
 
 /// The whole file for a piece.
 priv fn source_of(piece: Piece) -> str {
     let home = "namespace pages.${piece.name}\n"
-    if is_program(piece) {
-        let end = piece.code.find("\n") ?? piece.code.len()
-        return "$home${piece.code[std.num.min(end + 1, piece.code.len())..]}"
+    if namespace_of(piece.code) is .Some(begin) {
+        let end = piece.code.find_from("\n", begin) ?? piece.code.len()
+        return "${piece.code[0..begin]}$home${piece.code[std.num.min(end + 1, piece.code.len())..]}"
     }
     if has_declarations(piece.code) { return "$home\n${piece.code}" }
     // What comes after a semicolon is what the function needs, such as "; needs: rubra.macos.Host".

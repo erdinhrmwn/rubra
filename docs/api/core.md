@@ -1645,6 +1645,20 @@ pub fn Owners.version(all: Owners) -> u64
 
 A number that is another one whenever a row came, went or moved.
 
+## without_rest
+
+```blood
+pub fn without_rest(file: [u8]) -> [u8]
+```
+
+The same picture without what lies behind the end of a PNG. Programs that write a GLB fill each picture
+up with zeros to a multiple of 4 bytes, and a strict reader takes that for damage. Any other file, and a
+PNG without an end, comes back as it is.
+
+```blood
+let read = image.decode(rubra.core.without_rest(file), image.Caps {})?
+```
+
 ## Random
 
 ```blood

@@ -15,7 +15,7 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, rubra.headless.Pr
     let window = rubra.headless.open("Crate", 160.0, 100.0)
     let place = math.Vec3.new(-3.0, 0.0, 0.0)
     window.input.press(.Right)
-    while window.next_frame() && window.clock.frames <= 60 {
+    while window.clock.frames < 60 && window.next_frame() {
         place.x = std.f32.min(place.x + window.input.arrows().x * 4.0 * window.seconds, 0.0)
         window.picture.look(math.Vec3.new(0.0, 1.0, 5.0), math.Vec3.ZERO)
         window.picture.cube(place, 1.0, rubra.core.Colour.RED, rubra.draw.UNLIT)

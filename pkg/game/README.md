@@ -234,7 +234,7 @@ for file in watch.saved(seconds) {
             continue
         }
     }
-    dbg(level.things.len())
+    std.sys.Stdio.eprintln("${level.things.len()} things")
 }
 ```
 

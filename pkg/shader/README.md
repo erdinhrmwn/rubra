@@ -46,7 +46,7 @@ let shader = rubra.shader.read(source) catch {
 }
 ```
 
-It knows the type of every value, so it finds names that do not exist, values that do not fit and things that may not change.
+It knows the type of every value, so it finds names that do not exist, values that do not fit and things that may not change. A name that WGSL keeps for itself, such as `from` or `filter`, is refused as well: Metal takes most of them, and a browser none.
 
 ### Lay out numbers for it
 
