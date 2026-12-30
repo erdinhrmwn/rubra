@@ -50,7 +50,10 @@ pub struct Game {
     pub record: Record
     pub camera: rubra.camera.Camera
     priv levels: rubra.game.Levels
-    priv models: Models
+    /// By the names that levels have for them.
+    priv models: Map<str, rubra.draw.ModelId>
+    /// That of the hero. Without its file a grey crate runs about.
+    priv figure: Option<rubra.scene.FigureId>
     priv sounds: Sounds
     priv music: Option<rubra.audio.Voice>
     priv chance: rubra.core.Random
@@ -61,25 +64,26 @@ pub struct Game {
     priv is_best: bool
 }
 
-/// The models by the names that levels have for them, and the figure of the hero. Without its file a grey
-/// crate runs about.
-priv struct Models {
-    all: Map<str, rubra.draw.ModelId>
-    figure: Option<rubra.scene.FigureId>
-}
-
 /// The game as it is when it opens. It fails when one of its levels cannot be played.
 pub fn Game.new(
     mut picture: rubra.draw.Picture,
     mut mixer: rubra.audio.Mixer,
 ) -> Game needs { rubra.core.Files } fails { rubra.core.BadLevel } {
     let levels = rubra.game.Levels.with_check(level_reader(), LEVELS, mistakes_in)?
-    let stage = rubra.scene.Stage.new()
-    let models = load_models(mut picture, mut stage)
-    let round = begin_round(levels.at(0), models, move stage)?
+    let round = Round.new(levels.at(0), { _ => .None })?
+    let assets = rubra.game.Assets.new()
+    let models: Map<str, rubra.draw.ModelId> = Map.new()
+    for name in ["hero", "crate"] {
+        models.insert(name.clone(), assets.model(mut picture, "models/$name.glb"))
+    }
+    let figure: Option<rubra.scene.FigureId> = .None
+    if assets.read_model("models/hero.glb") is .Some(hero) {
+        let gaits = rubra.scene.Gaits.find(hero.figure)
+        figure = .Some(round.stage.keep_figure(move hero.figure, gaits))
+    }
     let sounds = make_sounds(mut mixer)
     let how = rubra.audio.Play { bus: .Music, volume: MUSIC_QUIET, loops: true, fade_in: 2.0, priority: 1 }
-    Game {
+    let game = Game {
         play: new_menus()
         camera: rubra.scene.level_camera(levels.at(0))
         round
@@ -87,6 +91,7 @@ pub fn Game.new(
         record: rubra.saves.load_or<Record>(RECORD, RECORD_VERSION, Record {}).value
         levels
         models
+        figure
         music: mixer.start(sounds.music, how)
         sounds
         chance: rubra.core.Random.new(6)
@@ -94,39 +99,16 @@ pub fn Game.new(
         since_fall: FALL_SECONDS
         is_best: false
     }
+    // Behind the first menu.
+    begin(mut game, 0)
+    game.play.open(.First)
+    game
 }
 
 /// Whatever keeps a level from being played is told when it is read.
 priv fn mistakes_in(level: rubra.core.Level) -> Vec<rubra.core.Mistake> {
     let begun = try Round.new(level, { _ => .None })
     if begun is .Err(bad) { bad.mistakes.clone() } else { [] }
-}
-
-priv fn load_models(
-    mut picture: rubra.draw.Picture,
-    mut stage: rubra.scene.Stage,
-) -> Models needs { rubra.core.Files } {
-    let assets = rubra.game.Assets.new()
-    let models = Models { all: Map.new(), figure: .None }
-    for name in ["hero", "crate"] {
-        models.all.insert(name.clone(), assets.model(mut picture, "models/$name.glb"))
-    }
-    if assets.read_model("models/hero.glb") is .Some(hero) {
-        let gaits = rubra.scene.Gaits.find(hero.figure)
-        models.figure = .Some(stage.keep_figure(move hero.figure, gaits))
-    }
-    models
-}
-
-/// Builds a level on the stage of the round before, which has the figure of the hero.
-priv fn begin_round(
-    level: rubra.core.Level,
-    models: Models,
-    move stage: rubra.scene.Stage,
-) -> Round fails { rubra.core.BadLevel } {
-    let round = Round.new(level, { name => models.all.lookup(name) }, move stage)?
-    if models.figure is .Some(figure) { let _ = round.stage.give_figure(round.hero, figure) }
-    round
 }
 
 priv fn new_menus() -> rubra.game.Play<Act> needs { rubra.core.Files } {
@@ -175,13 +157,14 @@ pub fn Game.draw(mut game: Game, mut picture: rubra.draw.Picture) {
     game.round.stage.draw(game.camera, mut picture)
 }
 
-/// Begins a level anew.
+/// Begins a level anew, on the stage of the round before, which has the figure of the hero.
 priv fn begin(mut game: Game, level: u64) {
     let stage = std.mem.replace(mut game.round.stage, rubra.scene.Stage.new())
-    let begun = try begin_round(game.levels.at(level), game.models, move stage)
+    let begun = try Round.new(game.levels.at(level), { name => game.models.lookup(name) }, move stage)
     // It was built once when it was read, so it is not refused here.
     let .Ok(round) = begun else { return }
     game.round = move round
+    if game.figure is .Some(figure) { let _ = game.round.stage.give_figure(game.round.hero, figure) }
     game.level = level
     game.camera = rubra.scene.level_camera(game.levels.at(level))
     game.age = 0.0
@@ -198,9 +181,7 @@ priv fn play_on(
 ) needs { rubra.core.Files } {
     let seconds = game.play.seconds
     // The mouse looks around only while it drags.
-    let usual = rubra.camera.Camera.new().mouse_speed
-    game.camera.mouse_speed = if input.is_clicking(.Left) { usual } else { 0.0 }
-    game.camera.look(input, seconds)
+    if input.is_clicking(.Left) || input.is_on_pad { game.camera.look(input, seconds) }
     let way = game.play.way(input, .Left, .Right, .Forward, .Back)
     game.round.run(game.camera.along_ground(way))
     if game.play.pressed(input, .Jump) && game.round.jump() {

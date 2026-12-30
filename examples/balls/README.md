@@ -84,7 +84,7 @@ Each part stands for lines of [PARITY.md](../../PARITY.md). When the game needs 
 - [ ] 120 frames a second in 2560 by 1440 dots on the M5, in each level, and memory that comes to rest in ten minutes.
 - [x] No memory is asked for in a frame in which nothing new happens.
 - [ ] The program stays under 3 MB, without models and levels.
-- [ ] The code is shorter than now. That is 554 lines without tests, levels and the page for browsers, counted with comments and empty lines.
+- [x] The code is shorter than before, with 553 lines. It was 554 lines without tests, levels and the page for browsers, counted with comments and empty lines.
 
 The last one counts only when the lines are as [docs/style.md](../../docs/style.md) wants them. A game that is short because it is cramped proves nothing.
 
