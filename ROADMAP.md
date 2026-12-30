@@ -87,8 +87,8 @@ A package cannot hand on another one, as a trial with Blood 0.0.26 showed. So a 
 A stage is done when what stands under "done when" was measured, **every line of [PARITY.md](PARITY.md) with its number is ticked, and
 the pages of its packages say how to use what was built**. What stands in PARITY.md beyond this table counts too.
 
-From stage 8a on, features come first and speed comes last. How fast Rubra is beside its rivals is measured and worked on in stage 19, once everything is there, and holds up no stage before
-it. That something is right is still tested in its own stage.
+From stage 8a on, features come first and speed comes last. How fast Rubra is beside its rivals is measured and worked on in stage 19, once all that can be built on this Mac is there, and
+holds up no stage before it. That something is right is still tested in its own stage.
 
 Hours are of work by Claude, without the time for trying things by hand. They are guesses, and are corrected after each stage.
 
@@ -122,7 +122,7 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 In all about 65 to 105 hours for stages 0 to 12, without phones and without what was added on 29 December 2026. After stage 6a whole games can be made on a Mac, and after stage 7 also for a
 browser.
 
-The numbers are names, and not always the order. Stages 7, 8 and 13 can come right after 6a, and 14 right after 7. Then come 15, which needs 6b, and for its program also 7 and 13, and 16, and 17 needs 11. Stage 18 needs 8, 9, 14 and 15, and begins only when a small game is finished. Stage 19 comes after all others. Ids that stay, prefabs and `game.properties` are in
+The numbers are names, and not always the order. Stages 7, 8 and 13 can come right after 6a, and 14 right after 7. Then come 15, which needs 6b, and for its program also 7 and 13, and 16, and 17 needs 11. Stage 18 needs 8, 9, 14 and 15, and begins only when a small game is finished. Stage 19 comes after all that can be built on this Mac. It does not wait for 10, 11, 13 and 17, which need other machines, phones or paid accounts, nor for the program of stage 15, which needs 13. What those add is measured beside its rivals when it is built. Ids that stay, prefabs and `game.properties` are in
 stage 6b and not with the editor, as the files of levels would have to change again otherwise. So is `game.level-parts`, which only stage 18 needs. For the same reason [docs/levels.md](docs/levels.md) settles how all four are
 written before 6a begins, and 6a refuses with a clear message what only 6b can read. Blood cannot tell types apart while a program runs, so the editor only knows what
 `game.properties` says.
