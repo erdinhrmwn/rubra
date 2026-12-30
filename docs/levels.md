@@ -3,7 +3,7 @@
 How a level is written down. Stage 6a reads the first half of this, 6b the rest, the editor of stage 15 writes it, and stage 18 loads it in squares. It is settled as a whole before the
 first of them, because every level that was made would have to change with it. Whole sizes, degrees and things that stand still were agreed on 29 December 2026.
 
-**Built so far** is what [6a and 6b](#which-stage-does-what) have: the reading of all of it in [`rubra.core`](../pkg/core/README.md), stages in 3D out of it in [`rubra.scene`](../pkg/scene/README.md), and flat ones in [`rubra.scene2d`](../pkg/scene2d/README.md). The harbour and the yard below were built and played by tests. [Rules](#rules) are proposed for stage 15, and nothing reads them yet. What was tried before that is [at the end](#what-was-tried).
+**Built so far** is what [6a and 6b](#which-stage-does-what) have: the reading of all of it in [`rubra.core`](../pkg/core/README.md), stages in 3D out of it in [`rubra.scene`](../pkg/scene/README.md), and flat ones in [`rubra.scene2d`](../pkg/scene2d/README.md). The harbour and the yard below were built and played by tests. [More shapes](#more-shapes) are proposed for stage 8a and [rules](#rules) for stage 15, and nothing reads either yet. What was tried before that is [at the end](#what-was-tried).
 
 ## What it has to do
 
@@ -132,6 +132,60 @@ Settled on 30 December 2026, before the first stage was built from a file. Whate
 - A thing with a `body` and an `area` has both. The area goes along with it.
 - **Names of models, figures and pictures are handed to the game**, which says what they are. Usually it asks `rubra.game.Assets` for a file, such as `models/crate.glb` for `"crate"`.
 - `view` has `at`, `tilt` and `turn` in degrees, and `distance`, for `rubra.camera`. In a flat level it has `at` and `high`, the metres from the upper edge to the lower one.
+
+### More shapes
+
+Proposed on 30 December 2026 for stage 8a, as `rubra.physics` has them now. Nothing reads them yet. They can stand wherever a shape can: in `body`, `area` and `look`.
+
+| | In 3D | Flat |
+|---|---|---|
+| `cylinder` | `[0.9, 0.3]`: its whole height and its radius, as in a `capsule`. It stands along `y` | None, as it would be a `box` |
+| `wedge` | `[2, 1, 3]`: a ramp as large as a `box` of that size. It rises towards `-z` | None, as `corners` has it |
+| `corners` | 4 to 64 places around the thing, in any order. The shape is what a cloth pulled tight around them makes, so it has no dents | There already, with 3 to 8 |
+| `shapes` | A list of up to 16 shapes that stay together as one body | The same |
+
+```toml
+[prefab.barrel]
+body = { cylinder = [0.9, 0.3], kind = "loose", material = "wood", density = 300 }
+look = { colour = "#8B5A2B" }
+
+[thing.ramp]
+body = { wedge = [2, 1, 3], material = "concrete" }
+at = [0, 0.5, 0]
+turn = [0, 180, 0]             # rises towards z, and not towards -z
+
+[thing.stone]
+at = [-3, 0.3, 0]
+
+[thing.stone.body]
+kind = "loose"
+material = "concrete"
+corners = [
+  [-0.5, -0.3, -0.4], [0.5, -0.3, -0.3], [0.4, -0.3, 0.5], [-0.4, -0.3, 0.4],
+  [-0.3, 0.2, -0.2], [0.3, 0.3, 0], [0, 0.35, 0.3],
+]
+
+[thing.mallet]
+at = [-5, 0.5, 0]
+
+[thing.mallet.body]
+kind = "loose"
+material = "wood"
+shapes = [
+  { cylinder = [0.8, 0.03] },
+  { box = [0.3, 0.16, 0.16], at = [0, 0.4, 0], material = "metal" },
+]
+```
+
+- **Each of the `shapes` has one shape of its own**, but no `shapes` again. Its `at` and `turn` count from the thing.
+- In a `body` each may have a `material` and a `density`. Without a `density` it is that of its own `material`, and without both it is as the body. In an `area` or a `look` they are a mistake.
+- **`at` of the thing is the place that everything counts from**, and not the middle of its weight. What is heavy on one side tips over.
+- A `look` without a shape shows all `shapes` of the body, in one colour. What has several is made of parts, or is a model.
+- A list is one value here too. So a thing that changes one of the `shapes` of its prefab says all of them.
+- Parts of a prefab are things, each with a body of its own. `shapes` are for one thing that falls or is pushed as a whole. A house that stands still can be made of either.
+
+**Left out:** the capsule with two radii, as limbs need it and those come with a figure. Pillars with many sides, as `corners` can say them, and an editor can work them out.
+**Not settled:** a body that takes its shape from the file of its model. Ground from triangles and from heights comes with `physics.meshes` and `physics.height-fields`, and is not written as `corners`.
 
 ## Ids
 
@@ -448,6 +502,7 @@ square = 128                   # metres
 levels/harbour.toml:12: "body" has no "densty". Did you mean "density"?
 levels/harbour.toml:31: "coin.worth" goes from 1 to 100, and this is 500
 levels/harbour.toml:40: there is no prefab "crete"
+levels/harbour.toml:52: "body.shapes[2]" needs one shape, and only one
 levels/harbour/x1_z0.toml:8: the id "quay" is also in level.toml:14
 ```
 
@@ -462,6 +517,8 @@ levels/harbour/x1_z0.toml:8: the id "quay" is also in level.toml:14
 | Things of a level, once all prefabs are placed | 200,000 |
 | Prefabs in one another | 8 |
 | Tiles of a level, all maps together | 4,000,000 |
+| `shapes` in one body, as proposed | 16 |
+| `corners` of one shape in 3D, as proposed | 64 |
 
 The third one is counted while they are placed: eight prefabs with ten parts each, one in the other, would be 100 million things from a file of a few lines.
 
@@ -478,6 +535,7 @@ editor saves them. One of a newer version is refused, with a sentence that says 
 |---|---|
 | 6a | One file. `view`, `game`, prefabs without parts, things, `on`, `tags`, components of Rubra and of the game, ids by hand, flat levels with maps in rows, mistakes with their line, reading again when it was saved |
 | 6b | Parts, `without`, `gone`, prefabs in one another and in `prefabs/`, `game.properties`, levels in several files, maps from Tiled |
+| 8a | `cylinder`, `wedge`, `corners` in 3D, and `shapes` |
 | 15 | Writing. `number` and `rule` |
 | 18 | Loading and dropping squares while the game runs |
 
@@ -492,6 +550,8 @@ editor saves them. One of a newer version is refused, with a sentence that says 
 | Rules as boxes with lines between them | They cannot be written by hand or compared in Git, and grow until nobody finds a way through them |
 | Rules as a line of code, such as `"points + seconds * 10"` | It would be a second language with a reader, mistakes and a page of its own, beside Blood |
 | All rules of a level in one list | A prefab could not bring its rules along, and each level would have to say them again |
+| `half` and `radius` for a cylinder, as in the code | Everything else here has its whole size, and nobody measures half a barrel |
+| All shapes of a body as parts of a prefab | Each part is a thing that others can point to, take out and move. The physics would have to guess which of them are one body |
 | Bytes in place of text | They load faster, and Git cannot show what was changed. When a large world needs it, `tool.packing` can make them out of these files |
 
 ## What was tried
@@ -520,6 +580,18 @@ On 30 December 2026 with Blood 0.0.27, also outside of this repository, for the 
 - In the pit the hero fell 19 times until the time was over, in both at the same moments and back to the same place.
 - A yard with a key, a door, a lever, a hint and a clock that ticks was played by a test: locked without the key as often as one comes, open with it.
 - Rules were read as a component by the reader of today, so prefabs hand them on already. `move` was called `move_to` there, and numbers and rules of the level stood in `game`.
+
+On 30 December 2026 with Blood 0.0.28, in a copy of this repository, for more shapes:
+
+- The reader of `rubra.scene` got the four of them, in about 170 lines, and its 78 tests still passed.
+- A yard with a barrel, a ramp, a stone, a mallet and a table of five boxes was played for ten seconds. The barrel stood, and one that lay on the ramp rolled down. The stone lay still on its flat side. A crate stayed on the
+  table, and a ball lay between its legs without being pushed. Somebody walked up the ramp to its upper edge.
+- The mallet had the weight that was worked out by hand, 61.4 kg. Leaning by 20 degrees it fell, and came to rest on its head.
+- A prefab with a `cylinder` became a `box` with `body.box`, as a shape takes the place of another there already.
+- An `area` of two balls noticed who came into the second one, and a box that was turned within `shapes` lay as it should.
+- 15 mistakes were told with their line. For one within `shapes` it is the line where the list begins, and the sentence says which one of them it is.
+
+Not tried of more shapes: `shapes` in a flat level, and whether 16 is the right limit.
 
 Not tried of the rules: `leave`, `make`, `put`, `set`, `level`, changing one rule of a prefab, flat levels, and what a game adds itself.
 

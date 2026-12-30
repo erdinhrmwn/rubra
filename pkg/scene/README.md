@@ -352,5 +352,6 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
+| 8a | `game.level-shapes` |
 | 15 | `game.rules` |
 | 18 | `game.streaming`, `game.far-people` |

@@ -5,7 +5,7 @@ It is fixed, so that it says at any time how much is left. It grew four times, o
 away, by what large worlds in 3D need, by what shooters need, and by what players who see or hear badly and games that stop at once need. Neither of the two engines has that.
 
 **It is closed now**, until the first game that is made with Rubra is finished. What that game lacks says best what else belongs here.
-Four lines came after that, on 30 December 2026 and with the same yes: `game.assets` and `game.flat-stage`, and then `game.rules` and `tool.app`, for people who do not write Blood.
+Five lines came after that, on 30 December 2026 and with the same yes: `game.assets` and `game.flat-stage`, then `game.rules` and `tool.app`, for people who do not write Blood, and `game.level-shapes`.
 
 How to read a line: `[ ]` is not there yet, and `[x]` is there and tested. Then come its name, and the number of the stage in [ROADMAP.md](ROADMAP.md) that brings it.
 A letter after the number is a part of the stage: 6a comes before 6b. **Better** is what goes beyond what is usual.
@@ -238,6 +238,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.reload` 6a: levels that begin anew as soon as their file is saved
 - [x] `game.ids` 6b: every thing in a level file has an id that stays, so that what points to it still does after it was renamed or moved
 - [x] `game.level-parts` 6b: a level in several files, one for each square of the land, with ids that are there only once in all of them
+- [ ] `game.level-shapes` 8a: cylinders, wedges, hulls from corners, and several shapes in one body, in the files of levels
 - [x] `game.prefabs` 6b: things made once and placed many times, each with changes of its own, also inside of one another. Changing the first one changes all
 - [x] `game.properties` 6b: what can be set on a component, with name, kind, limits and usual value, said once beside the component. Levels are checked by it, and the editor shows it
 - [x] `game.assets` 6a: models, pictures, sounds, fonts and levels by their name in the folder of the game, in one line and the same on every system. Also a glTF with files beside it. What is missing or
