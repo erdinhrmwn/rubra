@@ -337,6 +337,14 @@ pub extern service Classes { .. }
 
 Classes that are made while the game runs.
 
+## CAN_QUIT
+
+```blood
+pub const CAN_QUIT: bool = true
+```
+
+Whether a game can end itself here, for `rubra.game.Play.can_quit`. As a page in a browser it is false.
+
 ## Host
 
 ```blood

@@ -435,6 +435,14 @@ pub fn Window.drop_target(mut w: Window, target: rubra.draw2d.Target) -> bool ne
 
 Lets go of a target, which no sheet may show any more. Returns whether it was there.
 
+## CAN_QUIT
+
+```blood
+pub const CAN_QUIT: bool = false
+```
+
+Whether a game can end itself here, for `rubra.game.Play.can_quit`. A page cannot.
+
 ## Problem
 
 ```blood

@@ -70,7 +70,7 @@ That writes `dist/share/hop-web.zip`, with `index.html` at its very top, as host
 | | |
 |---|---|
 | Sound, full screen and holding the pointer | They begin with a click or a key, and not before |
-| Leaving | A page cannot end itself. After "Quit" it offers to play again. `play.can_quit = false` leaves the button out |
+| Leaving | A page cannot end itself. With `play.can_quit = rubra.macos.CAN_QUIT` the menu has "Quit" on the Mac and not on the page. A game that leaves it in offers to play again after it |
 | Closing the page | The game is not asked. So save when something happened, and not at the end |
 | A page that nobody sees | It gets one more frame, with `is_seen` false, and then none until it is seen again |
 | Holding the pointer | Escape always lets it go. The game is told of that key, so that it can pause |
