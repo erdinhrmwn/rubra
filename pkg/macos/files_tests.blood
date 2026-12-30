@@ -1,0 +1,226 @@
+/// Files in a folder that is thrown away afterwards. The real folder for what games keep is never touched.
+namespace rubra.macos
+
+/// Two folders below the one for passing things: what came with a game, and what it keeps.
+priv fn made_folders(throw_away: str) -> Folders needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$throw_away/game/levels")?
+    Folders { game: "$throw_away/game", data: "$throw_away/kept/Coins" }
+}
+
+test "core.desktop: files that came with a game are read by their name, and nothing else is" {
+    provide { Host } {
+        let place = std.r#test.TempDir.with_prefix("rubra-files")?
+        let root = place.path().clone()
+        defer std.r#test.TempDir.close_quiet(move place)
+        let own = made_folders(root)?
+        std.sys.write_text("$root/secret.txt", "secret")?
+        std.sys.write_text("$root/game/levels/b.toml", "second")?
+        std.sys.write_text("$root/game/levels/a.toml", "first")?
+        std.sys.write_text("$root/game/levels/.DS_Store", "none of the game's")?
+        std.sys.Fs.make_dir_all("$root/game/levels/deep/er")?
+        std.sys.write_text("$root/game/levels/deep/er/c.toml", "third")?
+        std.sys.Fs.symlink("$root/secret.txt", "$root/game/out.txt")?
+        std.sys.Fs.symlink(root, "$root/game/levels/up")?
+        std.sys.Fs.symlink("a.toml", "$root/game/levels/same.toml")?
+        provide { FilesIn(own) } {
+            assert rubra.core.Files.read("levels/b.toml")? == std.bytes.of_str("second")
+            assert rubra.core.Files.read("levels/same.toml")? == std.bytes.of_str("first")
+            let all = ["levels/a.toml", "levels/b.toml", "levels/deep/er/c.toml", "levels/same.toml"]
+            assert rubra.core.Files.list("levels") == all.to_vec()
+            assert rubra.core.Files.list("nowhere").is_empty()
+            assert rubra.core.Files.list("..").is_empty()
+            // Each of these is refused, and for a reason of its own.
+            let refused = [
+                ("out.txt", "a link leads it out of the folder of the game")
+                ("levels/up/secret.txt", "a link leads it out of the folder of the game")
+                ("../secret.txt", "its name may only go down into folders, such as \"models/crate.glb\"")
+                ("levels", "it is a folder")
+                ("levels/z.toml", "there is no such file in $root/game")
+                ("levels/a.toml/z", "there is no such file in $root/game")
+            ]
+            for (name, why) in refused {
+                let read = try rubra.core.Files.read(name)
+                let .Err(wrong) = read else { fail Problem { why: "$name was read" } }
+                assert wrong.file == name && wrong.why == why && rubra.core.Files.stamp(name) == 0
+            }
+        }
+    }
+}
+
+/// Writes over what is there, as some editors do, so that it stays the same file.
+priv fn save_in_place(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let open = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move open)
+    std.sys.Fs.write_all(open, text)?
+}
+
+test "core.desktop: a file that is saved again within the same second is noticed" {
+    provide { Host } {
+        let place = std.r#test.TempDir.with_prefix("rubra-stamp")?
+        let root = place.path().clone()
+        defer std.r#test.TempDir.close_quiet(move place)
+        let own = made_folders(root)?
+        let file = "$root/game/level.toml"
+        provide { FilesIn(own) } {
+            assert rubra.core.Files.stamp("level.toml") == 0
+            std.sys.write_text(file, "one")?
+            let first = rubra.core.Files.stamp("level.toml")
+            assert first != 0 && rubra.core.Files.stamp("level.toml") == first
+            // As long as before, and right away.
+            save_in_place(file, "two")?
+            let second = rubra.core.Files.stamp("level.toml")
+            assert second != first
+            // As editors do it: another file takes its place, here even with the same time.
+            let time = std.sys.FileTime.At { value: std.sys.Fs.stat(file)?.modified }
+            std.sys.write_text("$file~", "six")?
+            std.sys.Fs.set_times("$file~", time, time)?
+            std.sys.Fs.rename("$file~", file)?
+            let third = rubra.core.Files.stamp("level.toml")
+            assert third != second && third != first
+            std.sys.Fs.remove(file)?
+            assert rubra.core.Files.stamp("level.toml") == 0
+        }
+    }
+}
+
+test "core.desktop: what a game keeps is there the next time, and can be forgotten" {
+    provide { Host } {
+        let place = std.r#test.TempDir.with_prefix("rubra-keep")?
+        let root = place.path().clone()
+        defer std.r#test.TempDir.close_quiet(move place)
+        let own = made_folders(root)?
+        provide { FilesIn(own) } {
+            assert rubra.core.Files.recall("saves/one")? == .None
+            rubra.core.Files.keep("saves/one", [1, 2, 3])?
+            rubra.core.Files.keep("best", [])?
+        }
+        // The game was closed and begins again.
+        provide { FilesIn(own) } {
+            assert rubra.core.Files.recall("saves/one")? == .Some([1u8, 2, 3].to_vec())
+            assert rubra.core.Files.recall("best")? == .Some([])
+            rubra.core.Files.keep("saves/one", [4])?
+            assert rubra.core.Files.recall("saves/one")? == .Some([4u8].to_vec())
+            // What came with the game is another folder.
+            assert (try rubra.core.Files.read("saves/one")).is_err()
+            assert rubra.core.Files.list("saves").is_empty()
+            // Nothing half written is left beside it.
+            assert std.sys.Fs.list("$root/kept/Coins/saves")?.len() == 1
+            rubra.core.Files.forget("saves/one")?
+            rubra.core.Files.forget("saves/one")?
+            assert rubra.core.Files.recall("saves/one")? == .None
+            assert (try rubra.core.Files.forget("saves")).is_err()
+            assert (try rubra.core.Files.keep("saves", [1])).is_err()
+        }
+    }
+}
+
+test "core.desktop: nothing is kept or forgotten outside of the folder for it" {
+    provide { Host } {
+        let place = std.r#test.TempDir.with_prefix("rubra-out")?
+        let root = place.path().clone()
+        defer std.r#test.TempDir.close_quiet(move place)
+        let own = made_folders(root)?
+        std.sys.write_text("$root/game/notes", "mine")?
+        std.sys.Fs.make_dir_all(own.data)?
+        std.sys.Fs.symlink("$root/game", "${own.data}/out")?
+        std.sys.Fs.symlink("$root/game/notes", "${own.data}/link")?
+        provide { FilesIn(own) } {
+            for name in ["../a", "out/notes", "out/new/a"] {
+                assert (try rubra.core.Files.keep(name, [1])).is_err()
+            }
+            for name in ["../a", "out/notes", "link"] {
+                assert (try rubra.core.Files.forget(name)).is_err()
+                assert (try rubra.core.Files.recall(name)).is_err()
+            }
+            // A link in the place of a file gives way, and what it led to stays.
+            rubra.core.Files.keep("link", [7])?
+            assert rubra.core.Files.recall("link")? == .Some([7u8].to_vec())
+        }
+        assert std.sys.Fs.read_text("$root/game/notes")? == "mine"
+        assert std.sys.Fs.list("$root/game")?.len() == 2 && std.sys.Fs.list(root)?.len() == 2
+    }
+}
+
+test "core.desktop: a disk that takes nothing is told, and what was kept before is still there" {
+    provide { Host } {
+        let place = std.r#test.TempDir.with_prefix("rubra-full")?
+        let root = place.path().clone()
+        defer std.r#test.TempDir.close_quiet(move place)
+        let own = made_folders(root)?
+        keep_in(own.data, "save", [1, 2])?
+        set_mode(own.data, 0o500)?
+        let kept = try keep_in(own.data, "save", [3])
+        let recalled = recall_in(own.data, "save")?
+        set_mode(own.data, 0o700)?
+        assert kept is .Err(wrong) && wrong.file == "save"
+        assert kept is .Err(why) && why.why == "macOS does not let the game do that"
+        assert recalled == .Some([1u8, 2].to_vec())
+        // No test can fill a disk, so this is only the sentence for the number that macOS has for it.
+        assert reason(.Other { code: 28 }) == "there is no room left on the disk"
+        let homeless = try keep_in("", "save", [1])
+        assert homeless is .Err(none) && none.why.starts_with("this Mac has no folder")
+    }
+}
+
+priv fn set_mode(folder: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let open = std.sys.Fs.open(folder, .Read)?
+    defer std.sys.Fs.close_quiet(move open)
+    std.sys.set_file_mode(open, mode)?
+}
+
+test "core.desktop: a file that is far too large is refused before it is read" {
+    provide { Host } {
+        let place = std.r#test.TempDir.with_prefix("rubra-large")?
+        let root = place.path().clone()
+        defer std.r#test.TempDir.close_quiet(move place)
+        let own = made_folders(root)?
+        // It has no bytes on the disk, and says that it has more than 512 MB.
+        let open = std.sys.Fs.open("$root/game/film", .CreateNew)?
+        defer std.sys.Fs.close_quiet(move open)
+        std.sys.Fs.truncate(open, LARGEST_FILE + 1)?
+        assert (try read_in(own.game, "film")) is .Err(wrong) && wrong.why == "it is larger than 512 MB"
+        // Whatever could never be read again is not kept either.
+        let kept = try keep_in(own.data, "save", [1, 2, 3], 2)
+        assert kept is .Err(much) && much.why.starts_with("it is larger than")
+        keep_in(own.data, "save", [1, 2], 2)?
+        assert recall_in(own.data, "save")? == .Some([1u8, 2].to_vec())
+    }
+}
+
+test "core.desktop: a game finds its files beside it, in its app, or where it is being made" {
+    let home = "/Users/ann"
+    let below = "/Users/ann/Library/Application Support"
+    let alone = folders_for("/games/coins", "", home)
+    assert alone.game == "/games" && alone.data == "$below/coins"
+    let app = folders_for("/Applications/Coin Hunt.app/Contents/MacOS/coins", "", home)
+    assert app.game == "/Applications/Coin Hunt.app/Contents/Resources" && app.data == "$below/Coin Hunt"
+    let made = folders_for("/rubra/dist/coins2", "/rubra/games/coins", home)
+    assert made.game == "/rubra/games/coins" && made.data == "$below/coins"
+    // Without a place for it nothing is kept, and never somewhere else.
+    for bad in ["", "relative"] { assert folders_for("/games/coins", "", bad).data.is_empty() }
+    assert folders_for("/games/..", "", home).data.is_empty()
+    assert folders_for("/games/coins", "/", home).data == "$below/coins"
+}
+
+/// A game that names nothing but `Host`.
+priv fn greeting() -> Vec<u8> needs { Host } fails { rubra.core.FileProblem } {
+    rubra.core.Files.keep("save", [5])?
+    rubra.core.Files.read("hello")?
+}
+
+test "core.desktop: a game with a window has its files, from the folder that is named" {
+    provide { Host } {
+        let place = std.r#test.TempDir.with_prefix("rubra-host")?
+        let root = place.path().clone()
+        defer std.r#test.TempDir.close_quiet(move place)
+        let _ = made_folders(root)?
+        std.sys.write_text("$root/game/hello", "hi")?
+        let env = std.sys.EnvMap.from([(GAME_FOLDER, "$root/./game"), ("HOME", root.clone())])?
+        provide { std.sys.Env.Fixed(move env), GameFiles } {
+            assert folders().game == "$root/game"
+            assert greeting()? == std.bytes.of_str("hi")
+        }
+        let kept = "$root/Library/Application Support/game/save"
+        assert std.sys.Fs.read(kept)? == [5u8].to_vec()
+    }
+}

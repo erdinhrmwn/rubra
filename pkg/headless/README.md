@@ -71,6 +71,37 @@ window.player = { mut input, frame =>
 
 It cannot hold on to anything from outside, as Blood keeps no closures that do.
 
+### Drop files, answer dialogs, and see which pages open
+
+`drop_file` is the player who drops a file onto the window. The game takes it with `dropped` and `read`, as with a real window.
+
+```blood
+window.drop_file("first.level", [1, 2, 3])
+assert window.next_frame()
+for file in window.dropped() {
+    let bytes = file.read() catch { _ => continue }
+    assert file.name == "first.level" && bytes.len() == 3
+}
+```
+
+A dialog stays open until the test answers it with `choose`. No path in it means that the player wanted nothing. `question` is what the game asked for.
+
+```blood
+let _ = window.ask_for_files(rubra.headless.FileQuestion { endings: ["level"] })
+assert window.choose(["/somewhere/first.level"])
+assert window.chosen() == .Some(["/somewhere/first.level"].to_vec())
+```
+
+`open_link` takes and refuses the same as in a real window, and opens nothing. What it took is in `links`:
+
+```blood
+window.input.press(.Enter)
+assert window.next_frame()
+assert window.open_link("https://example.org/coins") && window.links.len() == 1
+```
+
+`clipboard` is a field that a test fills and reads. Files by their name come from `rubra.core.Files.Memory`, see [`rubra.core`](../core/README.md).
+
 ### Look at a picture
 
 `Window.shoot` draws what was put into the picture of this frame. Without a window, `Painter.shoot` does the same for any `Picture`. Make one painter and keep it, as it holds the shaders and

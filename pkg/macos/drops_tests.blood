@@ -1,0 +1,169 @@
+/// Files that are dropped onto a window that nobody sees, as macOS would do it, and links that nobody
+/// opens.
+namespace rubra.macos
+
+/// Makes a drag, and calls the view as macOS does.
+priv extern service Dragging {
+    @objc("draggingEntered:") fn enter(view: rubra.metal.Obj, drag: rubra.metal.Obj) -> u64
+    @objc("performDragOperation:") fn drop(view: rubra.metal.Obj, drag: rubra.metal.Obj) -> bool
+    @objc("writeObjects:") fn put(board: rubra.metal.Obj, all: rubra.metal.Obj) -> bool
+    @objc("fileReferenceURL") fn by_number(url: rubra.metal.Obj) -> Option<rubra.metal.Obj>
+    @objc("absoluteString") fn address(url: rubra.metal.Obj) -> rubra.metal.Obj
+    @objc("postEvent:atStart:") fn post(app: rubra.metal.Obj, event: rubra.metal.Obj, first: bool)
+    @c_symbol("rubra_test_itself")
+    fn itself() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj) -> rubra.metal.Obj>
+}
+
+@c_fn("rubra_test_itself")
+priv fn on_itself(board: rubra.metal.Obj, name: rubra.metal.Obj) -> rubra.metal.Obj { board }
+
+/// A drag with these files. It is a clipboard of its own, which says that it is what it carries, as a test
+/// cannot make a real drag.
+priv fn drag_of(paths: Vec<str>) -> rubra.metal.Obj needs { Host, Making, Dragging } {
+    let boards = Cocoa.clipboard_class()
+    let _ = Classes.add(boards, Classes.name(c"draggingPasteboard"), Dragging.itself().raw(), c"@@:")
+    let board = Making.own_clipboard(boards)
+    let urls = Cocoa.empty_array(Cocoa.array_class())
+    for path in paths {
+        urls = FilePanels.with(urls, FilePanels.url_of(FilePanels.url_class(), string(path)))
+    }
+    let _ = Cocoa.empty(board)
+    if !paths.is_empty() { let _ = Dragging.put(board, urls) }
+    board
+}
+
+priv fn names_of(files: Vec<Dropped>) -> Vec<str> { [ file.name.clone() for file in files ] }
+
+test "core.desktop: files that are dropped are there in the next frame, once, with what is in them" {
+    provide { Host, Making, Dragging } {
+        let place = std.r#test.TempDir.with_prefix("rubra-drop")?
+        let root = place.path().clone()
+        defer std.r#test.TempDir.close_quiet(move place)
+        std.sys.write_text("$root/Grüße 東京 #1.level", "one")?
+        std.sys.write_text("$root/two.level", "two")?
+        let w = hidden_window()?
+        assert w.next_frame() && w.dropped().is_empty()
+        let drag = drag_of(["$root/Grüße 東京 #1.level", "$root/two.level", root.clone()])
+        assert Dragging.enter(w.view, drag) == COPIED && Dragging.drop(w.view, drag)
+        Making.throw_away(drag)
+        assert w.next_frame()
+        let files = w.dropped()
+        assert files.len() == 3 && files[0].name == "Grüße 東京 #1.level"
+        assert files[0].read()? == std.bytes.of_str("one") && files[1].read()? == std.bytes.of_str("two")
+        assert files[1].path.ends_with("/two.level") && std.sys.Fs.read_text(files[1].path)? == "two"
+        assert (try files[2].read()) is .Err(wrong) && wrong.why == "it is a folder"
+        std.sys.Fs.remove("$root/two.level")?
+        assert (try files[1].read()) is .Err(gone) && gone.file == "two.level"
+        assert (try files[1].read()) is .Err(why) && why.why == "it is not there"
+        assert w.next_frame() && w.dropped().is_empty()
+        w.close()
+    }
+}
+
+test "core.desktop: a file that comes with its number has its name again" {
+    provide { Host, Making, Dragging } {
+        let place = std.r#test.TempDir.with_prefix("rubra-number")?
+        let root = place.path().clone()
+        defer std.r#test.TempDir.close_quiet(move place)
+        std.sys.write_text("$root/first.level", "one")?
+        // The Finder names files like this: `file:///.file/id=6571367.123`.
+        let url = FilePanels.url_of(FilePanels.url_class(), string("$root/first.level"))
+        let numbered = Dragging.by_number(url) ?? fail Problem { why: "this disk has no numbers" }
+        assert text_of(Dragging.address(numbered)).contains("/.file/id=")
+        let board = drag_of([])
+        assert Cocoa.put(board, Dragging.address(numbered), string(FILE_TYPE))
+        let paths = paths_on(board)
+        assert paths.len() == 1 && paths[0].ends_with("/first.level")
+        Making.throw_away(board)
+    }
+}
+
+test "core.desktop: what is no file cannot be dropped" {
+    provide { Host, Making, Dragging } {
+        let w = hidden_window()?
+        let drag = drag_of([])
+        assert Dragging.enter(w.view, drag) == REFUSED && !Dragging.drop(w.view, drag)
+        assert put_text_on(drag, "/etc/hosts")
+        assert Dragging.enter(w.view, drag) == REFUSED && !Dragging.drop(w.view, drag)
+        Making.throw_away(drag)
+        assert w.next_frame() && w.dropped().is_empty()
+        w.close()
+    }
+}
+
+test "core.desktop: drops wait for a game that does not ask, and a drop too many goes back whole" {
+    provide { Host, Making, Dragging } {
+        let w = hidden_window()?
+        let many = drag_of([ "/nowhere/$i" for i in 0..MOST_DROPPED - 1 ])
+        let two = drag_of(["/nowhere/a", "/nowhere/b"])
+        let one = drag_of(["/nowhere/last"])
+        assert Dragging.drop(w.view, many)
+        for _ in 0..3 { assert w.next_frame() }
+        assert !Dragging.drop(w.view, two) && Dragging.drop(w.view, one) && !Dragging.drop(w.view, one)
+        let names = names_of(w.dropped())
+        assert names.len() == MOST_DROPPED && names[0] == "0" && names[MOST_DROPPED - 1] == "last"
+        // There is room again.
+        assert Dragging.drop(w.view, two) && names_of(w.dropped()) == ["a", "b"]
+        for drag in [many, two, one] { Making.throw_away(drag) }
+        w.close()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ask_often(mut w: Window) -> u64 {
+    let files = 0u64
+    for _ in 0..1000 { files += w.dropped().len() }
+    files
+}
+
+test "core.desktop: asking for dropped files in each frame costs no memory" {
+    provide { Host } {
+        let w = hidden_window()?
+        assert ask_often(mut w) == 0
+        w.close()
+    }
+}
+
+// `open_link` itself is never called in a test: when something is wrong, it would open a page.
+test "core.desktop: a page opens only after the player did something, and one for each time" {
+    provide { Host, Making, Dragging } {
+        let page = "https://example.org/coins"
+        let w = hidden_window()?
+        assert w.next_frame() && link_to_open(mut w, page).is_none()
+        // Shift goes down in this app, as when somebody presses it. macOS makes no sound for that one.
+        Dragging.post(w.app, key_event(HELD_CHANGED, 56, "", 0x2), false)
+        assert w.next_frame() && w.input.was_pressed(.LeftShift)
+        assert link_to_open(mut w, "file:///etc/passwd").is_none()
+        let .Some(url) = link_to_open(mut w, page) else { fail Problem { why: "it was refused" } }
+        assert text_of(Dragging.address(url)) == page
+        // A level that wants more pages gets none, also while the key is held.
+        assert link_to_open(mut w, page).is_none()
+        assert w.next_frame() && w.input.is_down(.LeftShift) && link_to_open(mut w, page).is_none()
+        // A button of the mouse that comes up counts, as menus wait for that.
+        take_in(mut w.input, mouse_event(w, LEFT_DOWN, 30.0, 150.0), 200.0)
+        w.input.begin()
+        take_in(mut w.input, mouse_event(w, LEFT_UP, 30.0, 150.0), 200.0)
+        note_act(mut w)
+        // After a second it is forgotten.
+        let now = w.clock.elapsed
+        w.clock.elapsed = now + 1.01
+        assert link_to_open(mut w, page).is_none()
+        w.clock.elapsed = now + 0.99
+        assert link_to_open(mut w, page).is_some()
+        w.close()
+    }
+}
+
+test "core.desktop: a gamepad opens a page only in the window in front" {
+    provide { Host } {
+        let w = hidden_window()?
+        w.input.set_pad(0, .Some("Made by hand"))
+        w.input.hold_pad(0, [.South], math.Vec2.ZERO, math.Vec2.ZERO, 0.0, 0.0)
+        note_act(mut w)
+        assert link_to_open(mut w, "https://example.org").is_none()
+        w.is_in_front = true
+        note_act(mut w)
+        assert link_to_open(mut w, "https://example.org").is_some()
+        w.close()
+    }
+}

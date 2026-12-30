@@ -3,6 +3,133 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/headless/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Dropped
+
+```blood
+pub struct Dropped {
+    /// Its name without the folders, such as "first.level".
+    pub name: str
+    /// Where it would lie.
+    pub path: str
+}
+```
+
+A file that was dropped onto the window.
+
+## FileQuestion
+
+```blood
+pub struct FileQuestion {
+    /// A sentence above the files, such as "Which level do you want to play?".
+    pub text: str = ""
+    /// Which files can be chosen, by the end of their names, such as "png". Without any it is every file.
+    pub endings: Vec<str> = []
+    /// Where the dialog begins, or where the player was before.
+    pub folder: str = ""
+    /// The name that stands there when a file is saved.
+    pub name: str = ""
+    /// Whether several can be chosen at once.
+    pub is_many: bool = false
+    /// Whether a folder is wanted, and no file.
+    pub is_folder: bool = false
+}
+```
+
+What the game asks the player for, as in `rubra.macos.FileQuestion`.
+
+## Window.drop_file
+
+```blood
+pub fn Window.drop_file(mut w: Window, name: str, bytes: [u8])
+```
+
+Drops a file onto the window, as the player would. The game finds it in the next frame.
+
+```blood
+window.drop_file("first.level", bytes)
+assert window.next_frame()
+```
+
+## Window.dropped
+
+```blood
+pub fn Window.dropped(mut w: Window) -> Vec<Dropped>
+```
+
+The files that were dropped onto the window since the game last asked, in the order in which they came.
+They wait until it does, and come only once.
+
+## Dropped.read
+
+```blood
+pub fn Dropped.read(file: Dropped) -> Vec<u8> fails { rubra.core.FileProblem }
+```
+
+What is in the file. With a real window this can fail, so a game is written for that. Here it never does.
+
+## Window.ask_for_files
+
+```blood
+pub fn Window.ask_for_files(mut w: Window, question: FileQuestion = FileQuestion {}) -> bool
+```
+
+Asks the player to choose files that are there. Returns false when a dialog is open already. The test is
+the player, and answers with `choose`.
+
+## Window.ask_where_to_save
+
+```blood
+pub fn Window.ask_where_to_save(mut w: Window, question: FileQuestion = FileQuestion {}) -> bool
+```
+
+Asks the player where to save a file. Returns false when a dialog is open already.
+
+## Window.is_asking
+
+```blood
+pub fn Window.is_asking(w: Window) -> bool
+```
+
+Whether a dialog is open.
+
+## Window.chosen
+
+```blood
+pub fn Window.chosen(mut w: Window) -> Option<Vec<str>>
+```
+
+The paths that the player chose, once, when the dialog has just been closed. There are none in it when the
+player wanted nothing.
+
+## Window.question
+
+```blood
+pub fn Window.question(w: Window) -> Option<FileQuestion>
+```
+
+What the open dialog asks for, so that a test sees it.
+
+## Window.choose
+
+```blood
+pub fn Window.choose(mut w: Window, paths: Vec<str>) -> bool
+```
+
+Answers the open dialog as the player would, with paths, or with none of them for "Cancel". Returns false
+when none is open.
+
+## Window.open_link
+
+```blood
+pub fn Window.open_link(mut w: Window, address: str) -> bool
+```
+
+Takes an address as a real window would, and opens nothing: it goes to the end of `links`. Returns whether
+a browser would have opened it.
+
+It only takes what `is_link` allows, and only within a second after the player pressed a key or a button,
+once for each time.
+
 ## Problem
 
 ```blood
@@ -259,6 +386,10 @@ pub struct Window {
     /// have the loop in their own hands.
     pub player: fn(mut rubra.input.Input, u64) -> ()
     pub title: str
+    /// The pages that the game wanted to open, the last one at the end. Nothing opens them.
+    pub links: Vec<str>
+    /// What a game finds in the clipboard, and what it left there.
+    pub clipboard: Option<str>
 }
 ```
 

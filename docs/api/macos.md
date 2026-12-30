@@ -66,6 +66,121 @@ pub fn Window.chosen(mut w: Window) -> Option<Vec<str>> needs { Host }
 The paths that the player chose, once, when the dialog has just been closed. There are none in it when the
 player wanted nothing. Look in every frame.
 
+## Dropped
+
+```blood
+pub struct Dropped {
+    /// Its name without the folders, such as "first.level".
+    pub name: str
+    /// Where it lies, such as to save it there again.
+    pub path: str
+}
+```
+
+A file that was dropped onto the window. What is in it comes from outside, so look at it with care.
+
+## Window.dropped
+
+```blood
+pub fn Window.dropped(mut w: Window) -> Vec<Dropped>
+```
+
+The files that were dropped onto the window since the game last asked, in the order in which they came.
+They wait until it does, and come only once.
+
+```blood
+for file in window.dropped() { open_level(file.name, file.read()?) }
+```
+
+## Dropped.read
+
+```blood
+pub fn Dropped.read(
+    file: Dropped,
+) -> Vec<u8> needs { std.sys.Fs } fails { rubra.core.FileProblem }
+```
+
+What is in the file. It fails for a folder, for one that is gone by now, and for more than 512 MB.
+
+## Folders
+
+```blood
+pub struct Folders {
+    /// What came with the game. Nothing is ever written there.
+    pub game: str
+    /// What the game keeps. It is made when something is kept for the first time, and empty when this Mac has
+    /// no place for it.
+    pub data: str
+}
+```
+
+Where the files of a game are.
+
+## folders
+
+```blood
+pub fn folders() -> Folders needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+```
+
+Where the files of this game are, such as for a line that tells the player where the saves lie.
+
+What came with it lies in the folder that `RUBRA_GAME` names, or else inside of the `.app`, or else beside
+the program. What it keeps lies in `~/Library/Application Support/NAME`, with the name of that folder, of
+the `.app` or of the program.
+
+## GameFiles
+
+```blood
+pub layer GameFiles: rubra.core.Files needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
+} {
+    let own: Folders = folders()
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(own.game, name)? }
+    fn stamp(name: str) -> u64 { stamp_in(own.game, name) }
+    fn list(folder: str) -> Vec<str> { list_in(own.game, folder) }
+    fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { recall_in(own.data, name)? }
+    fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } { keep_in(own.data, name, bytes)? }
+    fn forget(name: str) fails { rubra.core.FileProblem } { forget_in(own.data, name)? }
+}
+```
+
+The service for files on a Mac, for this game. It is a part of `Host`.
+
+## FilesIn
+
+```blood
+pub layer FilesIn(own: Folders): rubra.core.Files needs { std.sys.Fs, std.sys.Stdio } {
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(own.game, name)? }
+    fn stamp(name: str) -> u64 { stamp_in(own.game, name) }
+    fn list(folder: str) -> Vec<str> { list_in(own.game, folder) }
+    fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { recall_in(own.data, name)? }
+    fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } { keep_in(own.data, name, bytes)? }
+    fn forget(name: str) fails { rubra.core.FileProblem } { forget_in(own.data, name)? }
+}
+```
+
+The same with folders that a program chooses, such as a test with one that it throws away.
+
+```blood
+let folders = rubra.macos.Folders { game: "games/coins", data: throw_away }
+provide { rubra.macos.FilesIn(folders) } { play() }
+```
+
+## Window.open_link
+
+```blood
+pub fn Window.open_link(mut w: Window, address: str) -> bool needs { Host }
+```
+
+Opens an address in the browser, or a letter to somebody in the program for mail. Returns whether it did.
+
+It only takes what `rubra.core.is_link` allows, and only within a second after the player pressed a key or a button
+in this window, once for each time. So no level opens pages by itself.
+
+```blood
+if is_clicked { let _ = window.open_link("https://example.org/coins") }
+```
+
 ## Problem
 
 ```blood

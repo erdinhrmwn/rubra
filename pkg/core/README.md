@@ -250,5 +250,5 @@ No other package of Rubra. Of Blood's own packages: `math`.
 
 | Stage | |
 |---:|---|
-| 6 | `core.desktop`, `game.levels`, `game.reload`, `game.ids`, `game.prefabs`, `game.properties`, `game.level-parts` |
+| 6 | `game.levels`, `game.reload`, `game.ids`, `game.prefabs`, `game.properties`, `game.level-parts` |
 | 8 | `core.background` |

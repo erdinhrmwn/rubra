@@ -1,0 +1,130 @@
+/// Files that the player drags onto the window and lets go there. macOS tells the view, which keeps them
+/// until the game asks.
+namespace rubra.macos
+
+/// So many files wait for a game that does not ask. A drop that would be more is refused as a whole, and the
+/// player sees it go back to where it came from.
+priv const MOST_DROPPED: u64 = 1024
+/// What a file on its way is called there.
+priv const FILE_TYPE: str = "public.file-url"
+
+// What Apple's numbers for a drop mean: it is refused, or it is taken and stays where it was as well.
+priv const REFUSED: u64 = 0
+priv const COPIED: u64 = 1
+
+/// A file that was dropped onto the window. What is in it comes from outside, so look at it with care.
+pub struct Dropped {
+    /// Its name without the folders, such as "first.level".
+    pub name: str
+    /// Where it lies, such as to save it there again.
+    pub path: str
+}
+
+/// What AppKit has for dropping.
+pub extern service Drops {
+    @objc("registerForDraggedTypes:") fn take_types(view: rubra.metal.Obj, types: rubra.metal.Obj)
+    @objc("draggingPasteboard") fn load(drag: rubra.metal.Obj) -> rubra.metal.Obj
+    @objc("pasteboardItems") fn items(board: rubra.metal.Obj) -> Option<rubra.metal.Obj>
+    /// The first of these types that is there.
+    @objc("availableTypeFromArray:")
+    fn offered(board: rubra.metal.Obj, types: rubra.metal.Obj) -> Option<rubra.metal.Obj>
+    /// Letters such as ü as one sign. In the names of files macOS has them as two.
+    @objc("precomposedStringWithCanonicalMapping") fn whole(text: rubra.metal.Obj) -> rubra.metal.Obj
+
+    @c_symbol("rubra_drag_entered")
+    fn entered() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj, rubra.metal.Obj) -> u64>
+    @c_symbol("rubra_dropped")
+    fn dropped() -> std.ffi.CFn<fn(rubra.metal.Obj, rubra.metal.Obj, rubra.metal.Obj) -> bool>
+}
+
+/// The files that were dropped onto the window since the game last asked, in the order in which they came.
+/// They wait until it does, and come only once.
+///
+///     for file in window.dropped() { open_level(file.name, file.read()?) }
+pub fn Window.dropped(mut w: Window) -> Vec<Dropped> {
+    std.hot.with_box_mut<Vec<Dropped>, Vec<Dropped>>(w.drops, { mut all => std.mem.take(mut all) })
+}
+
+/// What is in the file. It fails for a folder, for one that is gone by now, and for more than 512 MB.
+pub fn Dropped.read(
+    file: Dropped,
+) -> Vec<u8> needs { std.sys.Fs } fails { rubra.core.FileProblem } {
+    let path = std.sys.Fs.resolve(file.path) catch {
+        std.sys.IoError { kind, .. } => fail problem(file.name, kind)
+    }
+    let about = std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => fail problem(file.name, kind) }
+    bytes_of(Found { path, about }, file.name)?
+}
+
+/// Lets a class for the inside of windows take files.
+priv fn add_drops(class: rubra.metal.Obj) needs { Classes, Drops } {
+    // @ is the drag, and what comes back is a number, or yes or no.
+    let _ = Classes.add(class, Classes.name(c"draggingEntered:"), Drops.entered().raw(), c"Q@:@")
+    let _ = Classes.add(class, Classes.name(c"performDragOperation:"), Drops.dropped().raw(), c"B@:@")
+}
+
+/// Tells macOS that files can be dropped here, and gives the view a place to keep them, which comes back.
+priv fn open_to_drops(view: rubra.metal.Obj) -> u64 needs { Cocoa, Classes, Drops } {
+    let none: Vec<Dropped> = []
+    let drops = std.hot.box_new_shared(move none)
+    let box = letters_in(view)
+    box.drops = drops
+    put_letters(view, box)
+    Drops.take_types(view, file_types())
+    drops
+}
+
+priv fn file_types() -> rubra.metal.Obj needs { Cocoa } {
+    Cocoa.array_of(Cocoa.array_class(), string(FILE_TYPE))
+}
+
+/// Takes that place away, before the view goes.
+priv fn close_to_drops(view: rubra.metal.Obj, drops: u64) needs { Classes } {
+    let box = letters_in(view)
+    box.drops = 0
+    put_letters(view, box)
+    std.hot.box_drop<Vec<Dropped>>(drops)
+}
+
+/// The paths of all files that a drag carries. Anything else in it is left out.
+priv fn paths_on(board: rubra.metal.Obj) -> Vec<str> needs { Cocoa, Drops, FilePanels } {
+    let paths: Vec<str> = []
+    let .Some(items) = Drops.items(board) else { return paths }
+    for i in 0..Cocoa.count(items) {
+        let .Some(link) = Cocoa.take(Cocoa.item(items, i), string(FILE_TYPE)) else { continue }
+        let .Some(url) = FilePanels.url_from(FilePanels.url_class(), link) else { continue }
+        // The Finder may only say the number of a file. Its path is found all the same.
+        push_path(mut paths, url)
+    }
+    paths
+}
+
+priv fn file_at(path: str) -> Dropped needs { Cocoa, Drops } {
+    Dropped { name: text_of(Drops.whole(string(last_part(path)))), path: path.clone() }
+}
+
+// From here on macOS calls.
+
+/// The sign at the pointer says whether something can be dropped here.
+@c_fn("rubra_drag_entered")
+priv fn on_drag_entered(view: rubra.metal.Obj, name: rubra.metal.Obj, drag: rubra.metal.Obj) -> u64 {
+    provide { Cocoa, Drops } {
+        if Drops.offered(Drops.load(drag), file_types()) is .Some(_) { COPIED } else { REFUSED }
+    }
+}
+
+@c_fn("rubra_dropped")
+priv fn on_dropped(view: rubra.metal.Obj, name: rubra.metal.Obj, drag: rubra.metal.Obj) -> bool {
+    provide { Classes, Cocoa, Drops, FilePanels } {
+        let drops = letters_in(view).drops
+        if drops == 0 { return false }
+        let paths = paths_on(Drops.load(drag))
+        let files = [ file_at(path) for path in paths ]
+        if files.is_empty() { return false }
+        std.hot.with_box_mut<Vec<Dropped>, bool>(drops, { mut all =>
+            if all.len() + files.len() > MOST_DROPPED { return false }
+            for file in files { all.push(file.clone()) }
+            true
+        })
+    }
+}

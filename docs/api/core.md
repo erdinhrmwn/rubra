@@ -827,6 +827,16 @@ pub layer Files.Memory(files: MemoryFiles): Files {
 
 The service for files, out of memory.
 
+## is_link
+
+```blood
+pub fn is_link(address: str) -> bool
+```
+
+Whether a window opens this address: `https://` or `http://` with the name of a computer behind it, or
+`mailto:` with somebody's. Signs outside of ASCII have to be written with `%`, and a name before an `@`,
+which makes a page look like another one, is refused.
+
 ## Bounds
 
 ```blood

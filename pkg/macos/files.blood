@@ -1,0 +1,274 @@
+/// Files of a game on a Mac: those that came with it, and what it keeps for the next time.
+namespace rubra.macos
+
+/// The largest file that is read or kept, in bytes: 512 MB. More than that is a mistake, and would stop the
+/// game for seconds.
+priv const LARGEST_FILE: u64 = 1 << 29
+/// Where macOS wants what a program keeps, below the folder of the player.
+priv const KEPT_BELOW: str = "Library/Application Support"
+/// Names the folder of a game that is still being made. `rubra play` sets it.
+priv const GAME_FOLDER: str = "RUBRA_GAME"
+
+/// Where the files of a game are.
+pub struct Folders {
+    /// What came with the game. Nothing is ever written there.
+    pub game: str
+    /// What the game keeps. It is made when something is kept for the first time, and empty when this Mac has
+    /// no place for it.
+    pub data: str
+}
+
+/// Where the files of this game are, such as for a line that tells the player where the saves lie.
+///
+/// What came with it lies in the folder that `RUBRA_GAME` names, or else inside of the `.app`, or else beside
+/// the program. What it keeps lies in `~/Library/Application Support/NAME`, with the name of that folder, of
+/// the `.app` or of the program.
+pub fn folders() -> Folders needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let wanted = std.sys.Env.var(GAME_FOLDER) ?? ""
+    if !wanted.is_empty() { wanted = std.sys.Fs.resolve(wanted) ?? wanted }
+    folders_for(std.sys.Process.self_path() ?? "", wanted, std.sys.Env.var("HOME") ?? "")
+}
+
+/// `program` is the path of the program itself, and `wanted` what `RUBRA_GAME` says.
+priv fn folders_for(program: str, wanted: str, home: str) -> Folders {
+    let beside = std.path.parent(program) ?? "."
+    let (game, name) = (beside, last_part(program))
+    if app_around(program) is .Some(app) {
+        game = "$app/Contents/Resources"
+        let whole = last_part(app)
+        name = whole[0..whole.len() - ".app".len()].clone()
+    }
+    if !wanted.is_empty() {
+        game = wanted.clone()
+        if can_be_folder(last_part(wanted)) { name = last_part(wanted) }
+    }
+    let has_place = home.starts_with("/") && can_be_folder(name)
+    Folders { game, data: if has_place { "$home/$KEPT_BELOW/$name" } else { "" } }
+}
+
+/// The `.app` that a program lies in, by its path. macOS has it at `NAME.app/Contents/MacOS/PROGRAM`.
+priv fn app_around(program: str) -> Option<str> {
+    let inside = std.path.parent(program) ?? ""
+    if !inside.ends_with(".app/Contents/MacOS") { return .None }
+    .Some(inside[0..inside.len() - "/Contents/MacOS".len()].clone())
+}
+
+priv fn last_part(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn can_be_folder(name: str) -> bool {
+    !name.starts_with(".") && (try rubra.core.check_name(name)).is_ok()
+}
+
+/// The service for files on a Mac, for this game. It is a part of `Host`.
+pub layer GameFiles: rubra.core.Files needs {
+    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
+} {
+    let own: Folders = folders()
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(own.game, name)? }
+    fn stamp(name: str) -> u64 { stamp_in(own.game, name) }
+    fn list(folder: str) -> Vec<str> { list_in(own.game, folder) }
+    fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { recall_in(own.data, name)? }
+    fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } { keep_in(own.data, name, bytes)? }
+    fn forget(name: str) fails { rubra.core.FileProblem } { forget_in(own.data, name)? }
+}
+
+/// The same with folders that a program chooses, such as a test with one that it throws away.
+///
+///     let folders = rubra.macos.Folders { game: "games/coins", data: throw_away }
+///     provide { rubra.macos.FilesIn(folders) } { play() }
+pub layer FilesIn(own: Folders): rubra.core.Files needs { std.sys.Fs, std.sys.Stdio } {
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(own.game, name)? }
+    fn stamp(name: str) -> u64 { stamp_in(own.game, name) }
+    fn list(folder: str) -> Vec<str> { list_in(own.game, folder) }
+    fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { recall_in(own.data, name)? }
+    fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } { keep_in(own.data, name, bytes)? }
+    fn forget(name: str) fails { rubra.core.FileProblem } { forget_in(own.data, name)? }
+}
+
+priv fn read_in(folder: str, name: str) -> Vec<u8> needs { std.sys.Fs } fails { rubra.core.FileProblem } {
+    let .Some(found) = look_for(folder, name)? else {
+        fail rubra.core.FileProblem { file: name.clone(), why: "there is no such file in $folder" }
+    }
+    bytes_of(found, name)?
+}
+
+/// Whether a file was saved again shows in more than its time, as an editor may put another file in its
+/// place, and a copy may bring an old time along.
+priv fn stamp_in(folder: str, name: str) -> u64 needs { std.sys.Fs } {
+    let .Ok(.Some(Found { about, .. })) = try look_for(folder, name) else { return 0 }
+    if about.kind != .File { return 0 }
+    let (saved, changed) = (about.modified.ns.cast_unsigned(), about.changed.ns.cast_unsigned())
+    let sum = 0u64
+    for part in [saved, changed, about.len, about.inode, about.dev] { sum = mixed(sum, part) }
+    // 0 says that there is no file.
+    std.num.max(sum, 1)
+}
+
+priv fn list_in(folder: str, below: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let found: Vec<str> = []
+    if (try look_for(folder, below)) is .Ok(.Some(start)) {
+        if start.about.kind == .Dir { find_files(folder, start.path, below, mut found) }
+    }
+    found.sort()
+    found
+}
+
+/// Folders behind a link are left out, as they may go round in a circle. Every other way ends, as no name is
+/// longer than `check_name` allows.
+priv fn find_files(
+    folder: str,
+    path: str,
+    below: str,
+    mut found: Vec<str>,
+) needs { std.sys.Fs, std.sys.Stdio } {
+    let entries = std.sys.Fs.list(path) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("cannot look into $path: ${reason(kind)}")
+            return
+        }
+    }
+    for entry in entries {
+        // What macOS and editors leave behind begins with a dot.
+        let name = "$below/${entry.name}"
+        if entry.name.starts_with(".") || (try rubra.core.check_name(name)).is_err() { continue }
+        if entry.kind == .Dir {
+            find_files(folder, "$path/${entry.name}", name, mut found)
+            continue
+        }
+        // One behind a link counts when it can be read.
+        if stamp_in(folder, name) != 0 { found.push(name) }
+    }
+}
+
+priv fn recall_in(
+    folder: str,
+    name: str,
+) -> Option<Vec<u8>> needs { std.sys.Fs } fails { rubra.core.FileProblem } {
+    let .Some(found) = look_for(folder, name)? else { return .None }
+    .Some(bytes_of(found, name)?)
+}
+
+/// The new file is written beside the old one, flushed, and then takes its place in one step.
+priv fn keep_in(
+    folder: str,
+    name: str,
+    bytes: [u8],
+    largest: u64 = LARGEST_FILE,
+) needs { std.sys.Fs } fails { rubra.core.FileProblem } {
+    rubra.core.check_name(name)?
+    if bytes.len() > largest { fail too_large(name, largest) }
+    if folder.is_empty() {
+        let why = "this Mac has no folder for what a game keeps"
+        fail rubra.core.FileProblem { file: name.clone(), why }
+    }
+    let path = place_to_keep(folder, name)?
+    std.sys.Fs.write_durable(path, bytes, .Ordered) catch {
+        std.sys.IoError { kind, .. } => fail problem(name, kind)
+    }
+}
+
+priv fn forget_in(folder: str, name: str) needs { std.sys.Fs } fails { rubra.core.FileProblem } {
+    let .Some(found) = look_for(folder, name)? else { return }
+    if found.about.kind == .Dir { fail problem(name, .IsDir) }
+    std.sys.Fs.remove(found.path) catch { std.sys.IoError { kind, .. } => fail problem(name, kind) }
+}
+
+/// Where a file really is, and what the disk knows about it.
+priv struct Found { path: str, about: std.sys.Stat }
+
+/// Looks for a file or a folder. One that a link puts outside of the folder is refused.
+priv fn look_for(
+    folder: str,
+    name: str,
+) -> Option<Found> needs { std.sys.Fs } fails { rubra.core.FileProblem } {
+    rubra.core.check_name(name)?
+    if folder.is_empty() { return .None }
+    let home = std.sys.Fs.resolve(folder) catch { std.sys.IoError { kind, .. } => fail problem(name, kind) }
+    let path = std.sys.Fs.resolve("$home/$name") catch {
+        std.sys.IoError { kind: .NotDir, .. } => return .None
+        std.sys.IoError { kind, .. } => fail problem(name, kind)
+    }
+    if !path.starts_with("$home/") { fail leads_out(name) }
+    match try std.sys.Fs.stat(path) {
+        .Ok(about) => .Some(Found { path, about })
+        .Err(wrong) => {
+            if wrong.kind == .NotFound { return .None }
+            fail problem(name, wrong.kind)
+        }
+    }
+}
+
+/// Makes the folders that a name goes through, one after another, so that a link among them leads nowhere.
+priv fn place_to_keep(
+    folder: str,
+    name: str,
+) -> str needs { std.sys.Fs } fails { rubra.core.FileProblem } {
+    let home = made_folder(folder, name)?
+    let path = home.clone()
+    let parts = name.split("/")
+    let last = parts.len() - 1
+    for part in parts[0..last] {
+        path = made_folder("$path/$part", name)?
+        if !path.starts_with("$home/") { fail leads_out(name) }
+    }
+    "$path/${parts[last]}"
+}
+
+priv fn made_folder(path: str, name: str) -> str needs { std.sys.Fs } fails { rubra.core.FileProblem } {
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { kind, .. } => fail problem(name, kind) }
+    std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail problem(name, kind) }
+}
+
+/// All bytes of a file, unless it is too large, which is known before they are read.
+priv fn bytes_of(
+    found: Found,
+    name: str,
+) -> Vec<u8> needs { std.sys.Fs } fails { rubra.core.FileProblem } {
+    if found.about.kind == .Dir { fail problem(name, .IsDir) }
+    if found.about.len > LARGEST_FILE { fail too_large(name, LARGEST_FILE) }
+    let bytes = std.sys.Fs.read_regular_bounded(found.path, LARGEST_FILE) catch {
+        std.sys.IoError { kind, .. } => fail problem(name, kind)
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn problem(name: str, kind: std.sys.IoKind) -> rubra.core.FileProblem {
+    rubra.core.FileProblem { file: name.clone(), why: reason(kind) }
+}
+
+priv fn too_large(name: str, largest: u64) -> rubra.core.FileProblem {
+    rubra.core.FileProblem { file: name.clone(), why: "it is larger than ${largest >> 20} MB" }
+}
+
+priv fn leads_out(name: str) -> rubra.core.FileProblem {
+    rubra.core.FileProblem { file: name.clone(), why: "a link leads it out of the folder of the game" }
+}
+
+/// What went wrong, for a person.
+priv fn reason(kind: std.sys.IoKind) -> str {
+    // The numbers that macOS has for these.
+    let (no_room, only_to_read, used_up) = (28i32, 30i32, 69i32)
+    match kind {
+        .NotFound => "it is not there"
+        .Denied | .NotPermitted => "macOS does not let the game do that"
+        .NotDir => "a file is in the place of a folder"
+        .IsDir => "it is a folder"
+        .Other { code } if code == no_room || code == used_up => "there is no room left on the disk"
+        .Other { code } if code == only_to_read => "the disk can only be read"
+        .Other { code } => "macOS says number $code"
+        .Invalid => "it is no file that can be read"
+        _ => "the disk does not answer"
+    }
+}
+
+/// Another number for each pair of numbers, as good as always.
+@overflow(wrap)
+priv fn mixed(sum: u64, part: u64) -> u64 {
+    // The step of the 64-bit FNV sum, which spreads each bit to the ones above it.
+    let step = 0x0000_0100_0000_01b3u64
+    let one = (sum ^ part) * step
+    one ^ (one >> 32)
+}
