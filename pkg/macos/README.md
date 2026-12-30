@@ -72,9 +72,11 @@ if window.chosen() is .Some(paths) {
 
 <!-- at hand: mut window: rubra.macos.Window; needs: rubra.macos.Host -->
 ```blood
-let _ = rubra.macos.set_clipboard("seed 4711")
-let seed = rubra.macos.clipboard() ?? ""
+let _ = window.set_clipboard("seed 4711")
+let seed = window.clipboard() ?? ""
 ```
+
+A window of [`rubra.headless`](../headless/README.md) has the same two calls. `rubra.macos.clipboard` and `set_clipboard` do the same without a window.
 
 ### Read the files of the game, and keep something
 

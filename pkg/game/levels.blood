@@ -1,0 +1,139 @@
+/// The levels of a game: read when it begins, and taken over again while it runs as soon as one is saved.
+namespace rubra.game
+
+/// So many mistakes are told at once, as for a single level.
+priv const MOST_TOLD: u64 = 20
+/// How often a level is tried again that cannot be used, in seconds. It may wait for a file that was not
+/// there yet, and nobody can watch that.
+priv const TRIES_EVERY: f32 = 1.0
+
+/// All levels of a game, each in its last good state.
+///
+///     let names = ["levels/meadow.toml", "levels/tower.toml"]
+///     let levels = rubra.game.Levels.with_check(move reader, names, needs_hero)?
+///     // In every frame:
+///     if levels.saved(window.seconds).contains(number) { begin(levels.at(number)) }
+///     sheet.label(levels.problem, .Lower, 18.0, rubra.core.Colour.RED)
+pub struct Levels {
+    /// What is wrong with the levels that were saved last and cannot be used, for whoever works on them. It
+    /// is empty again as soon as all are good. Until then the last good ones go on.
+    pub problem: str
+    priv reader: rubra.core.LevelReader
+    priv check: fn(rubra.core.Level) -> Vec<rubra.core.Mistake>
+    priv watch: Watch
+    priv waited: f32
+    priv all: Vec<Kept>
+}
+
+/// A level, with all files that it needs and what is wrong with them now.
+priv struct Kept { name: str, level: rubra.core.Level, files: Vec<str>, problem: str }
+
+/// Reads all levels with these names, which are those of `LevelReader.read`. It fails with the mistakes of
+/// all of them together.
+pub fn Levels.new(
+    move reader: rubra.core.LevelReader,
+    names: [str],
+) -> Levels needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    Levels.with_check(move reader, names, { _ => [] })?
+}
+
+/// The same for a game that has something to say about its levels itself.
+///
+/// `check` says what else is wrong with a level for this game, such as that nobody plays in it. Mistakes from
+/// `Level.mistake` have the line of what they are about, and an empty list says that it is good.
+///
+///     priv fn needs_hero(level: rubra.core.Level) -> Vec<rubra.core.Mistake> {
+///         if level.find("hero").is_some() { return [] }
+///         [level.mistake("thing.hero", "a level needs a hero")]
+///     }
+pub fn Levels.with_check(
+    move reader: rubra.core.LevelReader,
+    names: [str],
+    check: fn(rubra.core.Level) -> Vec<rubra.core.Mistake>,
+) -> Levels needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    let levels = Levels { problem: "", reader: move reader, check, watch: Watch.new(), waited: 0.0, all: [] }
+    let wrong = rubra.core.BadLevel { mistakes: [] }
+    for name in names {
+        match move (try read_good(levels, name)) {
+            .Ok(level) => {
+                let files = level.files.clone()
+                watch_all(mut levels.watch, files)
+                levels.all.push(Kept { name: name.clone(), level, files, problem: "" })
+            }
+            .Err(bad) => add_mistakes(mut wrong, bad)
+        }
+    }
+    if !wrong.mistakes.is_empty() { fail wrong }
+    levels
+}
+
+/// How many levels there are.
+pub fn Levels.len(levels: Levels) -> u64 { levels.all.len() }
+
+/// The level with this number, in the order of the names, as it was when it was last good.
+pub fn Levels.at(levels: Levels, number: u64) -> view rubra.core.Level from { levels } {
+    levels.all[number].level
+}
+
+/// The numbers of the levels that were saved since the last call and are good. A game begins the one anew
+/// that is played. Call it in every frame with the time of the window, as `Watch.saved`.
+///
+/// A level is read again when any of its files was saved, also one with prefabs, a square or a map from
+/// Tiled.
+/// As long as all are good and nothing is saved it asks for no memory.
+pub fn Levels.saved(mut levels: Levels, seconds: f32) -> Vec<u64> needs { rubra.core.Files } {
+    let good: Vec<u64> = []
+    let files = levels.watch.saved(seconds)
+    levels.waited += seconds
+    let is_time = !levels.problem.is_empty() && levels.waited >= TRIES_EVERY
+    if files.is_empty() && !is_time { return good }
+    levels.waited = 0.0
+    for i in 0..levels.all.len() {
+        let is_waiting = is_time && !levels.all[i].problem.is_empty()
+        if !is_waiting && !levels.all[i].files.any({ file => files.contains(file) }) { continue }
+        match move (try read_good(levels, levels.all[i].name)) {
+            .Ok(level) => {
+                levels.all[i].files = level.files.clone()
+                levels.all[i].level = level
+                levels.all[i].problem = ""
+                good.push(i)
+            }
+            .Err(bad) => {
+                levels.all[i].problem = bad.text()
+                // What is wrong may be in a file that it did not need before.
+                for mistake in bad.mistakes {
+                    if levels.all[i].files.contains(mistake.file) { continue }
+                    levels.all[i].files.push(mistake.file.clone())
+                }
+            }
+        }
+        watch_all(mut levels.watch, levels.all[i].files)
+    }
+    let problems = [ one.problem.clone() for one in levels.all if !one.problem.is_empty() ]
+    levels.problem = std.text.join(problems, "\n")
+    good
+}
+
+/// Reads a level, and asks the game about it.
+priv fn read_good(
+    levels: Levels,
+    name: str,
+) -> rubra.core.Level needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    let level = levels.reader.read(name)?
+    let check = levels.check
+    let wrong = check(level)
+    if !wrong.is_empty() { fail rubra.core.BadLevel.new(wrong.clone()) }
+    level
+}
+
+/// Puts the mistakes of a level behind those of others.
+priv fn add_mistakes(mut all: rubra.core.BadLevel, bad: rubra.core.BadLevel) {
+    all.has_more = all.has_more || bad.has_more || all.mistakes.len() + bad.mistakes.len() > MOST_TOLD
+    for mistake in bad.mistakes {
+        if all.mistakes.len() < MOST_TOLD { all.mistakes.push(mistake.clone()) }
+    }
+}
+
+priv fn watch_all(mut watch: Watch, files: Vec<str>) needs { rubra.core.Files } {
+    for file in files { watch.add(file) }
+}

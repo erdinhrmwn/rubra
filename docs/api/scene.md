@@ -117,6 +117,38 @@ pub fn Stage.seen_from(stage: Stage, entity: rubra.core.Entity, place: math.Vec3
 
 A place in the world as seen from the model of a thing, for `edit_pose`. Nothing when it is not there.
 
+## Stage.add_block
+
+```blood
+pub fn Stage.add_block(
+    mut stage: Stage,
+    middle: math.Vec3,
+    size: math.Vec3,
+    colour: rubra.core.Colour = rubra.core.Colour.LIGHT_GREY,
+) -> rubra.core.Entity
+```
+
+Adds a block that stands still, such as a floor, a wall or a stair, with its middle at `middle`. `size` is
+how long all of it is along each side, as in the file of a level.
+
+```blood
+let floor = stage.add_block(math.Vec3.new(0.0, -0.5, 0.0), math.Vec3.new(20.0, 1.0, 20.0), .SLATE)
+```
+
+## Stage.add_seen
+
+```blood
+pub fn Stage.add_seen(
+    mut stage: Stage,
+    at: math.Vec3,
+    look: Look,
+    rotation: math.Quat = math.Quat.IDENTITY,
+) -> rubra.core.Entity
+```
+
+Adds something that is only seen, and that everybody goes through, such as a sign or the top of a tree. Of
+a look without a form nothing is seen, as there is no body to take one from.
+
 ## FigureId
 
 ```blood
@@ -155,7 +187,8 @@ pub fn Gaits.find(figure: rubra.model.Figure) -> Gaits
 ```
 
 Finds the movements by their names. Capitals do not matter, and it is enough that the word is in the name:
-stand or idle, walk, run, jump, fall, climb, swim, duck or crouch, and sneak.
+stand or idle, walk, run, jump, fall, climb, swim, duck or crouch, and sneak. One that is called "air" is
+for jumping and falling, where those are missing.
 
 ## Stage.keep_figure
 
@@ -200,7 +233,8 @@ pub fn Stage.play(
 ```
 
 Plays a movement of its figure over whatever a thing does, such as waving, and comes in within `fade`
-seconds. One that is not repeated ends by itself. Returns whether the thing has a figure.
+seconds. One that is not repeated ends by itself. Returns whether the thing has a figure with
+that movement.
 
 ## Stage.stop
 

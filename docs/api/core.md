@@ -1685,6 +1685,27 @@ pub fn Random.below(mut random: Random, count: u64) -> u64 requires count > 0
 
 A whole number from 0 up to but never `count`, which is a place in a list of that length.
 
+## Random.pick
+
+```blood
+pub fn Random.pick<T>(mut random: Random, list: [T]) -> view T from { list } requires list.len > 0
+```
+
+One out of a list, each as likely as any other.
+
+```blood
+let word = random.pick(["left", "right", "straight on"])
+```
+
+## Random.shuffle
+
+```blood
+pub fn Random.shuffle<T>(mut random: Random, mut list: [T])
+```
+
+Puts a list into another order, each as likely as any other. So whoever goes through it afterwards gets
+everything once, such as cards from a deck.
+
 ## Rect
 
 ```blood

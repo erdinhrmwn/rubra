@@ -47,6 +47,15 @@ if input.source() is .Some(chosen) {
 
 `called` gives the name of what fits the device that was used last. `Source.name` and `source_named` turn a source into text and back, for a file with settings.
 
+### Ask for a key or a button at once
+
+A game that lets nobody change its keys needs no `Controls`. `was_either_pressed` asks for a key and for a button of any gamepad:
+
+<!-- at hand: input: rubra.input.Input, mut jumps: u64 -->
+```blood
+if input.was_either_pressed(.Space, .South) { jumps += 1 }
+```
+
 ### Walk with keys or a stick
 
 `arrows` is a way from the arrow keys or WASD, and never longer than 1, so that nobody runs faster aslant. `Controls.way` makes the same of any four actions.

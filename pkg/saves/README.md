@@ -49,6 +49,15 @@ priv fn go_on() -> (Progress, str) needs { rubra.core.Files } {
 The save before the newest stays beside it, as `progress.before`. When the computer stops in the middle of writing, that one is used, and `lost` says why. A damaged save never pushes out the good one before it.
 Things of a level are saved by their id, such as `quay`, and never by an entity, whose number is another one the next time.
 
+A game that has a usual value for the first time needs only one call. It never fails, and `lost` is there whenever a save could not be used:
+
+<!-- at hand: mut says: str; needs: rubra.core.Files -->
+```blood
+let best = rubra.saves.load_or<u64>("best", 1, 0)
+if best.lost is .Some(why) { says = "Your last save could not be used, as ${why.text()}." }
+let points = best.value
+```
+
 ### Change what is saved in a later version of the game
 
 A new field with a usual value, such as `coins` above, needs nothing. When old saves would mean something else, raise the version, and keep the older struct to read them with.
@@ -114,6 +123,15 @@ priv fn read_code(text: str) -> Vec<u64> fails { rubra.saves.Refused } {
 - **Spaces and line breaks** around a code, or in it behind the word, do no harm.
 - **To keep it short,** send a list of numbers, as above: two digits take one byte. With the names of a struct in it, a code is two to three times as long.
 - A whole level can be sent the same way, as `pack(text, 1)`.
+
+`value_to_code` and `value_from_code` do both steps at once:
+
+```blood
+priv fn sent_back(meadow: u64) -> Vec<u64> fails { rubra.saves.Refused } {
+    let code = rubra.saves.value_to_code<Vec<u64>>("coins", [meadow, 0], 1)
+    rubra.saves.value_from_code<Vec<u64>>("coins", code, 1, 100)?
+}
+```
 
 ### Save bytes of your own
 

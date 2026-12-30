@@ -100,7 +100,7 @@ assert window.next_frame()
 assert window.open_link("https://example.org/coins") && window.links.len() == 1
 ```
 
-`clipboard` is a field that a test fills and reads. Files by their name come from `rubra.core.Files.Memory`, see [`rubra.core`](../core/README.md).
+`window.clipboard()` and `set_clipboard` are the calls of a real window, and `window.clipboard` is the field behind them, which a test fills and reads. Files by their name come from `rubra.core.Files.Memory`, see [`rubra.core`](../core/README.md).
 
 ### Look at a picture
 

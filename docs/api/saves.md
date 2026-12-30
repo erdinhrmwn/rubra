@@ -27,6 +27,32 @@ breaks that a chat has put around it, or in it behind the word, do no harm.
 More than `most` unpacked bytes are refused, and nothing is unpacked here. A mistake in one letter is
 always found, and so are any changes among four letters in a row.
 
+## value_to_code
+
+```blood
+pub fn value_to_code<T: std.Json>(word: str, value: T, version: u64) -> str requires is_word(word)
+```
+
+A value as a code, in one call for `pack` and `to_code`. A list of numbers makes the shortest one.
+
+```blood
+let code = rubra.saves.value_to_code<Vec<u64>>("coins", [meadow, milliseconds], 1)
+```
+
+## value_from_code
+
+```blood
+pub fn value_from_code<T: std.Json>(
+    word: str,
+    text: str,
+    version: u64,
+    most: u64,
+) -> T fails { Refused } requires is_word(word)
+```
+
+The value of such a code, in one call for `from_code` and `unpack`. More than `most` unpacked bytes are
+refused. Look at what comes out as well, as whoever made the code may have put anything into it.
+
 ## MOST_BYTES
 
 ```blood
@@ -145,6 +171,25 @@ pub fn load<T: std.Json>(name: str, version: u64) -> Loaded<T> needs { rubra.cor
 Reads what was saved under this name. When the newest save is damaged, it takes the one before, and `lost`
 says why. It fails with `NoSave` when nothing was ever saved, and with `OtherVersion` when a whole save is
 there that has to be read with the struct of its version.
+
+## load_or
+
+```blood
+pub fn load_or<T: std.Json>(
+    name: str,
+    version: u64,
+    move usual: T,
+) -> Loaded<T> needs { rubra.core.Files }
+```
+
+The same with a value for the first time, when nothing was saved yet. It never fails: when something was
+saved and none of it can be used, the usual value comes back, and `lost` says why. So whoever shows `lost`
+to the player has told everything.
+
+```blood
+let best = rubra.saves.load_or<Best>("best", 1, Best {})
+if best.lost is .Some(why) { says = "The best times are lost: ${why.text()}" }
+```
 
 ## names
 

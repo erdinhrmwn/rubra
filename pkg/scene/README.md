@@ -85,6 +85,15 @@ let _ = stage.take_away(crate)
 for one in stage.gone { let _ = worth.remove(one) }
 ```
 
+What there is by the dozen takes one call each. `add_block` is a floor, a wall or a stair by its middle, its whole size and its colour, and `add_seen` something that everybody goes through:
+
+<!-- at hand: mut stage: rubra.scene.Stage -->
+```blood
+let floor = stage.add_block(math.Vec3.new(0.0, -0.5, 0.0), math.Vec3.new(20.0, 1.0, 20.0), rubra.core.Colour.SLATE)
+let leaves = rubra.scene.Look { form: .Shape(.Ball(1.0)), colour: rubra.core.Colour.DARK_GREEN }
+let tree = stage.add_seen(math.Vec3.new(3.0, 2.0, 0.0), leaves)
+```
+
 - `position` is where a thing is seen: its middle, or the feet of somebody who walks. `put` takes the same place.
 - `push` says how much faster a thing gets, in metres per second. `stage.world.push` counts in newton seconds.
 - Coins, health and the like stay in stores of the game. `gone` says whom to take out of them. It has everybody who went since the `advance` before, whoever took them.
@@ -147,6 +156,8 @@ let _ = stage.give_figure(hero, figure)
 let _ = stage.walkers.edit(hero, { mut walker => walker.duck(true) })
 let _ = stage.play(hero, 3, 0.2, false)
 ```
+
+A figure that does not belong to the model of the look is left out, and the model is drawn at rest. So a crate can stand in for a file that is missing.
 
 After `draw`, `place_held` says where something in the hand of a figure is, such as a sword on the bone of the right hand:
 

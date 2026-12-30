@@ -466,6 +466,22 @@ pub fn Window.shoot(mut w: Window) -> rubra.draw.Shot fails { Problem }
 
 The picture of this frame, drawn on the CPU with every dot.
 
+## Window.clipboard
+
+```blood
+pub fn Window.clipboard(w: Window) -> Option<str>
+```
+
+The text in the clipboard, which is the field `clipboard` here. The call is the same as in a real window.
+
+## Window.set_clipboard
+
+```blood
+pub fn Window.set_clipboard(mut w: Window, text: str) -> bool
+```
+
+Puts a text into the clipboard. It always works here.
+
 ## Window.set_title
 
 ```blood

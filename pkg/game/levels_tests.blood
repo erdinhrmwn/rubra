@@ -1,0 +1,95 @@
+namespace rubra.game
+
+priv fn level_text(hero: str) -> Vec<u8> { std.bytes.of_str("rubra = 1\n[thing.$hero]\nat = [1, 2, 3]\n") }
+
+priv fn needs_hero(level: rubra.core.Level) -> Vec<rubra.core.Mistake> {
+    if level.find("hero").is_some() { return [] }
+    [level.mistake("thing.hero", "a level needs a hero")]
+}
+
+/// All that was told in a second of frames.
+priv fn told_in_a_second(mut levels: Levels) -> Vec<u64> needs { rubra.core.Files } {
+    let all: Vec<u64> = []
+    for _ in 0..60 {
+        let some = levels.saved(1.0 / 60.0)
+        for number in some { all.push(number) }
+    }
+    all
+}
+
+@budget(max_heap_allocs: 0)
+priv fn look_for_a_second(mut levels: Levels) needs { rubra.core.Files } {
+    for _ in 0..60 { assert levels.saved(1.0 / 60.0).is_empty() }
+}
+
+priv const TWO: [str; 2] = ["levels/a.toml", "levels/b.toml"]
+
+test "game.reload: a level that is saved is taken over, and the others stay" {
+    let files = rubra.core.MemoryFiles.new()
+    for name in TWO { files.put(name, level_text("hero")) }
+    provide { rubra.core.Files.Memory(files) } {
+        let levels = Levels.with_check(rubra.core.LevelReader.new(), TWO, needs_hero)?
+        assert levels.len() == 2 && levels.at(1).file == "levels/b.toml" && levels.problem.is_empty()
+        look_for_a_second(mut levels)
+
+        files.put("levels/b.toml", std.bytes.of_str("rubra = 1\n[thing.hero]\nat = [7, 0, 0]\n[thing.x]"))
+        assert told_in_a_second(mut levels) == [1] && told_in_a_second(mut levels).is_empty()
+        assert levels.at(1).things[0].at.x == 7.0 && levels.at(1).things.len() == 2
+        assert levels.at(0).things[0].at.x == 1.0
+    }
+    files.close()
+}
+
+test "game.reload: while a level is saved with mistakes the last good one goes on, and says why" {
+    let files = rubra.core.MemoryFiles.new()
+    for name in TWO { files.put(name, level_text("hero")) }
+    provide { rubra.core.Files.Memory(files) } {
+        let levels = Levels.with_check(rubra.core.LevelReader.new(), TWO, needs_hero)?
+        files.put("levels/a.toml", std.bytes.of_str("rubra = 1\n[thing.hero]\nat = 5"))
+        // Good for the reader, and not for this game.
+        files.put("levels/b.toml", level_text("villain"))
+        assert told_in_a_second(mut levels).is_empty() && levels.at(0).things[0].at.x == 1.0
+        assert levels.at(1).things[0].id == "hero"
+        assert levels.problem.lines() == [
+            "levels/a.toml:3: \"at\" has to be three numbers, such as [0, 1.5, -2]"
+            "levels/b.toml: a level needs a hero"
+        ]
+        files.put("levels/a.toml", level_text("hero"))
+        assert told_in_a_second(mut levels) == [0] && levels.problem == "levels/b.toml: a level needs a hero"
+        files.put("levels/b.toml", level_text("hero"))
+        assert told_in_a_second(mut levels) == [1] && levels.problem.is_empty()
+        look_for_a_second(mut levels)
+    }
+    files.close()
+}
+
+test "game.reload: a file with prefabs that is saved changes every level that is made with it" {
+    let files = rubra.core.MemoryFiles.new()
+    let made = "[thing.crate]\nis = 'crate'\n"
+    for name in TWO { files.put(name, std.bytes.of_str("rubra = 1\n$made")) }
+    files.put("prefabs/a.toml", std.bytes.of_str("rubra = 1\n[prefab.crate]\npart.lid.at = [0, 1, 0]"))
+    provide { rubra.core.Files.Memory(files) } {
+        let levels = Levels.new(rubra.core.LevelReader.new(), TWO)?
+        files.put("prefabs/a.toml", std.bytes.of_str("rubra = 1\n[prefab.crate]\npart.lid.at = [0, 2, 0]"))
+        assert told_in_a_second(mut levels) == [0, 1]
+        assert levels.at(0).things[1].at.y == 2.0 && levels.at(1).things[1].at.y == 2.0
+        // The level that is saved first waits for the prefab that comes a moment later.
+        files.put("levels/a.toml", std.bytes.of_str("rubra = 1\n[thing.x]\nis = 'barrel'"))
+        assert told_in_a_second(mut levels).is_empty() && levels.problem.contains("no prefab \"barrel\"")
+        files.put("prefabs/new.toml", std.bytes.of_str("rubra = 1\n[prefab.barrel]"))
+        assert told_in_a_second(mut levels) == [0] && levels.problem.is_empty()
+    }
+    files.close()
+}
+
+test "game.reload: at the beginning all levels have to be good, and all mistakes are told" {
+    let files = rubra.core.MemoryFiles.new()
+    files.put("levels/a.toml", level_text("Hero"))
+    provide { rubra.core.Files.Memory(files) } {
+        let names = ["levels/a.toml", "levels/b.toml"]
+        let .Err(bad) = try Levels.new(rubra.core.LevelReader.new(), names) else { return assert false }
+        assert bad.mistakes.len() == 2 && bad.text().contains("levels/a.toml:2: \"Hero\" cannot be the name")
+        assert bad.text().ends_with("levels/b.toml: there is no such file")
+    }
+    files.close()
+}

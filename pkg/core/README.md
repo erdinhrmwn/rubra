@@ -138,6 +138,10 @@ whatever can be mixed, such as a `Vec2` for a flat game. An angle as a bare numb
 let dice = rubra.core.Random.new(7)
 let eyes = dice.below(6) + 1
 let aside = dice.between(-0.2, 0.2)
+let way = dice.pick(["left", "right"])
+
+let deck = Vec.from_fn(32, { card => card })
+dice.shuffle(mut deck)
 ```
 
 The same seed gives the same numbers. It is no good for secrets.

@@ -243,6 +243,89 @@ pub fn Developer.end(mut developer: Developer, mut sheet: rubra.draw2d.Sheet) ne
 Ends a frame, and writes the graph into the upper right corner when it is shown. Each column is a frame,
 and its colours are the parts. The lines are where 120 and 60 frames a second would be missed.
 
+## Levels
+
+```blood
+pub struct Levels {
+    /// What is wrong with the levels that were saved last and cannot be used, for whoever works on them. It
+    /// is empty again as soon as all are good. Until then the last good ones go on.
+    pub problem: str
+}
+```
+
+All levels of a game, each in its last good state.
+
+```blood
+let names = ["levels/meadow.toml", "levels/tower.toml"]
+let levels = rubra.game.Levels.with_check(move reader, names, needs_hero)?
+// In every frame:
+if levels.saved(window.seconds).contains(number) { begin(levels.at(number)) }
+sheet.label(levels.problem, .Lower, 18.0, rubra.core.Colour.RED)
+```
+
+## Levels.new
+
+```blood
+pub fn Levels.new(
+    move reader: rubra.core.LevelReader,
+    names: [str],
+) -> Levels needs { rubra.core.Files } fails { rubra.core.BadLevel }
+```
+
+Reads all levels with these names, which are those of `LevelReader.read`. It fails with the mistakes of
+all of them together.
+
+## Levels.with_check
+
+```blood
+pub fn Levels.with_check(
+    move reader: rubra.core.LevelReader,
+    names: [str],
+    check: fn(rubra.core.Level) -> Vec<rubra.core.Mistake>,
+) -> Levels needs { rubra.core.Files } fails { rubra.core.BadLevel }
+```
+
+The same for a game that has something to say about its levels itself.
+
+`check` says what else is wrong with a level for this game, such as that nobody plays in it. Mistakes from
+`Level.mistake` have the line of what they are about, and an empty list says that it is good.
+
+```blood
+priv fn needs_hero(level: rubra.core.Level) -> Vec<rubra.core.Mistake> {
+    if level.find("hero").is_some() { return [] }
+    [level.mistake("thing.hero", "a level needs a hero")]
+}
+```
+
+## Levels.len
+
+```blood
+pub fn Levels.len(levels: Levels) -> u64
+```
+
+How many levels there are.
+
+## Levels.at
+
+```blood
+pub fn Levels.at(levels: Levels, number: u64) -> view rubra.core.Level from { levels }
+```
+
+The level with this number, in the order of the names, as it was when it was last good.
+
+## Levels.saved
+
+```blood
+pub fn Levels.saved(mut levels: Levels, seconds: f32) -> Vec<u64> needs { rubra.core.Files }
+```
+
+The numbers of the levels that were saved since the last call and are good. A game begins the one anew
+that is played. Call it in every frame with the time of the window, as `Watch.saved`.
+
+A level is read again when any of its files was saved, also one with prefabs, a square or a map from
+Tiled.
+As long as all are good and nothing is saved it asks for no memory.
+
 ## Page
 
 ```blood

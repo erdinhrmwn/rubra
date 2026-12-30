@@ -1073,6 +1073,16 @@ pub fn Picture.model(
 
 Draws a model in this frame as it stands at rest. `colour` tints all of it.
 
+## Picture.fits
+
+```blood
+pub fn Picture.fits(picture: Picture, id: ModelId, pose: rubra.model.Pose) -> bool
+```
+
+Whether a pose belongs to a model, as `Picture.figure` wants it. It does not when the file of the model
+was missing or is another one by now, and the figure was read elsewhere. Then `Picture.model` still draws
+it.
+
 ## Picture.figure
 
 ```blood

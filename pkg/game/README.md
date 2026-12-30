@@ -167,6 +167,33 @@ for problem in assets.problems { std.sys.Stdio.eprintln("${problem.file}: ${prob
 What is missing or damaged does not end the game. A grey crate of one metre stands in for a model, checks for a picture, silence for a sound, and the font of `rubra.draw2d` for a font. A model may be a GLB, an OBJ, or a glTF
 with its numbers and pictures in files beside it.
 
+### Keep the levels of a game, and see a change at once
+
+`Levels` reads all levels when the game begins, with a `LevelReader` that knows their components. While the game runs it reads one again as soon as any of its files is saved, also one with prefabs.
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, seconds: f32, number: u64, begin: rubra.core.Level -> (); needs: rubra.core.Files -->
+```blood
+let names = ["levels/meadow.toml", "levels/tower.toml"]
+let levels = rubra.game.Levels.new(rubra.core.LevelReader.new(), names) catch {
+    rubra.core.BadLevel { .. } => return
+}
+begin(levels.at(number))
+
+// In every frame:
+if levels.saved(seconds).contains(number) { begin(levels.at(number)) }
+sheet.label(levels.problem, .Lower, 18.0, rubra.core.Colour.RED)
+```
+
+A level that is saved with a mistake is not taken over: the last good one goes on, and `problem` says what is wrong until all are good again. `with_check` takes a function of the game as well, which says what
+else a level has to have. An empty list means that nothing is missing:
+
+```blood
+priv fn needs_hero(level: rubra.core.Level) -> Vec<rubra.core.Mistake> {
+    if level.find("hero").is_some() { return [] }
+    [level.mistake("thing.hero", "a level needs a hero")]
+}
+```
+
 ### Notice that a file was saved again
 
 So that a level that somebody works on in an editor for text is seen at once in the game that runs.

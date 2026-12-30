@@ -49,10 +49,7 @@ pub struct Game {
     pub level: u64
     pub record: Record
     pub camera: rubra.camera.Camera
-    /// Why a level that was saved while the game runs is not taken over.
-    pub problem: str
-    priv levels: Vec<rubra.core.Level>
-    priv watch: rubra.game.Watch
+    priv levels: rubra.game.Levels
     priv models: Models
     priv sounds: Sounds
     priv music: Option<rubra.audio.Voice>
@@ -77,30 +74,19 @@ pub fn Game.new(
     mut picture: rubra.draw.Picture,
     mut mixer: rubra.audio.Mixer,
 ) -> Game needs { rubra.core.Files } fails { rubra.core.BadLevel } {
-    let reader = level_reader()
-    let levels: Vec<rubra.core.Level> = []
-    let watch = rubra.game.Watch.new()
-    for name in LEVELS {
-        let level = reader.read(file_of(name))?
-        // Each is built once, so that a mistake in the last one is told right away.
-        let _ = Round.new(level, { _ => .None })?
-        levels.push(level)
-        watch.add(file_of(name))
-    }
+    let levels = rubra.game.Levels.with_check(level_reader(), LEVELS, mistakes_in)?
     let stage = rubra.scene.Stage.new()
     let models = load_models(mut picture, mut stage)
-    let round = begin_round(levels[0], models, move stage)?
+    let round = begin_round(levels.at(0), models, move stage)?
     let sounds = make_sounds(mut mixer)
     let how = rubra.audio.Play { bus: .Music, volume: MUSIC_QUIET, loops: true, fade_in: 2.0, priority: 1 }
     Game {
         play: new_menus()
-        camera: rubra.scene.level_camera(levels[0])
+        camera: rubra.scene.level_camera(levels.at(0))
         round
         level: 0
-        record: load_record()
-        problem: ""
+        record: rubra.saves.load_or<Record>(RECORD, RECORD_VERSION, Record {}).value
         levels
-        watch
         models
         music: mixer.start(sounds.music, how)
         sounds
@@ -111,7 +97,11 @@ pub fn Game.new(
     }
 }
 
-priv fn file_of(level: str) -> str { "levels/$level.toml" }
+/// Whatever keeps a level from being played is told when it is read.
+priv fn mistakes_in(level: rubra.core.Level) -> Vec<rubra.core.Mistake> {
+    let begun = try Round.new(level, { _ => .None })
+    if begun is .Err(bad) { bad.mistakes.clone() } else { [] }
+}
 
 priv fn load_models(
     mut picture: rubra.draw.Picture,
@@ -121,9 +111,6 @@ priv fn load_models(
     let figure: Option<rubra.scene.FigureId> = .None
     if assets.read_model("models/hero.glb") is .Some(hero) {
         let gaits = rubra.scene.Gaits.find(hero.figure)
-        // One movement is for the air, whether up or down.
-        gaits.jumping = hero.figure.movements.find_index({ one => one.name == "air" })
-        gaits.falling = gaits.jumping
         figure = .Some(stage.keep_figure(move hero.figure, gaits))
     }
     Models {
@@ -152,13 +139,7 @@ priv fn begin_round(
 
 priv fn new_menus() -> rubra.game.Play<Act> needs { rubra.core.Files } {
     let controls: rubra.input.Controls<Act> = rubra.input.Controls.new()
-    let keys: [(Act, rubra.input.Key, rubra.input.Key); 4] = [
-        (.Forward, .W, .Up), (.Back, .S, .Down), (.Left, .A, .Left), (.Right, .D, .Right)
-    ]
-    for (act, letter, arrow) in keys {
-        controls.bind(act, .Key(letter))
-        controls.bind(act, .Key(arrow))
-    }
+    controls.bind_ways(.Left, .Right, .Forward, .Back)
     for source in [rubra.input.Source.Key(.Space), .Click(.Right), .Button(.South)] {
         controls.bind(.Jump, source)
     }
@@ -174,11 +155,6 @@ priv fn new_menus() -> rubra.game.Play<Act> needs { rubra.core.Files } {
     play
 }
 
-priv fn load_record() -> Record needs { rubra.core.Files } {
-    let loaded = try rubra.saves.load<Record>(RECORD, RECORD_VERSION)
-    if loaded is .Ok(found) { move found.value } else { Record {} }
-}
-
 /// Lets a frame pass. Returns whether the player wants to leave.
 pub fn Game.frame(
     mut game: Game,
@@ -187,9 +163,9 @@ pub fn Game.frame(
     mut mixer: rubra.audio.Mixer,
     seconds: f32,
 ) -> bool needs { rubra.core.Files } {
-    take_saved_levels(mut game, seconds)
-    let wish = game.play.begin(mut input, mut sheet, seconds)
     let level = game.level
+    if game.levels.saved(seconds).contains(level) && game.play.is_playing() { begin(mut game, level) }
+    let wish = game.play.begin(mut input, mut sheet, seconds)
     if wish == .Start { begin(mut game, level) }
     if game.play.shows(LEVEL_PAGE) { choose_level(mut game, mut sheet) }
     if game.play.shows(END_PAGE) { show_end(mut game, mut sheet) }
@@ -215,36 +191,15 @@ pub fn Game.draw(mut game: Game, mut picture: rubra.draw.Picture) {
 /// Begins a level anew.
 priv fn begin(mut game: Game, level: u64) {
     let stage = std.mem.replace(mut game.round.stage, rubra.scene.Stage.new())
-    let begun = try begin_round(game.levels[level], game.models, move stage)
-    // All levels were built once when they were read, so none is refused here.
+    let begun = try begin_round(game.levels.at(level), game.models, move stage)
+    // It was built once when it was read, so it is not refused here.
     let .Ok(round) = begun else { return }
     game.round = move round
     game.level = level
-    game.camera = rubra.scene.level_camera(game.levels[level])
+    game.camera = rubra.scene.level_camera(game.levels.at(level))
     game.age = 0.0
     game.since_fall = FALL_SECONDS
     game.play.open(.Playing)
-}
-
-/// Takes over a level that was saved in an editor while the game runs. When it has a mistake, the one before
-/// goes on, and the mistake is written on the screen.
-priv fn take_saved_levels(mut game: Game, seconds: f32) needs { rubra.core.Files } {
-    for file in game.watch.saved(seconds) {
-        let .Some(i) = LEVELS.find_index({ name => file_of(name) == file }) else { continue }
-        game.problem = ""
-        let level = level_reader().read(file) catch {
-            bad => {
-                game.problem = bad.text()
-                continue
-            }
-        }
-        if (try Round.new(level, { _ => .None })) is .Err(bad) {
-            game.problem = bad.text()
-            continue
-        }
-        game.levels[i] = move level
-        if i == game.level && game.play.is_playing() { begin(mut game, i) }
-    }
 }
 
 /// What the player does while no menu is open, and what comes of it.
@@ -278,7 +233,7 @@ priv fn end_round(mut game: Game, mut mixer: rubra.audio.Mixer) needs { rubra.co
     let is_won = game.round.state == .Won
     game.is_best = game.record.add(game.level, game.round)
     if is_won && (try rubra.saves.save(RECORD, game.record, RECORD_VERSION)) is .Err(why) {
-        game.problem = "The record could not be kept: ${why.why}"
+        game.play.problem = "The record could not be kept: ${why.why}"
     }
     mixer.play(if is_won { game.sounds.won } else { game.sounds.lost })
     game.play.open(.Own(END_PAGE))
@@ -321,8 +276,8 @@ priv fn write_state(game: Game, mut sheet: rubra.draw2d.Sheet) {
     } else if game.age < TITLE_SECONDS {
         sheet.label(round.task.title, .Upper, 34.0 * size, WHITE, below, PLATE)
     }
-    if !game.problem.is_empty() {
-        sheet.label(game.problem, .LowerLeft, 14.0, WHITE, EDGE, PLATE)
+    if !game.levels.problem.is_empty() {
+        sheet.label(game.levels.problem, .LowerLeft, 14.0, WHITE, EDGE, PLATE)
     } else if game.age < KEYS_SECONDS {
         sheet.label(KEYS, .Lower, 18.0 * size, WHITE, 3.0 * EDGE, PLATE)
     }
@@ -336,7 +291,7 @@ priv fn choose_level(mut game: Game, mut sheet: rubra.draw2d.Sheet) {
         let best = game.record.best_in(i)
         let state = if !is_open { "locked" } else if best == 0 { "new" } else { "best $best" }
         game.play.ui.is_off = !is_open
-        let title = game.levels[i].game<Task>().title
+        let title = game.levels.at(i).game<Task>().title
         if game.play.ui.button("$title: $state", LEVELS[i]) { begin(mut game, i) }
     }
     game.play.ui.is_off = false

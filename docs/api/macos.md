@@ -416,6 +416,23 @@ pub fn Window.close(move w: Window) needs { Host }
 
 Closes the window and lets go of everything. The mouse gets its pointer back.
 
+## Window.clipboard
+
+```blood
+pub fn Window.clipboard(_: Window) -> Option<str> needs { Cocoa }
+```
+
+The text in the clipboard, or nothing when there is none. The clipboard belongs to the whole computer, and
+is asked of the window so that a game does it in the same way in a test.
+
+## Window.set_clipboard
+
+```blood
+pub fn Window.set_clipboard(_: Window, text: str) -> bool needs { Cocoa }
+```
+
+Puts a text into the clipboard. Returns whether macOS took it.
+
 ## clipboard
 
 ```blood

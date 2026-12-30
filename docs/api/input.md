@@ -302,6 +302,19 @@ pub struct Composing {
 Letters that are still being put together, as for Japanese or an accent. They are shown underlined where
 the text goes, and are no text yet.
 
+## Input.was_either_pressed
+
+```blood
+pub fn Input.was_either_pressed(input: Input, key: Key, button: PadButton) -> bool
+```
+
+Whether a key or a button of any gamepad went down since the last frame. A game whose players can choose
+their keys asks `Controls` in place of this.
+
+```blood
+if window.input.was_either_pressed(.Space, .South) { jump() }
+```
+
 ## Gesture
 
 ```blood
@@ -849,3 +862,16 @@ pub fn Input.take_all(mut input: Input)
 ```
 
 Takes everything, as if nobody touched anything: for a page that waits for whatever key comes.
+
+## Controls.bind_ways
+
+```blood
+pub fn Controls.bind_ways<A: Copy + Eq>(mut controls: Controls<A>, left: A, right: A, up: A, down: A)
+```
+
+Binds the four ways of somebody who runs to W, A, S, D, to the arrows and to the cross of a gamepad. The
+left stick goes with them anyway, see `Controls.way`.
+
+```blood
+controls.bind_ways(.Left, .Right, .Forward, .Back)
+```

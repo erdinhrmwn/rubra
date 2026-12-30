@@ -113,7 +113,7 @@ if to_beat > 0 { window.sheet.label("${to_beat / 1000} seconds to beat", .Upper,
 
 ## What Coins does as well
 
-Its [one file](../../examples/coins/main.blood) has 200 lines, and you know most of them now. It keeps the best times, says why a code was refused, and has trees, stones to jump onto and a gnome. All that it remembers is in one struct, and `play` and `draw` are functions of their own that know no window. So [its tests](../../examples/coins/main_tests.blood) can play it ten times in a few seconds.
+Its [one file](../../examples/coins/main.blood) has less than 200 lines, and you know most of them now. It keeps the best times, says why a code was refused, and has trees, stones to jump onto and a gnome. All that it remembers is in one struct, and `play` and `draw` are functions of their own that know no window. So [its tests](../../examples/coins/main_tests.blood) can play it ten times in a few seconds.
 
 ## Try this
 
