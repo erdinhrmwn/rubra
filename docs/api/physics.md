@@ -890,6 +890,56 @@ pub fn World.lead_tree(world: World, mut tree: rubra.core.Tree)
 Puts everything that is loose where its body is, as far as it is in the tree and hangs on nothing there.
 What hangs on it goes along at the next `tree.update()`.
 
+## Line
+
+```blood
+@derive(Copy, Eq)
+pub struct Line {
+    pub from: math.Vec3
+    pub to: math.Vec3
+    pub colour: rubra.core.Colour
+}
+```
+
+A line to draw.
+
+## Looks
+
+```blood
+@derive(Copy)
+pub struct Looks {
+    pub bodies: bool = true
+    pub areas: bool = true
+    /// Where things touch, and which way they push.
+    pub contacts: bool = true
+    /// The upright box around each body, in which others are looked for.
+    pub rooms: bool = false
+    /// How fast each body is, as the way that it goes in a tenth of a second.
+    pub speeds: bool = false
+    pub fixed: rubra.core.Colour = rubra.core.Colour { r: 120, g: 200, b: 120, a: 255 }
+    pub driven: rubra.core.Colour = rubra.core.Colour { r: 120, g: 160, b: 240, a: 255 }
+    pub loose: rubra.core.Colour = rubra.core.Colour { r: 240, g: 180, b: 100, a: 255 }
+    pub asleep: rubra.core.Colour = rubra.core.Colour { r: 140, g: 140, b: 140, a: 255 }
+    pub area: rubra.core.Colour = rubra.core.Colour { r: 200, g: 120, b: 220, a: 255 }
+    pub contact: rubra.core.Colour = rubra.core.Colour { r: 240, g: 80, b: 80, a: 255 }
+    pub room: rubra.core.Colour = rubra.core.Colour { r: 80, g: 80, b: 110, a: 255 }
+}
+```
+
+What to show, and in which colours.
+
+## World.outlines
+
+```blood
+pub fn World.outlines(world: World, visit: Line -> (), looks: Looks = Looks {})
+```
+
+Shows the world as lines.
+
+```blood
+world.outlines({ line => picture.line(line.from, line.to, line.colour) })
+```
+
 ## Travel
 
 ```blood

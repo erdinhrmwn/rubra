@@ -151,6 +151,17 @@ It takes along who stands on it, and is at each stop when it should be. Give a d
 `world.follow_tree(tree, seconds)` brings what is driven to where a `rubra.core.Tree` has it, and `world.lead_tree(mut tree)` puts into the tree where loose bodies went, so that a hat
 goes along with its head.
 
+### See what the solver sees
+
+`outlines` shows everything as lines, with a colour for each kind: what stands, is driven, is loose, sleeps, or is an area, and where things touch. Any package that draws lines can show them, such as `rubra.draw`.
+
+<!-- at hand: world: rubra.physics.World, mut picture: rubra.draw.Picture -->
+```blood
+world.outlines({ line => picture.line(line.from, line.to, line.colour) })
+```
+
+`Looks` says what is shown. `Looks { speeds: true }` adds how fast everything is.
+
 ## Limits
 
 - Shapes are balls, boxes and capsules. Each side is at least a millimetre long.

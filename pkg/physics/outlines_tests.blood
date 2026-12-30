@@ -1,0 +1,103 @@
+namespace rubra.physics
+
+/// How far a place is from the nearest line that is shown.
+priv fn way_to_line(world: World, place: math.Vec3, looks: Looks) -> f32 {
+    let nearest: f32 = 1000.0
+    world.outlines({ line =>
+        let way = line.to.sub(line.from)
+        let part = std.f32.clamp(place.sub(line.from).dot(way) / way.dot(way), 0.0, 1.0)
+        nearest = std.f32.min(nearest, place.sub(line.from.add(way.scale(part))).length())
+    }, looks)
+    nearest
+}
+
+test "physics.debug: outlines lie on the surface of each shape, however it is turned" {
+    let entities = rubra.core.Entities.new()
+    let turn = math.Quat.from_axis_angle(math.Vec3.new(1.0, 2.0, 3.0).normalize_or_zero(), 0.8)
+    let shapes: [Shape; 3] = [
+        .Ball(0.7), .Box(math.Vec3.new(0.5, 1.0, 0.25)), .Capsule { half: 0.6, radius: 0.3 }
+    ]
+    for shape in shapes {
+        let world = World.new()
+        let at = math.Vec3.new(4.0, 5.0, 6.0)
+        world.add(entities.spawn(), Body { rotation: turn, ..Body.fixed(shape, at) })
+        let (count, furthest): (u64, f32) = (0, 0.0)
+        // On both sides of the middle, or half of the shape is not there.
+        let (low, high) = (at, at)
+        world.outlines({ line =>
+            count += 1
+            low = low.min(line.from.min(line.to))
+            high = high.max(line.from.max(line.to))
+            for place in [line.from, line.to] {
+                // From outside towards the middle, the surface is met right at the end of the line.
+                let out = place.sub(at)
+                let far = at.add(out.scale(3.0))
+                let .Some(hit) = world.raycast(far, at.sub(far)) else {
+                    furthest = 1000.0
+                    return
+                }
+                furthest = std.f32.max(furthest, hit.at.sub(place).length())
+            }
+        })
+        assert count >= 12 && furthest < 0.002
+        assert low.add(high).scale(0.5).sub(at).length() < 0.02 && high.sub(low).length() > 1.0
+    }
+}
+
+test "physics.debug: each kind has its colour, and only what is asked for is shown" {
+    let entities = rubra.core.Entities.new()
+    let world = World.new()
+    let half = math.Vec3.splat(0.5)
+    world.add(entities.spawn(), Body.fixed(.Box(math.Vec3.new(9.0, 1.0, 9.0)), math.Vec3.NEG_Y))
+    world.add(entities.spawn(), Body.area(.Box(half), math.Vec3.new(5.0, 3.0, 0.0)))
+    world.add(entities.spawn(), Body.driven(.Box(half), math.Vec3.new(-5.0, 3.0, 0.0), math.Vec3.X))
+    let crate = entities.spawn()
+    world.add(crate, Body.loose(.Box(half), math.Vec3.new(0.0, 0.5, 0.0), 500.0))
+    for _ in 0..10 { world.step(1.0 / 60.0) }
+
+    let looks = Looks { rooms: true, speeds: true }
+    let colours: Vec<rubra.core.Colour> = []
+    world.outlines({ line =>
+        if !colours.contains(line.colour) { colours.push(line.colour) }
+    }, looks)
+    for wanted in [looks.fixed, looks.area, looks.driven, looks.loose, looks.contact, looks.room] {
+        assert colours.contains(wanted)
+    }
+    let count: u64 = 0
+    let nothing = Looks { bodies: false, areas: false, contacts: false }
+    world.outlines({ _ => count += 1 }, nothing)
+    assert count == 0
+    let only_areas = Looks { bodies: false, contacts: false }
+    world.outlines({ line =>
+        count += 1
+        assert line.colour == looks.area
+    }, only_areas)
+    assert count == 12
+    // A driven body that goes 1 m/s to the side has a line of 10 cm.
+    let .Some(body) = world.body(crate) else { fail NotFound {} }
+    assert way_to_line(world, body.position, nothing) > 100.0
+    for _ in 0..120 { world.step(1.0 / 60.0) }
+    assert world.sleeps(crate)
+    let asleep: u64 = 0
+    world.outlines({ line =>
+        if line.colour == looks.asleep { asleep += 1 }
+    }, Looks { contacts: false })
+    assert asleep == 12
+}
+
+test "physics.debug: what touches is marked where it touches, with a line the way it pushes" {
+    let entities = rubra.core.Entities.new()
+    let world = World.new()
+    world.add(entities.spawn(), Body.fixed(.Box(math.Vec3.new(9.0, 1.0, 9.0)), math.Vec3.NEG_Y))
+    world.add(entities.spawn(), Body.loose(.Ball(0.5), math.Vec3.new(2.0, 0.5, 3.0), 500.0))
+    for _ in 0..10 { world.step(1.0 / 60.0) }
+    let looks = Looks { bodies: false }
+    let touch = math.Vec3.new(2.0, 0.0, 3.0)
+    assert way_to_line(world, touch, looks) < 0.01
+    let (highest, lowest): (f32, f32) = (0.0, 0.0)
+    world.outlines({ line =>
+        highest = std.f32.max(highest, line.to.y)
+        lowest = std.f32.min(lowest, line.to.y)
+    }, looks)
+    assert (std.f32.max(highest, -lowest) - NORMAL_LENGTH).abs() < 0.02
+}
