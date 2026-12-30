@@ -1,0 +1,168 @@
+/// Walking on ground of triangles and heights, and along walls of any kind.
+namespace rubra.character
+
+/// The sides of a block as triangles, added to those of others.
+priv struct Sheet { points: Vec<math.Vec3>, triangles: Vec<u32> }
+
+priv fn add_side(mut sheet: Sheet, corners: [math.Vec3; 4]) {
+    let first = sheet.points.len().to_u32()
+    for corner in corners { sheet.points.push(corner) }
+    for k in [0u32, 1, 2, 0, 2, 3] { sheet.triangles.push(first + k) }
+}
+
+/// Its top and the four sides around it.
+priv fn add_block(mut sheet: Sheet, low: math.Vec3, high: math.Vec3) {
+    let (a, b) = (low, high)
+    let top = [vec(a.x, b.y, a.z), vec(a.x, b.y, b.z), vec(b.x, b.y, b.z), vec(b.x, b.y, a.z)]
+    add_side(mut sheet, top)
+    let around = [(a.x, a.z), (a.x, b.z), (b.x, b.z), (b.x, a.z)]
+    for i in 0..4 {
+        let ((x0, z0), (x1, z1)) = (around[i], around[(i + 1) % 4])
+        add_side(mut sheet, [vec(x0, b.y, z0), vec(x0, a.y, z0), vec(x1, a.y, z1), vec(x1, b.y, z1)])
+    }
+}
+
+priv fn put_sheet(mut t: Town, sheet: Sheet) {
+    let ground = rubra.physics.Ground.of_triangles(sheet.points, sheet.triangles)
+    assert ground.is_some()
+    if ground is .Some(made) { let _ = put_in(mut t, rubra.physics.Body.ground(made.clone())) }
+}
+
+/// Level ground of squares.
+priv fn level_sheet() -> Sheet {
+    let sheet = Sheet { points: [], triangles: [] }
+    for i in 0..400 {
+        let (x, z) = ((i % 20).to_f32() - 10.0, (i / 20).to_f32() - 10.0)
+        add_side(
+            mut sheet,
+            [vec(x, 0.0, z), vec(x, 0.0, z + 1.0), vec(x + 1.0, 0.0, z + 1.0), vec(x + 1.0, 0.0, z)],
+        )
+    }
+    sheet
+}
+
+test "physics.characters-anywhere: on level triangles somebody walks and stands as on a block" {
+    let t = empty_town()
+    put_sheet(mut t, level_sheet())
+    let e = somebody(mut t, vec(-6.0, 0.0, -5.0))
+    tell(mut t, e, { mut w => w.steer(vec(3.0, 0.0, 2.2)) })
+    for _ in 0..180 {
+        play(mut t, 1)
+        assert walker(t, e).is_standing() && abs(feet(t, e).y) < 0.01
+    }
+    assert feet(t, e).distance(vec(3.0, 0.0, 1.6)) < 0.3
+    tell(mut t, e, { mut w => w.steer(math.Vec3.ZERO) })
+    play(mut t, 90)
+    assert t.world.sleeps(e)
+}
+
+test "physics.characters-anywhere: stairs of triangles are climbed, and gone down without falling" {
+    let t = empty_town()
+    let sheet = level_sheet()
+    for i in 0..8 {
+        let x = 1.85 + i.to_f32() * 0.3
+        add_block(mut sheet, vec(x, 0.0, -1.0), vec(x + 0.3, 0.18 * (i + 1).to_f32(), 1.0))
+    }
+    add_block(mut sheet, vec(4.25, 0.0, -1.0), vec(9.0, 1.44, 1.0))
+    put_sheet(mut t, sheet)
+    let e = somebody(mut t, math.Vec3.ZERO)
+    tell(mut t, e, { mut w => w.steer(vec(1.5, 0.0, 0.0)) })
+    for _ in 0..240 {
+        play(mut t, 1)
+        assert body(t, e).velocity.y < 6.0
+    }
+    assert abs(feet(t, e).y - 1.44) < 0.02 && feet(t, e).x > 4.8
+    tell(mut t, e, { mut w => w.steer(vec(-1.5, 0.0, 0.0)) })
+    for _ in 0..240 {
+        play(mut t, 1)
+        assert walker(t, e).is_standing()
+    }
+    assert abs(feet(t, e).y) < 0.02 && feet(t, e).x < 0.8
+}
+
+test "physics.characters-anywhere: somebody stays on the ground over hills, and stands still on a slope" {
+    let heights: Vec<f32> = []
+    for i in 0..1600 {
+        let (x, z) = ((i % 40).to_f32(), (i / 40).to_f32())
+        heights.push(std.f32.sin(x * 0.4) * std.f32.cos(z * 0.3))
+    }
+    let t = empty_town()
+    let land = rubra.physics.Ground.of_heights(heights, 40, vec(1.0, 1.2, 1.0))
+    if land is .Some(ground) { let _ = put_in(mut t, rubra.physics.Body.ground(ground.clone())) }
+    let e = somebody(mut t, vec(-15.0, 1.5, -12.0))
+    play(mut t, 60)
+    tell(mut t, e, { mut w => w.steer(vec(3.0, 0.0, 2.0)) })
+    let from = feet(t, e)
+    for _ in 0..480 {
+        play(mut t, 1)
+        assert walker(t, e).is_standing()
+        let below = t.world.nearest(feet(t, e), 1.0, rubra.physics.Search { skip: .Some(e) })
+        assert below is .Some(ground) && abs(ground.distance) < 0.08
+    }
+    // As fast over the ground as on level ground.
+    let come = feet(t, e).sub(from)
+    assert abs(come.x - 24.0) < 1.2 && abs(come.z - 16.0) < 1.2
+    tell(mut t, e, { mut w => w.steer(math.Vec3.ZERO) })
+    play(mut t, 30)
+    let before = feet(t, e)
+    play(mut t, 120)
+    assert feet(t, e).distance(before) < 0.01
+}
+
+test "physics.characters-anywhere: walls of every kind stop somebody, who slides along them" {
+    let walls: Vec<(rubra.physics.Shape, math.Quat)> = [
+        (.Box(vec(0.5, 2.0, 4.0)), math.Quat.IDENTITY)
+        (.Cylinder { half: 2.0, radius: 2.0 }, math.Quat.IDENTITY)
+        (.Tapered { half: 2.0, top: 1.0, bottom: 1.6 }, math.Quat.IDENTITY)
+        (.Hull(rubra.physics.Hull.prism(9, 2.0, 2.0)), math.Quat.from_rotation_y(0.3))
+        (.Compound([
+            rubra.physics.Part { shape: .Box(vec(0.5, 2.0, 1.5)), position: vec(0.0, 0.0, -1.5) }
+            rubra.physics.Part { shape: .Cylinder { half: 2.0, radius: 0.5 }, position: vec(0.0, 0.0, 0.5) }
+        ]), math.Quat.IDENTITY)
+    ]
+    for i in 0..walls.len() {
+        let t = town()
+        let (shape, rotation) = (walls[i].0.clone(), walls[i].1)
+        let wall = put_in(
+            mut t,
+            rubra.physics.Body { rotation, ..rubra.physics.Body.fixed(move shape, vec(4.0, 2.0, 0.0)) },
+        )
+        let e = somebody(mut t, vec(0.0, 0.0, -0.8))
+        tell(mut t, e, { mut w => w.steer(vec(3.0, 0.0, 0.0)) })
+        for _ in 0..150 {
+            play(mut t, 1)
+            // Never inside of it, nor lifted by it.
+            let near = t.world.nearest(
+                body(t, e).position,
+                5.0,
+                rubra.physics.Search { skip: .Some(e), only_fixed: true },
+            )
+            assert near is .Some(found) && (found.entity != wall || found.distance > 0.27)
+            assert feet(t, e).y < 0.03
+        }
+        // Around something round one gets past, and a flat wall holds.
+        let there = feet(t, e)
+        assert if i == 0 || i == 4 { there.x < 3.3 } else { there.x < 7.5 && there.z < -0.8 }
+        tell(mut t, e, { mut w => w.steer(vec(3.0, 0.0, -3.0)) })
+        play(mut t, 30)
+        assert feet(t, e).z < there.z - 0.5
+    }
+}
+
+test "physics.characters-anywhere: a steep slope of triangles holds nobody, and a gentle one does" {
+    for (degrees, holds) in [(40.0f32, true), (62.0, false)] {
+        let t = empty_town()
+        let sheet = level_sheet()
+        let high = 6.0 * std.f32.tan(degrees * rubra.core.RADIANS_PER_DEGREE)
+        for i in 0..6 {
+            let (x0, x1) = (2.0 + i.to_f32(), 3.0 + i.to_f32())
+            let (y0, y1) = (high * i.to_f32() / 6.0, high * (i + 1).to_f32() / 6.0)
+            add_side(mut sheet, [vec(x0, y0, -3.0), vec(x0, y0, 3.0), vec(x1, y1, 3.0), vec(x1, y1, -3.0)])
+        }
+        put_sheet(mut t, sheet)
+        let e = somebody(mut t, math.Vec3.ZERO)
+        tell(mut t, e, { mut w => w.steer(vec(2.0, 0.0, 0.0)) })
+        play(mut t, 200)
+        assert (feet(t, e).y > 2.0) == holds && (holds || feet(t, e).x < 2.6)
+    }
+}

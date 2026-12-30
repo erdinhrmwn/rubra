@@ -57,23 +57,28 @@ priv fn collect_pieces(
 /// The shape of a piece, or that of the whole body for `NONE`.
 @inline(always)
 priv fn shape_at(world: World, slot: u64, piece: u32) -> view Shape from { world } {
-    if piece == NONE { return world.bodies[slot].shape }
+    // The pieces of the ground are its triangles, and have no shape of their own.
+    if piece == NONE || world.pieces[slot].is_empty() { return world.bodies[slot].shape }
     let own: view Vec<Piece> = world.pieces[slot]
     own[piece.to_u64()].shape
 }
 
 @inline(always)
 priv fn pose_at(world: World, slot: u64, piece: u32) -> Pose {
-    if piece == NONE { return world.states[slot].pose }
+    if piece == NONE || world.pieces[slot].is_empty() { return world.states[slot].pose }
     pose_within(world.states[slot].pose, world.pieces[slot][piece.to_u64()].pose)
 }
 
 /// What a body is made of at a piece: the material, how well it holds, and how much it bounces.
 @inline(always)
 priv fn surface_at(world: World, slot: u64, piece: u32) -> (Material, f32, f32) {
-    if piece == NONE {
-        let body: view Body = world.bodies[slot]
-        return (body.material, body.friction, body.bounce)
+    let body: view Body = world.bodies[slot]
+    if piece == NONE { return (body.material, body.friction, body.bounce) }
+    if body.shape is .Ground(ground) {
+        let (own, _) = material_of_facet(ground, piece.to_u64())
+        let .Some(material) = own else { return (body.material, body.friction, body.bounce) }
+        let surface = world.surfaces.of(material)
+        return (material, surface.friction, surface.bounce)
     }
     let own: view Piece = world.pieces[slot][piece.to_u64()]
     (own.material, own.friction, own.bounce)
@@ -119,7 +124,14 @@ priv fn meet_pieces(mut world: World, at: u64, seconds: f32) {
     let poses = std.mem.take(mut world.their_poses)
     poses.clear()
     for j in 0..piece_names(world, b) { poses.push(pose_at(world, b, piece_name(world, b, j))) }
-    let apart = find_piece_touches(mut found, world, link, poses, seconds)
+    let apart: f32 = 0.0
+    if is_ground(world.bodies[a].shape) || is_ground(world.bodies[b].shape) {
+        let rests = std.mem.take(mut world.rests)
+        apart = find_ground_touches(mut found, mut rests, world, link, seconds)
+        world.rests = move rests
+    } else {
+        apart = find_piece_touches(mut found, world, link, poses, seconds)
+    }
     world.their_poses = move poses
     take_over(mut world, at, found)
     if world.links[at].patch == NONE {
@@ -201,7 +213,7 @@ priv fn far_from_ball(shape: Shape, pose: Pose, point: math.Vec3) -> f32 {
             math.Vec3.new(wide, half + wide, wide)
         }
         .Hull(hull) => return p.sub(hull.made.view().middle).length() - hull.made.view().outer
-        .Compound(_) => return std.f32.NEG_INFINITY
+        .Compound(_) | .Ground(_) => return std.f32.NEG_INFINITY
     }
     math.Vec3 { x: beyond(p.x, half.x), y: beyond(p.y, half.y), z: beyond(p.z, half.z) }.length()
 }
@@ -277,7 +289,7 @@ priv fn part_pieces(mut world: World, at: u32) {
 /// Tells which bodies of several pieces met or parted. That goes by bodies and not by their pieces, or
 /// whoever rolls along would meet the ground anew with each of them.
 priv fn tell_pieces(mut world: World) {
-    if world.several == 0 { return }
+    if !world.has_several { return }
     for i in 0..world.links.len() {
         let link = world.links[i]
         if !link.has_pieces || link.is_visit { continue }

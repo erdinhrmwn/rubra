@@ -75,6 +75,22 @@ world.add(mallet, rubra.physics.Body.loose(.Compound([handle, head]), math.Vec3.
 What is not even turns around the middle of its mass, and tips over when that is not above its feet. `Body.position` is where its shape has 0, and `Body.middle` that other point, which
 `velocity` belongs to. A `Part` may be made of something of its own, and `Hit.part` says which one a ray met.
 
+### Make land and walls out of triangles
+
+`Ground` holds a level of any size: from the triangles of a mesh, or from heights as `land_mesh` of `rubra.draw` takes them. Nothing trips over the edges between triangles that lie flat, and
+a crate in a corner rests on the floor and both walls at once.
+
+<!-- at hand: mut world: rubra.physics.World, points: Vec<math.Vec3>, triangles: Vec<u32>, heights: Vec<f32>, town: rubra.core.Entity, hills: rubra.core.Entity -->
+```blood
+if rubra.physics.Ground.of_triangles(points, triangles) is .Some(ground) {
+    world.add(town, rubra.physics.Body.ground(ground.clone()))
+}
+let land = rubra.physics.Ground.of_heights(heights, 128, math.Vec3.new(1.0, 20.0, 1.0))
+if land is .Some(ground) { world.add(hills, rubra.physics.Body.ground(ground.clone())) }
+```
+
+Both may get a material for each triangle or square. There is none when a number is wrong, as those of a file may be. `Hit.part` says which triangle was met.
+
 ### Push, pull and turn
 
 `push` and `turn` work once, and `pull` and `twist` during the next step. At a place off the middle a push also turns.
@@ -194,6 +210,8 @@ Joints get theirs in stage 8a, when there are any. `Looks` says what is shown. `
 - Where the rim of a cylinder meets another edge, they touch up to about a centimetre too early.
 - Contacts are a little soft, as those of the rivals are: a tower of 20 boxes sinks by 11 cm in all, and one of 40 by 43 cm.
 - Small things at 200 m/s that roll and hit each other may be knocked into a floor of a few centimetres: 12 of 5,800 balls were, in a test with 200 at a time.
+- Ground has one side, the one from which its triangles go against the clock. Whoever is behind it falls on. It cannot fall itself, nor be part of a compound.
+- Of something fast only the middle is kept from going through the ground within a step. The rest of it is pushed out in the next one.
 - What spins freely keeps its spin, and not its turning. A long thing in space does not tumble as a real one does.
 - Beyond some kilometres from the middle the numbers get coarse: 1 mm at 8 km.
 - What is no number any more is taken out before the next step, and `world.lost` names it.
@@ -235,6 +253,6 @@ shows it again.
 
 | Stage | |
 |---:|---|
-| 8a | `physics.meshes`, `physics.height-fields`, `physics.joints`, `physics.snapshots`, `physics.threads`, `physics.debug-joints` |
+| 8a | `physics.joints`, `physics.snapshots`, `physics.threads`, `physics.debug-joints` |
 | 8b | `physics.ragdolls`, `physics.cloth`, `physics.vehicles`, `physics.hit-shapes` |
 | 8c | `physics.terrain` |

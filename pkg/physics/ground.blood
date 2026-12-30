@@ -1,0 +1,213 @@
+/// Ground and walls made of triangles, or of heights. Only what does not fall can have them.
+///
+/// It has one side: what is behind a triangle is inside of the ground. Edges at which two triangles lie flat
+/// or make a hollow are none for whoever moves over them, so that nobody trips where the ground looks smooth.
+namespace rubra.physics
+
+/// An edge sticks out when the ground bends down there by more than this, as the sine of the angle. What is
+/// flatter has no way out of its own.
+priv const STICKS_OUT: f32 = 0.0005
+/// Of the two triangles of a square of heights the first has its lower left corner, and the second the upper
+/// right.
+priv const HALVES: u64 = 2
+
+/// Ground that is as large as a level. See `of_triangles` and `of_heights`.
+pub struct Ground { priv made: Made }
+
+priv enum Made {
+    Triangles(Box<Triangles>)
+    Heights(Box<Heights>)
+}
+
+priv struct Triangles {
+    points: Vec<math.Vec3>
+    corners: Vec<[u32; 3]>
+    normals: Vec<math.Vec3>
+    /// The triangle on the other side of each edge, or `NONE`. The first edge goes from the first corner to
+    /// the second.
+    beside: Vec<[u32; 3]>
+    /// Which edges stick out that this triangle answers for, with a bit for each.
+    ridges: Vec<u8>
+    /// Which triangle of those that were given it is.
+    given: Vec<u32>
+    materials: Vec<Material>
+    tree: BoxTree
+    around: math.Aabb
+    mark: u64
+}
+
+priv struct Heights {
+    heights: Vec<f32>
+    across: u64
+    down: u64
+    size: math.Vec3
+    materials: Vec<Material>
+    around: math.Aabb
+    mark: u64
+}
+
+/// A triangle of the ground, against the clock as seen from outside.
+@derive(Copy)
+priv struct Facet { corners: [math.Vec3; 3], normal: math.Vec3 }
+
+/// An edge that sticks out, and the ways out of the triangles on both sides. At the rim of the ground there
+/// is only one, and anything beside it may be touched.
+@derive(Copy)
+priv struct Ridge { from: math.Vec3, to: math.Vec3, left: math.Vec3, right: Option<math.Vec3> }
+
+/// The ground that these triangles make, three numbers of points for each, against the clock as seen from
+/// outside. `materials` has one for each triangle, or none. There is no ground when a number is wrong or
+/// nothing has a size.
+///
+///     let ground = rubra.physics.Ground.of_triangles(mesh.positions, mesh.triangles)
+pub fn Ground.of_triangles(
+    points: Vec<math.Vec3>,
+    triangles: Vec<u32>,
+    materials: Vec<Material> = [],
+) -> Option<Ground> {
+    let .Some(made) = make_triangles(points, triangles, materials) else { return .None }
+    .Some(Ground { made: .Triangles(Box.new(move made)) })
+}
+
+/// Uneven land from heights, which go across along `x` first, with `across` of them in each row. `size` is
+/// how far apart two of them are and how high 1 is. The middle of the land is where its body is, as for
+/// `land_mesh` of `rubra.draw`. A height that is no number leaves a hole. `materials` has one for each
+/// square, or none.
+pub fn Ground.of_heights(
+    heights: Vec<f32>,
+    across: u64,
+    size: math.Vec3 = math.Vec3.ONE,
+    materials: Vec<Material> = [],
+) -> Option<Ground> {
+    let .Some(made) = make_heights(heights, across, size, materials) else { return .None }
+    .Some(Ground { made: .Heights(Box.new(move made)) })
+}
+
+/// How many triangles it has, holes included.
+pub fn Ground.len(ground: Ground) -> u64 {
+    match ground.made {
+        .Triangles(all) => all.view().corners.len()
+        .Heights(land) => (land.view().across - 1) * (land.view().down - 1) * HALVES
+    }
+}
+
+/// Shows each triangle: its way out, and its corners against the clock as seen from outside. For a mesh of
+/// it.
+pub fn Ground.each_triangle(ground: Ground, visit: (math.Vec3, [math.Vec3; 3]) -> ()) {
+    for i in 0..ground.len() {
+        if facet_of(ground, i) is .Some(facet) { visit(facet.normal, facet.corners) }
+    }
+}
+
+impl Eq for Ground {
+    fn eq(a: Ground, b: Ground) -> bool { mark_of_ground(a) == mark_of_ground(b) }
+}
+
+/// A number that is different for every other ground.
+priv fn mark_of_ground(ground: Ground) -> u64 {
+    match ground.made {
+        .Triangles(all) => all.view().mark
+        .Heights(land) => land.view().mark
+    }
+}
+
+priv fn around_ground(ground: Ground) -> math.Aabb {
+    match ground.made {
+        .Triangles(all) => all.view().around
+        .Heights(land) => land.view().around
+    }
+}
+
+/// A triangle by its number, or nothing for a hole.
+priv fn facet_of(ground: Ground, i: u64) -> Option<Facet> {
+    match ground.made {
+        .Triangles(all) => {
+            let made: view Triangles = all.view()
+            let c = made.corners[i]
+            let corners = [
+                made.points[c[0].to_u64()], made.points[c[1].to_u64()], made.points[c[2].to_u64()]
+            ]
+            .Some(Facet { corners, normal: made.normals[i] })
+        }
+        .Heights(land) => facet_of_heights(land.view(), i)
+    }
+}
+
+/// What a triangle is made of, if the ground says so, and its number as it was given.
+priv fn material_of_facet(ground: Ground, i: u64) -> (Option<Material>, u32) {
+    match ground.made {
+        .Triangles(all) => {
+            let made: view Triangles = all.view()
+            (made.materials.get_cloned(i), made.given[i])
+        }
+        .Heights(land) => (land.view().materials.get_cloned(i / HALVES), i.to_u32())
+    }
+}
+
+/// The edge of a triangle after its corner `k`, when it sticks out and this is the triangle that answers for
+/// it.
+priv fn ridge_of(ground: Ground, i: u64, k: u64, facet: Facet) -> Option<Ridge> {
+    let (from, to) = (facet.corners[k], facet.corners[(k + 1) % 3])
+    let other = beside_facet(ground, i, k)
+    let at_rim = Ridge { from, to, left: facet.normal, right: .None }
+    if other == NONE { return .Some(at_rim) }
+    let .Some(beside) = facet_of(ground, other.to_u64()) else { return .Some(at_rim) }
+    if other.to_u64() < i { return .None }
+    // Across the edge and out of this triangle: the other one looks more that way when it bends down.
+    let across = quick_cross(to.sub(from), facet.normal).normalize_or_zero()
+    if beside.normal.dot(across) < STICKS_OUT { return .None }
+    .Some(Ridge { from, to, left: facet.normal, right: .Some(beside.normal) })
+}
+
+/// Whether any edge of a triangle may stick out.
+@inline(always)
+priv fn may_stick_out(ground: Ground, i: u64) -> bool {
+    match ground.made {
+        .Triangles(all) => all.view().ridges[i] != 0
+        .Heights(_) => true
+    }
+}
+
+priv fn beside_facet(ground: Ground, i: u64, k: u64) -> u32 {
+    match ground.made {
+        .Triangles(all) => all.view().beside[i][k]
+        .Heights(land) => beside_in_heights(land.view(), i, k)
+    }
+}
+
+/// Shows the number of every triangle that may touch a box.
+priv fn each_facet_in(ground: Ground, box: math.Aabb, visit: u32 -> ()) {
+    match ground.made {
+        .Triangles(all) => each_in_box(all.view().tree, box, visit)
+        .Heights(land) => {
+            let made: view Heights = land.view()
+            if !made.around.intersects(box) { return }
+            let (x0, z0) = square_at(made, box.min.x, box.min.z)
+            let (x1, z1) = square_at(made, box.max.x, box.max.z)
+            for z in z0..=z1 {
+                for x in x0..=x1 {
+                    let (low, high) = span_of(made, x, z)
+                    if !(high >= box.min.y && low <= box.max.y) { continue }
+                    let first = (z * (made.across - 1) + x) * HALVES
+                    visit(first.to_u32())
+                    visit(first.to_u32() + 1)
+                }
+            }
+        }
+    }
+}
+
+/// Shows the number of every triangle that a ray may meet, nearer ones mostly first. `visit` returns how far
+/// the ray still has to be followed.
+priv fn each_facet_on_ray(
+    ground: Ground,
+    from: math.Vec3,
+    along: math.Vec3,
+    far: f32,
+    visit: (u32, f32) -> f32,
+) {
+    match ground.made {
+        .Triangles(all) => each_on_ray(all.view().tree, from, along, far, visit)
+        .Heights(land) => each_square_on_ray(land.view(), from, along, far, visit)
+    }
+}

@@ -18,6 +18,8 @@ type Thing = [f32; 7];
 struct Forms {
     corners: Vec<Vector>,
     boxes: Vec<(Pose, SharedShape)>,
+    /// The heights of hills, a metre apart and across along x first.
+    heights: Vec<f32>,
 }
 
 /// Takes the lines that say what stones and hammers look like out of a scene.
@@ -29,12 +31,44 @@ fn split_scene(lines: Vec<Thing>) -> (Forms, Vec<Thing>) {
         .filter(|t| t[0] == 11.0)
         .map(|t| (Pose::from_translation(place(t)), SharedShape::cuboid(t[4], t[5], t[6])))
         .collect();
+    let heights = lines.iter().filter(|t| t[0] == 12.0).map(|t| t[2]).collect();
     let things = lines.into_iter().filter(|t| t[0] < 10.0).collect();
-    (Forms { corners, boxes }, things)
+    (Forms { corners, boxes, heights }, things)
 }
 
 fn is_wall(thing: &Thing) -> bool {
-    thing[0] == 0.0
+    thing[0] == 0.0 || is_land(thing)
+}
+
+fn is_land(thing: &Thing) -> bool {
+    thing[0] == 7.0 || thing[0] == 8.0
+}
+
+/// Hills as triangles, without contacts at edges that are none, or as heights.
+fn land_of(thing: &Thing, heights: &[f32]) -> ColliderBuilder {
+    let across = (heights.len() as f32).sqrt() as usize;
+    let half = (across - 1) as f32 / 2.0;
+    if thing[0] == 8.0 {
+        let scale = Vector::new(half * 2.0, 1.0, half * 2.0);
+        let columns = (0..across)
+            .flat_map(|x| (0..across).map(move |z| heights[z * across + x]))
+            .collect();
+        return ColliderBuilder::heightfield(Array2::new(across, across, columns), scale);
+    }
+    let points = (0..across * across)
+        .map(|i| Vector::new((i % across) as f32 - half, heights[i], (i / across) as f32 - half))
+        .collect();
+    let mut triangles = Vec::new();
+    for z in 0..across - 1 {
+        for x in 0..across - 1 {
+            let here = (z * across + x) as u32;
+            let below = here + across as u32;
+            triangles.push([here, below, below + 1]);
+            triangles.push([here, below + 1, here + 1]);
+        }
+    }
+    ColliderBuilder::trimesh_with_flags(points, triangles, TriMeshFlags::FIX_INTERNAL_EDGES)
+        .expect("a mesh")
 }
 
 fn shape_of(thing: &Thing, forms: &Forms) -> ColliderBuilder {
@@ -68,7 +102,12 @@ fn build(things: &[Thing], forms: &Forms) -> (PhysicsWorld, Vec<RigidBodyHandle>
         let body = world
             .bodies
             .insert(RigidBodyBuilder::fixed().translation(Vector::new(wall[1], wall[2], wall[3])));
-        let shape = shape_of(wall, forms).friction(0.5).restitution(0.0);
+        let shape = if is_land(wall) {
+            land_of(wall, &forms.heights)
+        } else {
+            shape_of(wall, forms)
+        };
+        let shape = shape.friction(0.5).restitution(0.0);
         world
             .colliders
             .insert_with_parent(shape, body, &mut world.bodies);

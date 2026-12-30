@@ -1,0 +1,181 @@
+/// Rays and searches at the ground, and shapes that are moved towards it. All as the ground sees it.
+namespace rubra.physics
+
+/// How far a ray goes until it meets the ground from outside, which way is out there, and which triangle it
+/// is.
+priv fn ray_to_ground(
+    ground: Ground,
+    from: math.Vec3,
+    along: math.Vec3,
+    far: f32,
+) -> Option<(f32, math.Vec3, u32)> {
+    let best: Option<(f32, math.Vec3, u32)> = .None
+    each_facet_on_ray(ground, from, along, far, { i, left =>
+        let .Some(facet) = facet_of(ground, i.to_u64()) else { return left }
+        let .Some(distance) = ray_to_facet(facet, from, along) else { return left }
+        if distance > left { return left }
+        // Right on an edge both triangles are met, and then always the same one.
+        if best is .Some(known) && known.0 == distance && known.2 < i { return left }
+        best = .Some((distance, facet.normal, i))
+        distance
+    })
+    best
+}
+
+priv fn ray_to_facet(facet: Facet, from: math.Vec3, along: math.Vec3) -> Option<f32> {
+    let steep = facet.normal.dot(along)
+    if steep >= 0.0 { return .None }
+    let distance = facet.normal.dot(facet.corners[0].sub(from)) / steep
+    if distance < 0.0 { return .None }
+    // On which side of the ray each edge passes. It is seen from where the ray begins, so that two triangles
+    // decide about the edge between them with the same numbers, and no ray slips through.
+    let (a, b, c) = (facet.corners[0].sub(from), facet.corners[1].sub(from), facet.corners[2].sub(from))
+    let (one, two, three) = (passes(a, b, along), passes(b, c, along), passes(c, a, along))
+    if one > 0.0 || two > 0.0 || three > 0.0 { return .None }
+    .Some(distance)
+}
+
+/// Below 0 when a ray from the origin has the edge on its left, and above when on its right. The other way
+/// round it is the same number with the other sign, to the last bit.
+priv fn passes(from: math.Vec3, to: math.Vec3, along: math.Vec3) -> f64 {
+    let (a, b) = (exact(from), exact(to))
+    a.cross(b).dot(exact(along))
+}
+
+/// How far a point is from the ground, below 0 inside of it, which way is out, and which triangle that is.
+/// Nothing when it is further than `far`.
+priv fn out_of_ground(ground: Ground, p: math.Vec3, far: f32) -> Option<(f32, math.Vec3, u32)> {
+    let room = math.Vec3.splat(far)
+    let best: Option<(f32, math.Vec3, u32)> = .None
+    let least = far
+    each_facet_in(ground, math.Aabb { min: p.sub(room), max: p.add(room) }, { i =>
+        let .Some(facet) = facet_of(ground, i.to_u64()) else { return }
+        let height = facet.normal.dot(p.sub(facet.corners[0]))
+        if std.f32.abs(height) > least { return }
+        if is_over(facet, p) {
+            // Of two that are as near, being outside of one is being outside.
+            if best is .Some(known) && std.f32.abs(height) == least && known.0 >= height { return }
+            least = std.f32.abs(height)
+            best = .Some((height, facet.normal, i))
+            return
+        }
+        for k in 0..3 {
+            let on_edge = nearest_on_line(p, facet.corners[k], facet.corners[(k + 1) % 3])
+            let off = p.sub(on_edge)
+            let away = off.length()
+            if away >= least { continue }
+            least = away
+            let way = if away > HARDLY { off.scale(1.0 / away) } else { facet.normal }
+            best = .Some(if height >= 0.0 { (away, way, i) } else { (-away, way.neg(), i) })
+        }
+    })
+    best
+}
+
+/// The shortest way from the ground to a shape with one piece, when that is no longer than `far`, and which
+/// triangle it begins at.
+priv fn way_from_ground(ground: Ground, b: Shape, seen: Pose, far: f32) -> Option<(Way, u32)> {
+    let around = bounds_of(b, seen)
+    let room = math.Vec3.splat(far)
+    let best: Option<(Way, u32)> = .None
+    let least = far
+    let box = math.Aabb { min: around.min.sub(room), max: around.max.add(room) }
+    each_facet_in(ground, box, { i =>
+        let .Some(facet) = facet_of(ground, i.to_u64()) else { return }
+        let normal = facet.normal
+        let way = deepest_way(.Ball(0.0), b, seen, normal)
+        let gap = normal.dot(way.on_b.sub(facet.corners[0]))
+        if gap > least || normal.dot(inner_point(b, seen).sub(facet.corners[0])) < 0.0 { return }
+        let (_, rest) = rest_on_facet(facet, i, b, seen, far)
+        if rest is .Some(lies) && lies.is_sure {
+            least = gap
+            let at = lies.spots[deepest_spot(lies)].0
+            let half = normal.scale(gap / 2.0)
+            best = .Some((Way { gap, normal, on_a: at.sub(half), on_b: at.add(half) }, i))
+            return
+        }
+        for k in 0..3 {
+            let (from, to) = (facet.corners[k], facet.corners[(k + 1) % 3])
+            let (own, edge) = edge_as_line(from, to)
+            let near = way_between(edge, b, as_seen_by(own, seen), least)
+            if near.gap >= least { continue }
+            least = near.gap
+            let (on_a, on_b) = (outward(own, near.on_a), outward(own, near.on_b))
+            best = .Some((Way {
+                gap: near.gap
+                normal: outward(own, near.normal)
+                on_a: own.position.add(on_a)
+                on_b: own.position.add(on_b)
+            }, i))
+        }
+    })
+    best
+}
+
+priv fn deepest_spot(rest: Rest) -> u64 {
+    let best: u64 = 0
+    for i in 1..rest.count {
+        if rest.spots[i].1 < rest.spots[best].1 { best = i }
+    }
+    best
+}
+
+/// An edge as a capsule without a radius, and where that is.
+priv fn edge_as_line(from: math.Vec3, to: math.Vec3) -> (Pose, Shape) {
+    let long = to.sub(from)
+    let y = long.normalize_or_zero()
+    let x = some_across(y)
+    let own = Pose { x, y, z: quick_cross(x, y), position: from.add(to).scale(0.5) }
+    (own, .Capsule { half: long.length() / 2.0, radius: 0.0 })
+}
+
+/// How far a shape with one piece can be moved along a line until it touches the ground, with how it does
+/// then.
+priv fn sweep_to_ground(
+    ground: Ground,
+    b: Shape,
+    seen: Pose,
+    along: math.Vec3,
+    far: f32,
+) -> Option<(f32, Rest)> {
+    let best: Option<(f32, Rest)> = .None
+    let least = far
+    let box = swept(bounds_of(b, seen), along.scale(far), CLOSE)
+    each_facet_in(ground, box, { i =>
+        let .Some(facet) = facet_of(ground, i.to_u64()) else { return }
+        let back = inward(seen, facet.normal.neg())
+        let lowest = seen.position.add(outward(seen, furthest_in(b, 0.0, back)))
+        let gap = facet.normal.dot(lowest.sub(facet.corners[0]))
+        let closing = -facet.normal.dot(along)
+        if closing > 0.0 {
+            let come = std.num.max((gap - CLOSE / 2.0) / closing, 0.0)
+            if come <= least {
+                let there = Pose { position: seen.position.add(along.scale(come)), ..seen }
+                let (_, rest) = rest_on_facet(facet, i, b, there, CLOSE)
+                if rest is .Some(lies) && lies.is_sure && is_first(best, come, i) {
+                    least = come
+                    best = .Some((come, lies))
+                }
+            }
+        }
+        for k in 0..3 {
+            let .Some(ridge) = ridge_of(ground, i.to_u64(), k, facet) else { continue }
+            let (own, edge) = edge_as_line(ridge.from, ridge.to)
+            let .Some(come) = sweep_between(edge, own, b, seen, along, least) else { continue }
+            if !is_first(best, come, i) { continue }
+            let there = Pose { position: seen.position.add(along.scale(come)), ..seen }
+            // One that is met from beside is inside of what a triangle there is met by.
+            let .Some(lies) = rest_on_ridge(ridge, i, k, b, there, CLOSE * 2.0) else { continue }
+            if lies.normal.dot(along) >= 0.0 { continue }
+            least = come
+            best = .Some((come, lies))
+        }
+    })
+    best
+}
+
+/// Of two that are met as early the lower number, so that it is always the same.
+priv fn is_first(best: Option<(f32, Rest)>, come: f32, i: u32) -> bool {
+    let .Some(known) = best else { return true }
+    come < known.0 || come == known.0 && i < known.1.facet
+}

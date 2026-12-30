@@ -1,0 +1,396 @@
+/// Land and walls made of triangles and of heights.
+namespace rubra.physics
+
+/// A floor of so many squares each way, with a metre to a side, which lies at 0. Its points are not shared,
+/// as those of a mesh with pictures on it may not be.
+priv fn tiles(wide: u64) -> Ground {
+    let (points, triangles): (Vec<math.Vec3>, Vec<u32>) = ([], [])
+    let half = wide.to_f32() / 2.0
+    for i in 0..wide * wide {
+        let (x, z) = ((i % wide).to_f32() - half, (i / wide).to_f32() - half)
+        let first = points.len().to_u32()
+        for (right, down) in [(0.0f32, 0.0f32), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
+            points.push(vec(x + right, 0.0, z + down))
+        }
+        for k in [0u32, 1, 2, 0, 2, 3] { triangles.push(first + k) }
+    }
+    sure_ground(Ground.of_triangles(points, triangles))
+}
+
+priv fn sure_ground(made: Option<Ground>) -> Ground {
+    let one = [vec(0.0, 0.0, 0.0), vec(0.0, 0.0, 1.0), vec(1.0, 0.0, 0.0)].to_vec()
+    assert made.is_some()
+    let nothing = Ground.of_triangles(one, [0u32, 1, 2].to_vec())
+    if made is .Some(ground) { return ground.clone() }
+    if nothing is .Some(ground) { return ground.clone() }
+    sure_ground(made)
+}
+
+/// The same flat floor as heights.
+priv fn flat_land(wide: u64) -> Ground {
+    let heights = Vec.filled((wide + 1) * (wide + 1), 0.0f32)
+    sure_ground(Ground.of_heights(heights, wide + 1))
+}
+
+/// A box as triangles.
+priv fn crate_of_triangles(half: math.Vec3) -> Ground {
+    let (points, triangles): (Vec<math.Vec3>, Vec<u32>) = ([], [])
+    for i in 0..3 {
+        for is_back in [false, true] {
+            let rim = box_rim(half, i, is_back)
+            let first = points.len().to_u32()
+            for k in 0..4 { points.push(rim.corners[k]) }
+            for k in [0u32, 1, 2, 0, 2, 3] { triangles.push(first + k) }
+        }
+    }
+    sure_ground(Ground.of_triangles(points, triangles))
+}
+
+priv fn hills(wide: u64, high: f32) -> Ground {
+    let heights: Vec<f32> = []
+    for i in 0..wide * wide {
+        let (x, z) = ((i % wide).to_f32(), (i / wide).to_f32())
+        heights.push(std.f32.sin(x * 0.7) * std.f32.cos(z * 0.5) + 0.3 * std.f32.sin(x * 1.9 + z))
+    }
+    sure_ground(Ground.of_heights(heights, wide, vec(1.0, high, 1.0)))
+}
+
+test "physics.meshes: everything rests on triangles as it does on a box" {
+    let shapes = every_shape()
+    shapes.push(hammer())
+    for ground in [tiles(8), flat_land(8)] {
+        let chance = rubra.core.Random.new(6)
+        for shape in shapes {
+            let s = empty_scene()
+            let _ = put_in(mut s, Body.ground(ground.clone()))
+            let place = vec(chance.between(-1.0, 1.0), 1.2, chance.between(-1.0, 1.0))
+            let body = Body { rotation: some_turn(mut chance), spin_drag: 0.3, ..Body.loose(
+                shape.clone(),
+                place,
+                600.0,
+            ) }
+            let e = put_in(mut s, move body)
+            play(mut s, 900)
+            assert abs(of(s, e).bounds().min.y) < 0.012 && s.world.sleeps(e)
+        }
+    }
+}
+
+test "physics.meshes: nothing trips over the edges between triangles, whatever slides or rolls" {
+    let shapes = [Shape.Ball(0.3), Shape.Box(vec(0.4, 0.2, 0.3)), Shape.Capsule { half: 0.4, radius: 0.2 }]
+    for ground in [tiles(40), flat_land(40)] {
+        for shape in shapes {
+            let ends: Vec<Body> = []
+            for is_box in [true, false] {
+                let s = empty_scene()
+                let floor = Body.fixed(.Box(vec(20.0, 1.0, 20.0)), math.Vec3.NEG_Y)
+                let _ = put_in(mut s, if is_box { move floor } else { Body.ground(ground.clone()) })
+                let height = if shape is .Box(half) { half.y } else { roundness(shape) }
+                let angle: f32 = if shape is .Capsule { .. } { 1.5707964 } else { 0.0 }
+                let turn = math.Quat.from_rotation_z(angle)
+                let velocity = vec(9.0, 0.0, 7.3)
+                let body = Body { velocity, rotation: turn, friction: 0.05, ..Body.loose(
+                    shape.clone(),
+                    vec(-15.0, height, -13.2),
+                    500.0,
+                ) }
+                let e = put_in(mut s, move body)
+                let highest: f32 = 0.0
+                for _ in 0..120 {
+                    s.world.step(STEP)
+                    highest = std.num.max(highest, of(s, e).position.y - height)
+                }
+                assert highest < 0.002
+                ends.push(of(s, e))
+            }
+            assert ends[0].velocity.distance(ends[1].velocity) < 0.25
+            assert ends[0].position.distance(ends[1].position) < 0.4
+        }
+    }
+}
+
+test "physics.meshes: a crate in the corner of a room rests on the floor and both walls at once" {
+    let points = [vec(0.0, 0.0, 0.0), vec(4.0, 0.0, 0.0), vec(4.0, 0.0, 4.0), vec(0.0, 0.0, 4.0)
+        vec(0.0, 3.0, 0.0), vec(4.0, 3.0, 0.0), vec(0.0, 3.0, 4.0)].to_vec()
+    let floor = [0u32, 3, 2, 0, 2, 1]
+    let walls = [0u32, 1, 5, 0, 5, 4, 0, 4, 6, 0, 6, 3]
+    let triangles: Vec<u32> = []
+    for i in floor { triangles.push(i) }
+    for i in walls { triangles.push(i) }
+    let s = empty_scene()
+    let _ = put_in(mut s, Body.ground(sure_ground(Ground.of_triangles(points, triangles))))
+    let e = put_in(mut s, Body { friction: 0.0, ..crate_at(0.51, 0.5, 0.51) })
+    for _ in 0..120 {
+        let _ = s.world.pull(e, vec(-4000.0, 0.0, -4000.0))
+        s.world.step(STEP)
+    }
+    let normals: Vec<math.Vec3> = []
+    let spots: u64 = 0
+    s.world.contacts({ contact =>
+        spots += 1
+        if !(normals.any { n => n.dot(contact.normal) > 0.99 }) { normals.push(contact.normal) }
+    })
+    assert spots == 12 && normals.len() == 3
+    assert of(s, e).position.distance(vec(0.5, 0.5, 0.5)) < 0.02
+}
+
+test "physics.meshes: a box made of triangles holds and hits like one that is none" {
+    let half = vec(1.0, 0.5, 0.8)
+    let chance = rubra.core.Random.new(11)
+    let (missed, pushed): (u64, u64) = (0, 0)
+    let ground = crate_of_triangles(half)
+    let rests: Vec<Rest> = []
+    for shape in every_shape() {
+        for _ in 0..400 {
+            let far = random_place(mut chance, 1.0).normalize_or_zero().scale(4.0)
+            let pose = pose_of(far, some_turn(mut chance))
+            let way = way_between(.Box(half), shape, as_seen_by(HERE, pose), std.f32.INFINITY)
+            // Brought to where they are a little apart, or overlap by a few millimetres.
+            let gap = chance.between(-0.004, 0.015)
+            pose.position = pose.position.sub(way.normal.scale(way.gap - gap))
+            let _ = rest_on_ground(mut rests, ground, shape, pose, 0.02)
+            let (alike, best_gap): (f32, f32) = (-1.0, 0.0)
+            for rest in rests {
+                if rest.normal.dot(way.normal) <= alike { continue }
+                alike = rest.normal.dot(way.normal)
+                best_gap = deepest_of(rest)
+            }
+            if gap > 0.0005 {
+                // The rim of a can is a little round for what touches it.
+                let like_it: f32 = if is_can(shape) { 0.8 } else { 0.999 }
+                let exact_way = way_between(.Box(half), shape, as_seen_by(HERE, pose), std.f32.INFINITY)
+                let is_right = exact_way.normal.dot(way.normal) < 0.999 || alike > like_it
+                if !is_right || abs(best_gap - gap) > 0.006 { missed += 1 }
+                continue
+            }
+            // Where corners overlap several ways out are as short, and any of them has to lead out.
+            if rests.is_empty() {
+                missed += 1
+                continue
+            }
+            pushed += 1
+            for rest in rests {
+                let way_out = rest.normal.scale(0.004 - deepest_of(rest))
+                let out = Pose { position: pose.position.add(way_out), ..pose }
+                assert way_between(.Box(half), shape, as_seen_by(HERE, out), 1.0).gap > -0.002
+            }
+        }
+    }
+    assert missed < 25 && pushed > 600
+}
+
+test "physics.meshes: a crate that hangs over the edge of a table lies on it, and falls off when too far" {
+    for (x, falls) in [(1.3f32, false), (1.7, true)] {
+        let s = empty_scene()
+        let _ = put_in(mut s, Body.ground(crate_of_triangles(vec(1.0, 1.0, 1.0))))
+        let e = put_in(mut s, crate_at(if falls { x } else { x - 0.4 }, 1.5, 0.0))
+        play(mut s, 120)
+        let place = of(s, e).position
+        assert if falls { place.y < -1.0 } else { abs(place.y - 1.5) < 0.01 && abs(place.x - 0.9) < 0.01 }
+    }
+}
+
+test "physics.meshes: nothing falls through, however fast and however small" {
+    let chance = rubra.core.Random.new(12)
+    for ground in [tiles(20), hills(24, 1.0)] {
+        let s = empty_scene()
+        let _ = put_in(mut s, Body.ground(ground.clone()))
+        let all: Vec<rubra.core.Entity> = []
+        for i in 0..160 {
+            let pill = Shape.Capsule { half: 0.06, radius: 0.03 }
+            let shapes = [Shape.Ball(0.05), .Box(vec(0.05, 0.08, 0.04)), move pill]
+            let place = vec(chance.between(-7.0, 7.0), chance.between(3.0, 40.0), chance.between(-7.0, 7.0))
+            let velocity = vec(
+                chance.between(-9.0, 9.0),
+                -chance.between(20.0, 200.0),
+                chance.between(-9.0, 9.0),
+            )
+            let spin = random_place(mut chance, 30.0)
+            all.push(
+                put_in(mut s, Body { velocity, spin, ..Body.loose(shapes[i % 3].clone(), place, 900.0) }),
+            )
+        }
+        play(mut s, 60)
+        for e in all {
+            let place = of(s, e).position
+            let is_over = abs(place.x) < 9.5 && abs(place.z) < 9.5
+            if !is_over { continue }
+            let above = place.add(math.Vec3.Y.scale(0.2))
+            let below = s.world.raycast(above, math.Vec3.NEG_Y, FAR, Search { only_fixed: true })
+            assert below.is_some()
+        }
+    }
+}
+
+test "physics.meshes: rays, points and shapes on their way find triangles as they find the box around them" {
+    let half = vec(1.0, 0.5, 0.8)
+    let chance = rubra.core.Random.new(13)
+    let (one, other) = (empty_scene(), empty_scene())
+    let turned = math.Quat.from_euler(.Xyz, 0.3, 0.8, -0.4)
+    let _ = put_in(
+        mut one,
+        Body { rotation: turned, ..Body.ground(crate_of_triangles(half), vec(1.0, 2.0, 3.0)) },
+    )
+    let _ = put_in(mut other, Body { rotation: turned, ..Body.fixed(.Box(half), vec(1.0, 2.0, 3.0)) })
+    let shapes = every_shape()
+    let (hits, meets): (u64, u64) = (0, 0)
+    for i in 0..1500 {
+        let from = vec(1.0, 2.0, 3.0).add(random_place(mut chance, 1.0).normalize_or_zero().scale(4.0))
+        let along = vec(1.0, 2.0, 3.0).add(random_place(mut chance, 1.0)).sub(from)
+        let (mesh, box) = (one.world.raycast(from, along), other.world.raycast(from, along))
+        assert mesh.is_some() == box.is_some()
+        if mesh is .Some(a) && box is .Some(b) {
+            hits += 1
+            assert abs(a.distance - b.distance) < 0.0005 && a.normal.dot(b.normal) > 0.999
+        }
+        let (near, same) = (one.world.nearest(from, 10.0), other.world.nearest(from, 10.0))
+        let (.Some(a), .Some(b)) = (near, same) else { return assert false }
+        assert abs(a.distance - b.distance) < 0.0005 && a.normal.dot(b.normal) > 0.999
+        let (shape, turn) = (shapes[i % shapes.len()].clone(), some_turn(mut chance))
+        let (far, equal) = (
+            one.world.nearest_to(shape, from, turn, 10.0),
+            other.world.nearest_to(shape, from, turn, 10.0),
+        )
+        let (.Some(c), .Some(d)) = (far, equal) else { return assert false }
+        assert abs(c.distance - d.distance) < 0.001
+        let (first, second) = (
+            one.world.sweep(shape, from, turn, along, 9.0),
+            other.world.sweep(shape, from, turn, along, 9.0),
+        )
+        assert first.is_some() == second.is_some()
+        if first is .Some(a) && second is .Some(b) {
+            meets += 1
+            // Right at a corner any way out between its sides will do.
+            assert abs(a.distance - b.distance) < 0.004 && a.normal.dot(b.normal) > 0.6
+        }
+    }
+    assert hits > 500 && meets > 700
+}
+
+test "physics.meshes: a triangle says what it is made of, and which one it was" {
+    let (ice, wood) = (Material.ICE, Material.WOOD)
+    let points = [vec(0.0, 0.0, 0.0), vec(0.0, 0.0, 4.0), vec(4.0, 0.0, 4.0), vec(4.0, 0.0, 0.0)].to_vec()
+    // The one in the middle has no size, and the others keep their numbers.
+    let made = Ground.of_triangles(
+        points,
+        [0u32, 1, 2, 0, 0, 1, 0, 2, 3].to_vec(),
+        [ice, wood, wood].to_vec(),
+    )
+    let s = empty_scene()
+    let _ = put_in(mut s, Body.ground(sure_ground(made)))
+    let down = math.Vec3.NEG_Y
+    let .Some(a) = s.world.raycast(vec(1.0, 1.0, 3.0), down) else { return assert false }
+    let .Some(b) = s.world.raycast(vec(3.0, 1.0, 1.0), down) else { return assert false }
+    assert a.material == ice && a.part == 0 && b.material == wood && b.part == 2
+    let e = put_in(mut s, Body.loose(.Ball(0.2), vec(1.0, 0.5, 3.0), 500.0))
+    let met: Vec<Meeting> = []
+    for _ in 0..60 {
+        s.world.step(STEP)
+        for one in s.world.began { met.push(one) }
+    }
+    assert met.len() == 1 && met[0].material_a == ice && met[0].b == e && met[0].part_a == 0
+    // From below there is nothing.
+    assert s.world.raycast(vec(3.0, -1.0, 1.0), math.Vec3.Y).is_none()
+}
+
+test "physics.meshes: numbers that cannot be are no ground" {
+    let points = [vec(0.0, 0.0, 0.0), vec(0.0, 0.0, 1.0), vec(1.0, 0.0, 0.0)].to_vec()
+    assert Ground.of_triangles(points, [0u32, 1, 3].to_vec()).is_none()
+    assert Ground.of_triangles(points, [0u32, 1].to_vec()).is_none()
+    assert Ground.of_triangles(points, [0u32, 0, 1].to_vec()).is_none()
+    assert Ground.of_triangles([], []).is_none()
+    assert Ground.of_triangles(points, [0u32, 1, 2].to_vec(), [Material.ICE, Material.ICE].to_vec()).is_none()
+    assert Ground.of_triangles([vec(std.f32.NAN, 0.0, 0.0)].to_vec(), [0u32, 0, 0].to_vec()).is_none()
+    assert Ground.of_heights([0.0f32, 0.0, 0.0].to_vec(), 2).is_none()
+    assert Ground.of_heights([0.0f32, 0.0].to_vec(), 2).is_none()
+    assert Ground.of_heights(Vec.filled(9, std.f32.NAN), 3).is_none()
+    assert Ground.of_heights(Vec.filled(9, 0.0), 3, vec(0.0, 1.0, 1.0)).is_none()
+}
+
+test "physics.height-fields: land from heights is the same as its triangles" {
+    let land = hills(24, 1.0)
+    let (points, triangles): (Vec<math.Vec3>, Vec<u32>) = ([], [])
+    for i in 0..land.len() {
+        let .Some(facet) = facet_of(land, i) else { return assert false }
+        for corner in facet.corners {
+            triangles.push(points.len().to_u32())
+            points.push(corner)
+        }
+    }
+    let mesh = sure_ground(Ground.of_triangles(points, triangles))
+    for i in 0..land.len() {
+        for k in 0..3 { assert beside_facet(land, i, k) == beside_facet(mesh, i, k) }
+    }
+    let chance = rubra.core.Random.new(14)
+    let hits: u64 = 0
+    for _ in 0..3000 {
+        let from = vec(chance.between(-14.0, 14.0), chance.between(-1.0, 4.0), chance.between(-14.0, 14.0))
+        let along = random_place(mut chance, 1.0).normalize_or_zero()
+        let (one, other) = (ray_to_ground(land, from, along, FAR), ray_to_ground(mesh, from, along, FAR))
+        assert one.is_some() == other.is_some()
+        if one is .Some(a) && other is .Some(b) {
+            hits += 1
+            assert abs(a.0 - b.0) < 0.0001
+        }
+    }
+    assert hits > 700
+}
+
+test "physics.height-fields: balls roll down into the hollows, and a hole lets them through" {
+    let heights = Vec.filled(81, 0.0f32)
+    for i in 0..81 {
+        let (x, z) = ((i % 9).to_f32() - 4.0, (i / 9).to_f32() - 4.0)
+        heights[i] = (x * x + z * z) * 0.05
+    }
+    let s = empty_scene()
+    let _ = put_in(mut s, Body.ground(sure_ground(Ground.of_heights(heights, 9))))
+    let ball = Body { spin_drag: 1.0, drag: 0.3, ..Body.loose(.Ball(0.3), vec(3.0, 1.2, 2.0), 500.0) }
+    let e = put_in(mut s, ball.clone())
+    play(mut s, 900)
+    assert of(s, e).position.distance(vec(0.0, 0.3, 0.0)) < 0.15
+
+    heights[40] = std.f32.NAN
+    let open = empty_scene()
+    let _ = put_in(mut open, Body.ground(sure_ground(Ground.of_heights(heights, 9))))
+    let lost = put_in(mut open, move ball)
+    play(mut open, 900)
+    assert of(open, lost).position.y < -5.0
+}
+
+test "physics.height-fields: everything stays on gentle slopes of uneven land, and falls asleep there" {
+    let s = empty_scene()
+    let _ = put_in(mut s, Body.ground(hills(24, 0.25)))
+    let chance = rubra.core.Random.new(15)
+    let all: Vec<rubra.core.Entity> = []
+    for i in 0..60 {
+        let shapes = every_shape()
+        let place = vec(chance.between(-9.0, 9.0), 2.5, chance.between(-9.0, 9.0))
+        let body = Body { spin_drag: 0.5, friction: 0.8, ..Body.loose(
+            shapes[i % shapes.len()].clone(),
+            place,
+            600.0,
+        ) }
+        all.push(put_in(mut s, move body))
+    }
+    play(mut s, 1500)
+    let asleep: u64 = 0
+    for e in all {
+        let place = of(s, e).position
+        assert place.y > -0.5
+        if s.world.sleeps(e) { asleep += 1 }
+    }
+    assert asleep > 55
+}
+
+test "better.no-alloc: a heap on uneven land asks for no memory once it is there" {
+    let s = empty_scene()
+    s.world.may_sleep = false
+    let _ = put_in(mut s, Body.ground(hills(24, 0.5)))
+    for i in 0..60 {
+        let _ = put_in(mut s, crate_at((i % 8).to_f32() * 1.2 - 4.0, 2.0 + (i / 8).to_f32() * 1.1, 0.0))
+    }
+    play(mut s, 400)
+    for _ in 0..60 { step_without_memory(mut s.world) }
+    assert s.world.numbers().touching > 60
+}
+

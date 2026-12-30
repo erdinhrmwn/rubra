@@ -22,9 +22,11 @@ pub enum Shape {
     Hull(Hull)
     /// Several shapes that stay together, such as the head and the handle of a hammer.
     Compound(Vec<Part>)
+    /// Land and walls made of triangles or heights. Only what does not fall can have it. See `Body.ground`.
+    Ground(Ground)
 }
 
-/// One of the shapes of a compound. It may be a compound itself.
+/// One of the shapes of a compound. It may be a compound itself, and is no ground.
 @derive(Eq)
 pub struct Part {
     pub shape: Shape
@@ -52,6 +54,7 @@ pub fn Shape.is_solid(shape: Shape) -> bool {
         .Compound(parts) => {
             !parts.is_empty() && parts.all { part => part.density > 0.0 && part.shape.is_solid() }
         }
+        .Ground(_) => false
     }
 }
 
@@ -61,9 +64,11 @@ priv fn is_whole(shape: Shape) -> bool {
         .Compound(parts) => {
             !parts.is_empty() && parts.all { part =>
                 part.position.is_finite() && part.rotation.is_finite() && is_whole(part.shape)
+                    && !(part.shape is .Ground(_))
             }
         }
         .Hull(hull) => hull.len() > 0
+        .Ground(_) => true
         .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } => {
             std.f32.is_finite(shape.reach())
         }
@@ -83,6 +88,7 @@ priv fn each_piece(shape: Shape, pose: Pose, visit: (Shape, Pose) -> ()) {
             shape,
             pose,
         )
+        .Ground(_) => visit(shape, pose)
     }
 }
 
@@ -118,6 +124,10 @@ priv fn reach_from(shape: Shape, point: math.Vec3) -> f32 {
             }
             most
         }
+        .Ground(ground) => {
+            let around = around_ground(ground)
+            around.min.sub(point).abs().max(around.max.sub(point).abs()).length()
+        }
     }
 }
 
@@ -134,6 +144,7 @@ pub fn Shape.volume(shape: Shape) -> f32 {
         .Capsule { half, radius } => tube_volume(half, radius) + ball_volume(radius)
         .Cylinder { half, radius } => tube_volume(half, radius)
         .Tapered { .. } | .Hull(_) | .Compound(_) => weight_of(shape).volume.to_f32()
+        .Ground(_) => 0.0
     }
 }
 
@@ -145,7 +156,7 @@ priv fn tube_volume(half: f32, radius: f32) -> f32 { std.f32.PI * radius * radiu
 /// cylinders that is the place of the body.
 pub fn Shape.middle(shape: Shape) -> math.Vec3 {
     match shape {
-        .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } => math.Vec3.ZERO
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } | .Ground(_) => math.Vec3.ZERO
         .Tapered { .. } | .Hull(_) | .Compound(_) => weight_of(shape).middle.to_f32()
     }
 }
@@ -155,7 +166,9 @@ pub fn Shape.middle(shape: Shape) -> math.Vec3 {
 pub fn Shape.axes(shape: Shape) -> math.Quat {
     match shape {
         .Hull(_) | .Compound(_) => main_axes(weight_of(shape)).0
-        .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } => math.Quat.IDENTITY
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } | .Ground(_) => {
+            math.Quat.IDENTITY
+        }
     }
 }
 
@@ -176,6 +189,7 @@ pub fn Shape.inertia(shape: Shape, mass: f32) -> math.Vec3 {
             let weight = weight_of(shape)
             main_axes(weight).1.scale(mass.to_f64() / weight.volume).to_f32()
         }
+        .Ground(_) => math.Vec3.ZERO
     }
 }
 
@@ -210,6 +224,7 @@ priv fn weight_of(shape: Shape) -> Weight {
             }
             all
         }
+        .Ground(_) => NO_WEIGHT
     }
 }
 
@@ -268,6 +283,12 @@ priv fn bounds_of(shape: Shape, pose: Pose) -> math.Aabb {
             })
             return all
         }
+        .Ground(ground) => {
+            let around = around_ground(ground)
+            let half = around.max.sub(around.min).scale(0.5)
+            let middle = pose.position.add(outward(pose, around.min.add(half)))
+            return bounds_of(.Box(half), Pose { position: middle, ..pose })
+        }
     }
     math.Aabb { min: pose.position.sub(half), max: pose.position.add(half) }
 }
@@ -292,6 +313,32 @@ priv fn roundness(shape: Shape) -> f32 {
         .Ball(radius) | .Capsule { radius, .. } | .Cylinder { radius, .. } => radius
         .Tapered { top, bottom, .. } => std.num.max(top, bottom)
         // Whoever has a compound asks its pieces.
-        .Box(_) | .Hull(_) | .Compound(_) => 0.0
+        .Box(_) | .Hull(_) | .Compound(_) | .Ground(_) => 0.0
+    }
+}
+
+/// A number that is different for every other shape, to see whether one was changed.
+priv fn mark_of(shape: Shape) -> u64 {
+    match shape {
+        .Ball(radius) => marked_with(marked(FIRST_MARK, 1), math.Vec3.splat(radius))
+        .Box(half) => marked_with(marked(FIRST_MARK, 2), half)
+        .Capsule { half, radius } => marked_with(marked(FIRST_MARK, 3), math.Vec3.new(half, radius, 0.0))
+        .Cylinder { half, radius } => marked_with(marked(FIRST_MARK, 4), math.Vec3.new(half, radius, 0.0))
+        .Tapered { half, top, bottom } => {
+            marked_with(marked(FIRST_MARK, 5), math.Vec3.new(half, top, bottom))
+        }
+        .Hull(hull) => marked(6, hull.made.view().mark)
+        .Compound(parts) => {
+            let mark = marked(FIRST_MARK, 7)
+            for part in parts {
+                let turn = part.rotation
+                mark = marked(marked_with(mark, part.position), mark_of(part.shape))
+                mark = marked_with(mark, math.Vec3.new(turn.x, turn.y, turn.z))
+                mark = marked_with(mark, math.Vec3.new(turn.w, part.density, 0.0))
+                mark = marked(mark, if part.material is .Some(own) { own.number.to_u64() + 1 } else { 0 })
+            }
+            mark
+        }
+        .Ground(ground) => marked(8, mark_of_ground(ground))
     }
 }

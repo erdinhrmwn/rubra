@@ -147,6 +147,18 @@ pub fn Body.loose(
 
 Something that falls and can be pushed. `density` is in kilograms per cubic metre: 1,000 is water.
 
+## Body.ground
+
+```blood
+pub fn Body.ground(move ground: Ground, position: math.Vec3 = math.Vec3.ZERO) -> Body
+```
+
+Land or walls made of triangles or heights. See `Ground`.
+
+```blood
+let hills = rubra.physics.Ground.of_heights(heights, 100, math.Vec3.new(1.0, 20.0, 1.0))
+```
+
 ## Body.area
 
 ```blood
@@ -250,7 +262,7 @@ pub struct Hit {
     pub material: Material
     pub layers: u32
     pub tag: u64
-    /// Which part of a compound it is, from 0.
+    /// Which part of a compound it is, or which triangle of the ground, from 0.
     pub part: u32
     /// Whether it began inside. Then the distance is 0, and the normal looks back.
     pub is_inside: bool
@@ -272,7 +284,7 @@ pub struct Nearest {
     pub distance: f32
     pub material: Material
     pub layers: u32
-    /// Which part of a compound it is, from 0.
+    /// Which part of a compound it is, or which triangle of the ground, from 0.
     pub part: u32
 }
 ```
@@ -291,7 +303,7 @@ pub struct Overlap {
     pub depth: f32
     pub material: Material
     pub layers: u32
-    /// Which part of a compound it is, from 0.
+    /// Which part of a compound it is, or which triangle of the ground, from 0.
     pub part: u32
 }
 ```
@@ -349,7 +361,7 @@ pub struct Meeting {
     /// What each is made of at that place, for sounds, marks and dust.
     pub material_a: Material
     pub material_b: Material
-    /// Which part of a compound it was, from 0.
+    /// Which part of a compound it was, or which triangle of the ground, from 0.
     pub part_a: u32
     pub part_b: u32
 }
@@ -819,6 +831,65 @@ pub fn World.twist(mut world: World, entity: rubra.core.Entity, torque: math.Vec
 
 Twists a loose body during the next step, with `torque` in newton metres around each axis of the world.
 
+## Ground
+
+```blood
+pub struct Ground { priv made: Made }
+```
+
+Ground that is as large as a level. See `of_triangles` and `of_heights`.
+
+## Ground.of_triangles
+
+```blood
+pub fn Ground.of_triangles(
+    points: Vec<math.Vec3>,
+    triangles: Vec<u32>,
+    materials: Vec<Material> = [],
+) -> Option<Ground>
+```
+
+The ground that these triangles make, three numbers of points for each, against the clock as seen from
+outside. `materials` has one for each triangle, or none. There is no ground when a number is wrong or
+nothing has a size.
+
+```blood
+let ground = rubra.physics.Ground.of_triangles(mesh.positions, mesh.triangles)
+```
+
+## Ground.of_heights
+
+```blood
+pub fn Ground.of_heights(
+    heights: Vec<f32>,
+    across: u64,
+    size: math.Vec3 = math.Vec3.ONE,
+    materials: Vec<Material> = [],
+) -> Option<Ground>
+```
+
+Uneven land from heights, which go across along `x` first, with `across` of them in each row. `size` is
+how far apart two of them are and how high 1 is. The middle of the land is where its body is, as for
+`land_mesh` of `rubra.draw`. A height that is no number leaves a hole. `materials` has one for each
+square, or none.
+
+## Ground.len
+
+```blood
+pub fn Ground.len(ground: Ground) -> u64
+```
+
+How many triangles it has, holes included.
+
+## Ground.each_triangle
+
+```blood
+pub fn Ground.each_triangle(ground: Ground, visit: (math.Vec3, [math.Vec3; 3]) -> ())
+```
+
+Shows each triangle: its way out, and its corners against the clock as seen from outside. For a mesh of
+it.
+
 ## World.follow_tree
 
 ```blood
@@ -1144,6 +1215,8 @@ pub enum Shape {
     Hull(Hull)
     /// Several shapes that stay together, such as the head and the handle of a hammer.
     Compound(Vec<Part>)
+    /// Land and walls made of triangles or heights. Only what does not fall can have it. See `Body.ground`.
+    Ground(Ground)
 }
 ```
 
@@ -1165,7 +1238,7 @@ pub struct Part {
 }
 ```
 
-One of the shapes of a compound. It may be a compound itself.
+One of the shapes of a compound. It may be a compound itself, and is no ground.
 
 ## Shape.is_solid
 

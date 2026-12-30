@@ -1,0 +1,204 @@
+/// Bodies that meet the ground in a step. The two are one pair, with a patch for each side that is rested on.
+namespace rubra.physics
+
+/// What rests on several sides keeps them until it has come this far, as it may meet another one before.
+priv const KEEP_ON_GROUND: f32 = 0.01
+
+@inline(always)
+priv fn is_ground(shape: Shape) -> bool { shape is .Ground(_) }
+
+/// Collects how the pieces of a body touch the ground, and returns how far those are apart at least that do
+/// not.
+priv fn find_ground_touches(
+    mut found: Vec<PieceTouch>,
+    mut rests: Vec<Rest>,
+    world: World,
+    link: Link,
+    seconds: f32,
+) -> f32 {
+    let (a, b) = (link.a.to_u64(), link.b.to_u64())
+    let is_first = is_ground(world.bodies[a].shape)
+    let (land, thing) = if is_first { (a, b) } else { (b, a) }
+    let .Ground(ground) = world.bodies[land].shape else { return 0.0 }
+    let most = ways_ahead(world, a, b)
+    let least = std.f32.INFINITY
+    for i in 0..piece_names(world, thing) {
+        let piece = piece_name(world, thing, i)
+        if keep_on_ground(mut found, world, link, piece, is_first) { continue }
+        let shape = shape_at(world, thing, piece)
+        let when: f32 = 0.0
+        let reach = REACH
+        if most > REACH && !goes_a_short_way(world, link, piece, thing, most, is_first) {
+            let (at, more) = first_on_ground(world, ground, land, thing, piece, shape, most, seconds)
+            when = at
+            reach += more
+        }
+        let ground_pose = pose_after(world, land, NONE, when)
+        let pose = if when > 0.0 { pose_after(world, thing, piece, when) } else { pose_at(
+            world,
+            thing,
+            piece,
+        ) }
+        let apart = rest_on_ground(mut rests, ground, shape, as_seen_by(ground_pose, pose), reach)
+        if rests.is_empty() { least = std.num.min(least, if when > 0.0 { 0.0 } else { apart }) }
+        let begin = found.len()
+        for rest in rests {
+            let touch = touch_of_rest(rest, ground_pose)
+            let old = side_before(world, link, found, begin, piece, touch.normal, is_first)
+            if !is_first { touch = flipped(touch) }
+            if slips_through(world, a, b, touch) {
+                least = 0.0
+                continue
+            }
+            let (one, other) = if is_first { (rest.facet, piece) } else { (piece, rest.facet) }
+            found.push(PieceTouch { a: one, b: other, old, still_fits: false, touch, when })
+        }
+    }
+    least
+}
+
+/// Keeps all sides on which a piece rests, when each still fits and nothing new can be near.
+priv fn keep_on_ground(
+    mut found: Vec<PieceTouch>,
+    world: World,
+    link: Link,
+    piece: u32,
+    is_first: bool,
+) -> bool {
+    let begin = found.len()
+    let walk = link.patch
+    while walk != NONE {
+        let patch: view Patch = world.patches[walk.to_u64()]
+        let own = if is_first { patch.piece_b } else { patch.piece_a }
+        if own == piece {
+            if !still_fits(world, patch) {
+                found.truncate(begin)
+                return false
+            }
+            let (a, b, touch) = (patch.piece_a, patch.piece_b, no_touch(0.0))
+            found.push(PieceTouch { a, b, old: walk, still_fits: true, touch, when: 0.0 })
+        }
+        walk = patch.next
+    }
+    found.len() > begin
+}
+
+/// Whether a piece that touches already goes so short a way that it is not followed.
+priv fn goes_a_short_way(
+    world: World,
+    link: Link,
+    piece: u32,
+    thing: u64,
+    most: f32,
+    is_first: bool,
+) -> bool {
+    if most >= world.states[thing].reach * SHORT_WAY { return false }
+    let walk = link.patch
+    while walk != NONE {
+        let patch: view Patch = world.patches[walk.to_u64()]
+        if (if is_first { patch.piece_b } else { patch.piece_a }) == piece { return true }
+        walk = patch.next
+    }
+    false
+}
+
+/// After how many seconds a piece meets the ground first, and how much further it has to be looked for there
+/// as it turns and falls besides.
+priv fn first_on_ground(
+    world: World,
+    ground: Ground,
+    land: u64,
+    thing: u64,
+    piece: u32,
+    shape: Shape,
+    most: f32,
+    seconds: f32,
+) -> (f32, f32) {
+    let (mine, theirs) = (world.bodies[land].velocity, world.bodies[thing].velocity)
+    let going = theirs.sub(mine)
+    let speed = going.length()
+    let others = std.num.max(most - (mine.length() + theirs.length()) * seconds, 0.0)
+    if speed * seconds <= REACH { return (0.0, most) }
+    let ground_pose: view Pose = world.states[land].pose
+    let seen = as_seen_by(ground_pose, pose_at(world, thing, piece))
+    let along = inward(ground_pose, going.scale(1.0 / speed))
+    let hit = sweep_to_ground(ground, shape, seen, along, speed * seconds)
+    // The rest of it may come down as well before the step is over.
+    if hit is .Some((come, _)) {
+        return (come / speed, std.num.min(most, 2.0 * reach_from(shape, math.Vec3.ZERO)))
+    }
+    // Nothing is in its way. What it turns into is near by then.
+    (0.0, others)
+}
+
+/// The patch of a piece that looked in about this direction and is not taken yet, or `NONE`.
+priv fn side_before(
+    world: World,
+    link: Link,
+    found: Vec<PieceTouch>,
+    begin: u64,
+    piece: u32,
+    normal: math.Vec3,
+    is_first: bool,
+) -> u32 {
+    let (best, most) = (NONE, SAME_SIDE)
+    let walk = link.patch
+    while walk != NONE {
+        let patch: view Patch = world.patches[walk.to_u64()]
+        let own = if is_first { patch.piece_b } else { patch.piece_a }
+        let way = if is_first { three(patch.normal) } else { three(patch.normal).neg() }
+        let alike = way.dot(normal)
+        if own == piece && alike > most && !is_taken(found, begin, walk) {
+            most = alike
+            best = walk
+        }
+        walk = patch.next
+    }
+    best
+}
+
+priv fn is_taken(found: Vec<PieceTouch>, begin: u64, patch: u32) -> bool {
+    for i in begin..found.len() {
+        if found[i].old == patch { return true }
+    }
+    false
+}
+
+/// Slower than this in a step nothing gets past what was found at its beginning.
+priv const NO_LEAP: f32 = 0.01
+/// So far before the ground the middle of something is held that would be in it.
+priv const HELD_BACK: f32 = 0.005
+
+/// Keeps the middle of everything fast from going into the ground. What was found at the beginning of a step
+/// holds it where it came down first, and from there it may fly into the next slope before the step is over.
+priv fn hold_above_ground(mut world: World) {
+    if !world.has_several { return }
+    for i in 0..world.links.len() {
+        let link = world.links[i]
+        if !link.has_pieces || link.is_visit { continue }
+        let (a, b) = (link.a.to_u64(), link.b.to_u64())
+        let is_first = is_ground(world.bodies[a].shape)
+        if !is_first && !is_ground(world.bodies[b].shape) { continue }
+        let (land, thing) = if is_first { (a, b) } else { (b, a) }
+        if !world.states[thing].is_loose || !world.moves[thing] { continue }
+        let way = three(world.motions[thing].moved).sub(three(world.motions[land].moved))
+        let long = way.length()
+        if long < NO_LEAP { continue }
+        let .Some(back) = way_back(world, land, thing, way.scale(1.0 / long), long) else { continue }
+        world.states[thing].middle = world.states[thing].middle.add(back)
+        world.states[thing].pose.position = world.states[thing].pose.position.add(back)
+        world.bodies[thing].position = world.bodies[thing].position.add(back)
+        stand_up(mut world, thing)
+    }
+}
+
+/// How something has to be moved back that went through the ground on its way.
+priv fn way_back(world: World, land: u64, thing: u64, along: math.Vec3, long: f32) -> Option<math.Vec3> {
+    let .Ground(ground) = world.bodies[land].shape else { return .None }
+    let pose: view Pose = world.states[land].pose
+    let from = world.states[thing].middle.sub(along.scale(long)).sub(pose.position)
+    let hit = ray_to_ground(ground, inward(pose, from), inward(pose, along), long + HELD_BACK)
+    let .Some((distance, _, _)) = hit else { return .None }
+    let come = std.num.max(distance - HELD_BACK, 0.0)
+    if come >= long { .None } else { .Some(along.scale(come - long)) }
+}

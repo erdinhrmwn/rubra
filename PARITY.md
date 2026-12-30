@@ -43,8 +43,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `physics.more-shapes` 8a: cylinder and tapered capsule. **Better:** up to four contacts also for cylinders and capsules on flat sides
 - [x] `physics.hulls` 8a: convex hulls from points or a mesh, wedge, prism, octahedron; 64 corners. **Better:** full faces in contact
 - [x] `physics.compounds` 8a: 16 shapes in one body. **Better:** a middle of mass of its own, so that lopsided things tip over
-- [ ] `physics.meshes` 8a: ground and walls from triangles, without bumps at the edges between them. **Better:** a floor and two walls at once
-- [ ] `physics.height-fields` 8a: uneven ground from heights
+- [x] `physics.meshes` 8a: ground and walls from triangles, without bumps at the edges between them. **Better:** a floor and two walls at once
+- [x] `physics.height-fields` 8a: uneven ground from heights
 - [ ] `physics.terrain` 8c: bodies, balls and capsules on the terrain that is drawn. **Better:** whole faces and not only corners
 - [x] `physics.solver` 1: stacks, friction, bounce, numbers about each step. **Better:** see `better.stacks` and `better.fast`; when room for contacts runs out it grows
 - [x] `physics.sleep` 1: groups that rest and wake together, waking by place or all. **Better:** on from the start
@@ -61,7 +61,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `physics.trees` 1: trees for rays, searches and pairs. **Better:** also for moving bodies right after a step, without looking at every one
 - [x] `physics.characters` 1: slopes, steps up and down, jumping late or a little early, growing and ducking, pushing, moving and turning ground, ladders, ice, swimming with lift and
       drag
-- [ ] `physics.characters-anywhere` 8a: the same on terrain and on walls of any kind
+- [x] `physics.characters-anywhere` 8a: the same on terrain and on walls of any kind
 - [ ] `physics.joints` 8a: distance, spring, ball, hinge, fixed, slider, swing and twist, all six ways; limits, motors, driven to a goal, breaking with an event, forces to read, 1,024 or more
 - [ ] `physics.ragdolls` 8b: a body of ten limbs or of one's own, following a movement, falling, hit at one limb, and back to a pose
 - [ ] `physics.hit-shapes` 8b: a shape for each limb that goes along with the bones, so that a shot knows head, body, arm and leg. They push nobody, and take no time while nobody shoots

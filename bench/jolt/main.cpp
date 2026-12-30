@@ -18,6 +18,8 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/PhysicsSettings.h>
@@ -77,15 +79,38 @@ public:
 struct Thing {
 	int kind;
 	Vec3 at, size;
-	bool IsWall() const { return kind == 0; }
+	bool IsWall() const { return kind == 0 || kind == 7 || kind == 8; }
 };
 
 // The corners of every stone, and the boxes of every hammer.
 static std::vector<Vec3> stone_corners;
 static std::vector<Thing> hammer_boxes;
+// The heights of hills, a metre apart and across along x first.
+static std::vector<float> heights;
+
+// Hills as triangles or as heights.
+static Ref<ShapeSettings> land_of(bool from_heights)
+{
+	uint across = uint(std::sqrt(float(heights.size())));
+	float half = float(across - 1) / 2.0f;
+	if (from_heights)
+		return new HeightFieldShapeSettings(heights.data(), Vec3(-half, 0.0f, -half), Vec3::sReplicate(1.0f), across);
+	VertexList points;
+	IndexedTriangleList triangles;
+	for (uint i = 0; i < across * across; i++)
+		points.push_back(Float3(float(i % across) - half, heights[i], float(i / across) - half));
+	for (uint z = 0; z + 1 < across; z++)
+		for (uint x = 0; x + 1 < across; x++) {
+			uint here = z * across + x, below = here + across;
+			triangles.push_back(IndexedTriangle(here, below, below + 1, 0));
+			triangles.push_back(IndexedTriangle(here, below + 1, here + 1, 0));
+		}
+	return new MeshShapeSettings(points, triangles);
+}
 
 static Ref<ShapeSettings> shape_of(const Thing &thing)
 {
+	if (thing.kind == 7 || thing.kind == 8) return land_of(thing.kind == 8);
 	Vec3 size = thing.size;
 	Ref<ConvexShapeSettings> shape;
 	switch (thing.kind) {
@@ -166,7 +191,11 @@ int main(int count, char **words)
 			hammer_boxes.push_back({1, Vec3(x, y, z), Vec3(a, b, c)});
 			continue;
 		}
-		if (kind < 0 || kind > 6) {
+		if (kind == 12) {
+			heights.push_back(y);
+			continue;
+		}
+		if (kind < 0 || kind > 8) {
 			std::fprintf(stderr, "%d is a kind that is not known\n", kind);
 			return 1;
 		}

@@ -1,0 +1,260 @@
+/// Makes ground out of triangles and heights, and finds out what lies beside what.
+namespace rubra.physics
+
+/// More triangles than this have no numbers any more.
+priv const MOST_FACETS: u64 = 0x4000_0000
+
+priv fn make_triangles(
+    points: Vec<math.Vec3>,
+    triangles: Vec<u32>,
+    materials: Vec<Material>,
+) -> Option<Triangles> {
+    let count = triangles.len() / 3
+    if triangles.len() % 3 != 0 || count == 0 || count > MOST_FACETS { return .None }
+    if !materials.is_empty() && materials.len() != count { return .None }
+    for i in triangles {
+        if i.to_u64() >= points.len() { return .None }
+    }
+    if !(points.all { p => p.is_finite() }) { return .None }
+
+    // Two points in one place are the same, whatever their colours or pictures are.
+    let first_at: Map<(u32, u32, u32), u32> = Map.new()
+    let same_as: Vec<u32> = []
+    for i in 0..points.len() {
+        let p = points[i]
+        // Adding 0 makes one zero out of both.
+        let key = ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits(), (p.z + 0.0).to_bits())
+        let known = first_at.lookup(key)
+        if known.is_none() { first_at.insert(key, i.to_u32()) }
+        same_as.push(known ?? i.to_u32())
+    }
+    let made = Triangles {
+        points: points.clone()
+        corners: []
+        normals: []
+        beside: []
+        ridges: []
+        given: []
+        materials: []
+        tree: no_boxes()
+        around: math.Aabb.EMPTY
+        mark: FIRST_MARK
+    }
+    for i in 0..count {
+        let c = [
+            same_as[triangles[i * 3].to_u64()]
+            same_as[triangles[i * 3 + 1].to_u64()]
+            same_as[triangles[i * 3 + 2].to_u64()]
+        ]
+        let (p, q, r) = (points[c[0].to_u64()], points[c[1].to_u64()], points[c[2].to_u64()])
+        let across = exact(q).sub(exact(p)).cross(exact(r).sub(exact(p)))
+        // What has no area has no side either.
+        let .Some(normal) = across.try_normalize() else { continue }
+        made.corners.push(c)
+        made.normals.push(normal.to_f32())
+        made.given.push(i.to_u32())
+        if !materials.is_empty() { made.materials.push(materials[i]) }
+        let box = math.Aabb { min: p.min(q).min(r), max: p.max(q).max(r) }
+        put_box(mut made.tree, (made.corners.len() - 1).to_u32(), box)
+        made.around = both_boxes(made.around, box)
+        for corner in [p, q, r] { made.mark = marked_with(made.mark, corner) }
+    }
+    if made.corners.is_empty() { return .None }
+    for material in materials { made.mark = marked(made.mark, material.number.to_u64()) }
+    make_anew(mut made.tree)
+    made.beside = who_is_beside(made.corners)
+    let ground = Ground { made: .Triangles(Box.new(move made)) }
+    let ridges: Vec<u8> = []
+    for i in 0..ground.len() {
+        let bits: u8 = 0
+        if facet_of(ground, i) is .Some(facet) {
+            for k in 0..3 {
+                if ridge_of(ground, i, k, facet).is_some() { bits = bits | 1u8 << k.to_u8() }
+            }
+        }
+        ridges.push(bits)
+    }
+    let .Triangles(all) = ground.made else { return .None }
+    let whole = Box.into_inner(move all)
+    whole.ridges = move ridges
+    .Some(whole)
+}
+
+/// The triangle on the other side of each edge. Where three or more meet nobody is beside another, and each
+/// edge is one.
+priv fn who_is_beside(corners: Vec<[u32; 3]>) -> Vec<[u32; 3]> {
+    let none = [NONE, NONE, NONE]
+    let beside = Vec.filled(corners.len(), none)
+    // Each edge from one point to another, with the triangle and which of its edges it is.
+    let edges: Map<(u32, u32), u32> = Map.new()
+    let is_shared: Set<(u32, u32)> = Set.new()
+    for i in 0..corners.len() {
+        for k in 0..3 {
+            let key = (corners[i][k], corners[i][(k + 1) % 3])
+            if edges.contains(key) { let _ = is_shared.insert(key) }
+            edges.insert(key, (i * 3 + k).to_u32())
+        }
+    }
+    for i in 0..corners.len() {
+        for k in 0..3 {
+            let (from, to) = (corners[i][k], corners[i][(k + 1) % 3])
+            if is_shared.contains((from, to)) || is_shared.contains((to, from)) { continue }
+            if edges.lookup((to, from)) is .Some(other) { beside[i][k] = other / 3 }
+        }
+    }
+    beside
+}
+
+priv fn make_heights(
+    heights: Vec<f32>,
+    across: u64,
+    size: math.Vec3,
+    materials: Vec<Material>,
+) -> Option<Heights> {
+    if across < 2 || heights.len() < across * 2 || heights.len() % across != 0 { return .None }
+    if heights.len() > MOST_FACETS / HALVES || !size.is_finite() || size.x <= 0.0 || size.z <= 0.0 {
+        return .None
+    }
+    let down = heights.len() / across
+    if !materials.is_empty() && materials.len() != (across - 1) * (down - 1) { return .None }
+    let (low, high) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    let mark = marked_with(marked(FIRST_MARK, across), size)
+    let tall: Vec<f32> = []
+    for height in heights {
+        let y = height * size.y
+        if std.f32.is_finite(y) {
+            low = std.num.min(low, y)
+            high = std.num.max(high, y)
+        } else {
+            y = std.f32.NAN
+        }
+        tall.push(y)
+        mark = marked(mark, height.to_bits().to_u64())
+    }
+    if low > high { return .None }
+    for material in materials { mark = marked(mark, material.number.to_u64()) }
+    let half = math.Vec3.new((across - 1).to_f32() * size.x / 2.0, 0.0, (down - 1).to_f32() * size.z / 2.0)
+    let around = math.Aabb {
+        min: math.Vec3.new(-half.x, low, -half.z)
+        max: math.Vec3.new(half.x, high, half.z)
+    }
+    .Some(Heights { heights: move tall, across, down, size, materials: materials.clone(), around, mark })
+}
+
+/// For numbers that tell one thing from another by all that is in it, after Fowler, Noll and Vo.
+priv const FIRST_MARK: u64 = 0xCBF2_9CE4_8422_2325
+priv const NEXT_MARK: u64 = 0x100_0000_01B3
+
+priv fn marked(mark: u64, with: u64) -> u64 { (mark ^ with).wrapping_mul(NEXT_MARK) ^ (mark >> 29) }
+
+priv fn marked_with(mark: u64, v: math.Vec3) -> u64 {
+    let (x, y, z) = (v.x.to_bits().to_u64(), v.y.to_bits().to_u64(), v.z.to_bits().to_u64())
+    marked(marked(marked(mark, x), y), z)
+}
+
+/// Where a corner of the squares is.
+@inline(always)
+priv fn corner_of_land(land: Heights, x: u64, z: u64) -> math.Vec3 {
+    math.Vec3 {
+        x: land.around.min.x + x.to_f32() * land.size.x
+        y: land.heights[z * land.across + x]
+        z: land.around.min.z + z.to_f32() * land.size.z
+    }
+}
+
+/// The square at a place, or the nearest one to it.
+priv fn square_at(land: Heights, x: f32, z: f32) -> (u64, u64) {
+    let across = (x - land.around.min.x) / land.size.x
+    let down = (z - land.around.min.z) / land.size.z
+    (
+        std.f32.clamp(across, 0.0, (land.across - 2).to_f32()).to_u64(),
+        std.f32.clamp(down, 0.0, (land.down - 2).to_f32()).to_u64(),
+    )
+}
+
+/// How low and how high a square goes. A hole at a corner says nothing about the others.
+priv fn span_of(land: Heights, x: u64, z: u64) -> (f32, f32) {
+    let (first, second) = (z * land.across + x, (z + 1) * land.across + x)
+    let (low, high) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    for i in [first, first + 1, second, second + 1] {
+        low = std.f32.min(low, land.heights[i])
+        high = std.f32.max(high, land.heights[i])
+    }
+    (low, high)
+}
+
+/// As `land_mesh` of `rubra.draw` has them: from the corner with the lowest numbers down, and across to the
+/// opposite one, and then back up from there.
+priv fn facet_of_heights(land: Heights, i: u64) -> Option<Facet> {
+    let square = i / HALVES
+    let (x, z) = (square % (land.across - 1), square / (land.across - 1))
+    let (here, opposite) = (corner_of_land(land, x, z), corner_of_land(land, x + 1, z + 1))
+    let corners = if i % HALVES == 0 {
+        [here, corner_of_land(land, x, z + 1), opposite]
+    } else {
+        [here, opposite, corner_of_land(land, x + 1, z)]
+    }
+    let across = quick_cross(corners[1].sub(corners[0]), corners[2].sub(corners[0]))
+    if !across.is_finite() { return .None }
+    .Some(Facet { corners, normal: across.normalize_or_zero() })
+}
+
+priv fn beside_in_heights(land: Heights, i: u64, k: u64) -> u32 {
+    let square = i / HALVES
+    let wide = land.across - 1
+    let (x, z) = (square % wide, square / wide)
+    let is_first = i % HALVES == 0
+    // The edge between both halves of a square.
+    if is_first && k == 2 { return (i + 1).to_u32() }
+    if !is_first && k == 0 { return (i - 1).to_u32() }
+    if is_first {
+        if k == 0 { return if x > 0 { (i - HALVES + 1).to_u32() } else { NONE } }
+        return if z + 2 < land.down { (i + wide * HALVES + 1).to_u32() } else { NONE }
+    }
+    if k == 1 { return if x + 1 < wide { (i + HALVES - 1).to_u32() } else { NONE } }
+    if z > 0 { (i - wide * HALVES - 1).to_u32() } else { NONE }
+}
+
+/// The next square along a line of points, or nothing at the rim.
+priv fn next_square(at: u64, points: u64, along: f32) -> Option<u64> {
+    if along > 0.0 { return if at + 2 < points { .Some(at + 1) } else { .None } }
+    if along < 0.0 && at > 0 { .Some(at - 1) } else { .None }
+}
+
+/// Goes from square to square along a ray, and shows both triangles of each.
+priv fn each_square_on_ray(
+    land: Heights,
+    from: math.Vec3,
+    along: math.Vec3,
+    far: f32,
+    visit: (u32, f32) -> f32,
+) {
+    let half = land.around.max.sub(land.around.min).scale(0.5)
+    let middle = land.around.min.add(half)
+    // From where it comes into the box around all of the land.
+    let room = math.Vec3.splat(LEAST_SIZE)
+    let .Some((enters, _)) = ray_to_box(half.add(room), from.sub(middle), along) else { return }
+    if enters > far { return }
+    let at = from.add(along.scale(enters))
+    let (x, z) = square_at(land, at.x, at.z)
+    let (by_x, by_z) = (steepness(along.x), steepness(along.z))
+    let left_to_go = far
+    for _ in 0..land.across + land.down + 2 {
+        let first = ((z * (land.across - 1) + x) * HALVES).to_u32()
+        left_to_go = visit(first, left_to_go)
+        left_to_go = visit(first + 1, left_to_go)
+        // Whichever line between squares is crossed first says where it goes on.
+        let next_x = land.around.min.x + (if along.x > 0.0 { x + 1 } else { x }).to_f32() * land.size.x
+        let next_z = land.around.min.z + (if along.z > 0.0 { z + 1 } else { z }).to_f32() * land.size.z
+        let (to_x, to_z) = ((next_x - from.x) * by_x, (next_z - from.z) * by_z)
+        if std.f32.min(to_x, to_z) > left_to_go { return }
+        let goes_x = to_x <= to_z
+        let next = if goes_x {
+            next_square(x, land.across, along.x)
+        } else {
+            next_square(z, land.down, along.z)
+        }
+        let .Some(there) = next else { return }
+        if goes_x { x = there } else { z = there }
+    }
+}

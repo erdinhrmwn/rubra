@@ -1,0 +1,426 @@
+/// How something touches the ground.
+///
+/// First each triangle is asked whether the thing lies on it, and then each edge that sticks out. What
+/// touches in the same direction is one side to rest on, however many triangles that has, so a crate on a
+/// floor has four spots and one in a corner of a room three sides with four each.
+namespace rubra.physics
+
+/// Directions closer than this, as the cosine of the angle, are one. About two and a half degrees.
+priv const SAME_WAY: f32 = 0.999
+/// More sides than this nothing rests on at once. The deepest are kept.
+priv const MOST_SIDES: u64 = 8
+/// Deeper than this it is asked whether another way out is shorter.
+priv const IS_DEEP: f32 = 0.005
+/// How far a direction may be beside those between the two sides of an edge.
+priv const BESIDE_ARC: f32 = 0.01
+/// What an edge is in deeper than this did not come in there.
+priv const DEEPEST_EDGE: f32 = 0.1
+
+/// Something that touches the ground in one direction, as the ground sees it.
+@derive(Copy)
+priv struct Rest {
+    normal: math.Vec3
+    /// Half way between both, how far they are apart there, and what it comes from.
+    spots: [(math.Vec3, f32, u32); 4]
+    count: u64
+    facet: u32
+    /// Whether the nearest point of the thing is among the spots. What only lies beside such a place says
+    /// nothing.
+    is_sure: bool
+}
+
+/// Collects how a shape with one piece touches the ground, all as the ground sees it. Returns how far they
+/// are apart at least, for when they do not.
+priv fn rest_on_ground(mut found: Vec<Rest>, ground: Ground, b: Shape, seen: Pose, reach: f32) -> f32 {
+    found.clear()
+    let around = bounds_of(b, seen)
+    let room = math.Vec3.splat(reach)
+    let box = math.Aabb { min: around.min.sub(room), max: around.max.add(room) }
+    let apart = std.f32.INFINITY
+    let is_near = false
+    let (middle, size) = (around.min.add(around.max).scale(0.5), around.max.sub(around.min).length() / 2.0)
+    each_facet_in(ground, box, { i =>
+        is_near = true
+        let .Some(facet) = facet_of(ground, i.to_u64()) else { return }
+        let (gap, rest) = rest_on_facet(facet, i, b, seen, reach)
+        apart = std.num.min(apart, std.f32.abs(gap))
+        if rest is .Some(one) { found.push(one) }
+        // No edge of it is nearer than its plane.
+        if gap > REACH || !may_stick_out(ground, i.to_u64()) { return }
+        for k in 0..3 {
+            let (from, to) = (facet.corners[k], facet.corners[(k + 1) % 3])
+            if nearest_on_line(middle, from, to).distance_sq(middle) > (size + REACH) * (size + REACH) {
+                continue
+            }
+            let .Some(ridge) = ridge_of(ground, i.to_u64(), k, facet) else { continue }
+            if rest_on_ridge(ridge, i, k, b, seen, std.num.min(reach, REACH)) is .Some(one) {
+                found.push(one)
+            }
+        }
+    })
+    if !is_near { return reach }
+    join_rests(mut found)
+    std.num.max(apart, 0.0)
+}
+
+/// Whether a thing lies on a triangle, and how far it is from it at least. Below 0 when it is behind, where
+/// edges of the triangle may still be near.
+priv fn rest_on_facet(facet: Facet, i: u32, b: Shape, seen: Pose, reach: f32) -> (f32, Option<Rest>) {
+    let normal = facet.normal
+    let level = normal.dot(facet.corners[0])
+    let back = inward(seen, normal.neg())
+    let lowest = seen.position.add(outward(seen, furthest_in(b, 0.0, back)))
+    let gap = normal.dot(lowest) - level
+    if gap > reach { return (gap, .None) }
+    let inside = normal.dot(inner_point(b, seen)) - level
+    if inside < 0.0 { return (inside, .None) }
+    if gap < -IS_DEEP && has_shorter_way(facet, b, seen, gap) { return (0.0, .None) }
+
+    let side = NO_RIM
+    for k in 0..3 { side.corners[k] = facet.corners[k] }
+    side.count = 3
+    side.out = normal
+    let first = i.wrapping_mul(FEATURES)
+    let lies = rim_within(whole_rim(b, back), seen)
+    let made: Option<Touch> = if lies.count == 1 { .None } else { cut_to(side, lies, normal, reach) }
+    if is_over(facet, lowest) {
+        let way = Way { gap, normal, on_a: lowest.sub(normal.scale(gap)), on_b: lowest }
+        let touch = with_deepest(made ?? touch_there(way), way)
+        return (gap, .Some(rest_of(touch, i, first, true)))
+    }
+    // Beside it, and nobody knows how far.
+    let .Some(touch) = made else { return (std.num.max(gap, 0.0), .None) }
+    (gap, .Some(rest_of(touch, i, first, nearest_gap(touch) <= gap + AMONG)))
+}
+
+/// All of a shape that could come to lie on a side, however much it leans now: what is fast may turn that far
+/// within the step.
+priv fn whole_rim(shape: Shape, way: math.Vec3) -> Rim {
+    match shape {
+        .Box(_) | .Hull(_) => side_rim(shape, way.neg())
+        .Capsule { half, radius } => {
+            line_rim(end_of(half, 1.0).add(way.scale(radius)), end_of(half, -1.0).add(way.scale(radius)), way)
+        }
+        .Tapered { half, top, bottom } => {
+            line_rim(end_of(half, 1.0).add(way.scale(top)), end_of(half, -1.0).add(way.scale(bottom)), way)
+        }
+        .Cylinder { half, radius } => {
+            if std.f32.abs(way.y) > LEANS_LITTLE { return cap_rim(half, radius, way) }
+            let aside = aside_of(way).scale(radius)
+            line_rim(end_of(half, 1.0).add(aside), end_of(half, -1.0).add(aside), way)
+        }
+        .Ball(_) | .Compound(_) | .Ground(_) => rim_towards(shape, way)
+    }
+}
+
+/// The cosine of 45 degrees.
+priv const LEANS_LITTLE: f32 = 0.7
+
+/// So many numbers for features each triangle has.
+priv const FEATURES: u32 = 4096
+
+priv fn rest_of(made: Touch, facet: u32, first: u32, is_sure: bool) -> Rest {
+    let side = quick_cross(made.normal, made.across)
+    // The height of each spot is that of the middle, and what it is higher or lower is in its gap.
+    let sum: f32 = 0.0
+    for i in 0..made.count { sum += made.spots[i].gap / made.count.to_f32() }
+    let spots = [(math.Vec3.ZERO, 0.0f32, 0u32); 4]
+    for i in 0..made.count {
+        let spot = made.spots[i]
+        let at = made.middle.add(made.across.scale(spot.u)).add(side.scale(spot.v))
+        spots[i] = (
+            at.add(made.normal.scale((spot.gap - sum) / 2.0)),
+            spot.gap,
+            first.wrapping_add(spot.feature),
+        )
+    }
+    Rest { normal: made.normal, spots, count: made.count, facet, is_sure }
+}
+
+/// A point well inside of a shape.
+priv fn inner_point(b: Shape, pose: Pose) -> math.Vec3 {
+    match b {
+        .Hull(hull) => pose.position.add(outward(pose, hull.made.view().middle))
+        .Ball(_) | .Box(_) | .Capsule { .. } | .Cylinder { .. } | .Tapered { .. } => pose.position
+        .Compound(_) | .Ground(_) => pose.position
+    }
+}
+
+/// Whether a point is over a triangle, seen along its way out.
+priv fn is_over(facet: Facet, p: math.Vec3) -> bool {
+    for k in 0..3 {
+        let (from, to) = (facet.corners[k], facet.corners[(k + 1) % 3])
+        // Right above an edge counts for both sides, so that nobody falls in between.
+        let along = to.sub(from)
+        let way = quick_cross(along, facet.normal)
+        if p.sub(from).dot(way) > BESIDE * along.length() { return false }
+    }
+    true
+}
+
+/// How far beside a triangle something is still over it, in metres.
+priv const BESIDE: f32 = 0.0005
+
+/// Whether something that is `gap` deep in the plane of a triangle gets off that by a shorter way than
+/// straight out of it, as when it only hangs over the edge of a wall.
+priv fn has_shorter_way(facet: Facet, b: Shape, seen: Pose, gap: f32) -> bool {
+    let corners = [
+        inward(seen, facet.corners[0].sub(seen.position))
+        inward(seen, facet.corners[1].sub(seen.position))
+        inward(seen, facet.corners[2].sub(seen.position))
+    ]
+    let most = gap + EDGE_LEAD
+    match b {
+        .Box(half) => {
+            for i in 0..3 {
+                let (one, two, three) = (
+                    part_of(corners[0], i),
+                    part_of(corners[1], i),
+                    part_of(corners[2], i),
+                )
+                let size = part_of(half, i)
+                let low = std.num.min(one, std.num.min(two, three)) - size
+                let high = -std.num.max(one, std.num.max(two, three)) - size
+                if std.num.max(low, high) > most { return true }
+            }
+            false
+        }
+        .Hull(hull) => hull.made.view().sides.any { side =>
+            let least = std.f32.INFINITY
+            for corner in corners { least = std.num.min(least, side.normal.dot(corner)) }
+            least - side.level > most
+        }
+        .Cylinder { half, radius } => {
+            let low = std.num.min(corners[0].y, std.num.min(corners[1].y, corners[2].y)) - half
+            let high = -std.num.max(corners[0].y, std.num.max(corners[1].y, corners[2].y)) - half
+            std.num.max(low, high) > most || far_from_axis(corners) - radius > most
+        }
+        // Those are over a triangle with their middle or not at all.
+        .Ball(_) | .Capsule { .. } | .Tapered { .. } | .Compound(_) | .Ground(_) => false
+    }
+}
+
+/// How far a triangle is from the line along `y`.
+priv fn far_from_axis(corners: [math.Vec3; 3]) -> f32 {
+    let least = std.f32.INFINITY
+    let (left, right) = (false, false)
+    for k in 0..3 {
+        let (from, to) = (corners[k], corners[(k + 1) % 3])
+        let line = math.Vec3.new(to.x - from.x, 0.0, to.z - from.z)
+        let start = math.Vec3.new(from.x, 0.0, from.z)
+        least = std.num.min(least, nearest_on_line(math.Vec3.ZERO, start, start.add(line)).length())
+        if line.x * start.z - line.z * start.x > 0.0 { left = true } else { right = true }
+    }
+    if left && right { least } else { 0.0 }
+}
+
+/// Whether a thing touches an edge that sticks out.
+priv fn rest_on_ridge(ridge: Ridge, i: u32, k: u64, b: Shape, seen: Pose, reach: f32) -> Option<Rest> {
+    let long = ridge.to.sub(ridge.from)
+    let along = long.normalize_or_zero()
+    let feature = i.wrapping_mul(FEATURES).wrapping_add(RIDGES + k.to_u32() * 256)
+    let (own, edge) = edge_as_line(ridge.from, ridge.to)
+    if round_of(b) is .Some(round) {
+        let made = touch_round(
+            Round { half: ridge.to.sub(ridge.from).length() / 2.0, radius: 0.0 },
+            own,
+            round,
+            seen,
+            reach,
+        )
+        if made.count == 0 || !is_in_arc(ridge, along, made.normal) { return .None }
+        return .Some(rest_of(made, i, feature, true))
+    }
+    let there = as_seen_by(own, seen)
+    let near = quick_way(edge, b, there, Aim { reach, near_enough: ROUGHLY })
+    if near is .Some(way) && way.gap > -DEEPEST_EDGE {
+        if way.gap > reach || !is_in_arc(ridge, along, outward(own, way.normal)) { return .None }
+        let made = with_deepest(lie_there(edge, b, there, way, reach), way)
+        return .Some(rest_of(out_of(own, made), i, feature, true))
+    }
+    // The edge is inside of it, and round things that go so deep are pushed out by the sides.
+    if !is_flat(b) { return .None }
+    let .Some(made) = ridge_in_solid(ridge, along, b, seen) else { return .None }
+    .Some(rest_of(made, i, feature, true))
+}
+
+priv const RIDGES: u32 = 2048
+
+/// Whether a direction is between the ways out on both sides of an edge.
+priv fn is_in_arc(ridge: Ridge, along: math.Vec3, way: math.Vec3) -> bool {
+    if way.dot(quick_cross(along, ridge.left)) < -BESIDE_ARC { return false }
+    let .Some(right) = ridge.right else { return way.dot(ridge.left) > -BESIDE_ARC }
+    way.dot(quick_cross(right, along)) >= -BESIDE_ARC && way.dot(ridge.left.add(right)) > 0.0
+}
+
+/// Something with flat sides that an edge goes into: a side of it lies on the edge, or an edge of it across
+/// that. Nothing when it gets out by a shorter way that is not between the sides at the edge.
+priv fn ridge_in_solid(ridge: Ridge, along: math.Vec3, b: Shape, seen: Pose) -> Option<Touch> {
+    let (from, to) = (
+        inward(seen, ridge.from.sub(seen.position)),
+        inward(seen, ridge.to.sub(seen.position)),
+    )
+    let line = inward(seen, along)
+    // How deep it is behind the triangles beside the edge, which push it out themselves when that is less.
+    let others = std.f32.NEG_INFINITY
+    let (best, side, crossing) = (std.f32.NEG_INFINITY, 0u64, false)
+    let normal = math.Vec3.ZERO
+    let (edge_from, edge_to) = (math.Vec3.ZERO, math.Vec3.ZERO)
+    let _ = with_solid(b, { solid =>
+        for beside in [ridge.left, ridge.right ?? ridge.left] {
+            let way = inward(seen, beside)
+            others = std.num.max(others, lowest_in(solid, way) - way.dot(from))
+        }
+        for i in 0..solid.sides.len() {
+            let out = solid.sides[i].normal
+            let gap = std.num.min(out.dot(from), out.dot(to)) - level_of_side(solid, i)
+            if !is_in_arc(ridge, along, outward(seen, out).neg()) {
+                others = std.num.max(others, gap)
+            } else if gap > best + HARDLY {
+                best = gap
+                side = i
+                normal = out.neg()
+            }
+        }
+        for j in 0..solid.edges.len() {
+            let edges = edges_in(solid, j)
+            for lane in 0..4 {
+                let (own, begin) = (lane_of(edges.along, lane), lane_of(edges.from, lane))
+                let .Some(across) = quick_cross(line, own).try_normalize() else { continue }
+                // Away from the edge of the ground and into the thing.
+                let way = towards(across, begin.neg())
+                let lowest = lowest_in(solid, way)
+                // Another edge that goes the same way is nearer.
+                if way.dot(begin) > lowest + HARDLY { continue }
+                let gap = lowest - way.dot(from)
+                if !is_in_arc(ridge, along, outward(seen, way)) {
+                    others = std.num.max(others, gap)
+                } else if gap > best + EDGE_LEAD {
+                    best = gap
+                    crossing = true
+                    normal = way
+                    edge_from = begin
+                    edge_to = begin.add(own.scale(std.simd.f32x4.lane(edges.long, lane)))
+                }
+            }
+        }
+        no_touch(0.0)
+    })
+    if best < -DEEPEST_EDGE || others > best + AMONG { return .None }
+    if crossing {
+        let near = math.closest_seg_seg(from, to, edge_from, edge_to)
+        return .Some(out_of(seen, touch_there(Way {
+            gap: best
+            normal
+            on_a: near.point_a
+            on_b: near.point_b
+        })))
+    }
+    let .Some(made) = cut_to(rim_of_side(b, side), line_rim(from, to, normal), normal.neg(), REACH) else {
+        return .None
+    }
+    .Some(out_of(seen, flipped(made)))
+}
+
+/// Joins all that rests in about the same direction, and leaves at most `MOST_SIDES` of them, the deepest
+/// first.
+priv fn join_rests(mut found: Vec<Rest>) {
+    let count = found.len()
+    if count == 0 { return }
+    let made: u64 = 0
+    // Sure ones begin a side, and all others only add to one.
+    for i in 0..count {
+        if !found[i].is_sure { continue }
+        let one = found[i]
+        let place = side_like(found, made, one.normal)
+        if place is .Some(at) {
+            let both = both_rests(found[at], one)
+            found[at] = both
+        } else {
+            // What stood there was looked at already, or is not sure, and then waits where this one was.
+            found.swap(made, i)
+            made += 1
+        }
+    }
+    for i in made..count {
+        let one = found[i]
+        if one.is_sure { continue }
+        if side_like(found, made, one.normal) is .Some(at) {
+            let both = both_rests(found[at], one)
+            found[at] = both
+        }
+    }
+    found.truncate(made)
+    found.sort_by { a, b =>
+        let (one, other) = (deepest_of(a), deepest_of(b))
+        if one < other { Ordering.Less } else if one > other { Ordering.Greater } else { a.facet.cmp(
+            b.facet,
+        ) }
+    }
+    if made > MOST_SIDES { found.truncate(MOST_SIDES) }
+}
+
+priv fn deepest_of(rest: Rest) -> f32 {
+    let least = rest.spots[0].1
+    for i in 1..rest.count { least = std.num.min(least, rest.spots[i].1) }
+    least
+}
+
+priv fn side_like(found: Vec<Rest>, count: u64, normal: math.Vec3) -> Option<u64> {
+    for i in 0..count {
+        if found[i].normal.dot(normal) > SAME_WAY { return .Some(i) }
+    }
+    .None
+}
+
+/// The four spots that hold best out of those of two, in the direction of the deeper one.
+priv fn both_rests(a: Rest, b: Rest) -> Rest {
+    let is_second = deepest_of(b) < deepest_of(a)
+    let like = if is_second { b } else { a }
+    let across = some_across(like.normal)
+    let side = quick_cross(like.normal, across)
+    let corners: [Spot; 8] = [NO_SPOT; 8]
+    let all = [a.spots[0]; 8]
+    let count: u64 = 0
+    for rest in [a, b] {
+        for i in 0..rest.count {
+            let (at, gap, feature) = rest.spots[i]
+            // One on an edge between two triangles comes from both.
+            let is_known = false
+            for k in 0..count {
+                if all[k].0.distance_sq(at) < SAME_SPOT * SAME_SPOT { is_known = true }
+            }
+            if is_known { continue }
+            all[count] = rest.spots[i]
+            corners[count] = Spot { u: at.dot(across), v: at.dot(side), gap, feature: count.to_u32() }
+            count += 1
+        }
+    }
+    let kept: [Spot; 4] = [NO_SPOT; 4]
+    let made = Rest { count: choose(mut kept, corners, count), is_sure: true, ..like }
+    for i in 0..made.count { made.spots[i] = all[kept[i].feature.to_u64()] }
+    made
+}
+
+/// Two spots closer than this are the same.
+priv const SAME_SPOT: f32 = 0.002
+
+/// A side that something rests on, as the world sees it, from the ground to the thing.
+priv fn touch_of_rest(rest: Rest, pose: Pose) -> Touch {
+    let made = no_touch(0.0)
+    let across = some_across(rest.normal)
+    let side = quick_cross(rest.normal, across)
+    let middle = math.Vec3.ZERO
+    let part = 1.0 / rest.count.to_f32()
+    for i in 0..rest.count { middle = middle.add(rest.spots[i].0.scale(part)) }
+    for i in 0..rest.count {
+        let (at, gap, feature) = rest.spots[i]
+        let off = at.sub(middle)
+        made.spots[i] = Spot { u: off.dot(across), v: off.dot(side), gap, feature }
+    }
+    made.count = rest.count
+    made.normal = rest.normal
+    made.across = across
+    made.middle = middle
+    out_of(pose, made)
+}
