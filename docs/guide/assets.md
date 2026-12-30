@@ -85,7 +85,7 @@ Models as GLB, glTF, also with files beside it, and OBJ. Pictures as PNG, JPEG, 
 
 `rubra.game.Assets` loads each of them by its name, as above: `model`, `picture`, `texture`, `sound`, `music` and `font`. More on [its page](../../pkg/game/README.md#load-what-the-game-brings-along). They may come from anywhere, as whatever is damaged or too large is refused. FBX is not read.
 
-**When it says "this is no picture"**, pack the pictures of the model anew. Some tools for the web leave zeros behind the end of a PNG, and [glTF Transform](https://gltf-transform.dev) takes them away. Most files get smaller by it as well:
+**When a model is a large file**, it is mostly its pictures. [glTF Transform](https://gltf-transform.dev) packs them anew as WebP. A tree of 5.3 MB had 1.7 MB after that. Look at it once more in the game, as WebP leaves out a little:
 
 ```bash
 bunx --bun @gltf-transform/cli@4.5.1 webp model.glb smaller.glb

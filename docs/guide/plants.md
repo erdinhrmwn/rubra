@@ -5,7 +5,7 @@ At the end of this page your crate stands in a small wood with a thousand things
 | From | What | In Rubra |
 |---|---|---|
 | [Kenney, Nature Kit](https://kenney.nl/assets/nature-kit) | 329 simple trees, rocks, flowers, fences and tents as GLB, under CC0 | all of them can be read, see [their colours](#the-colours-of-kenney) |
-| [EZ-Tree](https://www.eztree.dev) | Makes ash, aspen, oak and pine in the browser, each a little different. The program is MIT | says "this is no picture", and works after [one command](assets.md#what-rubra-loads) |
+| [EZ-Tree](https://www.eztree.dev) | Makes ash, aspen, oak and pine in the browser, each a little different. The program is MIT | works. [One command](assets.md#what-rubra-loads) makes the files much smaller |
 | [Poly Haven](https://polyhaven.com/models/nature) | Over a hundred plants, rocks and trunks that look real, under CC0 | works. Put all of its files into one folder, with `textures/` as it is |
 
 **Look at the number of triangles** of what looks real. A fern of Poly Haven has 6,000, which is fine for forty of them. One of its fir trees has nearly eight million, and is made for films. The simple trees of Kenney have 200.

@@ -47,7 +47,8 @@ let bytes = rubra.core.Files.read("sounds/welcome.mp3") catch { bad => {
 | `bounds_check: index 5 out of bounds for len 1` | The list has fewer things. The first one has the number 0 |
 | `integer_overflow` | A `u64` went below 0. Ask `if points > 0` first, or take `i64` |
 | `there is no such file in ...` | A name begins in the folder of the game: `models/tree.glb`, and not `games/first/models/tree.glb` |
-| `this is no picture` | [One command](assets.md#what-rubra-loads) packs the pictures of the model anew |
+| `this is no picture` | The file, or a picture in the model, is damaged or of a kind that Rubra [does not load](assets.md#what-rubra-loads). Save it again as PNG |
+| ``WGSL keeps `from` for itself`` | A name in a shader of yours is one that browsers do not allow, such as `from`, `filter` or `target`. Take another, also when the game is only for a Mac |
 | `this is neither a GLB nor a glTF file` | It is something else, whatever its name says. Perhaps a page of the web was saved in its place |
 
 ### The first frame

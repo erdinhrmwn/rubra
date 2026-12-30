@@ -7,7 +7,7 @@ Animals are hard to make, and there are good ones that anybody may use. All of t
 | From | What | In Rubra |
 |---|---|---|
 | [KayKit Skeletons](https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0) | Four skeletons with 95 movements each, and their weapons. The files are on GitHub as GLB | works |
-| [Mesh2Motion](https://app.mesh2motion.org) | Fox, bird, dragon, giant lizard, spider, snake, fish and horse, with 7 to 21 movements each. Cats, dogs and pandas have the bones of the fox. Choose an animal and its movements in the browser, and press "Download" | the dragon works. Fox, horse and spider say "this is no picture", and work after [one command](assets.md#what-rubra-loads). The others were not tried as they come |
+| [Mesh2Motion](https://app.mesh2motion.org) | Fox, bird, dragon, giant lizard, spider, snake, fish and horse, with 7 to 21 movements each. Cats, dogs and pandas have the bones of the fox. Choose an animal and its movements in the browser, and press "Download" | dragon, fox, horse and spider work. The others were not tried as they come |
 | [Quaternius](https://quaternius.com/packs/ultimateanimatedanimals.html) | 12 farm and forest animals, and [50 monsters](https://quaternius.com/packs/ultimatemonsters.html) | not tried, as too many people had loaded them on that day |
 
 For what nobody has made there is [imaginu](https://github.com/vicotrbb/imaginu), a program in Rust that makes monsters, trees and rocks from a few words. Its sample spider, wyrm and oak can be read. Its sample warrior cannot, as the parts of
