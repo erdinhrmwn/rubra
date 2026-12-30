@@ -197,8 +197,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `ui.for-everyone` 6b: subtitles for what is said and heard, with who or what it is, and colours to choose for those who mix some up. Nothing is said by its colour alone
 
 ## Finding ways
-- [ ] `nav.grid` 9: the shortest way over a grid
-- [ ] `nav.flow` 9: one map of ways for a whole crowd
+- [x] `nav.grid` 9: the shortest way over a grid
+- [x] `nav.flow` 9: one map of ways for a whole crowd
 - [ ] `nav.flocks` 9: seeking, fleeing, arriving, chasing, dodging, and moving as a flock
 - [ ] `nav.mesh` 9: where one can walk, from triangles or terrain with obstacles, with costs for kinds of ground. **Better:** the width and height of who walks, and found through a tree
 - [ ] `nav.path` 9: ways with corners cut, rays over the mesh, sliding along its edge. **Better:** no silent limit on its size, and people keep clear of each other

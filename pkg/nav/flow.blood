@@ -1,0 +1,147 @@
+/// One map of the ways to some goals, which any number of walkers can follow.
+namespace rubra.nav
+
+/// The price of a cell from which no goal can be reached.
+priv const NOWHERE: u64 = 18_446_744_073_709_551_615
+
+/// The side of a cell where the way is done.
+priv const DONE: u8 = 8
+
+/// For each cell the price to the nearest goal, and which way to go on.
+pub struct Flow {
+    priv wide: u64
+    priv high: u64
+    /// Where in the world the first cell begins, and how long its sides are.
+    priv corner: math.Vec2
+    priv size: f32
+    priv prices: Vec<u64>
+    priv onward: Vec<u8>
+    priv next: std.BinaryHeap<std.Reverse<(u64, u32)>>
+}
+
+/// The ways over `cells` to the nearest of `goals`. In the world, the first cell begins at `corner` and each
+/// is `size` long. Goals in a wall do not count.
+pub fn Flow.build(
+    cells: Cells,
+    goals: [Cell],
+    corner: math.Vec2 = math.Vec2.ZERO,
+    size: f32 = 1.0,
+) -> Flow requires size > 0.0 && size < std.f32.INFINITY {
+    let flow = Flow {
+        wide: 0
+        high: 0
+        corner
+        size
+        prices: []
+        onward: []
+        next: std.BinaryHeap.new()
+    }
+    flow.build_again(cells, goals)
+    flow
+}
+
+/// The same for other goals or a changed map, in the room that the flow has.
+pub fn Flow.build_again(mut flow: Flow, cells: Cells, goals: [Cell]) {
+    flow.wide = cells.wide
+    flow.high = cells.high
+    flow.prices.clear()
+    flow.onward.clear()
+    flow.next.clear()
+    for _ in 0..cells.wide * cells.high {
+        flow.prices.push(NOWHERE)
+        flow.onward.push(DONE)
+    }
+    for goal in goals {
+        if !cells.is_free(goal.x, goal.y) { continue }
+        let at = number_of(cells, goal)
+        flow.prices[at] = 0
+        flow.next.push(std.Reverse.new((0u64, at.to_u32())))
+    }
+
+    // Outwards from the goals. A step is paid for the cell that the walker steps into, which is the one that
+    // the search comes from.
+    while flow.next.pop() is .Some(entry) {
+        let (price, number) = std.Reverse.into_inner(entry)
+        let at = number.to_u64()
+        if price > flow.prices[at] { continue }
+
+        let here = cell_of(cells, at)
+        let entering = cells.costs[at].to_u64()
+        for side in 0..sides(.Slanted) {
+            let .Some(beside) = step_to(cells, here, side) else { continue }
+            let other = number_of(cells, beside)
+            let total = price + step_price(side) * entering
+            if flow.prices[other] <= total { continue }
+            flow.prices[other] = total
+            flow.onward[other] = back(side)
+            flow.next.push(std.Reverse.new((total, other.to_u32())))
+        }
+    }
+}
+
+/// The price from a cell to the nearest goal, where 1 is a step to the side over ground that costs 1. Nothing
+/// when no goal can be reached from there.
+pub fn Flow.cost_at(flow: Flow, cell: Cell) -> Option<f32> {
+    if cell.x >= flow.wide || cell.y >= flow.high { return .None }
+    let price = flow.prices[cell.y * flow.wide + cell.x]
+    if price == NOWHERE { return .None }
+
+    .Some(price.to_f32() / STRAIGHT_STEP.to_f32())
+}
+
+/// Which way to go from a place in the world, smooth between the cells, with a length of 1. Zero at a goal,
+/// and nothing where no goal can be reached from.
+pub fn Flow.way_at(flow: Flow, place: math.Vec2) -> Option<math.Vec2> {
+    let local = place.sub(flow.corner).scale(1.0 / flow.size)
+    if !(local.x >= 0.0 && local.y >= 0.0) { return .None }
+    if local.x >= flow.wide.to_f32() || local.y >= flow.high.to_f32() { return .None }
+
+    let own = Cell { x: local.x.to_u64(), y: local.y.to_u64() }
+    let .Some(_) = flow.cost_at(own) else { return .None }
+    let straight = direction_of(flow, own)
+    if straight == math.Vec2.ZERO { return .Some(math.Vec2.ZERO) }
+
+    // Between the four middles that surround the place, each as far as it is near.
+    let low_x = std.f32.floor(local.x - 0.5)
+    let low_y = std.f32.floor(local.y - 0.5)
+    let across = local.x - 0.5 - low_x
+    let up = local.y - 0.5 - low_y
+    let sum = math.Vec2.ZERO
+    for corner in 0u64..4 {
+        let x = low_x.to_i64() + (corner % 2).to_i64()
+        let y = low_y.to_i64() + (corner / 2).to_i64()
+        if x < 0 || y < 0 { continue }
+        let cell = Cell { x: x.to_u64(), y: y.to_u64() }
+        let .Some(_) = flow.cost_at(cell) else { continue }
+
+        let weight_x = if corner % 2 == 0 { 1.0 - across } else { across }
+        let weight_y = if corner / 2 == 0 { 1.0 - up } else { up }
+        sum = sum.add(direction_of(flow, cell).scale(weight_x * weight_y))
+    }
+    // Where neighbours pull apart, as on both sides of a wall, only the own cell counts.
+    if sum.dot(straight) <= 0.0 { return .Some(straight) }
+
+    .Some(sum.normalize_or_zero())
+}
+
+priv fn direction_of(flow: Flow, cell: Cell) -> math.Vec2 {
+    let side = flow.onward[cell.y * flow.wide + cell.x]
+    if side == DONE { return math.Vec2.ZERO }
+
+    let (dx, dy) = offset(side.to_u64())
+    math.Vec2 { x: dx.to_f32(), y: dy.to_f32() }.normalize_or_zero()
+}
+
+/// The side that leads back.
+priv fn back(side: u64) -> u8 {
+    match side {
+        0 => 1,
+        1 => 0,
+        2 => 3,
+        3 => 2,
+        4 => 7,
+        5 => 6,
+        6 => 5,
+        _ => 4,
+    }
+}
