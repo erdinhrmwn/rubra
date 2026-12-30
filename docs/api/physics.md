@@ -2007,8 +2007,10 @@ that ends with the same numbers, on one thread or on many. In a browser there is
 than some hundred things that touch it does not use more either.
 
 ```blood
-provide { std.tasks.PoolTasks } { world.step_on_threads(1.0 / 60.0) }
+world.step_on_threads(1.0 / 60.0)
+
 ```
+Whoever calls it needs `std.tasks.Tasks`, for which `main` provides `std.tasks.PoolTasks`.
 
 ## World
 

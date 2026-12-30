@@ -240,10 +240,12 @@ goes along with its head.
 
 `step_on_threads` does the same as `step`, and ends with exactly the same numbers on one thread as on many, also inside a single large pile.
 
-<!-- at hand: mut world: rubra.physics.World -->
+<!-- at hand: mut world: rubra.physics.World; needs: std.tasks.Tasks -->
 ```blood
-provide { std.tasks.PoolTasks } { world.step_on_threads(1.0 / 60.0) }
+world.step_on_threads(1.0 / 60.0)
 ```
+
+The threads come from `std.tasks`: put `provide { std.tasks.PoolTasks } { ... }` around the game in `main`.
 
 For that contacts are worked on in another order, which `World.for_threads` turns on. A world with it goes another way than one without, so set it for all players of a game or for none.
 Stacks stand as well, but a pyramid of 210 boxes whose rows fall onto each other spreads by 4 cm in place of 2.
