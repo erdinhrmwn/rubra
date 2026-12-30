@@ -2,7 +2,7 @@
 
 At the end of this page you have a game of your own: somebody runs over green ground and jumps onto a block, with a first menu, a pause and settings. And you have changed it.
 
-You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.26, and Apple's command line tools. For those run `xcode-select --install`.
+You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.27, and Apple's command line tools. For those run `xcode-select --install`.
 
 ## Begin a game
 
