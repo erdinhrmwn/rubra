@@ -1,0 +1,193 @@
+/// What a game wants to have loaded, as something that a helper can do beside it.
+namespace rubra.game
+
+/// A file of the game that is to be read and unpacked. `rubra.core.with_helper` does it beside the game, and
+/// `Assets.receive` takes in what came of it.
+///
+///     rubra.core.with_helper<rubra.game.Wanted, rubra.game.Made>({ mut helper =>
+///         helper.begin(rubra.game.Wanted.model("models/castle.glb", [0.4, 0.1]))
+///         // In every frame:
+///         if helper.take() is .Some(made) {
+///             assets.receive(mut window.picture, mut window.sheet, mut window.mixer, move made)
+///         }
+///     })
+pub struct Wanted {
+    priv kind: Kind
+    priv name: str
+    priv simpler: Vec<f32> = []
+    priv look: rubra.draw2d.Look = rubra.draw2d.Look {}
+    /// The files beside a model, once its own is read and names them.
+    priv beside: Option<Vec<str>> = .None
+}
+
+@derive(Copy, Eq)
+priv enum Kind { Model, Figure, Texture, Picture, Sound, Music, Font }
+
+/// What came of something that was wanted.
+pub struct Made {
+    /// What was missing or damaged on the way.
+    pub problems: Vec<rubra.core.FileProblem>
+    priv name: str
+    priv kind: Kind
+    priv look: rubra.draw2d.Look
+    priv what: Unpacked
+}
+
+priv enum Unpacked {
+    /// The file is missing or damaged.
+    Nothing
+    Model(rubra.draw.ReadyModel)
+    Figure(rubra.model.Model)
+    Texture(rubra.draw.ReadyImage)
+    Picture(rubra.draw2d.Dots)
+    Sound(rubra.audio.Clip)
+    Music(rubra.audio.Stream)
+    Font(rubra.draw2d.Font)
+}
+
+/// A model, as for `Assets.model`.
+pub fn Wanted.model(name: str, simpler: [f32] = []) -> Wanted {
+    Wanted { kind: .Model, name: name.clone(), simpler: simpler.to_vec() }
+}
+
+/// What is in the file of a model, as for `Assets.read_model`. `Made.model` has it.
+pub fn Wanted.figure(name: str) -> Wanted { Wanted { kind: .Figure, name: name.clone() } }
+
+/// A picture for something in 3D, as for `Assets.texture`.
+pub fn Wanted.texture(name: str) -> Wanted { Wanted { kind: .Texture, name: name.clone() } }
+
+/// A flat picture, as for `Assets.picture`.
+pub fn Wanted.picture(name: str, look: rubra.draw2d.Look = rubra.draw2d.Look {}) -> Wanted {
+    Wanted { kind: .Picture, name: name.clone(), look }
+}
+
+/// A sound, as for `Assets.sound`.
+pub fn Wanted.sound(name: str) -> Wanted { Wanted { kind: .Sound, name: name.clone() } }
+
+/// Music, as for `Assets.music`.
+pub fn Wanted.music(name: str) -> Wanted { Wanted { kind: .Music, name: name.clone() } }
+
+/// A font, as for `Assets.font`.
+pub fn Wanted.font(name: str) -> Wanted { Wanted { kind: .Font, name: name.clone() } }
+
+/// The name of the file that was asked for.
+pub fn Made.name(made: Made) -> str { made.name.clone() }
+
+/// The model that `Wanted.figure` asked for, once.
+pub fn Made.model(mut made: Made) -> Option<rubra.model.Model> {
+    if made.kind != .Figure { return .None }
+    if std.mem.replace(mut made.what, .Nothing) is .Figure(model) { .Some(move model) } else { .None }
+}
+
+impl rubra.core.Errand<Made> for Wanted {
+    fn next_file(mut wanted: Wanted, files: [rubra.core.Gathered]) -> Option<str> {
+        if files.is_empty() { return .Some(wanted.name.clone()) }
+        if wanted.kind != .Model && wanted.kind != .Figure { return .None }
+        if wanted.beside.is_none() { wanted.beside = .Some(names_beside(wanted.name, files[0])) }
+        let .Some(names) = wanted.beside else { return .None }
+        // The first file is that of the model itself.
+        // Its names come from a file that may be anybody's. `read` refuses whatever leads out of the game.
+        let next = names.get_cloned(files.len() - 1)
+        if next is .Some(name) { .Some("${folder_of(wanted.name)}$name") } else { .None }
+    }
+
+    fn make(move wanted: Wanted, move files: Vec<rubra.core.Gathered>) -> Made {
+        let problems: Vec<rubra.core.FileProblem> = []
+        let what: Unpacked = .Nothing
+        match try unpack(wanted, files, mut problems) {
+            .Ok(one) => { what = move one }
+            .Err(problem) => problems.push(problem)
+        }
+        Made { problems, name: wanted.name.clone(), kind: wanted.kind, look: wanted.look, what }
+    }
+}
+
+priv fn unpack(
+    wanted: Wanted,
+    files: [rubra.core.Gathered],
+    mut problems: Vec<rubra.core.FileProblem>,
+) -> Unpacked fails { rubra.core.FileProblem } {
+    let name = wanted.name.clone()
+    let bytes = match files[0].bytes {
+        .Ok(bytes) => bytes.clone()
+        .Err(problem) => fail rubra.core.FileProblem { file: name, why: problem.why.clone() }
+    }
+    match wanted.kind {
+        .Figure => .Figure(model_in(wanted, bytes, files, mut problems)?)
+        .Model => {
+            let model = model_in(wanted, bytes, files, mut problems)?
+            .Model(rubra.draw.ready_model(model, wanted.simpler) catch {
+                rubra.draw.Broken { why } => fail rubra.core.FileProblem { file: name, why }
+            })
+        }
+        .Texture => .Texture(rubra.draw.ready_file(bytes) catch {
+            rubra.draw.Broken { why } => fail rubra.core.FileProblem { file: name, why }
+        })
+        .Picture => .Picture(rubra.draw2d.Dots.from_file(bytes) catch {
+            rubra.draw2d.Broken { why } => fail rubra.core.FileProblem { file: name, why }
+        })
+        .Sound => .Sound(rubra.audio.Clip.open(bytes) catch {
+            bad => fail rubra.core.FileProblem { file: name, why: bad.why.clone() }
+        })
+        .Music => .Music(rubra.audio.Stream.open(move bytes) catch {
+            bad => fail rubra.core.FileProblem { file: name, why: bad.why.clone() }
+        })
+        .Font => .Font(rubra.draw2d.Font.read(bytes) catch {
+            bad => fail rubra.core.FileProblem { file: name, why: bad.why() }
+        })
+    }
+}
+
+priv fn is_obj(name: str) -> bool { std.text.ascii_lower_str(name).ends_with(".obj") }
+
+/// The files that a model wants beside it. When its own is missing or damaged there are none, and reading it
+/// says why.
+priv fn names_beside(name: str, first: rubra.core.Gathered) -> Vec<str> {
+    let .Ok(bytes) = first.bytes else { return [] }
+    if is_obj(name) { [] } else { rubra.model.files_beside(bytes) ?? [] }
+}
+
+/// Reads a model by what its name ends with, and with all that lies beside it.
+priv fn model_in(
+    wanted: Wanted,
+    bytes: [u8],
+    files: [rubra.core.Gathered],
+    mut problems: Vec<rubra.core.FileProblem>,
+) -> rubra.model.Model fails { rubra.core.FileProblem } {
+    let name = wanted.name.clone()
+    if is_obj(name) { return rubra.model.read_obj(bytes) catch { why => fail refused_model(name, why) } }
+    let folder = folder_of(name).len()
+    let beside: Vec<(str, Vec<u8>)> = []
+    for i in 1..files.len() {
+        let own = files[i].name[folder..].clone()
+        match files[i].bytes {
+            .Ok(content) => beside.push((own, content.clone()))
+            .Err(problem) => {
+                let whole = rubra.core.FileProblem { file: files[i].name.clone(), why: problem.why.clone() }
+                // Without a picture it is still a model, and without its numbers it is none.
+                if !is_picture_name(own) { fail whole }
+                problems.push(whole)
+                beside.push((own, CHECKED_FILE.to_vec()))
+            }
+        }
+    }
+    rubra.model.read_with(bytes, beside) catch { why => fail refused_model(name, why) }
+}
+
+priv fn is_picture_name(name: str) -> bool {
+    let small = std.text.ascii_lower_str(name)
+    [".png", ".jpg", ".jpeg", ".webp", ".ktx2"].any({ end => small.ends_with(end) })
+}
+
+priv fn refused_model(name: str, why: rubra.model.Refused) -> rubra.core.FileProblem {
+    rubra.core.FileProblem { file: name.clone(), why: why.why() }
+}
+
+/// The folder of a file with `/` at its end, or nothing when it lies in none.
+priv fn folder_of(name: str) -> str {
+    let end: u64 = 0
+    for i in 0..name.len() {
+        if name.byte(i) == '/' { end = i + 1 }
+    }
+    name[0..end]
+}

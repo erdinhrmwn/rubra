@@ -1,0 +1,149 @@
+/// Work beside the game: a helper reads files and unpacks them on another thread, and hands over what it made
+/// when it is done. No frame waits for it.
+namespace rubra.core
+
+/// How often the game looks whether its helper has begun. It begins within a millisecond, and one that never
+/// does must not hold up a game.
+priv const LOOKS_FOR_THE_HELPER: u64 = 100_000_000
+
+/// A file that was read for an errand, or why it could not be.
+pub struct Gathered {
+    pub name: str
+    pub bytes: Result<Vec<u8>, FileProblem>
+}
+
+/// Something that a helper can do. It says which files it needs, and makes something of them. As it runs
+/// beside the game it owns everything that it works with, and reaches nothing of the game.
+pub trait Errand<R> {
+    /// The next file that it needs, or nothing when it has all of them. `files` are those that it has so far,
+    /// as a file may name others that lie beside it. It is asked until it wants no more.
+    fn next_file(mut errand: Self, files: [Gathered]) -> Option<str>
+    /// Makes of the files what the game will get.
+    fn make(move errand: Self, move files: Vec<Gathered>) -> R
+}
+
+/// Whoever does the errands of a game, one after the other. `with_helper` makes one.
+pub linear struct Helper<J: std.Portable + std.Storable, R: std.Portable + std.Storable> {
+    priv errands: std.sync.Sink<J>
+    priv made: std.sync.Channel<R>
+    /// Where a system has a single thread, as a browser has, errands wait here until `take` does them.
+    priv own: std.VecDeque<J>
+    priv has_thread: bool
+    priv waiting: u64
+}
+
+/// Runs a game that has a helper beside it, until the game is over. What the helper has not begun by then is
+/// left undone.
+///
+/// `J` is what it can be asked for, and `R` is what comes of it. `main` provides `std.tasks.PoolTasks` for
+/// its thread.
+///
+///     provide { rubra.macos.Host, std.tasks.PoolTasks } {
+///         rubra.core.with_helper<Map, Land>({ mut helper =>
+///             helper.begin(Map { name: "maps/north.bin" })
+///             while window.next_frame() {
+///                 if helper.take() is .Some(land) { game.enter(land) }
+///             }
+///         })
+///     }
+@inline
+pub fn with_helper<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    play: (mut Helper<J, R>) -> (),
+) needs { std.tasks.Tasks, Files } {
+    let has_thread = std.tasks.Tasks.width() > 1
+    let errands: std.sync.Channel<J> = std.sync.Channel.unbounded()
+    let made: std.sync.Channel<R> = std.sync.Channel.unbounded()
+    let out = made.sink()
+    let (has_begun, is_over) = (std.sync.Atomic.new(false), std.sync.Atomic.new(false))
+    let helper = Helper {
+        errands: errands.sink()
+        made: move made
+        own: std.VecDeque.new()
+        has_thread
+        waiting: 0
+    }
+    scope {
+        let working = fork {
+            if has_thread {
+                has_begun.store(true, .Release)
+                do_errands<J, R>(errands, out, is_over)
+            }
+        }
+        // Whoever waits for other threads may do what has not begun yet. That must not be the helper, which
+        // goes on until the game is over.
+        if has_thread { wait_for(has_begun) }
+        play(mut helper)
+        let Helper { errands: asked, made: left, .. } = move helper
+        is_over.store(true, .Release)
+        std.sync.Channel.close(errands)
+        std.sync.Sink.release(move asked)
+        std.tasks.Task.join_ok(move working)
+        std.sync.Channel.release(move left)
+    }
+    std.sync.Sink.release(move out)
+    std.sync.Channel.release(move errands)
+}
+
+priv fn wait_for(has_begun: std.sync.Atomic<bool>) {
+    let looks: u64 = 0
+    while !has_begun.load(.Acquire) && looks < LOOKS_FOR_THE_HELPER { looks += 1 }
+}
+
+/// Asks the helper for something. It is done after all that it was asked for before.
+pub fn Helper.begin<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    mut helper: Helper<J, R>,
+    move errand: J,
+) {
+    helper.waiting += 1
+    if !helper.has_thread {
+        helper.own.push_back(move errand)
+        return
+    }
+    let _ = helper.errands.try_send(move errand)
+}
+
+/// What the helper has made since the last time, one thing for each call and in the order in which it was
+/// asked for. Nothing comes back while it is still at work, so ask again in the next frame.
+///
+/// Where a system has a single thread, this does the next errand itself, and the frame takes as long as that.
+pub fn Helper.take<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    mut helper: Helper<J, R>,
+) -> Option<R> needs { Files } {
+    let made: Option<R> = .None
+    if helper.has_thread {
+        made = (helper.made.try_recv()).ok()
+    } else if helper.own.pop_front() is .Some(errand) {
+        made = .Some(done<J, R>(move errand))
+    }
+    if made.is_some() { helper.waiting -= 1 }
+    made
+}
+
+/// How many things the game has asked for and not taken yet, such as for a bar that fills up.
+pub fn Helper.waiting<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    helper: Helper<J, R>,
+) -> u64 { helper.waiting }
+
+priv fn do_errands<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    errands: std.sync.Channel<J>,
+    out: std.sync.Sink<R>,
+    is_over: std.sync.Atomic<bool>,
+) needs { Files } {
+    loop {
+        let errand = errands.recv() catch { std.sync.ChannelClosed {} => return }
+        if is_over.load(.Acquire) { return }
+        let _ = out.try_send(done<J, R>(move errand))
+    }
+}
+
+/// Reads what an errand needs, and does it.
+pub fn done<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    move errand: J,
+) -> R needs { Files } {
+    let files: Vec<Gathered> = []
+    while Errand.next_file(mut errand, files) is .Some(name) {
+        let bytes = try Files.read(name)
+        files.push(Gathered { name, bytes: move bytes })
+    }
+    Errand.make(move errand, move files)
+}

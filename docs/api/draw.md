@@ -203,6 +203,59 @@ pub struct Broken { pub why: str }
 
 Why a file cannot be used.
 
+## ReadyImage
+
+```blood
+pub struct ReadyImage { priv kept: KeptImage }
+```
+
+A picture that only has to be handed to a `Picture`. All that takes long is done, so a helper can make it
+beside the game, see `rubra.core.with_helper`.
+
+## ready_dots
+
+```blood
+pub fn ready_dots(
+    move dots: Vec<u8>,
+    wide: u64,
+    high: u64,
+) -> ReadyImage requires wide > 0 && high > 0 && dots.len() == wide * high * 4
+```
+
+Makes a picture of `wide` by `high` dots ready, with red, green, blue and how solid it is for each, from
+the upper left.
+
+## ready_file
+
+```blood
+pub fn ready_file(file: [u8]) -> ReadyImage fails { Broken }
+```
+
+Makes a picture ready from a PNG, JPEG, WebP or KTX2 file, by how it begins. One in KTX2 stays packed on a
+card that takes its form, which needs a quarter of the memory, and it brings its smaller sizes with it.
+
+## ready_packed
+
+```blood
+pub fn ready_packed(move packed: rubra.model.PackedPicture) -> ReadyImage fails { Broken }
+```
+
+Makes a picture ready that was read with `rubra.model.read_packed_picture`, with all sizes that it has.
+One of blocks with a single size is only seen in that one, so it flickers far away. When its first row is
+the lowest one it is turned round, and unpacked where that cannot be done otherwise.
+
+## Picture.keep_ready
+
+```blood
+pub fn Picture.keep_ready(mut picture: Picture, move ready: ReadyImage) -> ImageId
+```
+
+Keeps a picture that was made ready.
+
+```blood
+let bark = picture.keep_ready(rubra.draw.ready_file(file)?)
+```
+
 ## Picture.keep_dots
 
 ```blood
@@ -214,8 +267,7 @@ pub fn Picture.keep_dots(
 ) -> ImageId requires wide > 0 && high > 0 && dots.len() == wide * high * 4
 ```
 
-Keeps a picture of `wide` by `high` dots, with red, green, blue and how solid it is for each, from the
-upper left.
+Keeps a picture of dots, see `ready_dots`.
 
 ## Picture.keep_file
 
@@ -223,8 +275,7 @@ upper left.
 pub fn Picture.keep_file(mut picture: Picture, file: [u8]) -> ImageId fails { Broken }
 ```
 
-Keeps a picture from a PNG, JPEG, WebP or KTX2 file, by how it begins. One in KTX2 stays packed on a card
-that takes its form, which needs a quarter of the memory, and it brings its smaller sizes with it.
+Keeps a picture from the bytes of a file, see `ready_file`.
 
 ```blood
 let bark = picture.keep_file(std.sys.Fs.read("bark.ktx2")?)?
@@ -240,9 +291,7 @@ pub fn Picture.keep_packed(
 ) -> ImageId fails { Broken }
 ```
 
-Keeps a picture that was read with `rubra.model.read_packed_picture`, with all sizes that it has. One of
-blocks with a single size is only seen in that one, so it flickers far away. When its first row is the
-lowest one it is turned round, and unpacked where that cannot be done otherwise.
+Keeps a picture that is packed, see `ready_packed`.
 
 ## KeptImage.needs_sizes
 
@@ -1040,6 +1089,40 @@ pub struct ModelId { index: u32 }
 
 A model that was given to a picture with `keep_model`.
 
+## ReadyModel
+
+```blood
+pub struct ReadyModel {
+}
+```
+
+A model that only has to be handed to a `Picture`. All that takes long is done, so a helper can make it
+beside the game, see `rubra.core.with_helper`.
+
+## ready_model
+
+```blood
+pub fn ready_model(
+    model: rubra.model.Model,
+    simpler: [f32] = [],
+    files: [(str, Vec<u8>)] = [],
+) -> ReadyModel fails { Broken }
+```
+
+Makes a model ready, with all its materials and pictures.
+
+`simpler` are parts of its triangles for versions that are shown from further away, see
+`rubra.model.make_levels`. `files` are pictures that lie beside the file of the model, by the names that
+it has for them, see `rubra.model.Picture`.
+
+## Picture.keep_ready_model
+
+```blood
+pub fn Picture.keep_ready_model(mut picture: Picture, move ready: ReadyModel) -> ModelId
+```
+
+Keeps a model that was made ready, so that any number of figures can be drawn with it.
+
 ## Picture.keep_model
 
 ```blood
@@ -1051,18 +1134,15 @@ pub fn Picture.keep_model(
 ) -> ModelId fails { Broken }
 ```
 
-Keeps a model with all its materials and pictures, so that any number of figures can be drawn with it.
+Keeps a model with all its materials and pictures. What it asks for is that of `ready_model`. It takes a
+while, so do it while a game loads, or let a helper make the model ready.
 
 ```blood
 let hero = picture.keep_model(model, [0.4, 0.1])?
 // In every frame:
 player.pose(model.figure, mut pose)
 picture.figure(hero, pose, placing)
-
 ```
-`simpler` are parts of its triangles for versions that are shown from further away, see
-`rubra.model.make_levels`. Making them takes a while, so do it while a game loads. `files` are pictures
-that lie beside the file of the model, by the names that it has for them, see `rubra.model.Picture`.
 
 ## Picture.model
 

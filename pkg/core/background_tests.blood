@@ -1,0 +1,144 @@
+namespace rubra.core
+
+/// Counts to a number that is in a file, which may name another file with more.
+@derive(Copy)
+priv struct Count { file: u64, rounds: u64 }
+
+@derive(Copy)
+priv struct Counted { file: u64, sum: u64, problems: u64 }
+
+impl Errand<Counted> for Count {
+    fn next_file(mut count: Count, files: [Gathered]) -> Option<str> {
+        if files.is_empty() { return .Some("numbers/${count.file}") }
+        let .Ok(bytes) = files[files.len() - 1].bytes else { return .None }
+        // The second byte is the number of a file that belongs to this one.
+        if bytes.len() < 2 { .None } else { .Some("numbers/${bytes[1]}") }
+    }
+    fn make(move count: Count, move files: Vec<Gathered>) -> Counted {
+        let (sum, problems) = (0u64, 0u64)
+        for one in files {
+            match one.bytes {
+                .Ok(bytes) => { sum += bytes[0].to_u64() }
+                .Err(_) => { problems += 1 }
+            }
+        }
+        // Work that takes a while, and is not left out as nobody asks for it.
+        let turned: u64 = sum
+        for i in 0..count.rounds { turned = turned.wrapping_mul(6364136223846793005).wrapping_add(i) }
+        if turned == 1 { sum += 1 }
+        Counted { file: count.file, sum, problems }
+    }
+}
+
+priv fn numbers() -> MemoryFiles {
+    let files = MemoryFiles.new()
+    files.put("numbers/1", [5])
+    files.put("numbers/2", [7, 1])
+    files.put("numbers/3", [9, 2])
+    files.put("numbers/4", [1, 200])
+    files
+}
+
+/// Asks for all four files and one that is missing, and takes what comes.
+priv fn counted_all(mut helper: Helper<Count, Counted>) -> Vec<(u64, u64, u64)> needs { Files } {
+    for file in 1..=5u64 { helper.begin(Count { file, rounds: 1000 }) }
+    let got: Vec<(u64, u64, u64)> = []
+    while helper.waiting() > 0 {
+        if helper.take() is .Some(one) { got.push((one.file, one.sum, one.problems)) }
+    }
+    got
+}
+
+priv const ALL_COUNTED: [(u64, u64, u64); 5] = [(1, 5, 0), (2, 12, 0), (3, 21, 0), (4, 1, 1), (5, 0, 1)]
+
+test "core.background: a helper reads files, and those that they name, and hands over in order" {
+    let files = numbers()
+    provide { Files.Memory(files), std.tasks.PoolTasks } {
+        assert std.tasks.Tasks.width() > 1
+        with_helper<Count, Counted>({ mut helper =>
+            assert helper.take().is_none()
+            assert counted_all(mut helper) == ALL_COUNTED
+            assert helper.waiting() == 0 && helper.take().is_none()
+        })
+    }
+    files.close()
+}
+
+test "core.background: where there is one thread the same is done, one thing for each call" {
+    let files = numbers()
+    provide { Files.Memory(files), std.tasks.Tasks.Deterministic } {
+        assert std.tasks.Tasks.width() == 1
+        with_helper<Count, Counted>({ mut helper =>
+            helper.begin(Count { file: 1, rounds: 1 })
+            helper.begin(Count { file: 2, rounds: 1 })
+            assert helper.take().is_some() && helper.waiting() == 1
+            assert helper.take().is_some() && helper.waiting() == 0
+            assert counted_all(mut helper) == ALL_COUNTED
+        })
+    }
+    files.close()
+}
+
+test "core.background: no frame waits for the helper, however long it takes" {
+    let files = numbers()
+    let (frames, longest, all) = (0u64, 0u64, 0u64)
+    provide { Files.Memory(files), std.sys.Host, std.tasks.PoolTasks } {
+        with_helper<Count, Counted>({ mut helper =>
+            // About half a second of work.
+            helper.begin(Count { file: 1, rounds: 400_000_000 })
+            let begin = std.sys.Clock.now()
+            let last = begin
+            while helper.waiting() > 0 {
+                let _ = helper.take()
+                let now = std.sys.Clock.now()
+                longest = std.num.max(longest, now - last)
+                last = now
+                frames += 1
+            }
+            all = last - begin
+        })
+    }
+    files.close()
+    // A frame that did the work itself would have taken all of the time.
+    assert frames > 20
+    assert longest < all / 2
+}
+
+test "core.background: other threads work while the helper waits" {
+    let files = numbers()
+    let sum: u64 = 0
+    provide { Files.Memory(files), std.tasks.PoolTasks } {
+        with_helper<Count, Counted>({ mut helper =>
+            for round in 0..200u64 {
+                if round % 2 == 0 { helper.begin(Count { file: 1, rounds: 10 }) }
+                scope {
+                    let a = fork { counted_to(1000) }
+                    let b = fork { counted_to(500) }
+                    sum += std.tasks.Task.join_ok(move a) + std.tasks.Task.join_ok(move b)
+                }
+                let _ = helper.take()
+            }
+        })
+    }
+    files.close()
+    assert sum == 300_000
+}
+
+priv fn counted_to(most: u64) -> u64 {
+    let n: u64 = 0
+    while n < most { n += 1 }
+    n
+}
+
+test "core.background: a game that ends does not wait for all that it asked for" {
+    let files = numbers()
+    provide { Files.Memory(files), std.sys.Host, std.tasks.PoolTasks } {
+        let begin = std.sys.Clock.now()
+        with_helper<Count, Counted>({ mut helper =>
+            // Each takes about a twentieth of a second, and all of them 50 seconds.
+            for _ in 0..1000u64 { helper.begin(Count { file: 1, rounds: 40_000_000 }) }
+        })
+        assert std.sys.Clock.now() - begin < 5_000_000_000
+    }
+    files.close()
+}

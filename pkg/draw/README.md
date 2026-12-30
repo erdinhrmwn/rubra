@@ -87,6 +87,7 @@ picture.figure(hero, pose, placing, rubra.core.Colour.WHITE, level)
 | A model that stands still | `picture.model(hero, placing)` |
 | Simpler versions | `level_for` gives the simplest whose mistakes are smaller than a dot. Keep it for each figure and hand it in again, so that nothing flickers |
 | A mesh with bones or other shapes by hand | `keep`, and then `bent(mesh, placing, bones, shapes)` with a matrix for each bone. `keep_versions` adds simpler triangles |
+| Made ready beside the game | `ready_model` and `ready_file` do all that takes long without a `Picture`, so a helper can call them, and `keep_ready_model` and `keep_ready` hand over. `rubra.game.Wanted` does it by the name of a file |
 | Pictures in files of their own | `keep_model(model, [], [("bricks.png", bytes)])` |
 
 ## Glass, sparks and marks

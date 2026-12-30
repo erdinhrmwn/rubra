@@ -3,6 +3,110 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/core/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Gathered
+
+```blood
+pub struct Gathered {
+    pub name: str
+    pub bytes: Result<Vec<u8>, FileProblem>
+}
+```
+
+A file that was read for an errand, or why it could not be.
+
+## Errand
+
+```blood
+pub trait Errand<R> {
+    /// The next file that it needs, or nothing when it has all of them. `files` are those that it has so far,
+    /// as a file may name others that lie beside it. It is asked until it wants no more.
+    fn next_file(mut errand: Self, files: [Gathered]) -> Option<str>
+    /// Makes of the files what the game will get.
+    fn make(move errand: Self, move files: Vec<Gathered>) -> R
+}
+```
+
+Something that a helper can do. It says which files it needs, and makes something of them. As it runs
+beside the game it owns everything that it works with, and reaches nothing of the game.
+
+## Helper
+
+```blood
+pub linear struct Helper<J: std.Portable + std.Storable, R: std.Portable + std.Storable> {
+}
+```
+
+Whoever does the errands of a game, one after the other. `with_helper` makes one.
+
+## with_helper
+
+```blood
+pub fn with_helper<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    play: (mut Helper<J, R>) -> (),
+) needs { std.tasks.Tasks, Files }
+```
+
+Runs a game that has a helper beside it, until the game is over. What the helper has not begun by then is
+left undone.
+
+`J` is what it can be asked for, and `R` is what comes of it. `main` provides `std.tasks.PoolTasks` for
+its thread.
+
+```blood
+provide { rubra.macos.Host, std.tasks.PoolTasks } {
+    rubra.core.with_helper<Map, Land>({ mut helper =>
+        helper.begin(Map { name: "maps/north.bin" })
+        while window.next_frame() {
+            if helper.take() is .Some(land) { game.enter(land) }
+        }
+    })
+}
+```
+
+## Helper.begin
+
+```blood
+pub fn Helper.begin<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    mut helper: Helper<J, R>,
+    move errand: J,
+)
+```
+
+Asks the helper for something. It is done after all that it was asked for before.
+
+## Helper.take
+
+```blood
+pub fn Helper.take<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    mut helper: Helper<J, R>,
+) -> Option<R> needs { Files }
+```
+
+What the helper has made since the last time, one thing for each call and in the order in which it was
+asked for. Nothing comes back while it is still at work, so ask again in the next frame.
+
+Where a system has a single thread, this does the next errand itself, and the frame takes as long as that.
+
+## Helper.waiting
+
+```blood
+pub fn Helper.waiting<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    helper: Helper<J, R>,
+) -> u64
+```
+
+How many things the game has asked for and not taken yet, such as for a bar that fills up.
+
+## done
+
+```blood
+pub fn done<J: Errand<R> + std.Portable + std.Storable, R: std.Portable + std.Storable>(
+    move errand: J,
+) -> R needs { Files }
+```
+
+Reads what an errand needs, and does it.
+
 ## RADIANS_PER_DEGREE
 
 ```blood
@@ -686,7 +790,7 @@ Why something could not be read or kept, for a person.
 ## Files
 
 ```blood
-pub service Files {
+pub shareable service Files {
     /// The bytes of a file that came with the game.
     fn read(name: str) -> Vec<u8> fails { FileProblem }
     /// A number that is another one after the file was saved again, and 0 while there is none.

@@ -191,6 +191,31 @@ for problem in assets.problems { std.sys.Stdio.eprintln("${problem.file}: ${prob
 What is missing or damaged does not end the game. A grey crate of one metre stands in for a model, checks for a picture, silence for a sound, and the font of `rubra.draw2d` for a font. A model may be a GLB, an OBJ, or a glTF
 with its numbers and pictures in files beside it.
 
+### Load while the game goes on
+
+The same by a helper on another thread, for a level that is entered without waiting. Each `Wanted` is one file, and `receive` takes in what came of it.
+
+<!-- at hand: mut window: rubra.macos.Window, mut assets: rubra.game.Assets; needs: rubra.macos.Host, std.tasks.Tasks -->
+```blood
+rubra.core.with_helper<rubra.game.Wanted, rubra.game.Made>({ mut helper =>
+    helper.begin(rubra.game.Wanted.model("models/castle.glb", [0.4, 0.1]))
+    helper.begin(rubra.game.Wanted.music("music/castle.ogg"))
+    while window.next_frame() {
+        if helper.take() is .Some(made) {
+            assets.receive(mut window.picture, mut window.sheet, mut window.mixer, move made)
+        }
+        if assets.has("models/castle.glb") {
+            let castle = assets.model(mut window.picture, "models/castle.glb")
+            window.picture.model(castle, rubra.core.Placing {})
+        }
+        window.show()
+    }
+})
+```
+
+Until `has` says yes, `Assets.model` would load the model itself and hold up the frame. `helper.waiting()` is how much is still to come, for a bar that fills up. `Wanted.figure` reads what `Assets.read_model` reads, and
+`Made.model` has it.
+
 ### Keep the levels of a game, and see a change at once
 
 `Levels` reads all levels when the game begins, with a `LevelReader` that knows their components. While the game runs it reads one again as soon as any of its files is saved, also one with prefabs.

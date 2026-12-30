@@ -210,6 +210,36 @@ pub fn Assets.font(
 
 A font, from TrueType, a collection or CFF. The font of `rubra.draw2d` stands in for one that is missing.
 
+## Assets.has
+
+```blood
+pub fn Assets.has(assets: Assets, name: str) -> bool
+```
+
+Whether something with this name is there already, so that asking for it costs no time. What stands in for
+a missing one counts as well.
+
+## Assets.receive
+
+```blood
+pub fn Assets.receive(
+    mut assets: Assets,
+    mut picture: rubra.draw.Picture,
+    mut sheet: rubra.draw2d.Sheet,
+    mut mixer: rubra.audio.Mixer,
+    move made: Made,
+)
+```
+
+Takes in what a helper has made of something that was wanted. From then on it is there by its name at
+once.
+
+```blood
+if helper.take() is .Some(made) {
+    assets.receive(mut window.picture, mut window.sheet, mut window.mixer, move made)
+}
+```
+
 ## Assets.text
 
 ```blood
@@ -736,6 +766,109 @@ do that:
 ```blood
 if play.wants_full_screen() is .Some(yes) { window.set_full_screen(yes) }
 ```
+
+## Wanted
+
+```blood
+pub struct Wanted {
+}
+```
+
+A file of the game that is to be read and unpacked. `rubra.core.with_helper` does it beside the game, and
+`Assets.receive` takes in what came of it.
+
+```blood
+rubra.core.with_helper<rubra.game.Wanted, rubra.game.Made>({ mut helper =>
+    helper.begin(rubra.game.Wanted.model("models/castle.glb", [0.4, 0.1]))
+    // In every frame:
+    if helper.take() is .Some(made) {
+        assets.receive(mut window.picture, mut window.sheet, mut window.mixer, move made)
+    }
+})
+```
+
+## Made
+
+```blood
+pub struct Made {
+    /// What was missing or damaged on the way.
+    pub problems: Vec<rubra.core.FileProblem>
+}
+```
+
+What came of something that was wanted.
+
+## Wanted.model
+
+```blood
+pub fn Wanted.model(name: str, simpler: [f32] = []) -> Wanted
+```
+
+A model, as for `Assets.model`.
+
+## Wanted.figure
+
+```blood
+pub fn Wanted.figure(name: str) -> Wanted
+```
+
+What is in the file of a model, as for `Assets.read_model`. `Made.model` has it.
+
+## Wanted.texture
+
+```blood
+pub fn Wanted.texture(name: str) -> Wanted
+```
+
+A picture for something in 3D, as for `Assets.texture`.
+
+## Wanted.picture
+
+```blood
+pub fn Wanted.picture(name: str, look: rubra.draw2d.Look = rubra.draw2d.Look {}) -> Wanted
+```
+
+A flat picture, as for `Assets.picture`.
+
+## Wanted.sound
+
+```blood
+pub fn Wanted.sound(name: str) -> Wanted
+```
+
+A sound, as for `Assets.sound`.
+
+## Wanted.music
+
+```blood
+pub fn Wanted.music(name: str) -> Wanted
+```
+
+Music, as for `Assets.music`.
+
+## Wanted.font
+
+```blood
+pub fn Wanted.font(name: str) -> Wanted
+```
+
+A font, as for `Assets.font`.
+
+## Made.name
+
+```blood
+pub fn Made.name(made: Made) -> str
+```
+
+The name of the file that was asked for.
+
+## Made.model
+
+```blood
+pub fn Made.model(mut made: Made) -> Option<rubra.model.Model>
+```
+
+The model that `Wanted.figure` asked for, once.
 
 ## Watch
 

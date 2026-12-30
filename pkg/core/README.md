@@ -210,6 +210,43 @@ let record = rubra.core.Files.recall("record") catch { rubra.core.FileProblem { 
 
 A name goes down through folders and nowhere else: one with `/` at the beginning, `..` or `:` is refused, as a level from a stranger may only name what belongs to the game.
 
+### Let a helper work beside the game
+
+Reading and unpacking a large file takes longer than a frame. A `Helper` does it on another thread, and the game takes what it made when it is done. An `Errand` says which files it needs, one after the other, as a file may name
+others, and what it makes of them.
+
+```blood
+@derive(Copy)
+priv struct Map { number: u64 }
+priv struct Heights { all: Vec<u8> }
+
+impl rubra.core.Errand<Heights> for Map {
+    fn next_file(mut map: Map, files: [rubra.core.Gathered]) -> Option<str> {
+        if files.is_empty() { .Some("maps/${map.number}.bin") } else { .None }
+    }
+    fn make(move map: Map, move files: Vec<rubra.core.Gathered>) -> Heights {
+        // This runs beside the game.
+        match files[0].bytes {
+            .Ok(bytes) => Heights { all: bytes.clone() }
+            .Err(_) => Heights { all: [] }
+        }
+    }
+}
+
+priv fn play(mut window: rubra.macos.Window) needs { rubra.macos.Host, std.tasks.Tasks } {
+    rubra.core.with_helper<Map, Heights>({ mut helper =>
+        helper.begin(Map { number: 3 })
+        while window.next_frame() {
+            if helper.take() is .Some(heights) { let land = heights.all }
+            window.show()
+        }
+    })
+}
+```
+
+`main` provides `std.tasks.PoolTasks` for the thread. Things are handed over in the order in which they were asked for, at most one for each `take`. When the game ends, what has not begun is left undone. For models, pictures, sounds, music and fonts `rubra.game` has the errands ready,
+see `Wanted` there.
+
 ### Read a level from a file
 
 [docs/levels.md](../../docs/levels.md) says how a level is written. A `LevelReader` is told once which structs the components of the file become. A stage names those of Rubra, such as `body` and
@@ -395,6 +432,7 @@ let light = teal.to_light()
   applied. What is beyond that is refused before there is memory for it.
 - Of a component with a value of the wrong kind only the first one is told. When that is right, the next one is.
 - Up to 8 prefabs stand in one another. All files of a level together have at most 256 MB.
+- A `Helper` has one thread, and does one errand after the other. In a browser there is none beside the game: `take` does the next errand itself, and that frame takes as long as the errand.
 - Of an object in Tiled its place, turn, class, name and properties count. Its size does not, as a prefab has one of its own. Polygons, texts, templates, pictures as layers and infinite maps are refused.
 - Maps from Tiled were only tried with files written by hand after its documented format.
 
@@ -426,6 +464,4 @@ No other package of Rubra. Of Blood's own packages: `math` and `toml`.
 
 ## What is missing
 
-| Stage | |
-|---:|---|
-| 8c | `core.background` |
+Nothing that is planned.

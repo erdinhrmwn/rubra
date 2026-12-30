@@ -1,0 +1,105 @@
+/// Files of a game that a helper loads while the game goes on.
+namespace rubra.game
+
+/// All that a game shows and lets be heard.
+priv struct Shown { picture: rubra.draw.Picture, sheet: rubra.draw2d.Sheet, mixer: rubra.audio.Mixer }
+
+priv fn nothing_shown() -> Shown {
+    Shown {
+        picture: rubra.draw.Picture.new()
+        sheet: rubra.draw2d.Sheet.new(100.0, 100.0)
+        mixer: rubra.audio.Mixer.new()
+    }
+}
+
+priv fn game_files() -> rubra.core.MemoryFiles {
+    let files = rubra.core.MemoryFiles.new()
+    files.put("models/hut.gltf", hut())
+    files.put("models/hut.bin", corners())
+    files.put("models/wood.png", green_picture())
+    files.put("sounds/coin.qoa", rubra.audio.Clip.made(.Coin).to_qoa())
+    files.put("bad.glb", [1, 2, 3])
+    files
+}
+
+/// Asks for one of each kind and for some that are missing, and takes in what comes.
+priv fn load_all(
+    mut helper: rubra.core.Helper<Wanted, Made>,
+    mut shown: Shown,
+    mut assets: Assets,
+) -> Option<rubra.model.Model> needs { rubra.core.Files } {
+    let all = [
+        Wanted.model("models/hut.gltf"), Wanted.texture("models/wood.png"), Wanted.sound("sounds/coin.qoa")
+        Wanted.music("sounds/coin.qoa"), Wanted.figure("models/hut.gltf"), Wanted.model("bad.glb")
+        Wanted.font("none.ttf"), Wanted.sound("none.wav"), Wanted.picture("none.png")
+    ]
+    for one in move all { helper.begin(move one) }
+    let figure: Option<rubra.model.Model> = .None
+    while helper.waiting() > 0 {
+        let .Some(made) = helper.take() else { continue }
+        if made.model() is .Some(model) { figure = .Some(move model) }
+        assets.receive(mut shown.picture, mut shown.sheet, mut shown.mixer, move made)
+    }
+    figure
+}
+
+test "core.background: what a helper loads is the same as what the game would have loaded itself" {
+    let files = game_files()
+    provide { rubra.core.Files.Memory(files), std.tasks.PoolTasks } {
+        let (shown, assets) = (nothing_shown(), Assets.new())
+        rubra.core.with_helper<Wanted, Made>({ mut helper =>
+            let .Some(figure) = load_all(mut helper, mut shown, mut assets) else {
+                assert false
+                return
+            }
+            assert figure.extent().high.y == 3.0
+        })
+        let (alone, own) = (nothing_shown(), Assets.new())
+        for name in ["models/hut.gltf", "bad.glb"] {
+            assert assets.has(name) && !own.has(name)
+            assert assets.model(mut shown.picture, name) == own.model(mut alone.picture, name)
+        }
+        assert assets.texture(mut shown.picture, "models/wood.png")
+            == own.texture(mut alone.picture, "models/wood.png")
+        let coin = assets.sound(mut shown.mixer, "sounds/coin.qoa")
+        assert shown.mixer.seconds_of(coin) == rubra.audio.Clip.made(.Coin).seconds()
+        assert shown.mixer.length_of(assets.music(mut shown.mixer, "sounds/coin.qoa")) > 0.1
+        assert shown.sheet.size_of(assets.picture(mut shown.sheet, "none.png")) == (64, 64)
+        assert assets.font(mut shown.sheet, "none.ttf") == rubra.draw2d.PLAIN_FONTS
+
+        let (a, b) = (shown.picture.kept(), alone.picture.kept())
+        assert a.len() == b.len()
+        for i in 0..a.len() { assert a[i].mark == b[i].mark }
+        let told = [ one.file.clone() for one in assets.problems ]
+        assert told == ["bad.glb", "none.ttf", "none.wav", "none.png"]
+    }
+    files.close()
+}
+
+test "core.background: frames go on while large pictures are read and unpacked" {
+    let files = rubra.core.MemoryFiles.new()
+    let large = rubra.draw2d.Dots.noise(1024, 1024).to_png()?
+    for i in 0..6u64 { files.put("$i.png", large) }
+    provide { rubra.core.Files.Memory(files), std.sys.Host, std.tasks.PoolTasks } {
+        let (shown, assets) = (nothing_shown(), Assets.new())
+        let begin = std.sys.Clock.now()
+        let _ = assets.texture(mut shown.picture, "0.png")
+        let alone = std.sys.Clock.now() - begin
+
+        rubra.core.with_helper<Wanted, Made>({ mut helper =>
+            for i in 1..6u64 { helper.begin(Wanted.texture("$i.png")) }
+            let longest: u64 = 0
+            while helper.waiting() > 0 {
+                let before = std.sys.Clock.now()
+                if helper.take() is .Some(made) {
+                    assets.receive(mut shown.picture, mut shown.sheet, mut shown.mixer, move made)
+                }
+                longest = std.num.max(longest, std.sys.Clock.now() - before)
+            }
+            // Handing one over costs a small part of making it.
+            assert longest * 4 < alone && assets.is_whole()
+        })
+        for i in 0..6u64 { assert assets.has("$i.png") }
+    }
+    files.close()
+}

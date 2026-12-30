@@ -35,7 +35,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `core.tree` 1: things that hang on others: placing, moving to another parent, removing with all below
 - [x] `core.neighbours` 1: a grid that finds what is in a box, around a point, and in pairs
 - [x] `core.codes` 6a: deflate, zlib, zstd, base64 for links, SHA-256, codes to share a level or a save
-- [ ] `core.background` 8c: work beside the game, such as reading and unpacking a file, that is handed over when it is done and never holds up a frame
+- [x] `core.background` 8c: work beside the game, such as reading and unpacking a file, that is handed over when it is done and never holds up a frame
 
 ## Physics in 3D
 - [x] `physics.bodies` 1: loose, fixed and driven bodies; mass, place, turn and speeds, to read and to change

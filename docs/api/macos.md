@@ -152,13 +152,46 @@ What came with it lies in the folder that `RUBRA_GAME` names, or else inside of 
 the program. What it keeps lies in `~/Library/Application Support/NAME`, with the name of that folder, of
 the `.app` or of the program.
 
+## Surroundings
+
+```blood
+pub shareable service Surroundings {
+    /// The folder that `RUBRA_GAME` names.
+    fn game() -> Option<str>
+    /// The folder of the player.
+    fn home() -> Option<str>
+}
+```
+
+What the program was started with. Blood's own service for that stays on one thread, and files are read
+by helpers too.
+
+## Started
+
+```blood
+pub shareable extern service Started { .. }
+```
+
+Reading it is safe on any thread, as nothing in a game ever changes it.
+
+## AsStarted
+
+```blood
+pub layer AsStarted: Surroundings needs { Started } {
+    fn game() -> Option<str> { Started.named(c"RUBRA_GAME") }
+    fn home() -> Option<str> { Started.named(c"HOME") }
+}
+```
+
+The real ones. They are a part of `Host`.
+
 ## GameFiles
 
 ```blood
 pub layer GameFiles: rubra.core.Files needs {
-    std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
+    std.sys.Fs, std.sys.Process, std.sys.Stdio, Surroundings
 } {
-    let own: Folders = folders()
+    let own: Folders = own_folders()
     fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(own.game, name)? }
     fn stamp(name: str) -> u64 { stamp_in(own.game, name) }
     fn list(folder: str) -> Vec<str> { list_in(own.game, folder) }
@@ -350,7 +383,7 @@ Whether a game can end itself here, for `rubra.game.Play.can_quit`. As a page in
 ```blood
 pub bundle Host = {
     std.sys.Host, rubra.metal.Metal, Cocoa, Classes, Loudspeaker, Gamepads, Shaking, FilePanels
-    Drops, Links, GameFiles
+    Drops, Links, Started, AsStarted, GameFiles
 }
 ```
 
