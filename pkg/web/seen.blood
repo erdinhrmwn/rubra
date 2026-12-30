@@ -1,0 +1,213 @@
+/// Orders what the eye sees: first the shadows of the sun, then all solid things, the sky, and what is seen
+/// through.
+namespace rubra.web
+
+/// Lays a picture out and orders it. `onto` is a texture, or 0 for the page. Whoever calls it sends the
+/// orders.
+priv fn paint(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    wide: u64,
+    high: u64,
+    onto: u32,
+) needs { Browser } fails { Problem } {
+    let papers = papers_for(mut card, wide, high)?
+    card.shots += 1
+    // The frame is taken out while the card works with it, and put back with its room.
+    let frame = std.mem.replace(mut card.frame, rubra.draw.Frame.new())
+    picture.lay_out(mut frame, wide, high)
+    fill_rooms(mut card, picture, frame)
+    let made = try {
+        order_shadows(mut card, picture, frame)?
+        order_seen(mut card, picture, frame, papers, onto)?
+    }
+    card.frame = move frame
+    forget_old(mut card)
+    made?
+}
+
+/// Hands the numbers of a frame over, before anything is ordered with them.
+priv fn fill_rooms(mut card: Card, picture: rubra.draw.Picture, frame: rubra.draw.Frame) needs { Browser } {
+    fill(mut card.rooms.globals, frame.globals)
+    fill(mut card.rooms.lamps, frame.lamps)
+    fill_whole(mut card.rooms.cells, frame.cells)
+    fill(mut card.rooms.poses, picture.kept_poses())
+    fill(mut card.rooms.loose_corners, picture.kept_loose_corners())
+    fill_whole(mut card.rooms.loose_triangles, picture.kept_loose_triangles())
+    fill(mut card.rooms.solids, frame.solids.things)
+    fill_whole(mut card.rooms.solid_poses, frame.solids.poses)
+    fill(mut card.rooms.see_through, frame.see_through.things)
+    fill_whole(mut card.rooms.see_through_poses, frame.see_through.poses)
+    for i in 0..rubra.draw.LAYERS_OF_SHADOWS {
+        fill(mut card.rooms.shadows[i], frame.shadows[i].things)
+        fill_whole(mut card.rooms.shadow_poses[i], frame.shadows[i].poses)
+    }
+    let layers: Vec<f32> = []
+    for layer in frame.layers { push_part(mut layers, layer) }
+    fill(mut card.rooms.layers, layers)
+    let materials: Vec<f32> = []
+    for material in picture.kept_materials() { push_part(mut materials, material.numbers) }
+    fill(mut card.rooms.materials, materials)
+}
+
+/// Adds numbers that a shader is given by themselves, from where the card lets them begin.
+priv fn push_part(mut all: Vec<f32>, numbers: [f32]) {
+    for one in numbers { all.push(one) }
+    let step = STEP_OF_PARTS / BYTES_OF_FLOAT
+    while all.len() % step != 0 { all.push(0.0) }
+}
+
+/// Draws how far everything is away from the sun, for each layer.
+priv fn order_shadows(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
+) needs { Browser } fails { Problem } {
+    if frame.shadow_dots == 0 { return () }
+    if card.shadow_dots != frame.shadow_dots {
+        Browser.drop(card.shadows)
+        card.shadows = shadow_layers(frame.shadow_dots)
+        card.shadow_dots = frame.shadow_dots
+    }
+    put_shared(mut card)
+    for i in 0..rubra.draw.LAYERS_OF_SHADOWS {
+        let view = "'view':${card.shadows},'part':{'dimension':'2d','baseArrayLayer':$i,'arrayLayerCount':1}"
+        let depth = "{$view,'depthLoadOp':'clear','depthStoreOp':'store','depthClearValue':1}"
+        begin(mut card, "{'colorAttachments':[],'depthStencilAttachment':$depth}")
+        put(mut card, rubra.draw.LAYER_AT, card.rooms.layers.buffer, i * STEP_OF_PARTS, BYTES_OF_MATRIX)
+        let (things, poses) = (card.rooms.shadows[i], card.rooms.shadow_poses[i])
+        let drawn = try order_things(mut card, picture, frame.shadows[i], things, poses, true)
+        Browser.end()
+        drawn?
+    }
+}
+
+priv const BYTES_OF_MATRIX: u64 = 64
+
+/// Begins a pass, in which nothing was handed over yet.
+priv fn begin(mut card: Card, pass: str) needs { Browser } {
+    card.handed.clear()
+    Browser.begin(std.bytes.of_str(pass.replace("'", "\"")))
+}
+
+priv fn order_seen(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    frame: rubra.draw.Frame,
+    papers: Papers,
+    onto: u32,
+) needs { Browser } fails { Problem } {
+    let light = light_behind(picture)
+    let clear = "'loadOp':'clear','clearValue':[${light.x},${light.y},${light.z},1]"
+    let colours = "{'view':${papers.samples},'resolveTarget':$onto,$clear,'storeOp':'discard'}"
+    let nothing = "'depthLoadOp':'clear','depthStoreOp':'discard','depthClearValue':0"
+    let depths = "{'view':${papers.depths},$nothing}"
+    begin(mut card, "{'colorAttachments':[$colours],'depthStencilAttachment':$depths}")
+    put_shared(mut card)
+    // A pass that was begun has to be ended, also when something went wrong.
+    let drawn = try {
+        let (things, poses) = (card.rooms.solids, card.rooms.solid_poses)
+        order_things(mut card, picture, frame.solids, things, poses, false)?
+        if frame.has_sky {
+            let sky = pipeline_for(mut card, "", plain_key(.Sky))?
+            Browser.use_pipeline(card.ready[sky].number)
+            hand(mut card, sky)
+            Browser.draw_plain(3)
+        }
+        let (rest, rest_poses) = (card.rooms.see_through, card.rooms.see_through_poses)
+        order_things(mut card, picture, frame.see_through, rest, rest_poses, false)?
+    }
+    Browser.end()
+    drawn?
+}
+
+/// The light of an empty picture.
+priv fn light_behind(picture: rubra.draw.Picture) -> math.Vec4 {
+    let behind = if picture.sky is .Plain(colour) { colour } else { rubra.core.Colour.BLACK }
+    behind.to_light()
+}
+
+/// What is the same for everything in a pass.
+priv fn put_shared(mut card: Card) {
+    let rooms = card.rooms
+    put_room(mut card, rubra.draw.GLOBALS_AT, rooms.globals)
+    put_room(mut card, rubra.draw.LAMPS_AT, rooms.lamps)
+    put_room(mut card, rubra.draw.CELLS_AT, rooms.cells)
+    put_room(mut card, rubra.draw.POSES_AT, rooms.poses)
+    put(mut card, rubra.draw.SHADOWS_AT, card.shadows)
+    put(mut card, rubra.draw.SHADOW_SAMPLER_AT, card.shadow_sampler)
+    put(mut card, rubra.draw.SOLID_DEPTH_AT, card.no_depth)
+    put(mut card, rubra.draw.SKY_AT, card.white)
+    put(mut card, rubra.draw.SKY_SAMPLER_AT, card.sampler)
+    // ponytail: every picture of a material is one white dot. Those of the game come with step 3.
+    for i in 0..rubra.draw.PICTURES_OF_MATERIAL { put(mut card, rubra.draw.image_place(i), card.white) }
+    for i in 0..rubra.draw.USUAL_PICTURES { put(mut card, rubra.draw.SAMPLERS_AT + i, card.sampler) }
+}
+
+priv fn is_rich(picture: rubra.draw.Picture, one: rubra.draw.Order) -> bool {
+    one.mesh is .Some(number) && !picture.kept()[number].rich.corners.is_empty()
+}
+
+/// Orders the things of a batch, of which `things` has the numbers.
+priv fn order_things(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    batch: rubra.draw.Batch,
+    things: Room,
+    poses: Room,
+    is_shadow: bool,
+) needs { Browser } fails { Problem } {
+    put_room(mut card, rubra.draw.POSE_OF_AT, poses)
+    let last: Option<u64> = .None
+    for i in 0..batch.orders.len() {
+        let one = batch.orders[i]
+        let material: view rubra.draw.KeptMaterial = picture.kept_materials()[one.material]
+        let purpose: Purpose = if is_shadow {
+            .Shadows
+        } else if one.mesh.is_none() {
+            .Loose
+        } else {
+            .Things
+        }
+        let pipeline = pipeline_of_material(mut card, picture, material, purpose, is_rich(picture, one))?
+        if last != .Some(pipeline) { Browser.use_pipeline(card.ready[pipeline].number) }
+        last = .Some(pipeline)
+        let bytes = material.numbers.len() * BYTES_OF_FLOAT
+        let step = (bytes + STEP_OF_PARTS - 1) / STEP_OF_PARTS * STEP_OF_PARTS
+        put(mut card, rubra.draw.MATERIAL_AT, card.rooms.materials.buffer, one.material * step, bytes)
+        if one.mesh is .Some(mesh) {
+            order_mesh(mut card, picture.kept()[mesh], one, pipeline, things)
+        } else {
+            order_loose(mut card, one, pipeline)
+        }
+    }
+}
+
+/// Orders things that have the same mesh. A browser counts them from the first of all, as they lie.
+priv fn order_mesh(
+    mut card: Card,
+    kept: rubra.draw.KeptMesh,
+    one: rubra.draw.Order,
+    pipeline: u64,
+    things: Room,
+) needs { Browser } {
+    let mesh = load_mesh(mut card, kept)
+    if mesh.rich is .Some((corners, changes)) {
+        put(mut card, rubra.draw.RICH_CORNERS_AT, corners)
+        put(mut card, rubra.draw.CHANGES_AT, changes)
+    }
+    hand(mut card, pipeline)
+    Browser.use_corners(0, mesh.corners)
+    Browser.use_corners(1, things.buffer)
+    Browser.use_triangles(mesh.triangles)
+    let (first, count) = kept.levels[one.level]
+    Browser.draw(count.to_u32(), one.count.to_u32(), first.to_u32(), one.first.to_u32())
+}
+
+priv fn order_loose(mut card: Card, one: rubra.draw.Order, pipeline: u64) needs { Browser } {
+    hand(mut card, pipeline)
+    Browser.use_corners(0, card.rooms.loose_corners.buffer)
+    Browser.use_corners(1, card.as_it_is)
+    Browser.use_triangles(card.rooms.loose_triangles.buffer)
+    Browser.draw(one.count.to_u32(), 1, one.first.to_u32(), 0)
+}

@@ -1,60 +1,55 @@
 # rubra.web
 
-> **Not built yet.** Its first stage is 7. The page follows [the outline for packages](../../docs/package-page.md), and grows with the package.
+Runs the same game in a browser, from the same `main.blood`.
 
-Runs the same game in a browser, with two functions of its own.
-
-**When to leave it out:** When a game stays on the desktop.
+**When to leave it out:** When a game stays on the desktop. A game never names this package itself: `rubra serve` puts it in the place of [`rubra.macos`](../macos/README.md).
 
 ## Smallest example
 
-A ball that hops, on the Mac and in a browser. It was compiled for both against a stand-in, and is marked as text until the package is there. The game is in `hop.blood`:
+A ball that hops. This is the whole `main.blood` of a game called `hop`, on the Mac and in a browser:
 
-```text
+<!-- opens a window -->
+```blood
 namespace hop
 
-pub struct Hop { place: math.Vec3, speed: f32 }
-
-pub fn Hop.new() -> Hop { Hop { place: math.Vec3.ZERO, speed: 0.0 } }
-
-/// One frame, wherever the game runs.
-pub fn Hop.frame(mut hop: Hop, input: rubra.input.Input, mut picture: rubra.draw.Picture, seconds: f32) {
-    if input.was_pressed(.Space) && hop.place.y == 0.0 { hop.speed = 6.0 }
-    hop.speed -= 15.0 * seconds
-    hop.place.y = std.f32.max(hop.place.y + hop.speed * seconds, 0.0)
-    picture.look(math.Vec3.new(0.0, 2.0, 6.0), math.Vec3.ZERO)
-    picture.plane(math.Vec3.new(0.0, -0.5, 0.0), 20.0, rubra.core.Colour.GREEN)
-    picture.ball(hop.place, 0.5, rubra.core.Colour.GOLD)
+pub fn main() -> u8 {
+    provide { rubra.macos.Host } {
+        let .Some(window) = rubra.macos.open("Hop") else { return 1 }
+        let (place, speed) = (math.Vec3.ZERO, 0.0f32)
+        while window.next_frame() {
+            if window.input.was_pressed(.Space) && place.y == 0.0 { speed = 6.0 }
+            speed -= 15.0 * window.seconds
+            place.y = std.f32.max(place.y + speed * window.seconds, 0.0)
+            window.picture.look(math.Vec3.new(0.0, 2.0, 6.0), math.Vec3.ZERO)
+            window.picture.plane(math.Vec3.new(0.0, -0.5, 0.0), 20.0, rubra.core.Colour.GREEN)
+            window.picture.ball(place, 0.5, rubra.core.Colour.GOLD)
+            window.show()
+        }
+        window.close()
+    }
+    0
 }
 ```
 
-In `main.blood` the loop of the Mac calls `game.frame(window.input, mut window.picture, window.seconds)`. The browser gets `web.blood`:
+`rubra serve hop` builds the page, and shows it on this computer at an address that nobody else can reach. What the game prints is in the console of the browser.
 
-```text
-namespace hop.web
+## What it can do
 
-pub fn open(mut page: rubra.web.Page) -> Option<hop.Hop> { .Some(hop.Hop.new()) }
+`Window` has the names of [`rubra.macos.Window`](../macos/README.md): `open`, `next_frame`, `show`, `picture`, `seconds`, `wide`, `high`, `sharpness`, `clock`, `shoot`, `quit`, `stay`, `set_title`, `set_full_screen`, `is_full_screen` and `close`. `Host` brings what a game asks of its
+system: the console, the clock, and the files beside the game.
 
-pub fn frame(mut page: rubra.web.Page, mut game: hop.Hop) {
-    game.frame(page.input, mut page.picture, page.seconds)
-}
-```
+## How it works
 
-`rubra serve hop` builds the page and shows it on this computer. `rubra pack hop web` makes the zip for a host of games.
-
-## How it is meant
-
-- **A page has no loop of its own.** On the Mac a game asks for the next frame. A browser calls the game, and nothing on the page moves before the game has returned. So all that a game remembers is in one
-  struct, and all that happens in a frame in one function. Whoever keeps to that from the first day has nothing to change here.
-- **A `Page` has the names of a `Window`**: `input`, `picture`, `sheet`, `mixer` and `seconds`.
-- **WebGPU comes first, and WebGL 2 after it.** Shaders are written in WGSL, which is the language of WebGPU, so nothing has to be translated. WebGL 2 has another language and no lists for its shaders. It needs
+- **The loop of a game stays.** A browser wants to be asked for each frame, and nothing on a page moves while a program runs. So `next_frame` lets the browser put the whole program aside until the next
+  frame is due, and go on in the middle of the loop. Browsers call this JSPI. Everything that a game remembers stays where it is, and no game has to be divided for it.
+- **A page needs Chrome 137, Firefox 153 or Safari 27, or a later one**, as older ones cannot do that. Whoever has an older one is told to bring it up to date.
+- **The command puts `rubra.web` in the place of `rubra.macos`** in a copy of the game, as both have the same names. What a browser cannot do has the same name too, and says so when it is asked.
+- **WebGPU comes first, and WebGL 2 is to come after it.** Shaders are written in WGSL, which is the language of WebGPU, so nothing has to be translated. WebGL 2 has another language and no lists for its shaders. It needs
   a second writer in `rubra.shader`, and figures and lamps have to read their numbers out of pictures.
-- **Files are there before `open`.** The page fetches everything beside the game and shows how far it is. So `game.assets` is the same as on the Mac. Loading beside the game comes with stage 8.
-- **What is saved** is kept in memory and written into the storage of the browser (IndexedDB) after the frame, so that a game does not wait for it.
-- **Sound is mixed on the page**, 70 milliseconds ahead, and played by the thread that browsers have for it. Memory shared between threads would be faster, but asks for settings that many hosts do not give.
+- **Files are there before `main`.** The page fetches everything beside the game and shows how far it is. So `game.assets` is the same as on the Mac. Loading beside the game comes with stage 8.
+- **What is saved** is to be kept in memory and written into the storage of the browser (IndexedDB) after the frame, so that a game does not wait for it.
+- **Sound is to be mixed on the page**, 70 milliseconds ahead, and played by the thread that browsers have for it. Memory shared between threads would be faster, but asks for settings that many hosts do not give.
 - **JavaScript only hands things on**: the card, keys, fingers, gamepads, sound, files, storage and links. No game writes any.
-- **The entry of each page is made by the command** and taken away afterwards. Functions for JavaScript have to be in the package that is built, and a game that another package needs cannot be built for
-  the Mac.
 
 ## What is different there
 
@@ -67,29 +62,29 @@ pub fn frame(mut page: rubra.web.Page, mut game: hop.Hop) {
 | Memory | What a game lets go of is used again, but not given back to the browser |
 | Saved games | Whoever clears the storage of the browser loses them |
 
-## What was tried before the code
+## Limits
 
-On 30 December 2026, on an M5 with Blood 0.0.26. These are trials by hand. Numbers that anybody can repeat come with the stage.
+- A picture has at most 8192 dots along a side.
+- It is one program on one thread, as in every browser.
+- Older browsers than those above only see a message.
 
-| | |
-|---|---|
-| `core`, `input`, `camera`, `physics`, `model`, `audio`, `draw`, `shader` and `headless` | All can be built for WebAssembly, and ask nothing of JavaScript |
-| 210 boxes that fall for 300 steps | Every place is the same as on the Mac, to the last bit |
-| The same | 0.3 ms for a step in Chrome 159, about 8 times as long as on the Mac |
-| The example above, after 31 frames | Every dot is the same as on the Mac, drawn by `rubra.headless` in both |
-| The 31 shaders that are built in | Chrome takes 29 as they are. Two use the word `from`, which WGSL keeps for itself |
-| Size, compressed | 83 KB with physics alone, 241 KB with everything that draws on the CPU |
+## How it is tested
 
-A replay from the Mac should therefore end the same way in a browser. That was tried with boxes alone.
+`rubra web` draws the pictures by which the card of the Mac is judged on a page, once on the card and once on the CPU, and compares them dot by dot in a Chrome without a window. At most 4 dots of 12,288 may differ
+by more than 2 of 255. `rubra check` does it as well. Without Chrome it says that nobody has looked.
+
+Before that, on 30 December 2026 with Blood 0.0.26, 210 boxes that fall for 300 steps ended at the same places as on the Mac, to the last bit. So a replay from the Mac should end the same way in a browser.
 
 ## What it needs
 
-[`rubra.shader`](../shader/README.md), [`rubra.draw`](../draw/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.input`](../input/README.md), [`rubra.audio`](../audio/README.md). To build a page also `wasm-ld`, which `brew install lld` brings, and Rust as well.
+[`rubra.shader`](../shader/README.md), [`rubra.draw`](../draw/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.input`](../input/README.md), [`rubra.audio`](../audio/README.md). To build a page also `wasm-ld`, which `brew install lld` brings, or Rust, which brings it along.
 
 ## What is missing
 
-Everything. Each name is a line of [PARITY.md](../../PARITY.md).
+Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
 | 7 | `sys.web` |
+
+For now nothing is heard, no key arrives, nothing is saved, and neither the sheet nor pictures on things are drawn. "Collect the Balls" can be built and seen as it is, but not played.

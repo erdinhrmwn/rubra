@@ -13,13 +13,14 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The hall in
   `bench/` with 100 figures that bones bend takes 2.46 ms for a picture, and 4.26 ms in the rival at its fastest. Flat physics is faster in all seven scenes, in the pit by little, and 20,000 sprites with 200 texts are a draw with the rival at its fastest,
   which draws them without smooth edges. The numbers are on the pages of the packages.
-- **Next:** stage 7, the browser.
+- **Now:** stage 7, the browser. A page can be built of any game with `rubra serve`, and draws solid things, lamps, shadows, skies and glass through WebGPU. Next come pictures on things and the sheet, then keys,
+  sound and saves, and then WebGL 2.
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
 | 1. It stands | 0, 1 | The towers and pyramids of `bench` stay up, in less time than in the fastest rival there, on one thread | done |
 | 2. A game on the Mac | 2 to 6a | The game "Collect the Balls", in few lines | done |
-| 3. The same game in a browser | 7 | It plays there without a change to the game | not begun |
+| 3. The same game in a browser | 7 | It plays there without a change to the game | begun |
 | 4. All that a game needs | 6b, 6c, 8, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 18 | not begun |
 | 5. For everyone to see | 12 | The website, with games that run in it. It can come right after milestone 3 | not begun |
 | 6. Other systems | 10, 11 | The demo runs on real Linux and Windows machines, and on real phones | not begun |

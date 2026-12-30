@@ -3,6 +3,45 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/shader/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Wanted
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum Wanted {
+    /// `var<uniform>`
+    Numbers
+    /// `var<storage, read>`
+    List
+    Picture
+    PicturesInLayers
+    PictureAround
+    Depths
+    DepthsInLayers
+    Sampler
+    /// A sampler that compares depths.
+    ComparingSampler
+}
+```
+
+What belongs to an `@binding`.
+
+## Binding
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct Binding { pub number: u64, pub wants: Wanted }
+```
+
+The number in `@binding`, and what has to be there.
+
+## Shader.bindings
+
+```blood
+pub fn Shader.bindings(shader: Shader) -> Vec<Binding>
+```
+
+Everything that the shader declares, in the order of the numbers, whether or not each stage uses it.
+
 ## read
 
 ```blood

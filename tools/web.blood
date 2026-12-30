@@ -1,0 +1,186 @@
+/// A game as a page for browsers: building it, and showing it on this computer.
+namespace tools
+
+/// A workspace of its own, as a workspace only reaches what is below it and knows each name once.
+priv const PAGE_WORK: str = "dist/web"
+priv const SITE: str = "pkg/web/site"
+/// The port that is tried first. The next ones follow when it is taken.
+priv const FIRST_PORT: u16 = 8017
+priv const PORTS: u16 = 20
+/// Models and music may be large.
+priv const LARGEST_FILE: u64 = 1 << 30
+/// How often a page that is shown is asked whether it is done with.
+priv const ASKED_EVERY_MS: u64 = 200
+priv const FOR_BROWSERS: str = "wasm32-unknown-unknown"
+/// Where Rust keeps the linker that Blood needs for a page.
+priv const LINKER_OF_RUST: str = "lib/rustlib/aarch64-apple-darwin/bin/gcc-ld/wasm-ld"
+
+/// For the manifest: what JavaScript calls, and that it brings what is missing until then.
+priv const CALLED_BY_PAGE: str = """
+        ffi: Ffi {
+            symbols: ["rubra_play"]
+            common: Link { ld_flags: ["--allow-undefined"] }
+        }
+    """
+
+/// What a page has besides the game: the one function that JavaScript calls.
+priv const ENTRY: str = """
+    /// Lets the page play the game. `rubra serve` wrote this.
+    namespace NAME
+
+    @export("rubra_play")
+    pub fn rubra_play() -> u32 { main().to_u32() }
+    """
+
+/// Builds a game as a page, and shows it until it is stopped with Control and C.
+priv fn serve_game(name: str, is_shown: bool) needs { std.sys.Host } fails { Stop } {
+    let page = build_page(name)?
+    let (listener, address) = open_door()?
+    say("$name is at $address until you press Control and C")
+    if is_shown && (try run(["/usr/bin/open", address])).is_err() { say("Open it yourself.") }
+    let is_served = serve_until(page, listener) { false }
+    std.sys.Net.close_quiet(move listener)
+    if !is_served { fail Stop { why: "the page cannot be shown any more" } }
+}
+
+/// The first port that nobody else has, and the address that leads there. Only this computer reaches it.
+priv fn open_door() -> (std.os.Fd, str) needs { std.sys.Net } fails { Stop } {
+    for port in FIRST_PORT..FIRST_PORT + PORTS {
+        if (try http.listen_on(http.LOOPBACK, port)) is .Ok(listener) {
+            return (move listener, "http://localhost:$port/")
+        }
+    }
+    fail Stop { why: "every port from $FIRST_PORT to ${FIRST_PORT + PORTS - 1} is taken" }
+}
+
+/// Hands out a page until it is done with. Returns whether that went well.
+priv fn serve_until(
+    page: str,
+    listener: std.os.Fd,
+    is_done: () -> bool,
+) -> bool needs { std.sys.Host } {
+    let options = http.ServeOptions { tick_ms: .Some(ASKED_EVERY_MS) }
+    let served: Option<()> = provide { PageServer(page) } {
+        try http.serve_on(listener, options, { _ => if is_done() { .Stop } else { .Continue } })
+    }
+    served.is_some()
+}
+
+/// Hands out the files of a page. A browser always asks again, so that a page that was built anew is seen.
+priv layer PageServer(folder: str): http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add(.Get, "/{path...}", 1)? }
+    fn handle(mut req: http.Request) -> http.Response {
+        let options = http.FileOptions {
+            cache_control: .Some("no-store")
+            max_buffered_bytes: LARGEST_FILE
+        }
+        // As it was asked for: a parameter of a road has nothing in it when there is a folder in the way.
+        let path = std.text.from_utf8_slice(req.path()) ?? ""
+        let name = if path.starts_with("/") { path[1..].clone() } else { path }
+        http.serve_file(std.path.OsPath.from_str(folder), name, req, options)
+    }
+}
+
+/// Builds a game as a page, and returns the folder with everything that a server has to hand out.
+priv fn build_page(name: str) -> str needs { std.sys.Host } fails { Stop } {
+    let .Some(place) = folder_of_game(name) else {
+        fail Stop { why: "there is no game $GAMES/$name. Begin one with: rubra new $name" }
+    }
+    page_of(name, place)?
+}
+
+/// The same for a game that lies anywhere.
+priv fn page_of(name: str, place: str) -> str needs { std.sys.Host } fails { Stop } {
+    let linker = linker_for_pages()?
+    let work = "$PAGE_WORK/work"
+    empty_folder(work)?
+    for path in files_below("pkg") {
+        if is_only_code(path) { copy_text(path, "$work/$path")? }
+    }
+    for file in all_below(place, "")? {
+        if !is_only_code(file) || file == "package.blood" { continue }
+        write_below("$work/$name/$file", for_a_page(read("$place/$file")?))?
+    }
+    write("$work/$name/rubra_page.blood", ENTRY.replace("NAME", name))?
+    write("$work/$name/package.blood", manifest_for_page(read("$place/package.blood")?))?
+    write("$work/workspace.blood", workspace_for_page(name, read("workspace.blood")?))?
+
+    let page = "$PAGE_WORK/$name"
+    empty_folder(page)?
+    let program = std.sys.Fs.resolve(page) catch { why => fail Stop { why: "cannot find $page: $why" } }
+    run_in(work, [blood_name(), "pkg", "lock"])?
+    let build = [
+        "/usr/bin/env", "BLOOD_WASM_LD=$linker", blood_name(), "build", name.clone(), "--target"
+        FOR_BROWSERS.clone(), "--emit", "cdylib", "-o", "$program/game.wasm"
+    ]
+    run_in(work, build.to_vec())?
+
+    let files = files_to_share(place)?
+    for file in files {
+        make_folder(std.path.parent("$page/$file") ?? ".")?
+        std.sys.Fs.copy_file("$place/$file", "$page/$file") catch {
+            why => fail Stop { why: "cannot copy $file: $why" }
+        }
+    }
+    write("$page/files.json", std.json.encode(files))?
+    copy_text("$SITE/rubra.js", "$page/rubra.js")?
+    write("$page/index.html", read("$SITE/index.html")?.replace("NAME", name))?
+    page
+}
+
+/// Blood that belongs into a program, and not only into its tests.
+priv fn is_only_code(path: str) -> bool { path.ends_with(".blood") && !path.ends_with("_tests.blood") }
+
+/// The code of a game with the browser in the place of the Mac. Both have the same names.
+priv fn for_a_page(code: str) -> str { code.replace("rubra.macos", "rubra.web") }
+
+/// The manifest of a game for a page: without the Mac and its card, and with the function that the page
+/// calls.
+priv fn manifest_for_page(manifest: str) -> str {
+    let out: Vec<str> = []
+    for line in manifest.lines() {
+        if line.contains("\"rubra.metal\"") || line.trim().starts_with("test_deps:") { continue }
+        if line.trim().starts_with("deps:") { out.push(CALLED_BY_PAGE.clone()) }
+        out.push(for_a_page(line))
+    }
+    out.push("")
+    std.text.join(out, "\n")
+}
+
+priv fn workspace_for_page(name: str, own: str) -> str {
+    let version = ""
+    for line in own.lines() {
+        if line.trim().starts_with("toolchain:") { version = line.clone() }
+    }
+    "Workspace {\n    members: [\"pkg/*\", \"$name\"]\n$version\n}\n"
+}
+
+/// The program that Blood needs to put a page together: the one that `BLOOD_WASM_LD` names, one among all
+/// programs, or that of Rust.
+priv fn linker_for_pages() -> str needs { std.sys.Host } fails { Stop } {
+    if std.sys.Env.var("BLOOD_WASM_LD") is .Some(named) { return named }
+    for folder in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if !folder.is_empty() && exists("$folder/wasm-ld") { return "$folder/wasm-ld" }
+    }
+    let asked = try std.sys.Process.run_status(command_of(["rustc", "--print", "sysroot"]))
+    if asked is .Ok(done) {
+        let linker = "${done.stdout.trim()}/$LINKER_OF_RUST"
+        if exists(linker) { return linker }
+    }
+    fail Stop { why: "a page needs `wasm-ld`. Get it with: brew install lld" }
+}
+
+/// An empty folder in the place of whatever was there. Only for what this command makes itself.
+priv fn empty_folder(path: str) needs { std.sys.Fs } fails { Stop } {
+    if exists(path) {
+        std.sys.Fs.remove_tree(path) catch { _ => fail Stop { why: "cannot take the old $path away" } }
+    }
+    make_folder(path)?
+}
+
+priv fn write_below(path: str, text: str) needs { std.sys.Fs } fails { Stop } {
+    make_folder(std.path.parent(path) ?? ".")?
+    write(path, text)?
+}
+
+priv fn copy_text(from: str, to: str) needs { std.sys.Fs } fails { Stop } { write_below(to, read(from)?)? }

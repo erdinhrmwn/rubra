@@ -1,0 +1,228 @@
+// Hands what a browser has on to a game in WebAssembly: its card, its frames and its files. Whatever can be
+// decided in Blood is decided there, so this only makes what it is told to make.
+
+const canvas = document.getElementById("game");
+const note = document.getElementById("note");
+const words = new TextDecoder();
+const letters = new TextEncoder();
+
+/** Everything on the card, by the number that the game knows it by. 0 is nothing. */
+const things = [null];
+const free = [];
+const files = new Map();
+
+let memory;
+let device;
+let context;
+let screenFormat;
+let orders;
+let pass;
+let hasFailed = false;
+
+const bytes = (at, count) => new Uint8Array(memory.buffer, at >>> 0, count >>> 0);
+const text = (at, count) => words.decode(bytes(at, count));
+
+function tell(why) {
+    hasFailed = true;
+    note.textContent = why;
+    console.error(why);
+}
+
+function keep(thing) {
+    const number = free.pop() ?? things.length;
+    things[number] = thing;
+    return number;
+}
+
+/** What the game describes as JSON. "screen" stands for how dots of this screen are kept. */
+const makers = {
+    shader: (how) => device.createShaderModule({ code: how.code }),
+    layout: (how) => device.createBindGroupLayout(how),
+    sampler: (how) => device.createSampler(how),
+    texture: (how) => device.createTexture(how),
+    buffer: (how) => device.createBuffer(how),
+    pipeline(how) {
+        const module = things[how.shader];
+        how.layout = device.createPipelineLayout({ bindGroupLayouts: [things[how.layout]] });
+        how.vertex.module = module;
+        if (how.fragment) how.fragment.module = module;
+        return device.createRenderPipeline(how);
+    },
+};
+
+function make(at, count) {
+    const how = JSON.parse(text(at, count), (_, value) => (value === "screen" ? screenFormat : value));
+    return keep(makers[how.make](how));
+}
+
+/** What a shader gets at a place: a part of a buffer, a sampler, or a texture as a whole. */
+function handed(thing, offset, size) {
+    if (thing instanceof GPUBuffer) return { buffer: thing, offset, size: size || undefined };
+    if (thing instanceof GPUTexture) return (thing.whole ??= thing.createView());
+    return thing;
+}
+
+/** `parts` has four numbers for each place: which place, which thing, and which part of it. */
+function group(layout, at, count) {
+    const parts = new Uint32Array(memory.buffer, at >>> 0, count >>> 0);
+    const entries = [];
+    for (let i = 0; i < parts.length; i += 4) {
+        entries.push({ binding: parts[i], resource: handed(things[parts[i + 1]], parts[i + 2], parts[i + 3]) });
+    }
+    return keep(device.createBindGroup({ layout: things[layout], entries }));
+}
+
+/** Numbers of four bytes each. */
+function fill(buffer, at, count) {
+    device.queue.writeBuffer(things[buffer], 0, bytes(at, count * 4));
+}
+
+function drop(number) {
+    things[number]?.destroy?.();
+    things[number] = null;
+    free.push(number);
+}
+
+/** The picture of the screen changes with each frame, and is number 0. */
+function viewed(number, how) {
+    if (number === 0) return context.getCurrentTexture().createView({ format: screenFormat });
+    return things[number].createView(how);
+}
+
+function beginPass(at, count) {
+    const how = JSON.parse(text(at, count));
+    orders ??= device.createCommandEncoder();
+    for (const one of how.colorAttachments) {
+        one.view = viewed(one.view);
+        if (one.resolveTarget !== undefined) one.resolveTarget = viewed(one.resolveTarget);
+    }
+    const depth = how.depthStencilAttachment;
+    if (depth) depth.view = viewed(depth.view, depth.part);
+    pass = orders.beginRenderPass(how);
+}
+
+function send() {
+    if (orders) device.queue.submit([orders.finish()]);
+    orders = undefined;
+}
+
+/** The dots of a texture, row after row, with red first. */
+async function look(number, at) {
+    const texture = things[number];
+    const { width, height } = texture;
+    const row = Math.ceil((width * 4) / 256) * 256;
+    const buffer = device.createBuffer({ size: row * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    orders ??= device.createCommandEncoder();
+    orders.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: row }, { width, height });
+    send();
+    await buffer.mapAsync(GPUMapMode.READ);
+    const from = new Uint8Array(buffer.getMappedRange());
+    const into = bytes(at, width * height * 4);
+    const isBlueFirst = texture.format.startsWith("bgra");
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width * 4; x += 4) {
+            const [here, there] = [y * row + x, y * width * 4 + x];
+            into[there] = from[here + (isBlueFirst ? 2 : 0)];
+            into[there + 1] = from[here + 1];
+            into[there + 2] = from[here + (isBlueFirst ? 0 : 2)];
+            into[there + 3] = from[here + 3];
+        }
+    }
+    buffer.destroy();
+}
+
+/** Waits for the next frame, and says what is new: the time, the size, and whether the page is seen. */
+function frame(at) {
+    if (!hasFailed) note.textContent = "";
+    return new Promise((done) => {
+        requestAnimationFrame((now) => {
+            const sharpness = devicePixelRatio;
+            const [wide, high] = [canvas.clientWidth, canvas.clientHeight];
+            canvas.width = Math.max(1, Math.round(wide * sharpness));
+            canvas.height = Math.max(1, Math.round(high * sharpness));
+            const states = [!document.hidden, document.hasFocus(), document.fullscreenElement !== null];
+            const facts = new Float64Array(memory.buffer, at >>> 0, 7);
+            facts.set([now / 1000, wide, high, sharpness, ...states.map(Number)]);
+            done();
+        });
+    });
+}
+
+const game = {
+    rubra_frame: new WebAssembly.Suspending(frame),
+    rubra_look: new WebAssembly.Suspending(look),
+    rubra_now: () => performance.now(),
+    rubra_wall: () => Date.now(),
+    rubra_say: (at, count) => console.log(text(at, count).trimEnd()),
+    rubra_tell: (at, count) => tell(text(at, count)),
+    rubra_fill_screen(yes) {
+        const asked = yes ? document.documentElement.requestFullscreen?.() : document.exitFullscreen?.();
+        asked?.catch((why) => console.warn(`The browser refused: ${why.message}`));
+    },
+    rubra_title: (at, count) => (document.title = text(at, count)),
+    rubra_file_size: (at, count) => files.get(text(at, count))?.length ?? -1,
+    rubra_file_read: (at, count, into, size) => bytes(into, size).set(files.get(text(at, count))),
+    rubra_make: make,
+    rubra_group: group,
+    rubra_drop: drop,
+    rubra_fill: fill,
+    rubra_fill_whole: fill,
+    rubra_draw_onto(number, level, x, y, width, height, row, at, count) {
+        const texture = things[number];
+        const place = { texture, mipLevel: level, origin: { x, y } };
+        device.queue.writeTexture(place, bytes(at, count), { bytesPerRow: row }, { width, height });
+    },
+    rubra_begin: beginPass,
+    rubra_end: () => pass.end(),
+    rubra_send: send,
+    rubra_use: (pipeline) => pass.setPipeline(things[pipeline]),
+    rubra_hand: (group) => pass.setBindGroup(0, things[group]),
+    rubra_corners: (slot, buffer) => pass.setVertexBuffer(slot, things[buffer]),
+    rubra_triangles: (buffer) => pass.setIndexBuffer(things[buffer], "uint32"),
+    rubra_draw: (count, many, first, from) => pass.drawIndexed(count, many, first, 0, from),
+    rubra_draw_plain: (count) => pass.draw(count),
+};
+
+/** All files beside the game. Their names are in `files.json`. */
+async function fetchFiles() {
+    const names = await (await fetch("files.json")).json();
+    let there = 0;
+    const getting = names.map(async (name) => {
+        const answer = await fetch(name.split("/").map(encodeURIComponent).join("/"));
+        if (!answer.ok) throw new Error(`${name} cannot be loaded: ${answer.status}`);
+        files.set(name, new Uint8Array(await answer.arrayBuffer()));
+        note.textContent = `Loading ${++there} of ${names.length}`;
+    });
+    // The names themselves, for whoever wants to list them. No game has a file without a name.
+    files.set("", letters.encode(names.join("\n")));
+    await Promise.all(getting);
+}
+
+/** Asks for the card. What is only there on some is taken where it is. */
+async function openCard() {
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+    if (!adapter) throw new Error("This browser has no WebGPU, which this game needs.");
+    const wanted = ["depth-clip-control", "texture-compression-bc", "texture-compression-astc"];
+    device = await adapter.requestDevice({ requiredFeatures: wanted.filter((one) => adapter.features.has(one)) });
+    device.addEventListener("uncapturederror", (event) => tell(`The card refused something:\n${event.error.message}`));
+    device.lost.then((why) => tell(`The card was lost:\n${why.message}\nReload the page to go on.`));
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    screenFormat = `${format}-srgb`;
+    context = canvas.getContext("webgpu");
+    context.configure({ device, format, viewFormats: [screenFormat], alphaMode: "opaque" });
+}
+
+async function play() {
+    if (!WebAssembly.Suspending) {
+        throw new Error("This browser is too old for this game.\nChrome 137, Firefox 153, Safari 27 or later can play it.");
+    }
+    const loading = WebAssembly.compileStreaming(fetch("game.wasm"));
+    const [program] = await Promise.all([loading, fetchFiles(), openCard()]);
+    const { exports } = await WebAssembly.instantiate(program, { env: game });
+    memory = exports.memory;
+    exports.__wasm_call_ctors?.();
+    const gave = await WebAssembly.promising(exports.rubra_play)();
+    if (gave !== 0 && !hasFailed) tell(`The game ended with ${gave}.`);
+}
+
+play().catch((wrong) => tell(wrong.message));

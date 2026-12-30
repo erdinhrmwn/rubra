@@ -1,0 +1,337 @@
+/// The graphics card of a browser, through WebGPU.
+namespace rubra.web
+
+/// Samples for each dot, which make edges smooth.
+priv const SAMPLES: u64 = 4
+priv const BYTES_OF_FLOAT: u64 = 4
+priv const BYTES_OF_DOT: u64 = 4
+/// A texture may have at most so many dots along a side on every card.
+priv const MOST_DOTS: u64 = 8192
+/// A mesh that was not drawn in so many pictures is taken off the card.
+priv const PICTURES_KEPT: u64 = 60
+/// Parts of a buffer that shaders are given one by one have to begin at such a place.
+priv const STEP_OF_PARTS: u64 = 256
+
+/// What a buffer is for, in the numbers of WebGPU. Each can be written to.
+priv const FOR_TRIANGLES: u64 = 16 | 8
+priv const FOR_CORNERS: u64 = 32 | 8
+priv const FOR_NUMBERS: u64 = 64 | 8
+priv const FOR_LISTS: u64 = 128 | 8
+/// The same for textures.
+priv const TO_READ_BACK: u64 = 1
+priv const TO_WRITE: u64 = 2
+priv const TO_LOOK_INTO: u64 = 4
+priv const TO_DRAW_ON: u64 = 16
+
+priv const DEPTH_FORMAT: str = "depth32float"
+/// How the browser keeps the dots of this screen, whichever way that is.
+priv const SCREEN_FORMAT: str = "screen"
+
+/// A mesh on the card, and the number of the picture that it was last drawn in.
+@derive(Copy)
+priv struct Loaded {
+    corners: u32
+    triangles: u32
+    /// What bends it, for a mesh that is rich.
+    rich: Option<(u32, u32)>
+    used: u64
+}
+
+/// A buffer that is filled anew in each frame, and grows when it has to.
+@derive(Copy)
+priv struct Room { buffer: u32, size: u64, use: u64 }
+
+/// The numbers that all things of a frame share.
+@derive(Copy)
+priv struct Rooms {
+    globals: Room
+    lamps: Room
+    cells: Room
+    materials: Room
+    layers: Room
+    poses: Room
+    solids: Room
+    solid_poses: Room
+    see_through: Room
+    see_through_poses: Room
+    shadows: [Room; 2]
+    shadow_poses: [Room; 2]
+    loose_corners: Room
+    loose_triangles: Room
+}
+
+/// What a shader finds at a place: a thing on the card and which part of it. A size of 0 is all of it.
+@derive(Copy, Eq)
+priv struct Place { thing: u32, from: u32, size: u32 }
+
+/// Places in the shaders of `rubra.draw` have numbers below this.
+priv const PLACES: u64 = 32
+
+/// The card, ready to draw.
+priv struct Card {
+    pipelines: Map<PipelineKey, u64>
+    ready: Vec<Pipeline>
+    /// By what they say, as many pipelines want the same.
+    layouts: Map<str, u32>
+    rooms: Rooms
+    places: Vec<Place>
+    /// What was handed over last in this pass, and all groups of this frame.
+    handed: Vec<u32>
+    groups: Vec<u32>
+    /// Every way to look into a picture.
+    sampler: u32
+    shadow_sampler: u32
+    /// A thing that leaves everything where it is.
+    as_it_is: u32
+    white: u32
+    no_depth: u32
+    shadows: u32
+    shadow_dots: u64
+    /// Samples and depths, as large as the page.
+    papers: Option<Papers>
+    frame: rubra.draw.Frame
+    meshes: Map<u64, Loaded>
+    shots: u64
+}
+
+@derive(Copy)
+priv struct Papers { wide: u64, high: u64, samples: u32, depths: u32 }
+
+/// A thing that leaves everything where it is.
+priv const AS_IT_IS: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0
+    0.0, 1.0, 0.0, 0.0
+    0.0, 0.0, 1.0, 0.0
+    1.0, 1.0, 1.0, 1.0
+]
+
+priv fn open_card() -> Card needs { Browser } fails { Problem } {
+    let rooms = Rooms {
+        globals: new_room(FOR_NUMBERS)
+        lamps: new_room(FOR_LISTS)
+        cells: new_room(FOR_LISTS)
+        materials: new_room(FOR_NUMBERS)
+        layers: new_room(FOR_NUMBERS)
+        poses: new_room(FOR_LISTS)
+        solids: new_room(FOR_CORNERS)
+        solid_poses: new_room(FOR_LISTS)
+        see_through: new_room(FOR_CORNERS)
+        see_through_poses: new_room(FOR_LISTS)
+        shadows: [new_room(FOR_CORNERS), new_room(FOR_CORNERS)]
+        shadow_poses: [new_room(FOR_LISTS), new_room(FOR_LISTS)]
+        loose_corners: new_room(FOR_CORNERS)
+        loose_triangles: new_room(FOR_TRIANGLES)
+    }
+    let white = texture("rgba8unorm-srgb", (1, 1), TO_WRITE | TO_LOOK_INTO)
+    Browser.draw_onto(white, 0, 0, 0, 1, 1, BYTES_OF_DOT.to_u32(), [255u8, 255u8, 255u8, 255u8])
+    let as_it_is = new_buffer(AS_IT_IS.len() * BYTES_OF_FLOAT, FOR_CORNERS)
+    Browser.fill(as_it_is, AS_IT_IS)
+    let card = Card {
+        pipelines: Map.new()
+        ready: []
+        layouts: Map.new()
+        rooms
+        places: Vec.filled(PLACES, Place { thing: 0, from: 0, size: 0 })
+        handed: []
+        groups: []
+        sampler: make("{'make':'sampler','addressModeU':'repeat','addressModeV':'repeat',$SMOOTH}")
+        shadow_sampler: make("{'make':'sampler','compare':'less-equal',$SMOOTH_DOTS}")
+        as_it_is
+        white
+        // Nothing was ever drawn on it, so there is nothing anywhere.
+        no_depth: texture(DEPTH_FORMAT, (1, 1), TO_DRAW_ON | TO_LOOK_INTO)
+        shadows: shadow_layers(1)
+        shadow_dots: 1
+        papers: .None
+        frame: rubra.draw.Frame.new()
+        meshes: Map.new()
+        shots: 0
+    }
+    prepare(mut card)?
+    card
+}
+
+priv const SMOOTH_DOTS: str = "'minFilter':'linear','magFilter':'linear'"
+priv const SMOOTH: str = "$SMOOTH_DOTS,'mipmapFilter':'linear','maxAnisotropy':8"
+
+/// Makes what is described. Single quotes stand for double ones, which JSON wants.
+priv fn make(how: str) -> u32 needs { Browser } { Browser.make(std.bytes.of_str(how.replace("'", "\""))) }
+
+priv fn new_buffer(size: u64, use: u64) -> u32 needs { Browser } {
+    make("{'make':'buffer','size':$size,'usage':$use}")
+}
+
+priv fn texture(
+    format: str,
+    size: (u64, u64),
+    use: u64,
+    samples: u64 = 1,
+    layers: u64 = 1,
+) -> u32 needs { Browser } {
+    let (wide, high) = size
+    make("{'make':'texture','format':'$format','size':[$wide,$high,$layers],'usage':$use,'sampleCount':$samples}")
+}
+
+/// The layers of shadows, one behind the other.
+priv fn shadow_layers(dots: u64) -> u32 needs { Browser } {
+    texture(DEPTH_FORMAT, (dots, dots), TO_DRAW_ON | TO_LOOK_INTO, 1, rubra.draw.LAYERS_OF_SHADOWS)
+}
+
+/// Room for a few numbers. A list may never be empty, so there always is some.
+priv const SMALLEST_ROOM: u64 = 256
+
+priv fn new_room(use: u64) -> Room needs { Browser } {
+    Room { buffer: new_buffer(SMALLEST_ROOM, use), size: SMALLEST_ROOM, use }
+}
+
+/// Makes a room so large that `count` numbers fit, with some to spare for the next frames.
+priv fn widen(mut room: Room, count: u64) needs { Browser } {
+    let size = count * BYTES_OF_FLOAT
+    if size <= room.size { return }
+    Browser.drop(room.buffer)
+    room.size = (size + size / 2 + STEP_OF_PARTS) / STEP_OF_PARTS * STEP_OF_PARTS
+    room.buffer = new_buffer(room.size, room.use)
+}
+
+priv fn fill(mut room: Room, numbers: [f32]) needs { Browser } {
+    widen(mut room, numbers.len())
+    if !numbers.is_empty() { Browser.fill(room.buffer, numbers) }
+}
+
+priv fn fill_whole(mut room: Room, numbers: [u32]) needs { Browser } {
+    widen(mut room, numbers.len())
+    if !numbers.is_empty() { Browser.fill_whole(room.buffer, numbers) }
+}
+
+priv fn put(mut card: Card, place: u64, thing: u32, from: u64 = 0, size: u64 = 0) {
+    card.places[place] = Place { thing, from: from.to_u32(), size: size.to_u32() }
+}
+
+priv fn put_room(mut card: Card, place: u64, room: Room) { put(mut card, place, room.buffer, 0, room.size) }
+
+/// Hands a pipeline what lies at its places, unless the last one got the same.
+priv fn hand(mut card: Card, number: u64) needs { Browser } {
+    let layout = card.ready[number].layout
+    let parts: Vec<u32> = []
+    for place in card.ready[number].places {
+        let one = card.places[place]
+        for part in [place.to_u32(), one.thing, one.from, one.size] { parts.push(part) }
+    }
+    parts.push(layout)
+    if parts == card.handed { return }
+    let group = Browser.group(layout, parts[0..parts.len() - 1])
+    Browser.hand(group)
+    card.groups.push(group)
+    card.handed = move parts
+}
+
+/// A mesh on the card, which is handed over when it is new.
+priv fn load_mesh(mut card: Card, kept: rubra.draw.KeptMesh) -> Loaded needs { Browser } {
+    if card.meshes.lookup(kept.mark) is .Some(known) {
+        let again = Loaded { used: card.shots, ..known }
+        card.meshes.insert(kept.mark, again)
+        return again
+    }
+    let rich: Option<(u32, u32)> = if kept.rich.corners.is_empty() {
+        .None
+    } else {
+        .Some((whole_numbers_on(kept.rich.corners, FOR_LISTS), numbers_on(kept.rich.changes, FOR_LISTS)))
+    }
+    let mesh = Loaded {
+        corners: numbers_on(kept.corners, FOR_CORNERS)
+        triangles: whole_numbers_on(kept.triangles, FOR_TRIANGLES)
+        rich
+        used: card.shots
+    }
+    card.meshes.insert(kept.mark, mesh)
+    mesh
+}
+
+priv fn numbers_on(numbers: [f32], use: u64) -> u32 needs { Browser } {
+    let buffer = new_buffer(std.num.max(numbers.len() * BYTES_OF_FLOAT, SMALLEST_ROOM), use)
+    if !numbers.is_empty() { Browser.fill(buffer, numbers) }
+    buffer
+}
+
+priv fn whole_numbers_on(numbers: [u32], use: u64) -> u32 needs { Browser } {
+    let buffer = new_buffer(std.num.max(numbers.len() * BYTES_OF_FLOAT, SMALLEST_ROOM), use)
+    if !numbers.is_empty() { Browser.fill_whole(buffer, numbers) }
+    buffer
+}
+
+priv fn drop_mesh(mesh: Loaded) needs { Browser } {
+    for one in [mesh.corners, mesh.triangles] { Browser.drop(one) }
+    let .Some((corners, changes)) = mesh.rich else { return }
+    for one in [corners, changes] { Browser.drop(one) }
+}
+
+/// Takes meshes off the card that were not drawn for a while, and lets go of the groups of this frame.
+priv fn forget_old(mut card: Card) needs { Browser } {
+    let old = [ mark for mark in card.meshes.keys_view() if is_old(card.meshes.lookup(mark), card.shots) ]
+    for mark in old {
+        if card.meshes.remove(mark) is .Some(mesh) { drop_mesh(mesh) }
+    }
+    for group in card.groups { Browser.drop(group) }
+    card.groups.clear()
+}
+
+priv fn is_old(mesh: Option<Loaded>, shots: u64) -> bool {
+    mesh is .Some(one) && one.used + PICTURES_KEPT < shots
+}
+
+/// What is drawn on before the samples are joined, as large as the page.
+priv fn papers_for(mut card: Card, wide: u64, high: u64) -> Papers needs { Browser } fails { Problem } {
+    if wide == 0 || high == 0 || wide > MOST_DOTS || high > MOST_DOTS {
+        fail Problem { why: "a picture has 1 to $MOST_DOTS dots along each side, and not $wide by $high" }
+    }
+    if card.papers is .Some(known) {
+        if known.wide == wide && known.high == high { return known }
+        for one in [known.samples, known.depths] { Browser.drop(one) }
+    }
+    let papers = Papers {
+        wide
+        high
+        samples: texture(SCREEN_FORMAT, (wide, high), TO_DRAW_ON, SAMPLES)
+        depths: texture(DEPTH_FORMAT, (wide, high), TO_DRAW_ON, SAMPLES)
+    }
+    card.papers = .Some(papers)
+    papers
+}
+
+/// Draws a picture onto the page.
+priv fn show_picture(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    wide: u64,
+    high: u64,
+) needs { Browser } fails { Problem } {
+    paint(mut card, picture, wide, high, 0)?
+    Browser.send()
+}
+
+/// Draws a picture for itself, and returns its dots.
+priv fn shoot_picture(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    wide: u64,
+    high: u64,
+) -> rubra.draw.Shot needs { Browser } fails { Problem } {
+    let onto = texture(SCREEN_FORMAT, (wide, high), TO_DRAW_ON | TO_READ_BACK)
+    let drawn = try paint(mut card, picture, wide, high, onto)
+    let dots: Vec<u8> = Vec.filled(wide * high * BYTES_OF_DOT, 0)
+    if drawn.is_ok() { Browser.look(onto, mut dots) }
+    Browser.drop(onto)
+    drawn?
+    rubra.draw.Shot { wide, high, dots }
+}
+
+/// Lets go of everything on the card that belongs to pictures. The page keeps the card itself.
+priv fn close_card(move card: Card) needs { Browser } {
+    for mark in card.meshes.keys_view() {
+        if card.meshes.lookup(mark) is .Some(mesh) { drop_mesh(mesh) }
+    }
+    if card.papers is .Some(papers) {
+        for one in [papers.samples, papers.depths] { Browser.drop(one) }
+    }
+    Browser.drop(card.shadows)
+}

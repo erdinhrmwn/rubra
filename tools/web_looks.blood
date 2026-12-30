@@ -1,0 +1,157 @@
+/// Whether pictures look the same in a browser as they do on the CPU. A page draws each on both, and says
+/// how far they are apart. The pictures are those by which the card of the Mac is judged.
+namespace tools
+
+priv const CHROME: str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+priv const LOOKS: str = "looks"
+priv const SCENES: str = "pkg/metal/scenes_tests.blood"
+/// How the page says that it is done, and how long it may take for that.
+priv const LOOKS_END: str = "looks: the end"
+priv const MOST_SECONDS: u64 = 60
+
+/// Draws every picture, and prints a line for each that is not as it should be. The limits are those of
+/// `pkg/metal/agree_tests.blood`.
+priv const LOOKS_PROGRAM: str = """
+/// Draws pictures on the card and on the CPU, and compares them.
+namespace looks
+
+priv const UNSEEN: u64 = 2
+priv const FEW: u64 = 4
+priv const DOTS: u64 = 128 * 96
+
+pub fn main() -> u8 {
+    provide { rubra.web.Host } {
+        let .Some(window) = rubra.web.open("Looks") else { return 1 }
+        let .Ok(painter) = try rubra.headless.Painter.new() else { return 2 }
+        let _ = window.next_frame()
+        let count: u64 = 0
+        for (name, picture, some, most) in pictures() {
+            window.picture = picture.clone()
+            window.wide = 128.0
+            window.high = 96.0
+            window.sharpness = 1.0
+            let .Ok(real) = try window.shoot() else {
+                std.sys.Stdio.eprintln("looks: $$name cannot be drawn")
+                continue
+            }
+            let .Ok(own) = try painter.shoot(picture, 128, 96) else { return 3 }
+            let found = own.compare(real, UNSEEN)
+            count += 1
+            if found.dots > some || found.most > most {
+                let how = "at $${found.dots} dots, by $${found.most} at most"
+                std.sys.Stdio.eprintln("looks: $$name is off $$how")
+            }
+        }
+        std.sys.Stdio.eprintln("looks: $$count pictures compared")
+        std.sys.Stdio.eprintln("LOOKS_END")
+        window.close()
+    }
+    0
+}
+
+priv fn vec(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// Name, picture, how many dots may be off, and by how much.
+// ponytail: those with pictures on them, and those that ask for the depth behind them, come with step 3.
+priv fn pictures() -> Vec<(str, rubra.draw.Picture, u64, u64)> {
+    let far = rubra.draw.Fog { by: .Distance { from: 2.0, to: 14.0 }, sky: 0.5 }
+    [
+        ("materials", materials(), FEW, 255)
+        ("lamps", lamps(), FEW, 255)
+        ("shadows", shadows(), FEW, 255)
+        ("level ground", level_ground(), FEW, 255)
+        ("evening", evening(), FEW, 255)
+        ("fog far away", foggy(far), FEW, 255)
+        ("thin fog", foggy(rubra.draw.Fog { by: .Thickness(0.1), most: 0.8 }), FEW, 255)
+        ("glass", glass(), FEW, 255)
+        ("garden", garden(), FEW, 255)
+        ("winding", winding() ?? rubra.draw.Picture.new(), FEW, 255)
+        ("close by", close_by(), FEW, 255)
+    ]
+}
+"""
+
+/// Lets a Chrome without a window look at the pictures. Without one nothing is checked, and that is said.
+priv fn check_looks() needs { std.sys.Host } fails { Stop } {
+    if !exists(CHROME) {
+        say("web: no Chrome is here, so nobody has looked at a page")
+        return
+    }
+    let place = "$PAGE_WORK/$LOOKS.game"
+    empty_folder(place)?
+    write("$place/main.blood", LOOKS_PROGRAM.replace("LOOKS_END", LOOKS_END))?
+    write("$place/scenes.blood", read(SCENES)?.replace("namespace rubra.metal", "namespace $LOOKS"))?
+    let own = "deps: [\n        Dep { name: \"rubra.headless\" }"
+    write("$place/package.blood", manifest_of(LOOKS).replace("    deps: [", "    $own"))?
+    let page = page_of(LOOKS, place)?
+
+    let log = "$PAGE_WORK/$LOOKS.log"
+    write(log, "")?
+    let (listener, address) = open_door()?
+    let chrome = start_chrome(address, log) catch {
+        Stop { why } => {
+            std.sys.Net.close_quiet(move listener)
+            fail Stop { why }
+        }
+    }
+    let until = std.sys.Clock.now() + MOST_SECONDS * 1_000_000_000
+    let is_served = serve_until(page, listener) {
+        is_said(log, LOOKS_END) || std.sys.Clock.now() > until
+    }
+    chrome.abort()
+    std.sys.Net.close_quiet(move listener)
+    if !is_served { fail Stop { why: "the page for comparing pictures cannot be shown" } }
+    judge_looks(read(log)?)?
+}
+
+/// Starts a Chrome that nobody sees or hears, which knows nothing of the one of whoever works here.
+priv fn start_chrome(
+    address: str,
+    log: str,
+) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+    let profile = "$PAGE_WORK/$LOOKS.chrome"
+    empty_folder(profile)?
+    let where_it_is = std.sys.Fs.resolve(profile) catch { why => fail Stop { why: "no $profile: $why" } }
+    let command = command_of([
+        CHROME.clone(), "--headless=new", "--user-data-dir=$where_it_is", "--no-first-run", "--mute-audio"
+        "--enable-logging=stderr", address.clone()
+    ])
+    command.stderr = .File { path: log.clone() }
+    let how = std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Null
+        stderr: command.stderr.clone()
+        own_group: true
+        reset_sigpipe: true
+    }
+    std.sys.spawn_io(command, how) catch { why => fail Stop { why: "Chrome does not start: $why" } }
+}
+
+priv fn is_said(log: str, words: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.read(log)) is .Ok(bytes) && std.text.from_utf8_lossy(bytes).contains(words)
+}
+
+/// Chrome puts more than the words themselves into a line, and other lines between.
+priv fn judge_looks(log: str) needs { std.sys.Stdio } fails { Stop } {
+    let begin = "\"looks: "
+    let wrong: u64 = 0
+    let count = ""
+    for line in log.lines() {
+        if !line.contains(begin) { continue }
+        let said = line.split(begin)[1].split("\"")[0].clone()
+        if said.ends_with("pictures compared") {
+            count = said
+        } else if !LOOKS_END.ends_with(said) {
+            say("web: $said")
+            wrong += 1
+        }
+    }
+    if count.is_empty() || !log.contains(LOOKS_END) {
+        for line in log.lines() {
+            if line.contains("CONSOLE") { say(line) }
+        }
+        fail Stop { why: "the page that compares pictures did not come to its end" }
+    }
+    if wrong > 0 { fail Stop { why: "$wrong pictures look different in a browser" } }
+    say("web: $count in Chrome")
+}

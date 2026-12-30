@@ -1,0 +1,207 @@
+# rubra.web
+
+Everything that a game can use. How to use it is on [its page](../../pkg/web/README.md).
+Written by `rubra docs` from the comments in the code: change those, not this.
+
+## Browser
+
+```blood
+pub shareable extern service Browser { .. }
+```
+
+What only a browser can do. Things on the card are known by numbers, and 0 is the picture of the screen.
+
+## Console
+
+```blood
+pub layer Console: std.sys.Stdio needs { Browser } {
+    fn read_in(mut _: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { 0 }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { Browser.say(bytes) }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { Browser.say(bytes) }
+    fn eprintln(text: str) { Browser.say(std.bytes.of_str(text)) }
+    fn is_tty(_: i32) -> bool { false }
+}
+```
+
+The console of the browser, for everything that a program prints.
+
+## PageClock
+
+```blood
+pub layer PageClock: std.sys.Clock needs { Browser } {
+    fn now() -> u64 { (Browser.now() * 1.0e6).to_u64() }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: (Browser.wall() * 1.0e6).to_i64() } }
+    fn zone_offset(_: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_: std.time.Duration) {}
+}
+```
+
+The clock of the browser. Nothing can sleep there but in `next_frame`.
+
+## GameFiles
+
+```blood
+pub layer GameFiles: rubra.core.Files needs { Browser } {
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } {
+        rubra.core.check_name(name)?
+        let .Some(bytes) = file_of_page(name) else {
+            fail rubra.core.FileProblem { file: name.clone(), why: "there is no such file beside the game" }
+        }
+        bytes
+    }
+    fn stamp(name: str) -> u64 { if Browser.file_size(std.bytes.of_str(name)) < 0 { 0 } else { 1 } }
+    fn list(folder: str) -> Vec<str> {
+        let all = std.text.from_utf8(file_of_page("") ?? []) ?? ""
+        let begin = "$folder/"
+        [ name.clone() for name in all.lines() if name.starts_with(begin) ]
+    }
+    // ponytail: nothing is kept yet. Storage comes with step 4 of the stage, and until then a game begins
+    // anew each time.
+    fn recall(_: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { .None }
+    fn keep(name: str, _: [u8]) fails { rubra.core.FileProblem } {
+        fail rubra.core.FileProblem { file: name.clone(), why: "a page keeps nothing yet" }
+    }
+    fn forget(_: str) fails { rubra.core.FileProblem } {}
+}
+```
+
+The files beside the game. The page has fetched all of them before the game begins.
+
+## Host
+
+```blood
+pub bundle Host = { Browser, Console, PageClock, GameFiles }
+```
+
+Everything that a game on a page needs of the browser. `main` provides it.
+
+## Problem
+
+```blood
+pub struct Problem { pub why: str }
+```
+
+Why something could not be done.
+
+## Window
+
+```blood
+pub struct Window {
+    /// What the player did since the last frame.
+    pub input: rubra.input.Input
+    /// What is seen. It is empty again in each frame, but for the meshes that it keeps.
+    pub picture: rubra.draw.Picture
+    /// What lies flat over that. It is empty again in each frame, and as large as the page.
+    pub sheet: rubra.draw2d.Sheet
+    /// What is heard.
+    pub mixer: rubra.audio.Mixer
+    /// Seconds since the last frame.
+    pub seconds: f32
+    /// The size of the page in points, which are the same on every display.
+    pub wide: f32
+    pub high: f32
+    /// How many dots a point has along each side: 2 on a sharp display.
+    pub sharpness: f32
+    /// Whether the size or the sharpness changed since the last frame.
+    pub was_resized: bool
+    /// Whether anything of the page can be seen, and whether keys go to it.
+    pub is_seen: bool
+    pub is_in_front: bool
+    /// The time since the page was opened, and how many frames there are in a second.
+    pub clock: rubra.core.Clock
+}
+```
+
+The page: what the player does, what is seen, and what is heard. It has the names of a window of
+`rubra.macos`.
+
+## open
+
+```blood
+pub fn open(title: str, wide: f32 = 1280.0, high: f32 = 800.0) -> Option<Window> needs { Host }
+```
+
+Takes the page for a game. The size is that of the page, whatever is asked for. Nothing comes back only
+when nothing can be drawn there, and then the page says why.
+
+## Window.next_frame
+
+```blood
+pub fn Window.next_frame(mut w: Window) -> bool needs { Host }
+```
+
+Begins the next frame. The browser puts the program aside until that is due, and while nobody sees the
+page. Returns false once the game wanted to end.
+
+## Window.wants_close
+
+```blood
+pub fn Window.wants_close(w: Window) -> bool
+```
+
+Whether the game wants to end after this frame.
+
+## Window.stay
+
+```blood
+pub fn Window.stay(mut w: Window)
+```
+
+Goes on after all.
+
+## Window.quit
+
+```blood
+pub fn Window.quit(mut w: Window)
+```
+
+Ends the game with the next frame. The page stays, with its last picture.
+
+## Window.show
+
+```blood
+pub fn Window.show(mut w: Window) needs { Host }
+```
+
+Draws the picture onto the page.
+
+## Window.shoot
+
+```blood
+pub fn Window.shoot(mut w: Window) -> rubra.draw.Shot needs { Host } fails { Problem }
+```
+
+The picture of this frame as dots, for tests and for pictures that a player keeps.
+
+## Window.set_title
+
+```blood
+pub fn Window.set_title(_: Window, title: str) needs { Host }
+```
+
+Writes something else above the page.
+
+## Window.is_full_screen
+
+```blood
+pub fn Window.is_full_screen(w: Window) -> bool
+```
+
+Whether the page fills the whole screen.
+
+## Window.set_full_screen
+
+```blood
+pub fn Window.set_full_screen(w: Window, yes: bool) needs { Host }
+```
+
+Lets the page fill the whole screen, or no longer. A browser refuses it unless the player has just clicked
+or pressed a key, and Escape always ends it.
+
+## Window.close
+
+```blood
+pub fn Window.close(move w: Window) needs { Host }
+```
+
+Lets go of the page. Nothing more is drawn on it.

@@ -1,0 +1,187 @@
+/// Shaders as the card runs them, one for each way in which something is drawn.
+namespace rubra.web
+
+/// What a pipeline is for.
+@derive(Copy, Eq, Hash)
+priv enum Purpose { Things, Loose, Sky, Shadows }
+
+/// Which pipeline: the shader of a game by its mark or 0, and how it is used.
+@derive(Copy, Eq, Hash)
+priv struct PipelineKey {
+    shader: u64
+    pictures: rubra.draw.PicturesUsed
+    states: rubra.draw.States
+    purpose: Purpose
+    /// Whether the mesh bends or has more to say at its corners.
+    is_rich: bool
+}
+
+/// A pipeline on the card, what it wants to be handed, and at which places.
+priv struct Pipeline { number: u32, layout: u32, places: Vec<u64> }
+
+/// Makes the pipelines that nearly every game needs, so that no frame has to wait for them.
+priv fn prepare(mut card: Card) needs { Browser } fails { Problem } {
+    for purpose in [Purpose.Things, .Sky, .Shadows] { pipeline_for(mut card, "", plain_key(purpose))? }
+}
+
+priv fn plain_key(purpose: Purpose) -> PipelineKey {
+    PipelineKey { shader: 0, pictures: .Nothing, states: rubra.draw.States {}, purpose, is_rich: false }
+}
+
+/// The pipeline for a material by its place in `Card.ready`.
+priv fn pipeline_of_material(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    material: rubra.draw.KeptMaterial,
+    purpose: Purpose,
+    is_rich: bool,
+) -> u64 needs { Browser } fails { Problem } {
+    let (shader, piece): (u64, str) = (0, "")
+    if material.shader is .Some(id) {
+        let kept: view rubra.draw.KeptShader = picture.kept_shaders()[id.number()]
+        shader = kept.mark
+        piece = kept.source.clone()
+    }
+    let key = plain_key(purpose)
+    key.shader = shader
+    key.is_rich = is_rich
+    // Shadows are the same with and without pictures.
+    if purpose != .Shadows {
+        key.pictures = material.pictures_used
+        key.states = material.states
+    }
+    pipeline_for(mut card, piece, key)?
+}
+
+/// A pipeline, which is made when it is first asked for. `piece` is the shader of the game, or nothing.
+priv fn pipeline_for(
+    mut card: Card,
+    piece: str,
+    key: PipelineKey,
+) -> u64 needs { Browser } fails { Problem } {
+    if card.pipelines.lookup(key) is .Some(known) { return known }
+    let source = match key.purpose {
+        .Sky => rubra.draw.sky_shader()
+        .Shadows => rubra.draw.shadow_shader(piece, key.is_rich)
+        .Things | .Loose => rubra.draw.solid_shader(key.pictures, piece, key.is_rich)
+    }
+    let shader = rubra.shader.read(source) catch {
+        wrong => fail Problem { why: "line ${wrong.line} of a shader: ${wrong.why}" }
+    }
+    let bindings = shader.bindings()
+    let layout = layout_for(mut card, bindings)
+    let code = Browser.make(std.bytes.of_str("{\"make\":\"shader\",\"code\":${std.json.encode(source)}}"))
+    let number = make(description_of(key, code, layout))
+    // The card holds on to what it needs of it.
+    Browser.drop(code)
+    card.ready.push(Pipeline { number, layout, places: [ one.number for one in bindings ] })
+    let place = card.ready.len() - 1
+    card.pipelines.insert(key, place)
+    place
+}
+
+/// Everything about a pipeline but its shader, in the words of WebGPU.
+priv fn description_of(key: PipelineKey, shader: u32, layout: u32) -> str {
+    let states = key.states
+    let (corners, dots) = match key.purpose {
+        .Sky => ("see_sky", "paint_sky")
+        .Shadows => ("see_from_sun", "")
+        .Things | .Loose => ("see", "paint")
+    }
+    let buffers = match key.purpose {
+        .Sky => ""
+        .Loose => layout_of_corners(rubra.draw.NUMBERS_OF_LOOSE_CORNER, true)
+        .Things | .Shadows => layout_of_corners(rubra.draw.NUMBERS_OF_CORNER, false)
+    }
+    // What is closer to the eye has the larger depth, and the sky has none. Seen from the sun it is the other
+    // way round.
+    let (hides, compare) = match key.purpose {
+        .Sky => (false, "equal")
+        .Shadows => (true, "less")
+        .Things | .Loose => (states.hides, if states.is_hidden { "greater" } else { "always" })
+    }
+    let side = match states.side {
+        _ if key.purpose is .Sky || key.purpose is .Shadows => "none"
+        .Outside => "back"
+        .Inside => "front"
+        .Both => "none"
+    }
+    let is_shadow = key.purpose == .Shadows
+    let colours = "{'format':'$SCREEN_FORMAT','writeMask':7${mixing_of(states.mixing)}}"
+    let painted = if is_shadow { "" } else { "'fragment':{'entryPoint':'$dots','targets':[$colours]}," }
+    // What lies before the first layer still throws its shadow into it.
+    let pressed = if is_shadow { ",'unclippedDepth':true" } else { "" }
+    let depth = "{'format':'$DEPTH_FORMAT','depthWriteEnabled':$hides,'depthCompare':'$compare'}"
+    let samples = if is_shadow { 1u64 } else { SAMPLES }
+    let parts = [
+        "{'make':'pipeline','shader':$shader,'layout':$layout"
+        "'vertex':{'entryPoint':'$corners','buffers':[$buffers]}"
+        "$painted'primitive':{'topology':'triangle-list','cullMode':'$side'$pressed}"
+        "'depthStencil':$depth"
+        "'multisample':{'count':$samples}}"
+    ]
+    std.text.join(parts.to_vec(), ",")
+}
+
+/// How new light goes together with what is there, as in `rubra.metal`.
+priv fn mixing_of(mixing: rubra.draw.Mixing) -> str {
+    let rest = match mixing {
+        .Solid => return ""
+        .SeeThrough => "one-minus-src-alpha"
+        .Added => "one"
+    }
+    ",'blend':{'color':{'srcFactor':'src-alpha','dstFactor':'$rest'},'alpha':{}}"
+}
+
+/// How corners and things lie in memory, in the order of the places in the shader. Loose corners have a
+/// colour of their own, and all of them stay where they are, which one thing says for all.
+priv fn layout_of_corners(numbers_of_corner: u64, is_loose: bool) -> str {
+    let corners = [("float32x3", 0u64), ("float32x3", 3), ("float32x2", 6)]
+    let things = [("float32x4", 0u64), ("float32x4", 4), ("float32x4", 8), ("float32x4", 12)]
+    let first: Vec<str> = []
+    let second: Vec<str> = []
+    for i in 0..corners.len() { first.push(attribute(corners[i], i)) }
+    for i in 0..things.len() {
+        let place = corners.len() + i
+        if is_loose && i + 1 == things.len() {
+            first.push(attribute(("float32x4", 8), place))
+        } else {
+            second.push(attribute(things[i], place))
+        }
+    }
+    let (wide, thing) = (numbers_of_corner * BYTES_OF_FLOAT, rubra.draw.NUMBERS_OF_THING * BYTES_OF_FLOAT)
+    let one = "{'arrayStride':$wide,'attributes':[${std.text.join(first, ",")}]}"
+    let other = "{'arrayStride':$thing,'stepMode':'instance','attributes':[${std.text.join(second, ",")}]}"
+    "$one,$other"
+}
+
+priv fn attribute(what: (str, u64), place: u64) -> str {
+    "{'format':'${what.0}','offset':${what.1 * BYTES_OF_FLOAT},'shaderLocation':$place}"
+}
+
+/// Both stages may use everything, so that pipelines with the same places want the same.
+priv const FOR_BOTH_STAGES: u64 = 1 | 2
+
+/// What a shader with these bindings wants to be handed.
+priv fn layout_for(mut card: Card, bindings: [rubra.shader.Binding]) -> u32 needs { Browser } {
+    let entries: Vec<str> = []
+    for one in bindings {
+        let what = match one.wants {
+            .Numbers => "'buffer':{'type':'uniform'}"
+            .List => "'buffer':{'type':'read-only-storage'}"
+            .Picture => "'texture':{}"
+            .PicturesInLayers => "'texture':{'viewDimension':'2d-array'}"
+            .PictureAround => "'texture':{'viewDimension':'cube'}"
+            .Depths => "'texture':{'sampleType':'depth'}"
+            .DepthsInLayers => "'texture':{'sampleType':'depth','viewDimension':'2d-array'}"
+            .Sampler => "'sampler':{}"
+            .ComparingSampler => "'sampler':{'type':'comparison'}"
+        }
+        entries.push("{'binding':${one.number},'visibility':$FOR_BOTH_STAGES,$what}")
+    }
+    let text = "{'make':'layout','entries':[${std.text.join(entries, ",")}]}"
+    if card.layouts.lookup(text) is .Some(known) { return known }
+    let made = make(text)
+    card.layouts.insert(text.clone(), made)
+    made
+}
