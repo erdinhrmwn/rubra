@@ -555,11 +555,21 @@ What lies at a place of the map, by column and row from the upper left. Outside 
 ## Map.set
 
 ```blood
-pub fn Map.set(mut map: Map, x: u64, y: u64, tile: TileId) requires x < map.wide && y < map.high
+pub fn Map.set(
+    mut map: Map,
+    x: u64,
+    y: u64,
+    tile: TileId,
+    quarters: u8 = 0,
+    is_mirrored: bool = false,
+) requires x < map.wide && y < map.high
 ```
 
 Puts another tile there, or `TileId.NONE`. It is seen when the stage is drawn next, and solid in the next
 step.
+
+Its picture can lie turned by `quarters` with the clock, and `is_mirrored` swaps left and right before
+that. What is solid stays as it is.
 
 ## Stage.keep_tiles
 

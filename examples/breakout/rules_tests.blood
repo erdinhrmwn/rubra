@@ -1,0 +1,214 @@
+/// Somebody who plays by the rules, without a window.
+namespace breakout
+
+priv const FILES: [str; 5] = ["1_rainbow", "2_window", "3_mill", "4_ferries", "5_visitor"]
+priv const FRAME: f32 = 1.0 / 60.0
+
+/// The text of a level of the game.
+priv fn text_of(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("examples/breakout/levels/$name.toml")?
+}
+
+priv fn read_level(text: str) -> rubra.core.Level fails { rubra.core.BadLevel } {
+    level_reader().read_text("a.toml", std.bytes.of_str(text))?
+}
+
+/// A level with these lines from the sixth one on.
+priv fn field_with(lines: str, speed: f32 = 6.0) -> Field fails { rubra.core.BadLevel } {
+    let head = "rubra = 1\nflat = true\n[game]\ntitle = \"A test\"\nspeed = $speed\n"
+    new_field(read_level("$head$lines")?)?
+}
+
+/// Bricks one by one, each of a metre by a half.
+priv fn brick_at(id: str, x: f32, y: f32, brick: str = "{}") -> str {
+    "[thing.$id]\nat = [$x, $y]\nbody = { box = [1, 0.5] }\nbrick = $brick\n"
+}
+
+/// Somebody who follows the ball, and aims a little to the side each time.
+priv struct Follower { dice: rubra.core.Random, aside: f32 }
+
+priv fn follower(seed: u64) -> Follower { Follower { dice: rubra.core.Random.new(seed), aside: 0.3 } }
+
+priv fn aim_of(mut who: Follower, field: Field) -> Wish {
+    for event in field.events {
+        if event is .Bat | .SentOff { who.aside = who.dice.between(-0.9, 0.9) * BAT_HALF.x }
+    }
+    Wish { to: .Some(place_of(field, field.ball).x - who.aside), sends_off: field.state == .Ready }
+}
+
+priv fn speed_of(field: Field) -> math.Vec2 {
+    if field.stage.world.body(field.ball) is .Some(ball) { ball.velocity } else { math.Vec2.ZERO }
+}
+
+/// How a play went.
+@derive(Copy)
+priv struct Course {
+    seconds: f32 = 0.0
+    /// The longest time in which the ball did not come to the bat.
+    quietest: f32 = 0.0
+    broken: u32 = 0
+    cracked: u32 = 0
+    steel: u32 = 0
+}
+
+/// Plays until the level is over or the time is, and looks at the ball after each step.
+priv fn play_for(mut field: Field, seconds: f32, seed: u64) -> Course {
+    let who = follower(seed)
+    let course = Course {}
+    let quiet: f32 = 0.0
+    while course.seconds < seconds && !(field.state is .Won | .Lost) {
+        let wish = aim_of(mut who, field)
+        go_on(mut field, wish, FRAME)
+        course.seconds += FRAME
+        quiet += FRAME
+        for event in field.events {
+            match event {
+                .Bat | .SentOff => { quiet = 0.0 }
+                .Broke { .. } => { course.broken += 1 }
+                .Cracked { .. } => { course.cracked += 1 }
+                .Steel => { course.steel += 1 }
+                .Wall | .Missed | .Won => {}
+            }
+        }
+        course.quietest = std.f32.max(course.quietest, quiet)
+        // Half of the ball at most is in a wall for a moment, when steel presses it there.
+        let place = place_of(field, field.ball)
+        assert place.x >= PRESSED && place.x <= WIDE - PRESSED && place.y >= PRESSED
+        if field.state != .Flying { continue }
+        let velocity = speed_of(field)
+        assert std.f32.abs(velocity.length() - field.speed) < 0.01 && field.speed <= FASTEST
+        assert std.f32.abs(velocity.y) >= LEAST_UPRIGHT * field.speed - 0.01
+    }
+    course
+}
+
+test "show.games: whoever follows the ball wins every level of Breakout with all its points" {
+    // By hand from the rows of the levels: how many bricks break, and what they are worth.
+    let all: [(u64, u32); 5] = [(70, 2800), (80, 3760), (72, 3520), (54, 3020), (52, 1780)]
+    for i in 0..FILES.len {
+        let text = provide { std.sys.Host } { text_of(FILES[i])? }
+        for seed in 1..=3u64 {
+            let field = new_field(read_level(text)?, Run { seed })?
+            assert field.left == all[i].0
+            let course = play_for(mut field, 600.0, seed)
+            assert field.state == .Won && field.left == 0 && field.score == all[i].1
+            assert course.broken.to_u64() == all[i].0 && field.lives == LIVES
+        }
+    }
+}
+
+test "show.games: in ten minutes among steel the ball always comes back, however fast it is" {
+    // A brick that nobody reaches, so that it goes on for ever, and corners, slits and a bar that turns.
+    let steel = "{ breaks = false }"
+    let lines = [
+        brick_at("goal", 1.5, 1.5)
+        "[thing.box_a]\nat = [1.5, 0.9]\nbody = { box = [2.4, 0.3] }\nbrick = $steel\n"
+        "[thing.box_b]\nat = [1.5, 2.1]\nbody = { box = [2.4, 0.3] }\nbrick = $steel\n"
+        "[thing.box_c]\nat = [0.4, 1.5]\nbody = { box = [0.3, 1.4] }\nbrick = $steel\n"
+        "[thing.box_d]\nat = [2.6, 1.5]\nbody = { box = [0.3, 1.4] }\nbrick = $steel\n"
+        "[thing.mill]\nat = [7, 3.5]\nbody = { box = [4, 0.3] }\nbrick = $steel\nspin = 90\n"
+        "[thing.roof]\nat = [10, 0.6]\nbody = { box = [6, 0.2] }\nbrick = $steel\n"
+        "[thing.gate]\nat = [11, 5]\nbody = { box = [2, 0.5] }\nbrick = $steel\npath.stops = [[2, 0]]\n"
+        "[thing.ramp]\nat = [4, 5]\nturn = 45\nbody = { box = [2, 0.3] }\nbrick = $steel\n"
+    ]
+    for speed in [3.0f32, 6.0, FASTEST] {
+        for seed in 1..=3u64 {
+            let field = field_with(std.text.join(lines.to_vec(), ""), speed)?
+            field.dice = rubra.core.Random.new(seed)
+            let course = play_for(mut field, 600.0, seed)
+            assert field.state is .Flying | .Ready && course.steel > 100
+            // Up and down the field takes at most 21 seconds at 3 metres a second, as flat as it may fly.
+            assert course.quietest < 60.0
+        }
+    }
+}
+
+test "show.games: tough bricks take two hits, steel takes all, and points come when a brick breaks" {
+    let bricks = [
+        brick_at("tough", 6.0, 3.0, "{ points = 80, hits = 2 }")
+        brick_at("plain", 9.0, 3.0, "{ points = 10 }")
+        brick_at("steel", 3.0, 3.0, "{ breaks = false }")
+    ]
+    let field = field_with(std.text.join(bricks.to_vec(), ""))?
+    assert field.left == 2
+    let course = play_for(mut field, 600.0, 4)
+    assert field.state == .Won && field.score == 90 && course.broken == 2 && course.cracked == 1
+    assert field.bricks.len() == 1
+}
+
+test "show.games: three balls are lost, and nothing goes on after that" {
+    let field = field_with(brick_at("high", 1.0, 1.0))?
+    let missed: u32 = 0
+    let last = math.Vec2.ZERO
+    for _ in 0..60 * 60 {
+        // The bat hides in a corner.
+        go_on(mut field, Wish { to: .Some(0.0), sends_off: true }, FRAME)
+        for event in field.events {
+            if event is .Missed { missed += 1 }
+        }
+        if field.state == .Lost && last == math.Vec2.ZERO { last = place_of(field, field.bat) }
+    }
+    assert missed == LIVES && field.lives == 0 && field.state == .Lost
+    go_on(mut field, Wish { to: .Some(9.0), sends_off: true }, 1.0)
+    assert field.state == .Lost && place_of(field, field.bat) == last && field.events.is_empty()
+}
+
+/// Lets the ball fall onto a place of the bat, and returns the way it goes then.
+priv fn off_the_bat(aside: f32) -> math.Vec2 fails { rubra.core.BadLevel } {
+    let field = field_with(brick_at("high", 1.0, 1.0))?
+    go_on(mut field, Wish { sends_off: true }, FRAME)
+    let _ = field.stage.put(field.ball, math.Vec2.new(WIDE / 2.0 + aside, 7.0))
+    let _ = field.stage.world.edit(field.ball, { mut ball => ball.velocity = math.Vec2.new(0.0, 6.0) })
+    for _ in 0..60 {
+        go_on(mut field, Wish {}, FRAME)
+        if field.events.any({ event => event is .Bat }) { return speed_of(field) }
+    }
+    math.Vec2.ZERO
+}
+
+test "show.games: where the ball meets the bat says where it goes, and each time a little faster" {
+    let (left, middle, right) = (off_the_bat(-0.9)?, off_the_bat(0.0)?, off_the_bat(0.9)?)
+    assert std.f32.abs(middle.x) < 0.01 && middle.y < 0.0
+    assert std.f32.abs(left.x + right.x) < 0.01 && std.f32.abs(left.y - right.y) < 0.01 && right.y < 0.0
+    // 0.9 of 1.1 metres aside is 0.86 radians from straight up.
+    let angle = std.f32.atan2(right.x, -right.y)
+    assert std.f32.abs(angle - 0.9 / 1.1 * AIM) < 0.01
+    for way in [left, middle, right] { assert std.f32.abs(way.length() - 6.0 * FASTER) < 0.01 }
+}
+
+test "show.games: the bat goes where a mouse points, by keys as long as they are held, and stays within" {
+    let field = field_with(brick_at("high", 1.0, 1.0))?
+    go_on(mut field, Wish { to: .Some(10.0) }, FRAME * 6.0)
+    assert std.f32.abs(place_of(field, field.bat).x - 10.0) < 0.001
+    // The ball that lies on it comes along.
+    assert std.f32.abs(place_of(field, field.ball).x - 10.0) < 0.001
+    go_on(mut field, Wish { way: -1.0 }, FRAME * 6.0)
+    assert std.f32.abs(place_of(field, field.bat).x - 10.0 + BAT_SPEED * 0.1) < 0.001
+    let there = place_of(field, field.bat).x
+    go_on(mut field, Wish {}, FRAME * 6.0)
+    assert std.f32.abs(place_of(field, field.bat).x - there) < 0.001
+    for to in [-50.0f32, 50.0] {
+        for _ in 0..30 { go_on(mut field, Wish { to: .Some(to) }, FRAME) }
+        let edge = if to < 0.0 { BAT_HALF.x } else { WIDE - BAT_HALF.x }
+        assert std.f32.abs(place_of(field, field.bat).x - edge) < 0.001
+    }
+}
+
+test "game.levels: a level that this game cannot play is refused with the line" {
+    let bricks = std.text.join([
+        brick_at("low", 5.0, 8.0)
+        brick_at("beside", 20.0, 1.0)
+        brick_at("soft", 5.0, 1.0, "{ hits = 0 }")
+    ].to_vec(), "")
+    let told = match try field_with(bricks, 99.0) {
+        .Ok(_) => ""
+        .Err(bad) => bad.text()
+    }
+    let lines = told.lines()
+    assert lines.len() == 4 && lines[0] == "a.toml:5: \"game.speed\" goes from 2 to 13"
+    assert lines[1].starts_with("a.toml:7: this brick lies outside of the field")
+    assert lines[2].starts_with("a.toml:11: this brick lies outside of the field")
+    assert lines[3] == "a.toml:17: a brick has to be hit once at least"
+    let steel = try field_with(brick_at("steel", 5.0, 1.0, "{ breaks = false }"))
+    assert steel is .Err(bad) && bad.text().contains("this level has no brick that breaks")
+}

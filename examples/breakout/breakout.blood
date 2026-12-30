@@ -1,0 +1,362 @@
+/// What is around the rules: levels from files, sounds, and what the player has reached.
+namespace breakout
+
+@derive(Copy, Eq)
+priv enum Act { Left, Right, SendOff }
+
+priv const PROGRESS: str = "progress"
+priv const PROGRESS_VERSION: u64 = 1
+
+/// Stands in when no level can be read, so that there is something to play and room to say what is wrong.
+priv const SPARE: str = """
+rubra = 1
+flat = true
+[game]
+title = "No level could be read"
+[thing.last]
+at = [7, 2]
+body = { box = [3, 1] }
+look = { picture = "brick", colour = "gold" }
+brick = {}
+"""
+
+@derive(Copy, Eq)
+priv enum Device { Keys, Pad, Finger }
+
+/// What is remembered until the next time.
+@derive(Copy, std.Json, Eq)
+priv struct Progress {
+    best: u32 = 0
+    /// How many levels are open.
+    open: u64 = 1
+}
+
+/// A file with a level.
+priv struct Entry {
+    file: str
+    /// The name of the file, as long as it could not be read.
+    title: str
+    /// The last one that could be used.
+    level: Option<rubra.core.Level>
+    /// What is wrong with the file as it is now, for whoever works on it.
+    problem: str
+}
+
+@derive(Copy)
+priv struct Sounds {
+    bat: rubra.audio.Sound
+    wall: rubra.audio.Sound
+    brick: rubra.audio.Sound
+    steel: rubra.audio.Sound
+    missed: rubra.audio.Sound
+    won: rubra.audio.Sound
+}
+
+/// The whole game. A window only has to hand over what it has in each frame.
+priv struct Breakout {
+    play: rubra.game.Play<Act>
+    entries: Vec<Entry>
+    reader: rubra.core.LevelReader
+    watch: rubra.game.Watch
+    /// The number of the level that is played, and what was brought along into it.
+    level: u64
+    title: str
+    run: Run
+    field: Field
+    progress: Progress
+    art: rubra.scene2d.Art
+    flair: Flair
+    sounds: Sounds
+    taps: rubra.input.Gestures
+    /// How to send the ball off, on the device that is used. Without `hint_for` it has to be made anew.
+    hint: str
+    hint_for: Option<Device>
+    /// What went wrong with keeping what was reached.
+    problem: str
+}
+
+/// Reads all levels and what was reached the last time, and begins with the menu.
+priv fn new_breakout(
+    mut sheet: rubra.draw2d.Sheet,
+    mut mixer: rubra.audio.Mixer,
+) -> Breakout needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    let reader = level_reader()
+    let spare = reader.read_text("spare", std.bytes.of_str(SPARE))?
+    let (progress, problem) = load_progress()
+    let game = Breakout {
+        play: new_menus()
+        entries: []
+        watch: rubra.game.Watch.new()
+        level: 0
+        title: spare.game<About>().title
+        run: Run {}
+        field: new_field(spare)?
+        progress
+        art: rubra.scene2d.Art.new()
+        flair: new_flair(mut sheet)
+        sounds: new_sounds(mut mixer)
+        taps: rubra.input.Gestures.new()
+        hint: ""
+        hint_for: .None
+        problem
+        reader: move reader
+    }
+    for file in rubra.core.Files.list("levels") {
+        if !file.ends_with(".toml") { continue }
+        game.watch.add(file)
+        game.entries.push(Entry { file: file.clone(), title: file.clone(), level: .None, problem: "" })
+        read_entry(mut game, game.entries.len() - 1)
+    }
+    // Behind the first menu.
+    let last = std.num.min(game.progress.open, std.num.max(game.entries.len(), 1)) - 1
+    begin_level(mut game, last, Run {}, mut sheet)
+    game
+}
+
+priv fn new_menus() -> rubra.game.Play<Act> needs { rubra.core.Files } {
+    let controls: rubra.input.Controls<Act> = rubra.input.Controls.new()
+    let usual: Vec<(Act, rubra.input.Source)> = [
+        (.Left, .Key(.Left))
+        (.Left, .Key(.A))
+        (.Left, .Button(.Left))
+        (.Right, .Key(.Right))
+        (.Right, .Key(.D))
+        (.Right, .Button(.Right))
+        (.SendOff, .Key(.Space))
+        (.SendOff, .Click(.Left))
+        (.SendOff, .Button(.South))
+    ]
+    for (act, source) in usual { controls.bind(act, source) }
+    let play = rubra.game.Play.new("Breakout", move controls)
+    play.name_act(.Left, "Bat to the left")
+    play.name_act(.Right, "Bat to the right")
+    play.name_act(.SendOff, "Send the ball off")
+    play.volumes = [.All, .Effects]
+    play.plays = .Own(LEVELS)
+    play.add_entry(.Paused, "Levels", .To(.Own(LEVELS)))
+    play
+}
+
+priv fn new_sounds(mut mixer: rubra.audio.Mixer) -> Sounds {
+    Sounds {
+        bat: mixer.add(rubra.audio.Clip.made(.Blip))
+        wall: mixer.add(rubra.audio.Clip.knock(180.0, 0.08))
+        brick: mixer.add(rubra.audio.Clip.made(.Hit))
+        steel: mixer.add(rubra.audio.Clip.knock(900.0, 0.2))
+        missed: mixer.add(rubra.audio.Clip.made(.Explosion))
+        won: mixer.add(rubra.audio.Clip.made(.PowerUp))
+    }
+}
+
+/// Reads the file of an entry. When there is a mistake in it the last good one stays.
+priv fn read_entry(mut game: Breakout, number: u64) needs { rubra.core.Files } {
+    let read = try read_good_level(game.reader, game.entries[number].file)
+    match move read {
+        .Ok(level) => {
+            game.entries[number].title = level.game<About>().title
+            game.entries[number].level = .Some(move level)
+            game.entries[number].problem = ""
+        }
+        .Err(bad) => { game.entries[number].problem = bad.text() }
+    }
+}
+
+/// A level that this game can play.
+priv fn read_good_level(
+    reader: rubra.core.LevelReader,
+    file: str,
+) -> rubra.core.Level needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    let level = reader.read(file)?
+    let _ = new_field(level)?
+    level
+}
+
+/// Begins a level anew, with what the player has brought along. One that cannot be read is left out.
+priv fn begin_level(mut game: Breakout, number: u64, run: Run, mut sheet: rubra.draw2d.Sheet) {
+    if number >= game.entries.len() { return }
+    let .Some(level): view Option<rubra.core.Level> = game.entries[number].level else { return }
+    for name in game.art.wants(level) {
+        let image = painted(mut sheet, name)
+        game.art.give(level, mut sheet, name, image)
+    }
+    match try new_field(level, run, game.art) {
+        .Ok(field) => {
+            field.stage.scale = .Room(ROOM)
+            game.field = move field
+        }
+        .Err(bad) => {
+            game.entries[number].problem = bad.text()
+            return
+        }
+    }
+    game.level = number
+    game.title = level.game<About>().title
+    game.run = run
+    game.flair.trail.clear()
+    game.flair.splinters.clear()
+}
+
+/// One frame, from what the player did to what is seen and heard.
+priv fn frame(
+    mut game: Breakout,
+    mut input: rubra.input.Input,
+    mut sheet: rubra.draw2d.Sheet,
+    mut mixer: rubra.audio.Mixer,
+    seconds: f32,
+) -> rubra.game.Wish needs { rubra.core.Files } {
+    // A menu lies over the field, so that is drawn first. Without one it is drawn last, as it is after the
+    // very newest move of the mouse.
+    let is_behind = !game.play.is_playing()
+    if is_behind { draw_field(mut game.field, game.flair, mut sheet) }
+    let wish = game.play.begin(mut input, mut sheet, seconds)
+    game.play.set_volumes(mut mixer)
+    if wish == .Start { begin_level(mut game, game.level, Run {}, mut sheet) }
+    show_pages(mut game, mut sheet)
+    for file in game.watch.saved(seconds) { take_saved(mut game, file, mut sheet) }
+
+    if !game.play.is_playing() { game.hint_for = .None }
+    input.pointer_mode = if game.play.is_playing() { .Hidden } else { .Shown }
+    if !is_behind {
+        go_on(mut game.field, wish_of(mut game, input, sheet, seconds), game.play.seconds)
+        follow(mut game.flair, game.field, game.play.seconds)
+        mark_cracks(mut game.field, game.flair)
+        renew_hint(mut game, input)
+        hear(mut mixer, game.sounds, game.field.events)
+        draw_field(mut game.field, game.flair, mut sheet)
+        write_over(game, mut sheet)
+        if game.play.is_playing() { end_level(mut game) }
+    }
+    wish
+}
+
+/// What the player wants of the bat. A mouse and a finger say where it shall be, and keys and a stick which
+/// way it goes.
+priv fn wish_of(
+    mut game: Breakout,
+    input: rubra.input.Input,
+    sheet: rubra.draw2d.Sheet,
+    seconds: f32,
+) -> Wish {
+    let tap = game.taps.watch(input, seconds)
+    // Up and down matter to nobody here, so the third act stands for both.
+    let wish = Wish {
+        way: game.play.way(input, .Left, .Right, .SendOff, .SendOff).x
+        sends_off: game.play.pressed(input, .SendOff) || tap is .Some(.Tap(_))
+    }
+    let place: Option<math.Vec2> = if input.mouse_way.length() > 0.0 { .Some(input.mouse) } else { .None }
+    if input.fingers().len > 0 { place = .Some(input.fingers()[0].place) }
+    if place is .Some(at) {
+        let seen = game.field.stage.scaled(camera_for(game.flair, 0.0), sheet)
+        wish.to = .Some(seen.to_world(sheet, at).x)
+    }
+    wish
+}
+
+priv fn hear(mut mixer: rubra.audio.Mixer, sounds: Sounds, events: [Event]) {
+    for event in events {
+        match event {
+            .SentOff | .Bat => mixer.play(sounds.bat, rubra.audio.Play { volume: 0.4 })
+            .Wall => mixer.play(sounds.wall, rubra.audio.Play { volume: 0.5 })
+            .Broke { streak, .. } => {
+                // Higher with each one, up to an octave.
+                let speed = 1.0 + std.f32.min(streak.to_f32() / 16.0, 1.0)
+                mixer.play(sounds.brick, rubra.audio.Play { volume: 0.4, speed })
+            }
+            .Cracked { .. } => mixer.play(sounds.brick, rubra.audio.Play { volume: 0.4, speed: 0.7 })
+            .Steel => mixer.play(sounds.steel, rubra.audio.Play { volume: 0.4 })
+            .Missed => mixer.play(sounds.missed, rubra.audio.Play { volume: 0.5 })
+            .Won => mixer.play(sounds.won, rubra.audio.Play { volume: 0.6 })
+        }
+    }
+}
+
+/// A key can be another one after each visit to the settings, and the device at any time.
+priv fn renew_hint(mut game: Breakout, input: rubra.input.Input) {
+    let device = device_of(input, game.hint_for)
+    if game.hint_for == .Some(device) { return }
+    game.hint_for = .Some(device)
+    let key = game.play.called(input, .SendOff)
+    game.hint = match device {
+        .Keys => "$key or a click sends the ball off"
+        .Pad => "$key sends the ball off"
+        .Finger => "A tap sends the ball off"
+    }
+}
+
+/// Whatever was used last. A finger that was lifted still counts until the mouse moves.
+priv fn device_of(input: rubra.input.Input, before: Option<Device>) -> Device {
+    if input.is_on_pad { return .Pad }
+    let is_lifted = before == .Some(.Finger) && input.mouse_way == math.Vec2.ZERO
+    if input.fingers().len > 0 || is_lifted { .Finger } else { .Keys }
+}
+
+/// Points and hints over the picture, and what is wrong with a level that somebody works on.
+priv fn write_over(game: Breakout, mut sheet: rubra.draw2d.Sheet) {
+    let best = std.num.max(game.progress.best, game.field.score)
+    let size = game.play.settings.text_size
+    write_above(game.field, game.title, best, size, mut sheet)
+    if game.field.state == .Ready { write_hint(game.field, game.hint, size, mut sheet) }
+    let problem = problem_of(game)
+    if problem.is_empty() { return }
+    let style = rubra.draw2d.TextStyle { size: 14.0 * size, widest: .Some(sheet.wide - 24.0) }
+    let high = sheet.size_of_text(problem, style).y
+    let place = math.Vec2.new(12.0, sheet.high - high - 12.0)
+    sheet.area(
+        rubra.draw2d.Area.new(0.0, place.y - 8.0, sheet.wide, high + 28.0),
+        rubra.core.Colour.BLACK.fade(0.8),
+    )
+    sheet.write(problem, place, style, rubra.core.Colour.GOLD)
+}
+
+/// The first of all things that are wrong, or an empty text.
+priv fn problem_of(game: Breakout) -> str {
+    for entry in game.entries {
+        if !entry.problem.is_empty() { return entry.problem.clone() }
+    }
+    game.problem.clone()
+}
+
+/// After the last brick and after the last life: remembers what was reached, and asks how to go on.
+priv fn end_level(mut game: Breakout) needs { rubra.core.Files } {
+    let is_won = game.field.state == .Won
+    if !is_won && game.field.state != .Lost { return }
+    let before = game.progress
+    game.progress.best = std.num.max(before.best, game.field.score)
+    if is_won {
+        let next = std.num.min(game.level + 2, game.entries.len())
+        game.progress.open = std.num.max(before.open, next)
+    }
+    if game.progress != before { keep_progress(mut game) }
+    game.play.open(.Own(if is_won { DONE } else { LOST }))
+}
+
+/// Takes over a level that was saved in an editor. If it is the one that is played, it begins anew.
+priv fn take_saved(
+    mut game: Breakout,
+    file: str,
+    mut sheet: rubra.draw2d.Sheet,
+) needs { rubra.core.Files } {
+    let .Some(number) = game.entries.find_index({ one => one.file == file }) else { return }
+    read_entry(mut game, number)
+    if number != game.level || !game.entries[number].problem.is_empty() { return }
+    let run = game.run
+    begin_level(mut game, number, run, mut sheet)
+}
+
+/// What was reached the last time, and a sentence for the player when there is something to tell.
+priv fn load_progress() -> (Progress, str) needs { rubra.core.Files } {
+    let found = rubra.saves.load<Progress>(PROGRESS, PROGRESS_VERSION) catch {
+        rubra.saves.Refused.NoSave => return (Progress {}, "")
+        why => return (Progress {}, "What you had reached could not be read: ${why.text()}.")
+    }
+    let progress = found.value
+    progress.open = std.num.max(progress.open, 1)
+    let .Some(why) = found.lost else { return (progress, "") }
+    (progress, "Your last save could not be used, as ${why.text()}. This is the one before it.")
+}
+
+priv fn keep_progress(mut game: Breakout) needs { rubra.core.Files } {
+    rubra.saves.save(PROGRESS, game.progress, PROGRESS_VERSION) catch {
+        rubra.core.FileProblem { why, .. } => { game.problem = "What you reached is not saved: $why." }
+    }
+}

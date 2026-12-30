@@ -1,0 +1,317 @@
+/// The whole game with its pages, levels from files and what it remembers, played in a window that nobody
+/// sees.
+namespace breakout
+
+/// The game and somebody in front of it.
+priv struct Table { game: Breakout, window: rubra.headless.Window, wish: rubra.game.Wish }
+
+/// The files of the game as they are in its folder.
+priv fn game_files() -> rubra.core.MemoryFiles needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files = rubra.core.MemoryFiles.new()
+    for name in FILES { files.put("levels/$name.toml", std.bytes.of_str(text_of(name)?)) }
+    files
+}
+
+priv fn sit_down(
+    wide: f32 = 1280.0,
+    high: f32 = 800.0,
+) -> Table needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    let window = rubra.headless.open("Breakout", wide, high)
+    let game = new_breakout(mut window.sheet, mut window.mixer)?
+    Table { game: move game, window: move window, wish: .Nothing }
+}
+
+/// One frame. What the player does belongs before it.
+priv fn one_frame(mut table: Table) needs { rubra.core.Files } {
+    let _ = table.window.next_frame()
+    table.wish = frame(
+        mut table.game,
+        mut table.window.input,
+        mut table.window.sheet,
+        mut table.window.mixer,
+        FRAME,
+    )
+    table.window.show()
+}
+
+priv fn frames(mut table: Table, count: u64) needs { rubra.core.Files } {
+    for _ in 0..count { one_frame(mut table) }
+}
+
+priv fn tap(mut table: Table, key: rubra.input.Key) needs { rubra.core.Files } {
+    table.window.input.press(key)
+    one_frame(mut table)
+    table.window.input.release(key)
+    one_frame(mut table)
+}
+
+/// Goes up to the first widget of a page, whatever was chosen, and presses it.
+priv fn press_first(mut table: Table) needs { rubra.core.Files } {
+    for _ in 0..8 { tap(mut table, .Up) }
+    tap(mut table, .Enter)
+    frames(mut table, 2)
+}
+
+/// Where a place of the field is in the window.
+priv fn on_window(table: Table, x: f32, y: f32) -> math.Vec2 {
+    let seen = table.game.field.stage.scaled(camera_for(table.game.flair, 0.0), table.window.sheet)
+    seen.to_sheet(table.window.sheet, math.Vec2.new(x, y))
+}
+
+/// Plays with the mouse until a page opens or the time is over.
+priv fn play_with_mouse(mut table: Table, seconds: f32) needs { rubra.core.Files } {
+    let who = follower(2)
+    let most = (seconds / FRAME).to_u64()
+    for i in 0..most {
+        if !table.game.play.is_playing() { return }
+        let wish = aim_of(mut who, table.game.field)
+        let to = on_window(table, wish.to ?? 0.0, 7.0)
+        table.window.input.move_mouse(math.Vec2.X, .Some(to))
+        if wish.sends_off && i % 2 == 0 {
+            table.window.input.click(.Left)
+        } else {
+            table.window.input.unclick(.Left)
+        }
+        one_frame(mut table)
+    }
+}
+
+/// From the first menu into the first level, with keys.
+priv fn begin_playing(mut table: Table) needs { rubra.core.Files } {
+    one_frame(mut table)
+    press_first(mut table)
+    press_first(mut table)
+}
+
+test "game.menus: from the first menu to a level, sent off, paused, and back, with keys alone" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        let table = sit_down()?
+        one_frame(mut table)
+        assert table.game.play.page() == .First
+        press_first(mut table)
+        assert table.game.play.page() == .Own(LEVELS)
+        // All levels but the first are locked, so going down leads to "Back".
+        tap(mut table, .Down)
+        tap(mut table, .Enter)
+        assert table.game.play.page() == .First
+        press_first(mut table)
+        press_first(mut table)
+        assert table.game.play.is_playing() && table.game.level == 0
+        // The key that chose the level did not send the ball off as well.
+        assert table.game.field.state == .Ready
+        tap(mut table, .Space)
+        assert table.game.field.state == .Flying
+        frames(mut table, 20)
+        tap(mut table, .Escape)
+        let place = place_of(table.game.field, table.game.field.ball)
+        frames(mut table, 30)
+        assert table.game.play.page() == .Paused
+        assert place_of(table.game.field, table.game.field.ball) == place
+        tap(mut table, .Escape)
+        frames(mut table, 5)
+        assert place_of(table.game.field, table.game.field.ball) != place
+        table.window.input.press(.Left)
+        let before = place_of(table.game.field, table.game.field.bat).x
+        frames(mut table, 6)
+        assert place_of(table.game.field, table.game.field.bat).x < before - 1.0
+    }
+    files.close()
+}
+
+test "game.saves: the first level is won with the mouse, the second opens, and both are remembered" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        let table = sit_down()?
+        begin_playing(mut table)
+        play_with_mouse(mut table, 400.0)
+        assert table.game.play.page() == .Own(DONE) && table.game.field.score == 2800
+        one_frame(mut table)
+        // "Next level" comes first, and goes on with the points and one more life.
+        press_first(mut table)
+        assert table.game.level == 1 && table.game.field.score == 2800 && table.game.field.lives == LIVES + 1
+        assert table.game.field.left == 80
+
+        let later = sit_down()?
+        assert later.game.progress == (Progress { best: 2800, open: 2 }) && later.game.problem.is_empty()
+        // The menu shows the last one that is open behind it.
+        assert later.game.level == 1
+    }
+    files.close()
+}
+
+test "game.saves: what makes no sense in what was reached does no harm" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        for (open, level) in [(0u64, 0u64), (999, 4)] {
+            rubra.saves.save(PROGRESS, Progress { best: 5, open }, PROGRESS_VERSION)?
+            let table = sit_down()?
+            frames(mut table, 2)
+            assert table.game.level == level && table.game.field.state == .Ready
+        }
+    }
+    files.close()
+}
+
+test "game.menus: after the last ball one can play the level again, without its old points" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        let table = sit_down()?
+        begin_playing(mut table)
+        for _ in 0..60 * 120 {
+            if !table.game.play.is_playing() { break }
+            // The bat stays where no ball comes down for long.
+            table.window.input.press(.Left)
+            table.window.input.press(.Space)
+            one_frame(mut table)
+            table.window.input.release(.Space)
+            one_frame(mut table)
+        }
+        table.window.input.release(.Left)
+        assert table.game.play.page() == .Own(LOST) && table.game.progress.best == table.game.field.score
+        one_frame(mut table)
+        press_first(mut table)
+        assert table.game.play.is_playing() && table.game.field.lives == LIVES && table.game.field.score == 0
+        assert table.game.field.left == 70
+    }
+    files.close()
+}
+
+test "game.reload: a level that is saved in an editor is seen at once, and a mistake is told with its line" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        let table = sit_down()?
+        begin_playing(mut table)
+        tap(mut table, .Space)
+        let text = std.text.from_utf8(rubra.core.Files.read("levels/1_rainbow.toml")?)?
+        let row = "b.b.b.b.b.b.b.b.b.b.b.b.b.b."
+        let one = "b..........................."
+        files.put("levels/1_rainbow.toml", std.bytes.of_str(text.replace(row, one)))
+        // It looks four times a second.
+        frames(mut table, 16)
+        assert table.game.field.left == 57 && table.game.field.state == .Ready
+
+        files.put("levels/1_rainbow.toml", std.bytes.of_str(text.replace(row, "q.")))
+        frames(mut table, 16)
+        assert table.game.field.left == 57 && problem_of(table.game).starts_with("levels/1_rainbow.toml:")
+        files.put("levels/1_rainbow.toml", std.bytes.of_str(text))
+        frames(mut table, 16)
+        assert table.game.field.left == 70 && problem_of(table.game).is_empty()
+    }
+    files.close()
+}
+
+test "show.games: a finger and a gamepad move the bat and send the ball off" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        // As large as a phone that is held upright.
+        let table = sit_down(390.0, 844.0)?
+        begin_playing(mut table)
+        for (x, wanted) in [(3.0f32, 3.0f32), (11.0, 11.0), (99.0, WIDE - BAT_HALF.x)] {
+            table.window.input.touch(1, on_window(table, x, 7.0))
+            frames(mut table, 20)
+            assert std.f32.abs(place_of(table.game.field, table.game.field.bat).x - wanted) < 0.01
+        }
+        table.window.input.lift(1)
+        frames(mut table, 2)
+        assert table.game.field.state == .Ready && table.game.hint == "A tap sends the ball off"
+        table.window.input.touch(1, on_window(table, 5.0, 7.0))
+        frames(mut table, 3)
+        table.window.input.lift(1)
+        frames(mut table, 2)
+        assert table.game.field.state == .Flying
+
+        begin_level(mut table.game, 0, Run {}, mut table.window.sheet)
+        table.window.input.set_pad(0, .Some("Pad"))
+        table.window.input.hold_pad(0, [], math.Vec2.new(1.0, 0.0), math.Vec2.ZERO)
+        frames(mut table, 30)
+        assert std.f32.abs(place_of(table.game.field, table.game.field.bat).x - (WIDE - BAT_HALF.x)) < 0.01
+        table.window.input.hold_pad(0, [.South], math.Vec2.ZERO, math.Vec2.ZERO)
+        frames(mut table, 2)
+        assert table.game.field.state == .Flying && !table.game.hint.contains("click")
+    }
+    files.close()
+}
+
+test "game.assets: without good files there is still something to play, and it says what is wrong" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let table = sit_down()?
+        frames(mut table, 2)
+        assert table.game.entries.is_empty() && table.game.field.left == 1
+    }
+    files.put("levels/1_bad.toml", std.bytes.of_str("rubra = 1\nflat = true\n[game]\n"))
+    files.put_kept("progress", [1, 2, 3])
+    provide { rubra.core.Files.Memory(files) } {
+        let table = sit_down()?
+        frames(mut table, 2)
+        assert table.game.entries[0].problem.contains("levels/1_bad.toml:3") && table.game.field.left == 1
+        assert table.game.problem.starts_with("What you had reached could not be read")
+        assert table.game.progress == Progress {}
+    }
+    files.close()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn quiet_frames(mut table: Table, count: u64) needs { rubra.core.Files } {
+    for _ in 0..count {
+        table.window.sheet.clear()
+        let _ = frame(
+            mut table.game,
+            mut table.window.input,
+            mut table.window.sheet,
+            mut table.window.mixer,
+            FRAME,
+        )
+    }
+}
+
+test "show.games: a frame in which nothing new happens asks for no memory" {
+    let files = provide { std.sys.Host } { game_files()? }
+    provide { rubra.core.Files.Memory(files) } {
+        let table = sit_down()?
+        begin_playing(mut table)
+        frames(mut table, 60)
+        // The ball waits on the bat, and then it is on its way up to the bricks.
+        quiet_frames(mut table, 60)
+        tap(mut table, .Space)
+        frames(mut table, 4)
+        let place = place_of(table.game.field, table.game.field.ball)
+        quiet_frames(mut table, 10)
+        assert table.game.field.state == .Flying
+        assert place_of(table.game.field, table.game.field.ball).y < place.y - 0.5
+    }
+    files.close()
+}
+
+test "draw2d.sharp-text: bricks, the title and the lives are seen where they should be" {
+    let files = provide { std.sys.Host } { game_files()? }
+    let painter = rubra.headless.Painter.new()?
+    provide { rubra.core.Files.Memory(files) } {
+        let table = sit_down(480.0, 300.0)?
+        begin_playing(mut table)
+        one_frame(mut table)
+        let shot = painter.shoot_sheet(table.window.sheet, 480, 300)?
+        // The middle of a red brick, of a blue one, and between the bricks and the bat.
+        let red = seen_at(shot, on_window(table, 7.5, 1.5))
+        let blue = seen_at(shot, on_window(table, 7.5, 3.5))
+        let night = seen_at(shot, on_window(table, 2.0, 5.5))
+        assert red.r > 110 && red.g < 70 && blue.b > 150 && blue.r < 130 && night.r < 60 && night.g < 40
+        // The first of three lives is white, and there is gold in the title.
+        let life = seen_at(shot, on_window(table, WIDE - 0.25, -0.55))
+        assert life.r > 200 && life.g > 200 && life.b > 200
+        let gold: u64 = 0
+        for x in 180..300u64 {
+            for y in 0..40u64 {
+                let dot = shot.at(x, y)
+                if dot.r > 180 && dot.g > 130 && dot.b < 90 { gold += 1 }
+            }
+        }
+        assert gold > 60
+    }
+    files.close()
+}
+
+priv fn seen_at(shot: rubra.draw.Shot, place: math.Vec2) -> rubra.core.Colour {
+    shot.at(place.x.to_u64(), place.y.to_u64())
+}

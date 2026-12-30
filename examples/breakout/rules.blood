@@ -1,0 +1,388 @@
+/// The rules: a ball that flies on and on, a bat that sends it back, and bricks that break. They know no
+/// window, no sound and no menu, so that a test can play them.
+namespace breakout
+
+/// The field in metres. Its upper left corner is at 0, and whoever gets below its lower edge is lost.
+priv const WIDE: f32 = 14.0
+priv const HIGH: f32 = 9.0
+/// Bricks lie above this, so that the ball has room over the bat.
+priv const LOWEST_BRICK: f32 = 6.5
+/// Walls are thicker than any way that the ball goes in a step.
+priv const WALL: f32 = 1.0
+
+priv const BAT_HALF: math.Vec2 = math.Vec2 { x: 1.1, y: 0.14 }
+priv const BAT_HEIGHT: f32 = 8.5
+/// How fast keys and a stick move the bat, and how fast it gets to where a mouse or a finger wants it.
+priv const BAT_SPEED: f32 = 14.0
+priv const BAT_RUSH: f32 = 60.0
+
+priv const BALL: f32 = 0.16
+/// How much faster the ball gets each time that it meets the bat, and how fast it is at most.
+priv const FASTER: f32 = 1.02
+priv const FASTEST: f32 = 13.0
+/// How far to the side the ends of the bat send the ball, in radians from straight up.
+priv const AIM: f32 = 1.05
+/// The least part of its speed that goes up or down. A flatter ball would take for ever to come back.
+priv const LEAST_UPRIGHT: f32 = 0.28
+/// After so many seconds without a brick or the bat, each thing that the ball meets turns it a little by
+/// chance. So it does not go round between two bricks of steel for ever.
+priv const PATIENCE: f32 = 6.0
+priv const NUDGE: f32 = 0.35
+
+/// Steel that moves can press the ball against a wall. Once something is this near to its middle it is set
+/// free, below whatever holds it.
+priv const PRESSED: f32 = 0.08
+priv const LOOKS_BELOW: f32 = 0.1
+
+priv const LIVES: u32 = 3
+priv const MOST_LIVES: u32 = 5
+
+/// What a level says about a brick.
+@derive(Copy, std.Json)
+priv struct Brick {
+    points: u32 = 10
+    /// How often it has to be hit.
+    hits: u32 = 1
+    /// Whether it breaks at all. One of steel does not, and is not needed to win.
+    breaks: bool = true
+}
+
+/// What a level says about itself.
+@derive(std.Json)
+priv struct About {
+    title: str
+    /// Metres per second at the beginning.
+    speed: f32 = 6.0
+}
+
+@derive(Copy, Eq, Show)
+priv enum State {
+    /// The ball lies on the bat, and waits to be sent off.
+    Ready
+    Flying
+    /// Nothing goes on after these two.
+    Won
+    Lost
+}
+
+/// Something to be heard or seen.
+@derive(Copy)
+priv enum Event {
+    SentOff
+    Bat
+    Wall
+    /// How many bricks it was since the ball met the bat.
+    Broke { at: math.Vec2, brick: rubra.core.Entity, colour: rubra.core.Colour, streak: u32 }
+    Cracked { at: math.Vec2, brick: rubra.core.Entity }
+    Steel
+    Missed
+    Won
+}
+
+/// What the player wants of the bat.
+@derive(Copy)
+priv struct Wish {
+    /// Where a mouse or a finger points to.
+    to: Option<f32> = .None
+    /// From -1, left, to 1, right.
+    way: f32 = 0.0
+    sends_off: bool = false
+}
+
+/// A level that is played.
+priv struct Field {
+    stage: rubra.scene2d.Stage
+    ball: rubra.core.Entity
+    bat: rubra.core.Entity
+    bricks: rubra.core.Store<Brick>
+    /// How many bricks still have to be broken.
+    left: u64
+    score: u32
+    lives: u32
+    state: State
+    /// How fast the ball is, and how fast it was at the beginning.
+    speed: f32
+    first_speed: f32
+    streak: u32
+    /// Where the bat wants to be.
+    goal: f32
+    /// Seconds since the ball met a brick that breaks, or the bat.
+    quiet: f32
+    dice: rubra.core.Random
+    /// What happened in the last call of `go_on`.
+    events: Vec<Event>
+}
+
+/// A reader that knows what this game has in its levels.
+priv fn level_reader() -> rubra.core.LevelReader {
+    let reader = rubra.scene2d.level_reader()
+    reader.component<Brick>("brick")
+    reader.game<About>()
+    reader
+}
+
+/// What the player brings along from the level before. `seed` is for the little chance that there is.
+@derive(Copy)
+priv struct Run { score: u32 = 0, lives: u32 = LIVES, seed: u64 = 1 }
+
+/// Begins a level.
+priv fn new_field(
+    level: rubra.core.Level,
+    run: Run = Run {},
+    art: rubra.scene2d.Art = rubra.scene2d.Art.new(),
+) -> Field fails { rubra.core.BadLevel } {
+    check_level(level)?
+    let stage = rubra.scene2d.Stage.new()
+    let built = stage.build(level, art)?
+    let bricks: rubra.core.Store<Brick> = rubra.core.Store.new()
+    let left: u64 = 0
+    for i in 0..level.things.len() {
+        let .Some(brick) = level.component<Brick>(level.things[i], "brick") else { continue }
+        if brick.breaks { left += 1 }
+        let _ = bricks.insert(built.entities[i], brick)
+    }
+    // Every touch counts, however soft it is.
+    stage.world.hit_speed = 0.0
+    stage.world.gravity = math.Vec2.ZERO
+    add_walls(mut stage)
+    let speed = level.game<About>().speed
+    Field {
+        ball: add_ball(mut stage)
+        bat: add_bat(mut stage)
+        bricks: move bricks
+        left
+        score: run.score
+        lives: run.lives
+        state: .Ready
+        speed
+        first_speed: speed
+        streak: 0
+        goal: WIDE / 2.0
+        quiet: 0.0
+        dice: rubra.core.Random.new(run.seed)
+        events: []
+        stage: move stage
+    }
+}
+
+/// Finds what this game cannot play.
+priv fn check_level(level: rubra.core.Level) fails { rubra.core.BadLevel } {
+    let wrong: Vec<rubra.core.Mistake> = []
+    let speed = level.game<About>().speed
+    if !(speed >= 2.0 && speed <= FASTEST) {
+        wrong.push(level.mistake("game.speed", "\"game.speed\" goes from 2 to ${FASTEST.to_u64()}"))
+    }
+    let left: u64 = 0
+    for thing in level.things {
+        let .Some(brick) = level.component<Brick>(thing, "brick") else { continue }
+        if brick.breaks { left += 1 }
+        // A level is told about its first few, and not about hundreds.
+        if wrong.len() >= 5 { break }
+        if thing.at.x < 0.0 || thing.at.x > WIDE || thing.at.y < 0.0 || thing.at.y > LOWEST_BRICK {
+            let room = "from 0 to ${WIDE.to_u64()} and 0 to $LOWEST_BRICK"
+            let why = "this brick lies outside of the field, which goes $room"
+            wrong.push(level.mistake_in(thing, "at", why))
+        }
+        if brick.breaks && brick.hits == 0 {
+            wrong.push(level.mistake_in(thing, "brick.hits", "a brick has to be hit once at least"))
+        }
+    }
+    if left == 0 { wrong.push(level.mistake("game", "this level has no brick that breaks")) }
+    if !wrong.is_empty() { fail rubra.core.BadLevel.new(move wrong) }
+}
+
+/// Left, right and above. Below there is none.
+priv fn add_walls(mut stage: rubra.scene2d.Stage) {
+    let upright = math.Vec2.new(WALL / 2.0, HIGH)
+    let level = math.Vec2.new(WIDE / 2.0 + WALL, WALL / 2.0)
+    for (half, x, y) in [
+        (upright, -WALL / 2.0, HIGH / 2.0)
+        (upright, WIDE + WALL / 2.0, HIGH / 2.0)
+        (level, WIDE / 2.0, -WALL / 2.0)
+    ] {
+        let wall = rubra.physics2d.Body.fixed(.Box(half), math.Vec2.new(x, y))
+        stage.add(wall, rubra.scene2d.Look { is_hidden: true })
+    }
+}
+
+/// It keeps its speed whatever it meets, and never turns.
+priv fn add_ball(mut stage: rubra.scene2d.Stage) -> rubra.core.Entity {
+    let place = math.Vec2.new(WIDE / 2.0, resting_height())
+    let ball = rubra.physics2d.Body {
+        friction: 0.0
+        bounce: 1.0
+        locks: rubra.physics2d.Locks.UPRIGHT
+        is_ghost: true
+        may_sleep: false
+        ..rubra.physics2d.Body.loose(.Ball(BALL), place, 1000.0)
+    }
+    stage.add(ball, rubra.scene2d.Look { layer: 2 })
+}
+
+/// It holds only what comes from above, so that a ball beside it is not pressed against the wall.
+priv fn add_bat(mut stage: rubra.scene2d.Stage) -> rubra.core.Entity {
+    let round = rubra.physics2d.Polygon.rounded_box(BAT_HALF, BAT_HALF.y * 0.9)
+    let bat = rubra.physics2d.Body {
+        filter: rubra.physics2d.Filter.PLATFORM
+        ..rubra.physics2d.Body.driven(.Box(BAT_HALF), math.Vec2.new(WIDE / 2.0, BAT_HEIGHT))
+    }
+    let shows = rubra.scene2d.Shows.Shape(.Polygon(round))
+    stage.add(bat, rubra.scene2d.Look { shows, colour: rubra.core.Colour.SKY_BLUE, layer: 2 })
+}
+
+/// Where the ball lies on the bat.
+priv fn resting_height() -> f32 { BAT_HEIGHT - BAT_HALF.y - BALL }
+
+/// Where something is. The ball and the bat are always there.
+priv fn place_of(field: Field, entity: rubra.core.Entity) -> math.Vec2 {
+    field.stage.position(entity) ?? math.Vec2.ZERO
+}
+
+/// Lets seconds go by. `events` tells what happened in them.
+priv fn go_on(mut field: Field, wish: Wish, seconds: f32) {
+    field.events.clear()
+    if wish.sends_off && field.state == .Ready { send_off(mut field) }
+    if wish.to is .Some(x) { field.goal = x }
+    for _ in 0..field.stage.steps.advance(seconds) {
+        if field.state is .Won | .Lost { return }
+        move_bat(mut field, wish)
+        field.stage.step()
+        if field.state == .Flying { fly_on(mut field) }
+    }
+}
+
+/// Sends the ball off the bat, a little to the side on which there is more room.
+priv fn send_off(mut field: Field) {
+    let x = place_of(field, field.ball).x
+    let way = aimed(if x < WIDE / 2.0 { 0.45 } else { -0.45 })
+    let velocity = way.scale(field.speed)
+    let _ = field.stage.world.edit(field.ball) { mut body =>
+        body.is_ghost = false
+        body.velocity = velocity
+    }
+    field.state = .Flying
+    field.quiet = 0.0
+    field.events.push(.SentOff)
+}
+
+/// The way up that is turned aside by so many radians.
+priv fn aimed(angle: f32) -> math.Vec2 { math.Vec2.new(std.f32.sin(angle), -std.f32.cos(angle)) }
+
+priv fn move_bat(mut field: Field, wish: Wish) {
+    let step = field.stage.steps.step
+    let x = place_of(field, field.bat).x
+    let most = if wish.way == 0.0 { BAT_RUSH } else { BAT_SPEED }
+    if wish.way != 0.0 { field.goal = x + wish.way * BAT_SPEED * step }
+    field.goal = std.f32.clamp(field.goal, BAT_HALF.x, WIDE - BAT_HALF.x)
+    let speed = std.f32.clamp((field.goal - x) / step, -most, most)
+    let _ = field.stage.world.edit(field.bat, { mut body => body.velocity.x = speed })
+    if field.state != .Ready { return }
+    // The ball goes along with it.
+    let place = math.Vec2.new(x + speed * step, resting_height())
+    let _ = field.stage.world.edit(field.ball, { mut body => body.position = place })
+}
+
+/// What the ball did in this step.
+priv fn fly_on(mut field: Field) {
+    field.quiet += field.stage.steps.step
+    let .Some(body) = field.stage.world.body(field.ball) else { return }
+    let (place, velocity) = (body.position, body.velocity)
+    let way = velocity
+    let is_met = false
+    for hit in field.stage.hits {
+        if hit.a != field.ball && hit.b != field.ball { continue }
+        is_met = true
+        let other = if hit.a == field.ball { hit.b } else { hit.a }
+        if other == field.bat {
+            way = meet_bat(mut field, place.x)
+        } else {
+            meet_brick(mut field, other, hit.at)
+        }
+    }
+    if place.y > HIGH + BALL {
+        miss(mut field)
+        return
+    }
+    if field.left == 0 {
+        field.state = .Won
+        field.events.push(.Won)
+        return
+    }
+    if is_met && field.quiet > PATIENCE { way = turned_by(way, field.dice.between(-NUDGE, NUDGE)) }
+    let wanted = upright_enough(way).scale(field.speed)
+    if room_around(field, place) < PRESSED {
+        set_free(mut field, place)
+        wanted = math.Vec2.new(0.0, field.speed)
+    }
+    if wanted.distance(velocity) < 0.001 { return }
+    let _ = field.stage.world.edit(field.ball, { mut ball => ball.velocity = wanted })
+}
+
+/// How far it is from a place to the nearest thing that is not the ball.
+priv fn room_around(field: Field, place: math.Vec2) -> f32 {
+    let search = rubra.physics2d.Search { skip: .Some(field.ball) }
+    let far = 2.0 * BALL
+    if field.stage.world.nearest(place, far, search) is .Some(near) { near.distance } else { far }
+}
+
+/// Puts the ball to the next place straight below where there is room for it.
+priv fn set_free(mut field: Field, place: math.Vec2) {
+    let free = math.Vec2.new(std.f32.clamp(place.x, 2.0 * BALL, WIDE - 2.0 * BALL), place.y)
+    while free.y < HIGH && room_around(field, free) < BALL * 1.1 { free.y += LOOKS_BELOW }
+    let _ = field.stage.put(field.ball, free)
+}
+
+/// Where on the bat it is met says where the ball goes: from its ends it flies away flat.
+priv fn meet_bat(mut field: Field, x: f32) -> math.Vec2 {
+    let aside = (x - place_of(field, field.bat).x) / BAT_HALF.x
+    field.speed = std.f32.min(field.speed * FASTER, FASTEST)
+    field.streak = 0
+    field.quiet = 0.0
+    field.events.push(.Bat)
+    aimed(std.f32.clamp(aside, -1.0, 1.0) * AIM)
+}
+
+/// Whatever is no brick is a wall.
+priv fn meet_brick(mut field: Field, entity: rubra.core.Entity, at: math.Vec2) {
+    let .Some(brick) = field.bricks.get(entity) else { return field.events.push(.Wall) }
+    if !brick.breaks { return field.events.push(.Steel) }
+    field.quiet = 0.0
+    if brick.hits > 1 {
+        let _ = field.bricks.edit(entity, { mut own => own.hits -= 1 })
+        return field.events.push(.Cracked { at, brick: entity })
+    }
+    field.score += brick.points
+    field.streak += 1
+    field.left -= 1
+    let colour = rubra.core.Colour.WHITE
+    if field.stage.looks.get(entity) is .Some(look) { colour = look.colour }
+    field.events.push(.Broke { at, brick: entity, colour, streak: field.streak })
+    let _ = field.bricks.remove(entity)
+    let _ = field.stage.take_away(entity)
+}
+
+/// The ball is gone. The next one lies on the bat, if there is one, and is as slow as the first.
+priv fn miss(mut field: Field) {
+    field.lives -= 1
+    field.state = if field.lives == 0 { .Lost } else { .Ready }
+    field.speed = field.first_speed
+    field.streak = 0
+    field.events.push(.Missed)
+    let place = math.Vec2.new(place_of(field, field.bat).x, resting_height())
+    let _ = field.stage.put(field.ball, place)
+    let _ = field.stage.world.edit(field.ball, { mut body => body.is_ghost = true })
+}
+
+/// The same way with a length of 1, and never so flat that the ball does not come back.
+priv fn upright_enough(way: math.Vec2) -> math.Vec2 {
+    let .Some(along) = way.try_normalize() else { return math.Vec2.Y }
+    if std.f32.abs(along.y) >= LEAST_UPRIGHT { return along }
+    let across = std.f32.sqrt(1.0 - LEAST_UPRIGHT * LEAST_UPRIGHT)
+    let y = if along.y < 0.0 { -LEAST_UPRIGHT } else { LEAST_UPRIGHT }
+    math.Vec2.new(std.f32.copysign(across, along.x), y)
+}
+
+priv fn turned_by(way: math.Vec2, angle: f32) -> math.Vec2 {
+    let (sin, cos) = std.f32.sin_cos(angle)
+    math.Vec2.new(way.x * cos - way.y * sin, way.x * sin + way.y * cos)
+}

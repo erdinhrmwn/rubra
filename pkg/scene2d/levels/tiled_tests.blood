@@ -1,0 +1,178 @@
+/// Maps from Tiled, and prefabs with parts.
+namespace rubra.scene2d
+
+/// The level around the map of `rubra.core`.
+priv const AROUND: str = """
+rubra = 1
+flat = true
+[tile.stone]
+solid = "full"
+material = "concrete"
+[tile.plank]
+solid = "platform"
+[prefab.coin]
+coin.worth = 5
+[prefab.coin.part.glow]
+at = [0, -1]
+[map.ground]
+file = "maps/ground.tmj"
+tile = 1
+at = [0, 0]
+"""
+
+priv fn tiled_level(map: str) -> rubra.core.Level fails { rubra.core.BadLevel } {
+    let files = rubra.core.MemoryFiles.new()
+    files.put("levels/a.toml", std.bytes.of_str(AROUND.trim()))
+    // This one names a model, as it belongs to the tests of another package.
+    files.put("maps/ground.tmj", std.bytes.of_str(map.replace("look.model", "look.picture")))
+    let read = provide { rubra.core.Files.Memory(files) } { try test_reader().read("levels/a.toml") }
+    files.close()
+    read?
+}
+
+/// A picture with a margin of 2 dots and 2 between its small ones, each in a grey of its own.
+priv fn yard_dots(wide: u64, high: u64) -> rubra.draw2d.Dots {
+    let dots = rubra.draw2d.Dots.new(wide, high)
+    for y in 0..high {
+        for x in 0..wide {
+            let (column, row) = (x / 18, y / 18)
+            let is_between = x % 18 < 2 || y % 18 < 2
+            let grey = if is_between { 255u64 } else { (row * 4 + column) * 20 }
+            let part = grey.to_u8()
+            dots.set(x, y, rubra.core.Colour.new(part, part, part))
+        }
+    }
+    dots
+}
+
+/// A corner of something square on the sheet: 0 or 1 from left to right, and from top to bottom.
+priv fn corner_at(corners: [rubra.draw2d.CornerOnCard], first: u64, is_right: bool) -> (u32, u32) {
+    let all = [ std.simd.f32x4.to_array(corners[first + i].place_and_uv) for i in 0..4u64 ]
+    let (left, top, u, v) = (all[0][0], all[0][1], all[0][2], all[0][3])
+    for one in all {
+        left = std.f32.min(left, one[0])
+        top = std.f32.min(top, one[1])
+        u = if is_right { std.f32.max(u, one[2]) } else { std.f32.min(u, one[2]) }
+        v = std.f32.min(v, one[3])
+    }
+    for one in all {
+        if one[2] != u || one[3] != v { continue }
+        return (if one[0] > left { 1 } else { 0 }, if one[1] > top { 1 } else { 0 })
+    }
+    (9, 9)
+}
+
+test "game.levels: tiles from Tiled are seen in all eight ways that they can lie" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/core/testdata/ground.tmj")? }
+    let level = tiled_level(text)?
+    let (stage, sheet) = (Stage.new(), rubra.draw2d.Sheet.new(1200.0, 1200.0))
+    let image = yard_dots(74, 38).keep(mut sheet)
+    let art = Art.new()
+    for name in art.wants(level) { art.give(level, mut sheet, name, image) }
+    let built = stage.build(level, art)?
+    assert built.maps.len() == 2 && built.notes.is_empty()
+    stage.draw(rubra.draw2d.Camera.new(vec(3.0, 1.5)), mut sheet)
+    // Two planks and six in the lower row, a coin in layer 0, and then the eight leaves in layer 1.
+    let corners = sheet.kept_corners()
+    assert corners.len == (8 + 1 + 8) * 4
+    // Where the upper left corner of the picture is, and then its upper right one. Swapped across, swapped
+    // down, along the line from the upper left to the lower right, that and across, that and down, across and
+    // down, all three, and as it is.
+    let expected: [((u32, u32), (u32, u32)); 8] = [
+        ((1, 0), (0, 0)), ((0, 1), (1, 1)), ((0, 0), (0, 1)), ((1, 0), (1, 1))
+        ((0, 1), (0, 0)), ((1, 1), (0, 1)), ((1, 1), (1, 0)), ((0, 0), (1, 0))
+    ]
+    for i in 0..8u64 {
+        let first = (8 + 1 + i) * 4
+        assert corner_at(corners, first, false) == expected[i].0
+        assert corner_at(corners, first, true) == expected[i].1
+    }
+
+    // Stone is solid, planks are a platform, and the leaves half a tile beside it only seen.
+    let hits = [ stage.world.raycast(vec(x, -5.0), math.Vec2.Y) for x in [0.5f32, 2.5, 4.5] ]
+    let .Some(plank) = hits[0] else { assert false; return }
+    let .Some(stone) = hits[2] else { assert false; return }
+    assert std.f32.abs(plank.at.y - 1.0) < 1e-4 && std.f32.abs(stone.at.y - 2.0) < 1e-4 && hits[1].is_none()
+    assert stone.material == rubra.physics2d.Material.CONCRETE
+}
+
+test "game.levels: small pictures are found between a margin and gaps, also without a margin at the end" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/core/testdata/ground.tmj")? }
+    let level = tiled_level(text)?
+    for (wide, high) in [(74u64, 38u64), (72, 36)] {
+        let sheet = rubra.draw2d.Sheet.new()
+        let image = yard_dots(wide, high).keep(mut sheet)
+        let art = Art.new()
+        art.give(level, mut sheet, level.sheets[0].picture, image)
+        let parts = parts_of(art, level.sheets[0]).get()?
+        assert parts.areas.len() == 8
+        let kept: view rubra.draw2d.KeptImage = sheet.kept_images()[parts.image.number()]
+        for i in 0..8u64 {
+            let area = parts.areas[i]
+            for (x, y) in [(area.x, area.y), (area.x + 15.0, area.y + 15.0)] {
+                assert kept.dots[(y.to_u64() * kept.wide + x.to_u64()) * 4].to_u64() == i * 20
+            }
+        }
+    }
+}
+
+test "draw2d.tiles: a tile is turned and mirrored on top of how its kind lies already" {
+    let stage = Stage.new()
+    let sheet = rubra.draw2d.Sheet.new(1200.0, 1200.0)
+    let parts = sheet.keep_parts(yard_dots(74, 38), rubra.draw2d.grid(74, 38, 16, 16, 2, 2))
+    let set = stage.keep_tiles(rubra.draw2d.TileSet.new(move parts))
+    // Its upper left corner lies at the upper right.
+    let own = rubra.draw2d.Tile { number: 1, quarters: 1 }
+    let kind = stage.add_tile(TileKind { picture: .Some(TilePicture { from: set, tile: own }) })
+    let map = Map.new(4, 1)
+    map.set(0, 0, kind)
+    map.set(1, 0, kind, 1)
+    map.set(2, 0, kind, 0, true)
+    map.set(3, 0, kind)
+    let ground = stage.add_map(move map, math.Vec2.ZERO)
+    // The same tile that is only turned is a change too.
+    let _ = stage.maps.edit(ground, { mut one => one.set(3, 0, kind, 3) })
+    stage.draw(rubra.draw2d.Camera.new(), mut sheet)
+    let corners = sheet.kept_corners()
+    let expected: [((u32, u32), (u32, u32)); 4] = [
+        ((1, 0), (1, 1)), ((1, 1), (0, 1)), ((0, 0), (0, 1)), ((0, 0), (1, 0))
+    ]
+    for i in 0..4u64 {
+        assert corner_at(corners, i * 4, false) == expected[i].0
+        assert corner_at(corners, i * 4, true) == expected[i].1
+    }
+}
+
+test "game.prefabs: a lamp and a sign on a cart go along with it, each with its own changes" {
+    let level = flat_level(
+        """
+        [prefab.cart]
+        body = { box = [2, 0.4], kind = "driven" }
+        path = { stops = [[6, 0]], speed = 2 }
+        [prefab.cart.part.lamp]
+        at = [0, -1]
+        look = { ball = 0.2, colour = "gold" }
+        [prefab.cart.part.sign]
+        on = "lamp"
+        at = [0.5, 0]
+        body = { box = [0.5, 0.5] }
+        [thing.first]
+        is = "cart"
+        [thing.second]
+        is = "cart"
+        at = [0, 5]
+        turn = 90
+        part.lamp.look.colour = "red"
+        """,
+    )?
+    let stage = Stage.new()
+    let built = stage.build(level)?
+    let (lamp, sign) = (built.find(level, "first/lamp").get()?, built.find(level, "first/sign").get()?)
+    let other = built.find(level, "second/lamp").get()?
+    steps(mut stage, 60)
+    assert is_near(where_is(stage, lamp), vec(2.0, -1.0)) && is_near(where_is(stage, sign), vec(2.5, -1.0))
+    // What was above the cart is to its right once that is turned by a quarter.
+    assert is_near(where_is(stage, other), vec(3.0, 5.0)) && is_solid(stage, sign)
+    assert stage.looks.get(lamp).get()?.colour == GOLD && stage.looks.get(other).get()?.colour == RED
+    assert stage.take_away(built.find(level, "first").get()?) && !stage.has(sign)
+}

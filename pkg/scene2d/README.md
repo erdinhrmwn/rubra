@@ -203,6 +203,8 @@ let built = stage.build(level, art) catch { rubra.core.BadLevel { .. } => return
 
 Keep `art` beside the stage. For the next level `wants` names only what is new.
 
+Maps that were painted in [Tiled](https://www.mapeditor.org) need nothing more: each of their layers is a map of its own, with tiles as they were turned and mirrored there.
+
 - The first map lies in layer 0, the second in layer 1 and so on. A thing lies in front of the map in its own layer, so with a `layer` of 1 it is seen between the second and the third.
 - A thing that has a `body` and an `area` has both. The area is somebody of its own on the stage, and `stage.thing_of(visit.area)` is the thing that it belongs to. It can be asked for any visit.
 - Areas notice who runs, and loose things, which have the layer `"prop"` when a level says none.
