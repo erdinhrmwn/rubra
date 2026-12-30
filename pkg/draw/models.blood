@@ -1,9 +1,9 @@
 /// Whole models from files: with their materials and pictures, in any pose, and simpler far away.
 namespace rubra.draw
 
-/// A model that was given to a picture with `keep_model`.
+/// A model that was given to a picture with `keep_model`, and stays there until `drop_model`.
 @derive(Copy, Eq)
-pub struct ModelId { index: u32 }
+pub struct ModelId { index: u32, generation: u32 }
 
 /// What is needed to draw a model. Its corners and pictures are kept with those of everything else.
 priv struct KeptModel {
@@ -18,6 +18,12 @@ priv struct KeptModel {
     radius: f32
     /// Room for the bones of one part.
     bones: Vec<math.Mat4>
+    /// What was kept for it, and goes with it.
+    meshes: Vec<MeshId> = []
+    materials: Vec<MaterialId> = []
+    images: Vec<ImageId> = []
+    generation: u32 = 0
+    is_free: bool = false
 }
 
 @derive(Copy)
@@ -116,8 +122,38 @@ pub fn Picture.keep_ready_model(mut picture: Picture, move ready: ReadyModel) ->
         kept.parts[i].mesh = meshes[mesh]
         if material < materials.len() { kept.parts[i].material = materials[material] }
     }
+    kept.meshes = move meshes
+    kept.materials = move materials
+    kept.images = move images
+    if picture.free_models.try_pop() is .Some(index) {
+        let generation = picture.models[index.to_u64()].generation
+        kept.generation = generation
+        picture.models[index.to_u64()] = move kept
+        return ModelId { index, generation }
+    }
     picture.models.push(move kept)
-    ModelId { index: (picture.models.len() - 1).to_u32() }
+    ModelId { index: (picture.models.len() - 1).to_u32(), generation: 0 }
+}
+
+/// Forgets a model with its meshes, materials and pictures. Its number is of no use from then on, and drawing
+/// it shows nothing. Returns whether it was there.
+pub fn Picture.drop_model(mut picture: Picture, id: ModelId) -> bool {
+    if !picture.has_model(id) { return false }
+    let nothing = no_model()
+    nothing.generation = id.generation.wrapping_add(1)
+    nothing.is_free = true
+    let gone = std.mem.replace(mut picture.models[id.index.to_u64()], move nothing)
+    for one in gone.meshes { let _ = picture.drop(one) }
+    for one in gone.materials { let _ = picture.drop_material(one) }
+    for one in gone.images { let _ = picture.drop_image(one) }
+    picture.free_models.push(id.index)
+    true
+}
+
+/// Whether a model is still kept.
+pub fn Picture.has_model(picture: Picture, id: ModelId) -> bool {
+    let .Some(kept) = picture.models.get_view(id.index.to_u64()) else { return false }
+    kept.generation == id.generation && !kept.is_free
 }
 
 /// Keeps a model with all its materials and pictures. What it asks for is that of `ready_model`. It takes a
@@ -144,6 +180,7 @@ pub fn Picture.model(
     colour: rubra.core.Colour = rubra.core.Colour.WHITE,
     level: u64 = 0,
 ) requires id.index.to_u64() < picture.models.len() {
+    if !picture.has_model(id) { return }
     // The model is taken out while its parts are drawn, and put back.
     let kept = std.mem.replace(mut picture.models[id.index.to_u64()], no_model())
     draw_parts(mut picture, mut kept, .None, placing.to_mat4(), colour, level)
@@ -154,7 +191,7 @@ pub fn Picture.model(
 /// was missing or is another one by now, and the figure was read elsewhere. Then `Picture.model` still draws
 /// it.
 pub fn Picture.fits(picture: Picture, id: ModelId, pose: rubra.model.Pose) -> bool {
-    if id.index.to_u64() >= picture.models.len() { return false }
+    if !picture.has_model(id) { return false }
     let kept: view KeptModel = picture.models[id.index.to_u64()]
     pose.in_model.len() == kept.rest.len() && pose.shapes.len() == kept.shapes.len()
 }
@@ -162,7 +199,8 @@ pub fn Picture.fits(picture: Picture, id: ModelId, pose: rubra.model.Pose) -> bo
 /// Draws a model in this frame in a pose. Each figure may have a pose of its own, and all of them are still
 /// drawn at once. The pose has to be one of this model, see `rubra.model.Player.pose`.
 ///
-/// `level` is the version that `level_for` chose, or 0 for the full one.
+/// `level` is the version that `level_for` chose, or 0 for the full one. Of a model that was dropped nothing
+/// is seen.
 pub fn Picture.figure(
     mut picture: Picture,
     id: ModelId,
@@ -171,10 +209,11 @@ pub fn Picture.figure(
     colour: rubra.core.Colour = rubra.core.Colour.WHITE,
     level: u64 = 0,
 ) requires
-    id.index.to_u64() < picture.models.len()
-    && pose.in_model.len() == picture.models[id.index.to_u64()].rest.len()
+    !picture.has_model(id)
+    || pose.in_model.len() == picture.models[id.index.to_u64()].rest.len()
     && pose.shapes.len() == picture.models[id.index.to_u64()].shapes.len()
 {
+    if !picture.has_model(id) { return }
     let kept = std.mem.replace(mut picture.models[id.index.to_u64()], no_model())
     draw_parts(mut picture, mut kept, .Some(pose), placing.to_mat4(), colour, level)
     picture.models[id.index.to_u64()] = move kept
@@ -194,6 +233,7 @@ pub fn Picture.level_for(
     before: u64 = 0,
     dots_high: f32 = 1080.0,
 ) -> u64 requires id.index.to_u64() < picture.models.len() {
+    if !picture.has_model(id) { return 0 }
     let kept: view KeptModel = picture.models[id.index.to_u64()]
     let size = placing.scale.abs()
     let largest = std.f32.max(size.x, std.f32.max(size.y, size.z))

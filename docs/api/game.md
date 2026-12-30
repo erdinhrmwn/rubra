@@ -219,6 +219,16 @@ pub fn Assets.has(assets: Assets, name: str) -> bool
 Whether something with this name is there already, so that asking for it costs no time. What stands in for
 a missing one counts as well.
 
+## Assets.forget
+
+```blood
+pub fn Assets.forget(mut assets: Assets, mut picture: rubra.draw.Picture, name: str) -> bool
+```
+
+Lets go of a model and of a picture for something in 3D with this name, such as those of a level that is
+over. Their memory is free again, and asking for the name reads the file once more. Returns whether there
+was one.
+
 ## Assets.receive
 
 ```blood

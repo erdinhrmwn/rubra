@@ -90,6 +90,23 @@ picture.figure(hero, pose, placing, rubra.core.Colour.WHITE, level)
 | Made ready beside the game | `ready_model` and `ready_file` do all that takes long without a `Picture`, so a helper can call them, and `keep_ready_model` and `keep_ready` hand over. `rubra.game.Wanted` does it by the name of a file |
 | Pictures in files of their own | `keep_model(model, [], [("bricks.png", bytes)])` |
 
+## What is let go of
+
+Everything that is kept stays until it is dropped: `drop` for a mesh, `drop_image`, `drop_material`, `drop_shader`, and `drop_model` for a model with all that came with it. The memory of the game is free at once, and that
+of the card a second later.
+
+<!-- at hand: mut picture: rubra.draw.Picture, castle: rubra.draw.ModelId, bark: rubra.draw.ImageId, trunk: rubra.draw.MaterialId -->
+```blood
+let _ = picture.drop_model(castle)
+let _ = picture.drop_material(trunk)
+let _ = picture.drop_image(bark)
+// Its number is of no use any more, and never means what takes its place.
+assert !picture.has_model(castle)
+```
+
+Nothing breaks when something that was dropped is still used. A material goes on without its picture or its shader, a thing whose material is gone looks as with `UNLIT`, a model that is gone shows nothing, and a sky is plain. The same
+shader kept twice goes with the second drop. `rubra.game.Assets.forget` drops by the name of the file.
+
 ## Glass, sparks and marks
 
 A material with `see_through: .Blended` lets shine through what is behind it, as far as its colour is not solid. Such things are sorted by themselves, the furthest first. `Extras` say more about
@@ -325,5 +342,5 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 8c | `draw.terrain`, `draw.scatter`, `draw.release`, `draw.lamp-shadows`, `draw.reflections` |
+| 8c | `draw.terrain`, `draw.scatter`, `draw.lamp-shadows`, `draw.reflections` |
 | 18 | `draw.far-groups`, `draw.hidden`, `draw.far-shadows`, `draw.grass`, `draw.weather` |

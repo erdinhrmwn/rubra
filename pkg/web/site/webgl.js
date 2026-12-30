@@ -134,14 +134,17 @@ const makers = {
         const isPressed = how.primitive.unclippedDepth === true;
         const program = programFor(how, isPressed);
         const [colour] = how.fragment?.targets ?? [];
-        return { ...program, colour, depth: how.depthStencil, side: how.primitive.cullMode ?? "none", lists: how.vertex.buffers ?? [], letGo() {} };
+        return { ...program, colour, depth: how.depthStencil, side: how.primitive.cullMode ?? "none", lists: how.vertex.buffers ?? [], letGo: () => leave(program) };
     },
 };
 
 /** A program with its places. Pipelines that only mix colours in another way share one. */
 function programFor(how, isPressed) {
     const name = `${isPressed}${how.corners}${how.dots}`;
-    if (programs.has(name)) return programs.get(name);
+    if (programs.has(name)) {
+        programs.get(name).users.count += 1;
+        return programs.get(name);
+    }
     const known = [isPressed && !extras.pressed ? "#define PRESSED\n" : "", extras.clip ? "#define ZERO_TO_ONE\n" : ""];
     const program = gl.createProgram();
     for (const [kind, code] of [[gl.VERTEX_SHADER, how.corners], [gl.FRAGMENT_SHADER, how.dots]]) {
@@ -166,9 +169,17 @@ function programFor(how, isPressed) {
         gl.uniform1i(gl.getUniformLocation(program, called), unit);
         return { wants, number, sampler, unit: unit++ };
     });
-    const made = { program, places, isPressed, first: gl.getUniformLocation(program, "first_thing") };
+    const made = { program, places, isPressed, first: gl.getUniformLocation(program, "first_thing"), name, users: { count: 1 } };
     programs.set(name, made);
     return made;
+}
+
+/** The last pipeline that leaves a program takes it off the card. */
+function leave({ program, name, users }) {
+    users.count -= 1;
+    if (users.count > 0) return;
+    programs.delete(name);
+    gl.deleteProgram(program);
 }
 
 function make(at, count) {

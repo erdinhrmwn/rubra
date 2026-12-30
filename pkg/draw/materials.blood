@@ -16,19 +16,28 @@ priv const PICTURES_FOR_EYES: [u64; 3] = [0, 4, 6]
 /// surface. Water and glass throw back 0.02 and 0.04.
 priv const LEAST_MIRROR: f32 = 0.02
 
-/// A material that was given to a picture with `keep_material`.
+/// The place of the first picture among those numbers, how many there are for each, and which of them says
+/// whether it is there.
+priv const FIRST_USE: u64 = 24
+priv const NUMBERS_OF_USE: u64 = 8
+priv const IS_THERE_IN_USE: u64 = 3
+
+/// A material that was given to a picture with `keep_material`, and stays there until `drop_material`.
 @derive(Copy, Eq)
-pub struct MaterialId { index: u32 }
+pub struct MaterialId { index: u32, generation: u32 }
 
 /// What things are made of when a game does not say: something like paint, neither shiny nor dull.
-pub const PLAIN: MaterialId = MaterialId { index: 0 }
+pub const PLAIN: MaterialId = MaterialId { index: 0, generation: 0 }
 
 /// Shows a colour as it is, without any light on it, and lets what is behind shine through where it is not
 /// solid.
-pub const UNLIT: MaterialId = MaterialId { index: 1 }
+pub const UNLIT: MaterialId = MaterialId { index: 1, generation: 0 }
 
 /// Adds its colour to what is behind it, as sparks and flames do.
-pub const SHINING: MaterialId = MaterialId { index: 2 }
+pub const SHINING: MaterialId = MaterialId { index: 2, generation: 0 }
+
+/// These belong to every picture, and are never dropped.
+priv const OWN_MATERIALS: u32 = 3
 
 /// How a picture lies on a thing, for the card.
 @derive(Copy, Eq)
@@ -62,6 +71,8 @@ pub struct KeptMaterial {
     pub shader: Option<ShaderId>
     /// Whether it throws a shadow while it is solid. What has no light on it does not.
     pub throws_shadow: bool
+    priv generation: u32 = 0
+    priv is_there: bool = true
 }
 
 /// What a material is when nothing is said about it.
@@ -81,6 +92,8 @@ pub fn Picture.keep_material(
     extras: Extras = Extras {},
 ) -> MaterialId {
     let states = extras.states ?? states_of(material)
+    let shader = extras.shader
+    if shader is .Some(own) && !picture.has_shader(own) { shader = .None }
     let is_added: f32 = if states.mixing == .Added { 1.0 } else { 0.0 }
     let numbers: Vec<f32> = Vec.with_capacity(NUMBERS_OF_MATERIAL)
     let cut = if material.see_through is .CutOut(least) { least } else { 0.0 }
@@ -111,9 +124,10 @@ pub fn Picture.keep_material(
         material.coat_bumps_picture
     ]
     let kept: [Option<ImageUse>; 10] = [.None; 10]
-    let pictures_used: PicturesUsed = if extras.shader.is_some() { .All } else { .Nothing }
+    let pictures_used: PicturesUsed = if shader.is_some() { .All } else { .Nothing }
     for i in 0..PICTURES_OF_MATERIAL {
         let is_there = uses[i] is .Some(one) && one.picture < images.len()
+            && picture.has_image(images[one.picture])
         push_use(mut numbers, uses[i] ?? rubra.model.PictureUse { picture: 0 }, is_there)
         if !is_there { continue }
         let .Some(one) = uses[i] else { continue }
@@ -130,15 +144,55 @@ pub fn Picture.keep_material(
         }
     }
     for four in extras.values { push_four(mut numbers, four) }
-    picture.materials.push(KeptMaterial {
+    let made = KeptMaterial {
         numbers
         images: kept
         pictures_used
         states
-        shader: extras.shader
+        shader
         throws_shadow: !material.is_unlit
-    })
-    MaterialId { index: (picture.materials.len() - 1).to_u32() }
+    }
+    if picture.free_materials.try_pop() is .Some(index) {
+        let generation = picture.materials[index.to_u64()].generation
+        made.generation = generation
+        picture.materials[index.to_u64()] = move made
+        return MaterialId { index, generation }
+    }
+    picture.materials.push(move made)
+    MaterialId { index: (picture.materials.len() - 1).to_u32(), generation: 0 }
+}
+
+/// Forgets a material. Its number is of no use from then on: what is still drawn with it looks as with
+/// `UNLIT`. Its pictures and its shader stay, as others may have them too. Returns whether it was there, and
+/// `PLAIN`, `UNLIT` and `SHINING` never go.
+pub fn Picture.drop_material(mut picture: Picture, id: MaterialId) -> bool {
+    if id.index < OWN_MATERIALS || !picture.has_material(id) { return false }
+    let nothing = picture.materials[UNLIT.index.to_u64()].clone()
+    nothing.generation = id.generation.wrapping_add(1)
+    nothing.is_there = false
+    picture.materials[id.index.to_u64()] = move nothing
+    picture.free_materials.push(id.index)
+    true
+}
+
+/// Whether a material is still kept.
+pub fn Picture.has_material(picture: Picture, id: MaterialId) -> bool {
+    let .Some(kept) = picture.materials.get_view(id.index.to_u64()) else { return false }
+    kept.is_there && kept.generation == id.generation
+}
+
+/// The place of a material, or of `UNLIT` when it was dropped.
+priv fn place_of(picture: Picture, id: MaterialId) -> u32 {
+    if picture.has_material(id) { id.index } else { UNLIT.index }
+}
+
+/// Goes on without a picture that is dropped, as if there had never been one.
+priv fn lose_image(mut material: KeptMaterial, id: ImageId) {
+    for i in 0..PICTURES_OF_MATERIAL {
+        if !(material.images[i] is .Some(use) && use.image == id) { continue }
+        material.images[i] = .None
+        material.numbers[FIRST_USE + i * NUMBERS_OF_USE + IS_THERE_IN_USE] = 0.0
+    }
 }
 
 /// Where in a picture a place on a thing lies: two rows for x and y. Behind the first is whether there is a

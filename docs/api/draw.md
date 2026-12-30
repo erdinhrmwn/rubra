@@ -173,11 +173,11 @@ What comes now lies in the world again.
 
 ```blood
 @derive(Copy, Eq)
-pub struct ImageId { index: u32 }
+pub struct ImageId { index: u32, generation: u32 }
 ```
 
 A picture for materials or for the sky, which was given to a `Picture` with `keep_dots`, `keep_file` or
-`keep_packed`.
+`keep_packed`, and stays there until `drop_image`.
 
 ## KeptImage
 
@@ -256,6 +256,23 @@ Keeps a picture that was made ready.
 let bark = picture.keep_ready(rubra.draw.ready_file(file)?)
 ```
 
+## Picture.drop_image
+
+```blood
+pub fn Picture.drop_image(mut picture: Picture, id: ImageId) -> bool
+```
+
+Forgets a picture, so that its memory is free again. Its number is of no use from then on. Materials that
+had it go on without it, and a sky of it is plain. Returns whether it was there.
+
+## Picture.has_image
+
+```blood
+pub fn Picture.has_image(picture: Picture, id: ImageId) -> bool
+```
+
+Whether a picture is still kept.
+
 ## Picture.keep_dots
 
 ```blood
@@ -326,6 +343,14 @@ pub fn ImageId.number(id: ImageId) -> u64
 ```
 
 The place of a picture among those that are kept.
+
+## Picture.needs_image
+
+```blood
+pub fn Picture.needs_image(picture: Picture, mark: u64) -> bool
+```
+
+Whether any picture that is kept looks like this, for a card that wants to know what it may let go of.
 
 ## MOST_LAMPS
 
@@ -885,7 +910,7 @@ How many marks there is room for.
 ```blood
 pub fn Marks.draw(mut marks: Marks, mut picture: Picture, material: MaterialId = UNLIT) requires
     material.index.to_u64() < picture.materials.len()
-    && picture.materials[material.index.to_u64()].states.mixing != .Solid
+    && picture.materials[place_of(picture, material).to_u64()].states.mixing != .Solid
 
 ```
 
@@ -902,7 +927,7 @@ pub fn Marks.draw_on_ground(
     material: MaterialId = UNLIT,
 ) requires
     material.index.to_u64() < picture.materials.len()
-    && picture.materials[material.index.to_u64()].states.mixing != .Solid
+    && picture.materials[place_of(picture, material).to_u64()].states.mixing != .Solid
 
 ```
 
@@ -937,15 +962,15 @@ cards have few of them.
 
 ```blood
 @derive(Copy, Eq)
-pub struct MaterialId { index: u32 }
+pub struct MaterialId { index: u32, generation: u32 }
 ```
 
-A material that was given to a picture with `keep_material`.
+A material that was given to a picture with `keep_material`, and stays there until `drop_material`.
 
 ## PLAIN
 
 ```blood
-pub const PLAIN: MaterialId = MaterialId { index: 0 }
+pub const PLAIN: MaterialId = MaterialId { index: 0, generation: 0 }
 ```
 
 What things are made of when a game does not say: something like paint, neither shiny nor dull.
@@ -953,7 +978,7 @@ What things are made of when a game does not say: something like paint, neither 
 ## UNLIT
 
 ```blood
-pub const UNLIT: MaterialId = MaterialId { index: 1 }
+pub const UNLIT: MaterialId = MaterialId { index: 1, generation: 0 }
 ```
 
 Shows a colour as it is, without any light on it, and lets what is behind shine through where it is not
@@ -962,7 +987,7 @@ solid.
 ## SHINING
 
 ```blood
-pub const SHINING: MaterialId = MaterialId { index: 2 }
+pub const SHINING: MaterialId = MaterialId { index: 2, generation: 0 }
 ```
 
 Adds its colour to what is behind it, as sparks and flames do.
@@ -1045,6 +1070,24 @@ picture.mesh(sword, placing, rubra.core.Colour.WHITE, steel)
 `images` are the pictures that the material names by their numbers, and `extras` how it is mixed with what
 is behind it, or a shader of the game.
 
+## Picture.drop_material
+
+```blood
+pub fn Picture.drop_material(mut picture: Picture, id: MaterialId) -> bool
+```
+
+Forgets a material. Its number is of no use from then on: what is still drawn with it looks as with
+`UNLIT`. Its pictures and its shader stay, as others may have them too. Returns whether it was there, and
+`PLAIN`, `UNLIT` and `SHINING` never go.
+
+## Picture.has_material
+
+```blood
+pub fn Picture.has_material(picture: Picture, id: MaterialId) -> bool
+```
+
+Whether a material is still kept.
+
 ## image_place
 
 ```blood
@@ -1084,10 +1127,10 @@ All materials that are kept, for the package that draws.
 
 ```blood
 @derive(Copy, Eq)
-pub struct ModelId { index: u32 }
+pub struct ModelId { index: u32, generation: u32 }
 ```
 
-A model that was given to a picture with `keep_model`.
+A model that was given to a picture with `keep_model`, and stays there until `drop_model`.
 
 ## ReadyModel
 
@@ -1122,6 +1165,23 @@ pub fn Picture.keep_ready_model(mut picture: Picture, move ready: ReadyModel) ->
 ```
 
 Keeps a model that was made ready, so that any number of figures can be drawn with it.
+
+## Picture.drop_model
+
+```blood
+pub fn Picture.drop_model(mut picture: Picture, id: ModelId) -> bool
+```
+
+Forgets a model with its meshes, materials and pictures. Its number is of no use from then on, and drawing
+it shows nothing. Returns whether it was there.
+
+## Picture.has_model
+
+```blood
+pub fn Picture.has_model(picture: Picture, id: ModelId) -> bool
+```
+
+Whether a model is still kept.
 
 ## Picture.keep_model
 
@@ -1179,8 +1239,8 @@ pub fn Picture.figure(
     colour: rubra.core.Colour = rubra.core.Colour.WHITE,
     level: u64 = 0,
 ) requires
-    id.index.to_u64() < picture.models.len()
-    && pose.in_model.len() == picture.models[id.index.to_u64()].rest.len()
+    !picture.has_model(id)
+    || pose.in_model.len() == picture.models[id.index.to_u64()].rest.len()
     && pose.shapes.len() == picture.models[id.index.to_u64()].shapes.len()
 
 ```
@@ -1188,7 +1248,8 @@ pub fn Picture.figure(
 Draws a model in this frame in a pose. Each figure may have a pose of its own, and all of them are still
 drawn at once. The pose has to be one of this model, see `rubra.model.Player.pose`.
 
-`level` is the version that `level_for` chose, or 0 for the full one.
+`level` is the version that `level_for` chose, or 0 for the full one. Of a model that was dropped nothing
+is seen.
 
 ## Picture.level_for
 
@@ -2263,6 +2324,14 @@ pub enum FogBy {
 
 How fog grows with distance.
 
+## Picture.colour_behind
+
+```blood
+pub fn Picture.colour_behind(picture: Picture) -> rubra.core.Colour
+```
+
+The colour that is there before anything is drawn: that of a plain sky, and black below any other.
+
 ## Mixing
 
 ```blood
@@ -2321,7 +2390,7 @@ What fits a material when a game says nothing else.
 
 ```blood
 @derive(Copy, Eq, Hash)
-pub struct ShaderId { index: u32 }
+pub struct ShaderId { index: u32, generation: u32 }
 ```
 
 A shader of the game's own, which was given to a picture with `keep_shader`.
@@ -2386,6 +2455,23 @@ changes slowly from place to place, `sky_in(way, rough)` what the sky looks like
 `depth_behind(seen)` how many metres from the eye the solid things behind a dot are, for something that is
 seen through. A mistake is told with its line in `source`.
 
+## Picture.drop_shader
+
+```blood
+pub fn Picture.drop_shader(mut picture: Picture, id: ShaderId) -> bool
+```
+
+Forgets a shader of the game. Materials that had it go on without it. When the same text was kept several
+times, it goes with the last of them. Returns whether it was there.
+
+## Picture.has_shader
+
+```blood
+pub fn Picture.has_shader(picture: Picture, id: ShaderId) -> bool
+```
+
+Whether a shader is still kept.
+
 ## Picture.set_values
 
 ```blood
@@ -2413,6 +2499,14 @@ pub fn ShaderId.number(id: ShaderId) -> u64
 ```
 
 The place of a shader among those that are kept.
+
+## Picture.needs_shader
+
+```blood
+pub fn Picture.needs_shader(picture: Picture, mark: u64) -> bool
+```
+
+Whether this shader is still kept, for a card that wants to know what it may let go of.
 
 ## TrailKind
 

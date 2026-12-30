@@ -33,14 +33,17 @@ priv struct StagesKey {
 @derive(Copy, Eq, Hash)
 priv struct ImageKey { mark: u64, is_for_eyes: bool }
 
-// ponytail: it never forgets a picture or a shader. A test ends before that matters. When something draws
-// for hours with this, it needs what `rubra.metal.Card` does with `forget_old`.
+// ponytail: of a `Sheet` it never forgets a picture or a shader. A test ends before that matters. When
+// something draws for hours with this, they need what `forget_dropped` does for those of a `Picture`.
 /// Draws the same pictures as a graphics card, but on the CPU. Make one and keep it, as it holds the shaders
 /// and pictures that it has seen.
 pub struct Painter {
     /// That of the sky, and then as they were needed.
     priv stages: Vec<Stages>
     priv known: Map<StagesKey, u64>
+    /// Places in `stages` and in `Given.images` that are free again.
+    priv free_stages: Vec<u64>
+    priv free_images: Vec<u64>
     /// Those for sheets and for effects, as they were needed. One that is at work is taken out.
     priv flat: Vec<Option<Stages>>
     priv known_flat: Map<FlatKey, u64>
@@ -77,6 +80,8 @@ pub fn Painter.new() -> Painter fails { Problem } {
     Painter {
         stages
         known: Map.new()
+        free_stages: []
+        free_images: []
         flat: []
         known_flat: Map.new()
         changes: []
@@ -123,7 +128,6 @@ priv fn kept_image(
     let kept: view rubra.draw.KeptImage = picture.kept_images()[id.number()]
     let key = ImageKey { mark: kept.mark, is_for_eyes }
     if painter.images.lookup(key) is .Some(known) { return known }
-    let at = painter.given.images.len()
     let packed = kept.unpacked(is_for_eyes)
     let image = if kept.needs_sizes() {
         rubra.shader.Image.from_dots(packed.levels[0].bytes, kept.wide, kept.high, is_for_eyes)
@@ -131,9 +135,41 @@ priv fn kept_image(
         let sizes = [ level.bytes.clone() for level in packed.levels ]
         rubra.shader.Image.from_sizes(sizes, kept.wide, kept.high, is_for_eyes)
     }
-    painter.given.images.push(move image)
+    let at = painter.given.images.len()
+    if painter.free_images.try_pop() is .Some(place) {
+        at = place
+        painter.given.images[at] = move image
+    } else {
+        painter.given.images.push(move image)
+    }
     painter.images.insert(key, at)
     at
+}
+
+/// Lets go of the pictures and shaders that a game has dropped since the last time.
+priv fn forget_dropped(
+    mut painter: Painter,
+    picture: rubra.draw.Picture,
+    sheet: Option<view rubra.draw2d.Sheet>,
+) {
+    let old = [ key for key in painter.images.keys_view() if !needs(picture, sheet, key.mark) ]
+    for key in old {
+        let .Some(at) = painter.images.remove(key) else { continue }
+        painter.given.images[at] = rubra.shader.Image.from_dots([0, 0, 0, 0], 1, 1, false)
+        painter.free_images.push(at)
+    }
+    let gone = [
+        key for key in painter.known.keys_view() if key.shader != 0 && !picture.needs_shader(key.shader)
+    ]
+    for key in gone {
+        // What was there stays until its place is wanted again.
+        if painter.known.remove(key) is .Some(at) { painter.free_stages.push(at) }
+    }
+}
+
+priv fn needs(picture: rubra.draw.Picture, sheet: Option<view rubra.draw2d.Sheet>, mark: u64) -> bool {
+    let is_on_sheet = sheet is .Some(flat) && flat.kept_images().any({ one => one.mark == mark })
+    is_on_sheet || picture.needs_image(mark)
 }
 
 /// Which shaders draw a material. They are made when they are first needed.
@@ -158,9 +194,15 @@ priv fn stages_for(
     } else {
         stages_of(rubra.draw.solid_shader(pictures, piece, is_rich), "see", "paint")?
     }
-    painter.stages.push(move made)
-    painter.known.insert(key, painter.stages.len() - 1)
-    painter.stages.len() - 1
+    let at = painter.stages.len()
+    if painter.free_stages.try_pop() is .Some(place) {
+        at = place
+        painter.stages[at] = move made
+    } else {
+        painter.stages.push(move made)
+    }
+    painter.known.insert(key, at)
+    at
 }
 
 /// Hands over what bends a mesh. Of a plain one there is nothing.
