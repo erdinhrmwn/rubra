@@ -1,0 +1,156 @@
+namespace rubra.saves
+
+@derive(Copy, Eq, Show, std.Json)
+priv struct Place { x: f32, y: f32 }
+
+@derive(Eq, Show, std.Json)
+priv struct Progress {
+    level: u64
+    coins: u64 = 0
+    name: str = ""
+    places: Vec<Place> = []
+    best: Option<u64> = .None
+}
+
+/// The struct that a game had before `Progress`.
+@derive(Copy, Eq, Show, std.Json)
+priv struct OldProgress { stage: u64 }
+
+/// `Progress` before it got all of its fields with a usual value.
+@derive(Copy, Eq, Show, std.Json)
+priv struct OldLevel { level: u64 }
+
+priv fn far() -> Progress {
+    let places = [ Place { x: i.to_f32() * 0.25, y: -1.5 } for i in 0u64..40 ]
+    Progress { level: 3, coins: 12, name: "Zoë \"the\"\n快", places, best: .Some(std.u64.MAX) }
+}
+
+/// Saves that are packed in each of the three ways.
+priv fn one_of_each_kind() -> Vec<Vec<u8>> { [pack(far(), 1), pack_bytes([1, 2, 3], 1), pack(300u64, 1)] }
+
+test "game.saves: everything in a save is there again" {
+    assert unpack<Progress>(pack(far(), 1), 1)? == far()
+    for version in [0u64, 127, 128, std.u64.MAX] {
+        let bytes = pack(far(), version)
+        assert version_of(bytes)? == version
+        assert unpack<Progress>(bytes, version)? == far()
+    }
+}
+
+test "game.saves: a new field with a usual value needs no new version" {
+    assert unpack<Progress>(pack(OldLevel { level: 7 }, 1), 1)? == Progress { level: 7 }
+    // A field that has gone does no harm either.
+    assert unpack<OldLevel>(pack(far(), 1), 1)? == OldLevel { level: 3 }
+}
+
+test "game.saves: an older save tells its version, and is carried over with the older struct" {
+    let bytes = pack(OldProgress { stage: 5 }, 1)
+    assert (try unpack<Progress>(bytes, 2)) is .Err(.OtherVersion(1))
+    assert version_of(bytes)? == 1
+    let old = unpack<OldProgress>(bytes, 1)?
+    assert Progress { level: old.stage } == Progress { level: 5 }
+}
+
+test "game.saves: every byte that is changed is noticed, in every way that it can be" {
+    let all = one_of_each_kind()
+    for bytes in mut all {
+        for i in 0..bytes.len() {
+            let right = bytes[i]
+            for change in 1u8..=255 {
+                bytes[i] = right ^ change
+                assert (try version_of(bytes)).is_err()
+            }
+            bytes[i] = right
+        }
+        assert version_of(bytes)? == 1
+    }
+}
+
+test "game.saves: a save that is cut anywhere, or has more behind it, is refused" {
+    let all = one_of_each_kind()
+    for bytes in mut all {
+        assert (try version_of(bytes[0..0])) is .Err(.NoSave)
+        for end in 1..bytes.len() {
+            assert (try unpack_bytes(bytes[0..end], 1)) is .Err(.Damaged(_))
+        }
+        bytes.push(0)
+        assert (try unpack_bytes(bytes, 1)) is .Err(.Damaged(_))
+    }
+}
+
+test "game.saves: a cut is found by the size, also when the sum was made to fit" {
+    let all = one_of_each_kind()
+    for bytes in mut all {
+        for end in MARK.len + LEAST_HEADER..bytes.len() - SUM_BYTES {
+            let cut = bytes[0..end].to_vec()
+            push_sum(mut cut, MARK.len)
+            assert (try unpack_bytes(cut, 1)) is .Err(.Damaged(_))
+        }
+    }
+}
+
+test "game.saves: packed bytes with another size than they say, or more behind them, are refused" {
+    let text = std.bytes.of_str("level, level, level, level, level and level")
+    let packed = std.compress.deflate.deflate(text)
+    for (size, more, is_good) in [(43u64, 0u64, true), (42, 0, false), (44, 0, false), (43, 1, false)] {
+        let bytes = MARK.to_vec()
+        bytes.push(DEFLATED)
+        push_number(mut bytes, 1)
+        push_number(mut bytes, size)
+        bytes.push_bytes(packed)
+        for _ in 0..more { bytes.push(0) }
+        push_sum(mut bytes, MARK.len)
+        assert (try unpack_bytes(bytes, 1)).is_ok() == is_good
+    }
+}
+
+test "game.saves: what is no save at all is told apart from a damaged one" {
+    let other = std.bytes.of_str("[window]\nwide = 800\n")
+    assert (try unpack<Progress>(other, 1)) is .Err(.NoSave)
+    assert (try unpack<Progress>([], 1)) is .Err(.NoSave)
+}
+
+test "game.saves: whoever reads why a save is refused understands it" {
+    let bytes = pack(OldProgress { stage: 5 }, 4)
+    let .Err(field) = try unpack<Progress>(bytes, 4) else { return assert false }
+    assert field.text().starts_with("it is damaged: ") && field.text().contains("level")
+    let .Err(version) = try unpack<Progress>(bytes, 5) else { return assert false }
+    assert version.text() == "it is of another version, 4"
+    bytes[bytes.len() - 1] ^= 1
+    let .Err(sum) = try unpack<Progress>(bytes, 4) else { return assert false }
+    assert sum.text() == "it is damaged: its sum does not fit"
+    assert Refused.NoSave.text() == "there is no save"
+    assert Refused.NoCode.text() == "it is no code of this game"
+    assert Refused.TooLarge(100).text() == "it is larger than 100 bytes"
+}
+
+test "game.saves: a large save becomes small, and bytes of a game's own stay as they are" {
+    let places = [ Place { x: i.to_f32(), y: 0.5 } for i in 0u64..2_000 ]
+    let many = Progress { level: 1, places }
+    let bytes = pack(many, 1)
+    assert bytes.len() * 4 < std.json.encode(many).len()
+    assert unpack<Progress>(bytes, 1)? == many
+
+    let own: Vec<u8> = []
+    for size in 0u64..=300 {
+        assert unpack_bytes(pack_bytes(own, 9), 9)? == own
+        own.push((size * 37 % 251).to_u8())
+    }
+}
+
+test "game.saves: a list of numbers takes half a byte for each digit, also with an odd count" {
+    for text in ["[1]", "[10]", "[-1.5e-7,20]", "7"] {
+        let bytes = pack_bytes(std.bytes.of_str(text), 1)
+        assert bytes.len() == MARK.len + LEAST_HEADER + (text.len() + 1) / 2 + SUM_BYTES
+        assert unpack_bytes(bytes, 1)?.to_str()? == text
+    }
+}
+
+test "game.saves: more than the game allows is refused, and exactly as much is not" {
+    let zeros: Vec<u8> = Vec.filled(1_000, 0)
+    let bytes = pack_bytes(zeros, 1)
+    assert unpack_bytes(bytes, 1, 1_000)? == zeros
+    assert (try unpack_bytes(bytes, 1, 999)) is .Err(.TooLarge(999))
+    let progress = pack(far(), 1)
+    assert (try unpack<Progress>(progress, 1, 10)) is .Err(.TooLarge(10))
+}

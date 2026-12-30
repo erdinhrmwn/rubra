@@ -1,0 +1,195 @@
+namespace rubra.saves
+
+// What damaged disks and strangers send. `Progress` is in saves_tests.blood.
+
+priv const TRIES: u64 = 10_000
+/// The most unpacked bytes that is asked for here.
+priv const ROOM: u64 = 1_000
+/// What a reader may ask for in all, whatever a stranger claims: the unpacked bytes twice, as they grow by
+/// doubling, and the values made of them.
+priv const MOST_MEMORY: u64 = 8 * ROOM
+
+/// Bytes that begin like a save and go wrong somewhere. Half of them have a sum that fits.
+priv fn nonsense(mut random: rubra.core.Random, good: Vec<u8>) -> Vec<u8> {
+    let bytes = good.clone()
+    match random.below(4) {
+        0 => bytes = any_bytes(mut random)
+        1 => bytes = made_up(mut random)
+        2 => bytes = pack_bytes(changed(mut random, std.bytes.of_str(std.json.encode(far()))), 1)
+        _ => bytes = changed(mut random, bytes)
+    }
+    if random.below(2) == 0 && bytes.len() > MARK.len + SUM_BYTES {
+        bytes.truncate(bytes.len() - SUM_BYTES)
+        push_sum(mut bytes, MARK.len)
+        for i in 0..MARK.len { bytes[i] = MARK[i] }
+    }
+    bytes
+}
+
+priv fn any_bytes(mut random: rubra.core.Random) -> Vec<u8> {
+    [ random.below(256).to_u8() for _ in 0..random.below(200) ]
+}
+
+/// A header with a size out of the air, and any bytes behind it.
+priv fn made_up(mut random: rubra.core.Random) -> Vec<u8> {
+    let bytes = MARK.to_vec()
+    bytes.push(random.below(4).to_u8())
+    push_number(mut bytes, 1)
+    push_number(mut bytes, std.u64.MAX >> random.below(64).to_u32())
+    bytes.push_bytes(any_bytes(mut random))
+    push_sum(mut bytes, MARK.len)
+    bytes
+}
+
+/// The same with a few bytes changed, and now and then cut.
+priv fn changed(mut random: rubra.core.Random, good: Vec<u8>) -> Vec<u8> {
+    let bytes = good.clone()
+    for _ in 0..1 + random.below(4) { bytes[random.below(bytes.len())] = random.below(256).to_u8() }
+    if random.below(4) == 0 { bytes.truncate(random.below(bytes.len())) }
+    bytes
+}
+
+test "game.saves: 10,000 broken saves with sums that fit stop no game, and ask for little memory" {
+    let random = rubra.core.Random.new(6)
+    let good = pack(far(), 1)
+    assert unpack<Progress>(good, 1, ROOM)? == far()
+    let (refused, whole): (u64, u64) = (0, 0)
+    for _ in 0..TRIES {
+        let bytes = nonsense(mut random, good)
+        let before = std.perf.heap_bytes()
+        let is_whole = is_whole(bytes)
+        let own = try unpack_bytes(bytes, 1, ROOM)
+        let progress = try unpack<Progress>(bytes, 1, ROOM)
+        assert std.perf.heap_bytes() - before < MOST_MEMORY
+        if own is .Ok(own) { assert is_whole && own.len() <= ROOM }
+        if is_whole { whole += 1 }
+        if progress.is_err() { refused += 1 }
+    }
+    // Both the first check and what comes after it had to do with thousands of them.
+    assert whole > TRIES / 4 && refused > TRIES / 2
+}
+
+test "core.codes: 10,000 texts that are no codes stop no game, and ask for little memory" {
+    let random = rubra.core.Random.new(7)
+    let good = pack(far(), 1)
+    let come_through: u64 = 0
+    for i in 0..TRIES {
+        let code = "coins-${std.enc.base64_str(nonsense(mut random, good)[..], .UrlNoPad)}"
+        if i % 2 == 0 {
+            // Here the mark is left out, as `to_code` does, so that the reader comes to the header.
+            let bytes = nonsense(mut random, good)
+            code = "coins-${std.enc.base64_str(bytes[std.num.min(MARK.len, bytes.len())..], .UrlNoPad)}"
+        }
+        if i % 5 == 0 { code = "coins-${std.text.show(random.below(std.u64.MAX))} é\u{0}\u{1F600}" }
+        let before = std.perf.heap_bytes()
+        let bytes = try from_code("coins", code, ROOM)
+        if bytes is .Ok(bytes) {
+            come_through += 1
+            let own = try unpack_bytes(bytes, 1, ROOM)
+            assert own is .Err(_) || (own.ok() ?? []).len() <= ROOM
+            let _ = try unpack<Progress>(bytes, 1, ROOM)
+        }
+        assert std.perf.heap_bytes() - before < MOST_MEMORY
+    }
+    assert come_through > TRIES / 20
+}
+
+test "game.saves: 10,000 broken files on the disk stop no game" {
+    let random = rubra.core.Random.new(8)
+    let good = pack(far(), 1)
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        for _ in 0..TRIES {
+            let bytes = nonsense(mut random, good)
+            files.put_kept("first", bytes)
+            files.put_kept("rubra.saves", bytes)
+            let _ = try names()
+            files.put_kept("first.before", good)
+            match try load<Progress>("first", 1) {
+                // The one before is there whenever the newest cannot be read.
+                .Ok(found) => assert found.lost is .None || found.value == far()
+                .Err(why) => assert why is .OtherVersion(_)
+            }
+        }
+    }
+    files.close()
+}
+
+test "core.codes: 10,000 broken inputs do no harm to what the page sends a game to" {
+    let random = rubra.core.Random.new(9)
+    let text = std.bytes.of_str(std.json.encode(far()))
+    let options = std.compress.deflate.Options { max_out: ROOM }
+    let deflated = std.compress.deflate.deflate(text)
+    let zlib = std.compress.deflate.deflate_zlib(text)
+    let zstd = std.compress.zstd.compress(text)
+    for _ in 0..TRIES {
+        let a = try std.compress.deflate.inflate_raw(changed(mut random, deflated), ROOM)
+        let b = try std.compress.deflate.inflate_zlib(changed(mut random, zlib), options)
+        let c = try std.compress.zstd.decompress(changed(mut random, zstd), ROOM)
+        assert (a.ok() ?? []).len() <= ROOM && (b.ok() ?? []).len() <= ROOM && (c.ok() ?? []).len() <= ROOM
+        let _ = try std.enc.base64_decode_vec(any_bytes(mut random), .UrlNoPad)
+    }
+}
+
+/// No memory is asked for while something that is too large is refused.
+@budget(max_heap_allocs: 0)
+priv fn is_too_large(bytes: [u8], most: u64) -> bool {
+    (try unpack_bytes(bytes, 1, most)) is .Err(.TooLarge(_))
+}
+
+test "core.codes: a bomb of zeros is refused before it is unpacked" {
+    let zeros: Vec<u8> = Vec.filled(16 << 20, 0)
+    let bomb = pack_bytes(zeros, 1)
+    assert bomb.len() < 20_000 && is_too_large(bomb, 100_000)
+    let code = to_code("level", bomb)
+    let before = std.perf.heap_bytes()
+    assert (try from_code("level", code, 100_000)) is .Err(.TooLarge(100_000))
+    // The letters and the bytes of the code itself, and nothing for what is in it.
+    assert std.perf.heap_bytes() - before < 6 * code.len()
+}
+
+test "core.codes: a bomb that lies about its size gets no more than it said" {
+    let zeros: Vec<u8> = Vec.filled(16 << 20, 0)
+    let packed = std.compress.deflate.deflate(zeros)
+    let bytes = MARK.to_vec()
+    bytes.push(DEFLATED)
+    push_number(mut bytes, 1)
+    push_number(mut bytes, ROOM)
+    bytes.push_bytes(packed)
+    push_sum(mut bytes, MARK.len)
+    let before = std.perf.heap_bytes()
+    assert (try unpack_bytes(bytes, 1, ROOM)) is .Err(.Damaged(_))
+    assert std.perf.heap_bytes() - before < MOST_MEMORY
+}
+
+test "core.codes: a text of a million letters is refused without being read to its end" {
+    let text = "coins-${"A".repeat(1_000_000)}"
+    let before = std.perf.heap_bytes()
+    assert (try from_code("coins", text, 100)) is .Err(.TooLarge(100))
+    // The 170 letters that a code for 100 bytes may have, while the list for them grows.
+    assert std.perf.heap_bytes() - before < 1_000
+}
+
+test "game.saves: a version or size that is longer than any number is refused, and no other one is read" {
+    let nines: Vec<u8> = Vec.filled(9, 255)
+    for (last, is_number) in [(0u8, true), (1, true), (2, false), (127, false), (129, false)] {
+        let bytes = nines.clone()
+        bytes.push(last)
+        let at: u64 = 0
+        let number = try read_number(bytes, mut at)
+        assert number.is_ok() == is_number
+        if last == 1 { assert number is .Ok(std.u64.MAX) }
+        let short: u64 = 0
+        assert (try read_number(nines, mut short)).is_err()
+    }
+}
+
+@derive(std.Json)
+priv struct Doll { inside: Vec<Doll> = [] }
+
+test "core.codes: dolls within dolls, thousands deep, stop no game" {
+    let text = "${"{\"inside\":[".repeat(20_000)}${"]}".repeat(20_000)}"
+    let code = to_code("coins", pack_bytes(std.bytes.of_str(text), 1))
+    let bytes = from_code("coins", code, 1_000_000)?
+    assert (try unpack<Doll>(bytes, 1)) is .Err(.Damaged(_))
+}

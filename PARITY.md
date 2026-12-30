@@ -34,7 +34,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `core.splines` 1: Bezier and Catmull-Rom in 2D and 3D, open and closed, with their length
 - [x] `core.tree` 1: things that hang on others: placing, moving to another parent, removing with all below
 - [x] `core.neighbours` 1: a grid that finds what is in a box, around a point, and in pairs
-- [ ] `core.codes` 6a: deflate, zlib, zstd, base64 for links, SHA-256, codes to share a level or a save
+- [x] `core.codes` 6a: deflate, zlib, zstd, base64 for links, SHA-256, codes to share a level or a save
 - [ ] `core.background` 8: work beside the game, such as reading and unpacking a file, that is handed over when it is done and never holds up a frame
 
 ## Physics in 3D
@@ -241,7 +241,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `game.properties` 6b: what can be set on a component, with name, kind, limits and usual value, said once beside the component. Levels are checked by it, and the editor shows it
 - [x] `game.assets` 6a: models, pictures, sounds, fonts and levels by their name in the folder of the game, in one line and the same on every system. Also a glTF with files beside it. What is missing or
       damaged is named, and something plain stands in for it, so that the game goes on
-- [ ] `game.saves` 6a: saved games that survive a crash while writing, fall back to the one before, and know their version
+- [x] `game.saves` 6a: saved games that survive a crash while writing, fall back to the one before, and know their version
 - [ ] `game.settings` 6a: volumes, text size, full screen and keys that are remembered
 - [ ] `game.menus` 6a: ready menus for start, pause, settings and keys, with pages of the game's own among them
 - [x] `game.sheet` 4: text, bars and pictures over the game, in a few words

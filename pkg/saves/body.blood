@@ -1,0 +1,134 @@
+/// The part that saves and codes have in common: how it is packed, version, size, the bytes, and a sum.
+///
+/// The first byte says how the bytes are packed. Then come the version and the unpacked size, 7 bits in each
+/// byte, and at the end 4 bytes of CRC-32 over all of it. That sum finds each change within 4 bytes in a row,
+/// and one in 4,294,967,296 of all others slips through. A cut is always found, as the size says how much
+/// there has to be.
+namespace rubra.saves
+
+priv const PLAIN: u8 = 0
+priv const DEFLATED: u8 = 1
+/// Text of nothing but `HALF_SIGNS`, two of them in a byte. It makes a list of numbers short enough for a
+/// code that is typed by hand.
+priv const HALVES: u8 = 2
+
+priv const HALF_SIGNS: [u8; 16] = [
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '.', '-', '[', ']', 'e'
+]
+priv const SUM_BYTES: u64 = 4
+/// How it is packed, and the shortest version and size.
+priv const LEAST_HEADER: u64 = 3
+/// How it is packed, and the longest version and size of 10 bytes each.
+priv const MOST_HEADER: u64 = 21
+
+priv const CUT: str = "it is cut short"
+priv const WRONG_SUM: str = "its sum does not fit"
+priv const WRONG_BYTES: str = "its bytes make no sense"
+
+@derive(Copy)
+priv struct Header {
+    way: u8
+    version: u64
+    /// How many bytes there are once they are unpacked.
+    size: u64
+    /// Where the packed bytes begin.
+    from: u64
+}
+
+/// Packs bytes in the way that makes them smallest.
+priv fn push_body(mut out: Vec<u8>, bytes: [u8], version: u64) {
+    let begin = out.len()
+    let (way, packed) = squeeze(bytes)
+    out.push(way)
+    push_number(mut out, version)
+    push_number(mut out, bytes.len)
+    out.push_bytes(packed)
+    push_sum(mut out, begin)
+}
+
+priv fn push_sum(mut out: Vec<u8>, begin: u64) {
+    let sum = std.hash.crc32(out[begin..])
+    for i in 0..SUM_BYTES { out.push(((sum >> (8 * i.to_u32())) & 0xff).to_u8()) }
+}
+
+priv fn squeeze(bytes: [u8]) -> (u8, Vec<u8>) {
+    if halves_of(bytes) is .Some(halves) { return (HALVES, halves) }
+    let small = std.compress.deflate.deflate(bytes)
+    if small.len() < bytes.len { return (DEFLATED, small) }
+    (PLAIN, bytes.to_vec())
+}
+
+priv fn halves_of(bytes: [u8]) -> Option<Vec<u8>> {
+    if bytes.len == 0 { return .None }
+    let out: Vec<u8> = Vec.with_capacity(bytes.len / 2 + 1)
+    for i in 0..bytes.len {
+        let .Some(sign) = HALF_SIGNS.find_index({ sign => sign == bytes[i] }) else { return .None }
+        let half = sign.to_u8()
+        if i % 2 == 0 { out.push(half << 4) } else { out[i / 2] |= half }
+    }
+    .Some(out)
+}
+
+/// Checks the sum and reads what stands before the bytes. Nothing is unpacked yet.
+priv fn read_header(body: [u8]) -> Header fails { Refused } {
+    if body.len < LEAST_HEADER + SUM_BYTES { fail .Damaged(CUT) }
+    let end = body.len - SUM_BYTES
+    let sum: u32 = 0
+    for i in 0..SUM_BYTES { sum |= body[end + i].to_u32() << (8 * i.to_u32()) }
+    if sum != std.hash.crc32(body[0..end]) { fail .Damaged(WRONG_SUM) }
+
+    let at: u64 = 1
+    let version = read_number(body[0..end], mut at)?
+    let size = read_number(body[0..end], mut at)?
+    Header { way: body[0], version, size, from: at }
+}
+
+/// Unpacks what the header tells of. It never asks for more than `size` bytes, however the rest was made up.
+priv fn unpack_body(body: [u8], header: Header) -> Vec<u8> fails { Refused } {
+    let packed = body[header.from..body.len - SUM_BYTES]
+    if header.way == PLAIN && packed.len == header.size { return packed.to_vec() }
+    if header.way == HALVES { return unpack_halves(packed, header.size)? }
+    if header.way != DEFLATED { fail .Damaged(WRONG_BYTES) }
+
+    let options = std.compress.deflate.Options { max_out: header.size, max_blocks: std.u64.MAX }
+    let done = std.compress.deflate.inflate_consumed(packed, options, std.compress.deflate.WINDOW) catch {
+        _ => fail .Damaged(WRONG_BYTES)
+    }
+    if done.bytes.len() != header.size || done.consumed != packed.len { fail .Damaged(WRONG_BYTES) }
+    done.bytes
+}
+
+priv fn unpack_halves(packed: [u8], size: u64) -> Vec<u8> fails { Refused } {
+    if packed.len != size / 2 + size % 2 { fail .Damaged(WRONG_BYTES) }
+    let out: Vec<u8> = Vec.with_capacity(size)
+    for i in 0..size {
+        let both = packed[i / 2]
+        let half = if i % 2 == 0 { both >> 4 } else { both & 15 }
+        out.push(HALF_SIGNS[half.to_u64()])
+    }
+    out
+}
+
+/// Writes 7 bits in each byte, the lowest first. The highest bit says that more follow.
+priv fn push_number(mut out: Vec<u8>, number: u64) {
+    let rest = number
+    while rest > 127 {
+        out.push(((rest & 127) | 128).to_u8())
+        rest >>= 7
+    }
+    out.push(rest.to_u8())
+}
+
+priv fn read_number(bytes: [u8], mut at: u64) -> u64 fails { Refused } {
+    let number: u64 = 0
+    for i in 0u64..10 {
+        if at >= bytes.len { fail .Damaged(WRONG_BYTES) }
+        let byte = bytes[at].to_u64()
+        at += 1
+        // Nine bytes hold 63 bits, so the tenth has room for one more.
+        if i == 9 && byte > 1 { fail .Damaged(WRONG_BYTES) }
+        number |= (byte & 127) << (7 * i)
+        if byte < 128 { return number }
+    }
+    fail .Damaged(WRONG_BYTES)
+}

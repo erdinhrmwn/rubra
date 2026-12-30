@@ -1,0 +1,118 @@
+/// Saved games by their name, each with the one before it.
+///
+/// `rubra.core.Files` says where they are. A crash in the middle of writing costs the last save at most.
+namespace rubra.saves
+
+/// What the save before the newest is called: `first` has `first.before` beside it.
+priv const BEFORE: str = ".before"
+/// The list of all names, as `Files` cannot tell what was kept. It is a save like the others.
+priv const LIST: str = "rubra.saves"
+priv const LIST_VERSION: u64 = 1
+
+/// A saved game that was read.
+pub struct Loaded<T> {
+    pub value: T
+    /// Why the newest save could not be used, when this is the one before it. Tell the player.
+    pub lost: Option<Refused>
+}
+
+/// Keeps a value under a name, such as `"worlds/first"`. The save before stays beside it, as long as it is
+/// whole. When this fails, the last good save can still be loaded.
+///
+/// A value that could not be read again, such as one with a number that is none, is refused in place of kept.
+pub fn save<T: std.Json>(
+    name: str,
+    value: T,
+    version: u64,
+) needs { rubra.core.Files } fails { rubra.core.FileProblem } {
+    check_slot(name)?
+    let bytes = pack(value, version)
+    let _ = unpack<T>(bytes, version) catch {
+        refused => {
+            let why = "it could not be read again: ${refused.text()}"
+            fail rubra.core.FileProblem { file: name.clone(), why }
+        }
+    }
+    keep_both(name, bytes)?
+
+    // A list that cannot be read is begun anew. The saves themselves are still there under their names.
+    let names = names() ?? []
+    if names.contains(name) { return }
+    names.push(name.clone())
+    keep_both(LIST, pack(names, LIST_VERSION))?
+}
+
+/// Reads what was saved under this name. When the newest save is damaged, it takes the one before, and `lost`
+/// says why. It fails with `NoSave` when nothing was ever saved, and with `OtherVersion` when a whole save is
+/// there that has to be read with the struct of its version.
+pub fn load<T: std.Json>(name: str, version: u64) -> Loaded<T> needs { rubra.core.Files } fails { Refused } {
+    let why = match move (try load_one<T>(name, version)) {
+        .Ok(value) => return Loaded { value, lost: .None }
+        .Err(why) => why
+    }
+    // It is whole, so the one before it is out of date.
+    if why is .OtherVersion(_) { fail why }
+
+    match move (try load_one<T>("$name$BEFORE", version)) {
+        .Ok(value) => {
+            let lost: Refused = if why is .NoSave { .Damaged("the newest one is missing") } else { why }
+            Loaded { value, lost: .Some(lost) }
+        }
+        .Err(other) => fail if other is .OtherVersion(_) || why is .NoSave { other } else { why }
+    }
+}
+
+/// The names of all saves in order, such as for a menu. Nothing when nothing was saved yet.
+pub fn names() -> Vec<str> needs { rubra.core.Files } fails { Refused } {
+    let all = load<Vec<str>>(LIST, LIST_VERSION) catch {
+        Refused.NoSave => return []
+        why => fail why
+    }
+    let names = all.value
+    names.sort()
+    names
+}
+
+/// Forgets a save and the one before it. It is no mistake when there was none.
+pub fn forget(name: str) needs { rubra.core.Files } fails { rubra.core.FileProblem } {
+    check_slot(name)?
+    // The older one first, or it would come back when the computer stops between the two.
+    rubra.core.Files.forget("$name$BEFORE")?
+    rubra.core.Files.forget(name)?
+
+    let names = names() ?? []
+    if !names.contains(name) { return }
+    names.retain({ one => one != name })
+    keep_both(LIST, pack(names, LIST_VERSION))?
+}
+
+/// Refuses the names that this package needs for itself, and those that no file may have.
+priv fn check_slot(name: str) fails { rubra.core.FileProblem } {
+    rubra.core.check_name("$name$BEFORE")?
+    // Many disks take large and small letters for the same.
+    let small = std.text.lower(name)
+    if small.ends_with(BEFORE) || small == LIST {
+        fail rubra.core.FileProblem { file: name.clone(), why: "this name is needed for something else" }
+    }
+}
+
+priv fn keep_both(name: str, bytes: [u8]) needs { rubra.core.Files } fails { rubra.core.FileProblem } {
+    let old: Option<Vec<u8>> = rubra.core.Files.recall(name) catch { rubra.core.FileProblem { .. } => .None }
+    // A damaged one must not push out the good one before it.
+    if old is .Some(whole) && is_whole(whole) {
+        rubra.core.Files.keep("$name$BEFORE", whole)?
+    }
+    rubra.core.Files.keep(name, bytes)?
+}
+
+priv fn load_one<T: std.Json>(name: str, version: u64) -> T needs { rubra.core.Files } fails { Refused } {
+    let kept = rubra.core.Files.recall(name) catch {
+        problem => fail .Damaged("it cannot be read, as ${problem.why}")
+    }
+    let .Some(bytes) = kept else { fail .NoSave }
+    unpack<T>(bytes, version) catch {
+        // Something is there, so this is not the first time that the game runs.
+        Refused.NoSave => fail .Damaged("what was kept is no save")
+        why => fail why
+    }
+}

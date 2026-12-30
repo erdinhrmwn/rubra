@@ -1,0 +1,84 @@
+namespace rubra.saves
+
+// What the page sends a game to std for. The bytes come from the texts of the standards where those have
+// some, and from the programs `zlib` and `zstd` otherwise.
+
+priv const SENTENCE: str = "Rubra packs coins, coins, coins and coins."
+priv const LIMIT: u64 = 1_000
+
+priv fn hex(text: str) -> Vec<u8> fails { std.Malformed } { std.enc.hex_decode_vec(text)? }
+
+priv fn inflate(packed: str) -> str fails { std.Malformed, std.compress.deflate.Error } {
+    std.compress.deflate.inflate_raw(hex(packed)?, LIMIT)?.to_str()?
+}
+
+priv fn unpack_zstd(packed: str) -> str fails { std.Malformed, std.compress.zstd.Error } {
+    std.compress.zstd.decompress(hex(packed)?, LIMIT)?.to_str()?
+}
+
+priv fn sum(text: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))) }
+
+test "core.codes: deflate reads the examples of others, and what it packs itself" {
+    // A block that is not packed, as RFC 1951 lays it out in 3.2.4: last, its size, the size turned over.
+    assert inflate("010500faff68656c6c6f")? == "hello"
+    // The letter a and the end of the block, in the fixed codes of 3.2.6.
+    assert inflate("4b0400")? == "a"
+    assert inflate("0b2a4d2a4a5428484cce2e5648cecfcc2bd641a11412f352202c3d00")? == SENTENCE
+    for level in 0u8..=9 {
+        let packed = std.compress.deflate.deflate_level(std.bytes.of_str(SENTENCE), level)
+        assert std.compress.deflate.inflate_raw(packed, LIMIT)?.to_str()? == SENTENCE
+        assert level == 0 || packed.len() < SENTENCE.len()
+    }
+}
+
+test "core.codes: zlib has the bytes of RFC 1950, and finds a wrong sum" {
+    let options = std.compress.deflate.Options { max_out: LIMIT }
+    let packed = hex("78da0b2a4d2a4a5428484cce2e5648cecfcc2bd641a11412f352202c3d0044e40ef8")?
+    assert std.compress.deflate.inflate_zlib(packed, options)?.to_str()? == SENTENCE
+    assert std.compress.deflate.adler32(std.bytes.of_str(SENTENCE)) == 0x44e4_0ef8
+
+    let own = std.compress.deflate.deflate_zlib(std.bytes.of_str(SENTENCE))
+    // 8 is deflate and 7 a window of 32 KB. Both first bytes together are a multiple of 31.
+    assert own[0] == 0x78 && (own[0].to_u64() * 256 + own[1].to_u64()) % 31 == 0
+    assert std.compress.deflate.inflate_zlib(own, options)?.to_str()? == SENTENCE
+
+    packed[packed.len() - 1] ^= 1
+    assert (try std.compress.deflate.inflate_zlib(packed, options)).is_err()
+}
+
+test "core.codes: zstd reads the blocks of RFC 8878, plain, repeated and packed" {
+    // The magic number, one segment of 5 bytes, and one last block of each kind that needs no tables.
+    assert unpack_zstd("28b52ffd200529000068656c6c6f")? == "hello"
+    assert unpack_zstd("28b52ffd20052b000061")? == "aaaaa"
+    let begin = "28b52ffd0468250100c85275627261207061636b7320636f69"
+    let end = "6e732c20616e642e205203009c82a3652074943038c1fc54"
+    assert unpack_zstd("$begin$end")? == "$SENTENCE $SENTENCE"
+
+    let own = std.compress.zstd.compress(std.bytes.of_str("$SENTENCE $SENTENCE"))
+    assert std.compress.zstd.decompress(own, LIMIT)?.to_str()? == "$SENTENCE $SENTENCE"
+    assert (try std.compress.zstd.decompress(own, 80)).is_err()
+}
+
+test "core.codes: SHA-256 gives the sums of FIPS 180-4" {
+    assert sum("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sum("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    let long = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    assert sum(long) == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+}
+
+test "core.codes: base64 for links has the examples of RFC 4648 and RFC 7515" {
+    let plain: Vec<str> = ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+    let coded: Vec<str> = ["", "Zg", "Zm8", "Zm9v", "Zm9vYg", "Zm9vYmE", "Zm9vYmFy"]
+    for i in 0..plain.len() {
+        assert std.enc.base64_str(std.bytes.of_str(plain[i]), .UrlNoPad) == coded[i]
+        assert std.enc.base64_decode_vec(std.bytes.of_str(coded[i]), .UrlNoPad)?.to_str()? == plain[i]
+    }
+    assert std.enc.base64_str([3, 236, 255, 224, 193], .UrlNoPad) == "A-z_4ME"
+    assert std.enc.base64_str([251, 255, 254], .UrlNoPad) == "-__-"
+    let padded = std.enc.base64_decode_vec_with(std.bytes.of_str("Zm8="), .Url, .Lenient)?
+    assert padded.to_str()? == "fo"
+}
+
+test "core.codes: the sum in saves and codes is the CRC-32 that everyone has" {
+    assert std.hash.crc32(std.bytes.of_str("123456789")) == 0xcbf4_3926
+}

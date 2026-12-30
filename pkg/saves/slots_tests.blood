@@ -1,0 +1,246 @@
+namespace rubra.saves
+
+// `Place` and `Progress` are in saves_tests.blood.
+
+priv fn progress(level: u64) -> Progress { Progress { level, coins: level * 10, name: "somebody" } }
+
+priv fn save_three_times() needs { rubra.core.Files } fails { rubra.core.FileProblem } {
+    for level in 1u64..=3 { save("first", progress(level), 1)? }
+}
+
+/// A disk on a computer that stops while it writes: one write from now on keeps only its first bytes, and
+/// every one after that nothing at all.
+@derive(Copy)
+priv struct Stop { writes_before: u64, bytes: u64, has_stopped: bool }
+
+priv layer Stopping(files: rubra.core.MemoryFiles, stop: u64): rubra.core.Files {
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } {
+        fail rubra.core.FileProblem { file: name.clone(), why: "not here" }
+    }
+    fn stamp(_name: str) -> u64 { 0 }
+    fn list(_folder: str) -> Vec<str> { [] }
+    fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { files.kept(name) }
+    fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } {
+        let .Some(most) = bytes_before_stop(stop) else {
+            files.put_kept(name, bytes)
+            return
+        }
+        if most > 0 { files.put_kept(name, bytes[0..std.num.min(most, bytes.len)]) }
+        fail rubra.core.FileProblem { file: name.clone(), why: "the computer stopped" }
+    }
+    fn forget(name: str) fails { rubra.core.FileProblem } {
+        if bytes_before_stop(stop) is .None {
+            provide { rubra.core.Files.Memory(files) } { rubra.core.Files.forget(name)? }
+            return
+        }
+        fail rubra.core.FileProblem { file: name.clone(), why: "the computer stopped" }
+    }
+}
+
+/// How many bytes can still be written when the computer stops now, or nothing while it goes on.
+priv fn bytes_before_stop(stop: u64) -> Option<u64> {
+    std.hot.with_box_mut<Stop, Option<u64>>(stop, { mut stop =>
+        if stop.has_stopped { return .Some(0) }
+        if stop.writes_before > 0 {
+            stop.writes_before -= 1
+            return .None
+        }
+        stop.has_stopped = true
+        .Some(stop.bytes)
+    })
+}
+
+test "game.saves: what was saved is there the next time, and the save before it as well" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        assert (try load<Progress>("first", 1)) is .Err(.NoSave)
+        save_three_times()?
+        let now = load<Progress>("first", 1)?
+        assert now.value == progress(3) && now.lost is .None
+        let .Some(before) = files.kept("first.before") else { return assert false }
+        assert unpack<Progress>(before, 1)? == progress(2)
+    }
+    files.close()
+}
+
+test "game.saves: half of a file, however long, costs the last save at most and is told" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        save_three_times()?
+        let whole = files.kept("first") ?? []
+        let older = files.kept("first.before") ?? []
+        for end in 0..whole.len() {
+            files.put_kept("first", whole[0..end])
+            let now = load<Progress>("first", 1)?
+            assert now.value == progress(2) && now.lost is .Some(.Damaged(_))
+        }
+        // The one before may break as well, as long as the newest is whole.
+        files.put_kept("first", whole)
+        for end in 0..older.len() {
+            files.put_kept("first.before", older[0..end])
+            let now = load<Progress>("first", 1)?
+            assert now.value == progress(3) && now.lost is .None
+        }
+        files.put_kept("first.before", older)
+        rubra.core.Files.forget("first")?
+        let now = load<Progress>("first", 1)?
+        assert now.value == progress(2) && now.lost == .Some(.Damaged("the newest one is missing"))
+    }
+    files.close()
+}
+
+test "game.saves: a computer that stops at any byte of any write loses the last save at most" {
+    // Two writes for the save, and two for the list when the name is a new one.
+    for writes_before in 0u64..4 {
+        for bytes in 0u64..60 {
+            let files = rubra.core.MemoryFiles.new()
+            let stop = std.hot.box_new_shared(Stop { writes_before, bytes, has_stopped: false })
+            provide { rubra.core.Files.Memory(files) } {
+                save("other", 1u64, 1)?
+                save("third", 1u64, 1)?
+                for level in 1u64..=2 { files.put_kept("first", pack(progress(level), 1)) }
+            }
+            provide { Stopping(files, stop) } {
+                assert (try save("first", progress(3), 1)).is_err()
+            }
+            provide { rubra.core.Files.Memory(files) } {
+                let level = load<Progress>("first", 1)?.value.level
+                assert level == 2 || level == 3
+                assert level == 3 || writes_before < 2
+                assert names()?.contains("other") && load<u64>("other", 1)?.value == 1
+
+                // The game goes on, and saves as before.
+                save("first", progress(4), 1)?
+                assert load<Progress>("first", 1)?.value == progress(4)
+                assert names()? == ["first", "other", "third"]
+            }
+            std.hot.box_drop<Stop>(stop)
+            files.close()
+        }
+    }
+}
+
+test "game.saves: a computer that stops while a save is forgotten never brings back the one before" {
+    for writes_before in 0u64..4 {
+        let files = rubra.core.MemoryFiles.new()
+        let stop = std.hot.box_new_shared(Stop { writes_before, bytes: 0, has_stopped: false })
+        provide { rubra.core.Files.Memory(files) } { save_three_times()? }
+        provide { Stopping(files, stop) } { assert (try forget("first")).is_err() }
+        provide { rubra.core.Files.Memory(files) } {
+            match try load<Progress>("first", 1) {
+                .Ok(found) => assert found.value == progress(3) && writes_before < 2
+                .Err(why) => assert why is .NoSave && writes_before >= 2
+            }
+        }
+        std.hot.box_drop<Stop>(stop)
+        files.close()
+    }
+}
+
+test "game.saves: a damaged save does not push out the good one before it" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        save_three_times()?
+        files.put_kept("first", [1, 2, 3])
+        save("first", progress(4), 1)?
+        files.put_kept("first", [])
+        assert load<Progress>("first", 1)?.value == progress(2)
+    }
+    files.close()
+}
+
+test "game.saves: when both are damaged it says so, and is not taken for a new game" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        save_three_times()?
+        let nothing: Vec<u8> = []
+        for bytes in [nothing, std.bytes.of_str("hello"), pack(3u64, 1)[0..9].to_vec()] {
+            files.put_kept("first", bytes)
+            files.put_kept("first.before", bytes)
+            assert (try load<Progress>("first", 1)) is .Err(.Damaged(_))
+            rubra.core.Files.forget("first")?
+            assert (try load<Progress>("first", 1)) is .Err(.Damaged(_))
+        }
+    }
+    files.close()
+}
+
+test "game.saves: a save of an older version is told, carried over, and kept beside the new one" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        save("first", OldProgress { stage: 4 }, 1)?
+        save("first", OldProgress { stage: 5 }, 1)?
+        assert (try load<Progress>("first", 2)) is .Err(.OtherVersion(1))
+        let old = load<OldProgress>("first", 1)?
+        save("first", progress(old.value.stage), 2)?
+        assert load<Progress>("first", 2)?.value.level == 5
+        // An older copy of the game does not go on with what is out of date.
+        assert (try load<OldProgress>("first", 1)) is .Err(.OtherVersion(2))
+
+        // The new one breaks, and what is left is an old one.
+        files.put_kept("first", [])
+        assert (try load<Progress>("first", 2)) is .Err(.OtherVersion(1))
+        let left = load<OldProgress>("first", 1)?
+        assert left.value.stage == 5 && left.lost is .Some(_)
+    }
+    files.close()
+}
+
+test "game.saves: a full disk is told, and what was there stays" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        save_three_times()?
+        files.set_full(true)
+        let .Err(problem) = try save("first", progress(4), 1) else { return assert false }
+        assert problem.why == "there is no room left"
+        assert load<Progress>("first", 1)?.value == progress(3)
+    }
+    files.close()
+}
+
+test "game.saves: a value that could not be read again never takes the place of a good save" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        save("place", Place { x: 1.0, y: 2.0 }, 1)?
+        let broken = Place { x: 1.0, y: std.f32.INFINITY }
+        let .Err(problem) = try save("place", broken, 1) else { return assert false }
+        assert problem.file == "place" && problem.why.contains("could not be read again")
+        assert load<Place>("place", 1)?.value == Place { x: 1.0, y: 2.0 }
+    }
+    files.close()
+}
+
+test "game.saves: a menu lists the slots, and a slot that is forgotten does not come back" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        assert names()?.is_empty()
+        for name in ["worlds/north", "settings", "worlds/east", "settings"] { save(name, 1u64, 1)? }
+        assert names()? == ["settings", "worlds/east", "worlds/north"]
+        save("worlds/east", 2u64, 1)?
+        forget("worlds/east")?
+        forget("worlds/east")?
+        assert names()? == ["settings", "worlds/north"]
+        assert (try load<u64>("worlds/east", 1)) is .Err(.NoSave)
+        assert files.kept("worlds/east.before") is .None
+
+        // A broken list costs no save, and is begun anew.
+        files.put_kept("rubra.saves", [])
+        files.put_kept("rubra.saves.before", [])
+        assert (try names()) is .Err(.Damaged(_)) && load<u64>("worlds/north", 1)?.value == 1
+        save("settings", 3u64, 1)?
+        assert names()? == ["settings"]
+    }
+    files.close()
+}
+
+test "game.saves: names that lead elsewhere, or that this package needs itself, are refused" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files) } {
+        for name in ["", "../first", "first.before", "First.BEFORE", "rubra.saves", "a".repeat(194)] {
+            assert (try save(name, 1u64, 1)).is_err() && (try forget(name)).is_err()
+        }
+        assert files.kept("rubra.saves") is .None
+        save("a".repeat(193), 1u64, 1)?
+    }
+    files.close()
+}
