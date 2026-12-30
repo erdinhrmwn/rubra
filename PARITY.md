@@ -5,7 +5,7 @@ It is fixed, so that it says at any time how much is left. It grew four times, o
 away, by what large worlds in 3D need, by what shooters need, and by what players who see or hear badly and games that stop at once need. Neither of the two engines has that.
 
 **It is closed now**, until the first game that is made with Rubra is finished. What that game lacks says best what else belongs here.
-Two lines came after that, on 30 December 2026 and with the same yes: `game.assets` and `game.flat-stage`.
+Four lines came after that, on 30 December 2026 and with the same yes: `game.assets` and `game.flat-stage`, and then `game.rules` and `tool.app`, for people who do not write Blood.
 
 How to read a line: `[ ]` is not there yet, and `[x]` is there and tested. Then come its name, and the number of the stage in [ROADMAP.md](ROADMAP.md) that brings it.
 A letter after the number is a part of the stage: 6a comes before 6b. **Better** is what goes beyond what is usual.
@@ -247,6 +247,8 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.menus` 6a: ready menus for start, pause, settings and keys, with pages of the game's own among them
 - [x] `game.sheet` 4: text, bars and pictures over the game, in a few words
 - [x] `game.developer` 6c: for whoever makes the game: pause, single steps, slow motion, and how long each part of a frame took, as a graph
+- [ ] `game.rules` 15: rules that are chosen and not written, kept in the files of levels: when something happens, such as a touch, a key, a time that is over or a number that is reached, something is
+      done, such as taking away, counting, a sound, opening a door or going to the next level. The list is short, a game can add to it in Blood, and a mistake names its line
 - [ ] `game.feet` 8: feet that stand on slopes and stairs, with hips that follow
 - [ ] `game.streaming` 18: the squares of a large world come before somebody gets there and go behind them, within the memory that the game allows
 - [ ] `game.far-people` 18: people who are far away go on with their day in few and simple steps, and are where they should be when somebody comes near
@@ -285,6 +287,8 @@ What neither of the two engines had. It lies in `tools/`.
 - [ ] `tool.editor-prefabs` 15: making, placing and changing prefabs, and seeing what differs from the first one
 - [ ] `tool.editor-undo` 15: every change can be undone and done again
 - [ ] `tool.editor-files` 15: levels are saved to the same files that are written by hand, in the same order, so that Git shows only what was changed
+- [ ] `tool.app` 15: Rubra as a program for the Mac: begin with a game that is ready, change its levels and rules with the editor, play it, and give it away as an `.app` or a page. It needs no Blood, no
+      compiler and no terminal, as a player that was built before reads the files of the game
 - [ ] `tool.editor-land` 18: brushes for land, for what it is made of, and for trees, stones and grass
 
 ## How well it works

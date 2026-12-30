@@ -107,7 +107,7 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 | 12. Website | `site`, made by the one command from what the repository says, see [docs/website.md](docs/website.md). Can come right after stage 7 | the first page plays on a desk and a phone, all pages work with the keyboard, and no word is kept in two places | 5 to 8 |
 | 13. Giving away | an `.app` for the Mac, signed and checked by Apple, and notes for when a game stops at once | "Collect the Balls" is downloaded on another Mac and opens without a warning, and one that is made to stop leaves a note there | open |
 | 14. Assets | pictures, models and sounds that are made ready by themselves, packed for each system | a changed picture is in the game after the next build, and nothing else was made anew | open |
-| 15. Editor | a program in `tools/` made with `ui` and `scene`: the level, its things, prefabs, undo, and the files that are also written by hand | a level of "Collect the Balls" is made without opening its file, and saving it again without a change leaves the file as it was | open |
+| 15. Editor | a program in `tools/` made with `ui` and `scene`: the level, its things, prefabs, undo, and the files that are also written by hand. Then rules to choose from in `scene` and `scene2d`, and all of it as one program for those who do not write Blood | a level of "Collect the Balls" is made without opening its file, and saving it again without a change leaves the file as it was. And somebody who has never seen Blood makes a small game of collecting on a Mac without Blood, and gives it to a friend who plays it | open |
 | 16. Flat figures and light | bones and lamps in `draw2d` | a flat figure walks and turns without gaps, and lamps throw shadows, beside the same scene in a rival | open |
 | 17. Services of phones | buying, adverts and notices in `ios` and `android` | each of the three works on a real iPhone and a real Android phone, with the test accounts of the stores | open |
 | 18. Large worlds | squares of land that come and go, in `scene`, `draw`, `nav` and `saves`: far things in groups, what is hidden left out, far shadows, grass, weather, people far away, brushes for land in the editor | an island of 2 by 2 km is crossed without a loading screen, no frame takes longer than 16 milliseconds, and memory comes to rest | open |
@@ -115,10 +115,13 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 In all about 65 to 105 hours for stages 0 to 12, without phones and without what was added on 29 December 2026. After stage 6a whole games can be made on a Mac, and after stage 7 also for a
 browser.
 
-The numbers are names, and not always the order. Stages 7, 8 and 13 can come right after 6a, and 14 right after 7. Then come 15, which needs 6b, and 16, and 17 needs 11. Stage 18 needs 8, 9, 14 and 15, and begins only when a small game is finished. Ids that stay, prefabs and `game.properties` are in
+The numbers are names, and not always the order. Stages 7, 8 and 13 can come right after 6a, and 14 right after 7. Then come 15, which needs 6b, and for its program also 7 and 13, and 16, and 17 needs 11. Stage 18 needs 8, 9, 14 and 15, and begins only when a small game is finished. Ids that stay, prefabs and `game.properties` are in
 stage 6b and not with the editor, as the files of levels would have to change again otherwise. So is `game.level-parts`, which only stage 18 needs. For the same reason [docs/levels.md](docs/levels.md) settles how all four are
 written before 6a begins, and 6a refuses with a clear message what only 6b can read. Blood cannot tell types apart while a program runs, so the editor only knows what
 `game.properties` says.
+
+Before the rules of stage 15 are built, [docs/levels.md](docs/levels.md) settles how they are written, as it did for the rest. The program does not build a game. It has a player in it that was built before, with every package that such a game may want,
+and that player reads levels, rules and files. So a game with Blood of its own still needs the command.
 
 ## Risks
 
@@ -131,6 +134,7 @@ written before 6a begins, and 6a refuses with a clear message what only 6b can r
 | An `.app` without a warning needs a paid account at Apple, and the stores need accounts as well | certain | Erdin decides before stages 11 and 13 |
 | Buying and adverts on phones may only be offered to Swift, Java or closed libraries, which the first rule refuses | likely | a small trial before stage 17, and then Erdin decides on an exception or leaves them out |
 | It is open which files flat figures with bones come from, as common formats have licences of their own | certain | look at the formats and their licences before stage 16 |
-| The editor grows without end | likely | it has the five lines of stage 15 in PARITY.md, the one for land in stage 18, and no more |
+| The editor grows without end | likely | it has its five lines of stage 15 in PARITY.md, `tool.app` around them, the one for land in stage 18, and no more |
+| Rules to choose from become a language of their own | likely | the list stays short: one thing that happens, and what is done then. No boxes with lines between them, no loops and no sums. Whoever needs more writes it in Blood, and it is on the list from then on |
 | A large world is empty, as filling it takes far longer than drawing it | likely | the island is small and plain, and no larger world is promised |
 | The list of features grows faster than it is worked off | somewhat | PARITY.md is closed until the first game that is made with Rubra is finished. It grew four times, on 29 December 2026, and what was added comes after the stages that were there, where that is possible |
