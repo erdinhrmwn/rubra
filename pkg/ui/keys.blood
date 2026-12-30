@@ -1,0 +1,326 @@
+/// Arrows, Tab, sticks and buttons: which widget is chosen, and what keys do to it.
+namespace rubra.ui
+
+/// A stick points somewhere from this far on, and does so until it is closer to the middle than the second.
+priv const STICK_FROM: f32 = 0.5
+priv const STICK_UNTIL: f32 = 0.35
+/// Points that one press moves a text without any widgets in it, and that a stick moves in a second.
+priv const SCROLL_BY_KEY: f32 = 48.0
+priv const SCROLL_BY_STICK: f32 = 900.0
+/// How much worse it is to be beside the way than further along it.
+priv const ASIDE: f32 = 2.0
+/// Of two that are as good, the one whose middle is closer is taken.
+priv const OFF_MIDDLE: f32 = 0.05
+/// Rounding may make two things that touch seem to lie over each other by so many points.
+priv const TOUCHING: f32 = 1.0
+/// A button that was pressed with keys looks so for as many seconds.
+priv const FLASH: f32 = 0.12
+
+@derive(Copy, Eq)
+priv enum Way { Up, Down, Left, Right }
+
+/// What is chosen with keys and gamepads, from frame to frame.
+priv struct Keys {
+    chosen: u64 = 0
+    /// Where it was, for when it goes away.
+    area: rubra.draw2d.Area = rubra.draw2d.Area { x: 0.0, y: 0.0, wide: 0.0, high: 0.0 }
+    /// Whether the ring is seen, as the player used keys or a gamepad last.
+    has_ring: bool = false
+    /// Whether the player clicked it, so that keys go on from there at once.
+    is_known: bool = false
+    /// Whether it has to come into view.
+    shall_show: bool = false
+    /// Seconds that it is chosen, and that a press is still seen.
+    seconds: f32 = 0.0
+    flash: f32 = 0.0
+    /// What was chosen behind windows and popups, the outermost one first.
+    left: [u64; 8] = [0; 8]
+    left_count: u64 = 0
+    /// Where a stick or cross points, and seconds up to the next step.
+    way: Option<Way> = .None
+    next_step: f32 = 0.0
+    /// Buttons of gamepads that were pressed here and are still down.
+    pads: [[bool; 6]; 4] = [[false; 6]; 4]
+    /// Whether Enter, Space or Escape was pressed here and is still down.
+    enter: bool = false
+    space: bool = false
+    escape: bool = false
+    are_ours: bool = false
+    /// Whether the game asks whether the player wants to go back.
+    is_back_wanted: bool = false
+}
+
+/// Buttons of a gamepad that widgets need, and the place of two of them in this list.
+priv const PAD_BUTTONS: [rubra.input.PadButton; 6] = [.South, .East, .Up, .Down, .Left, .Right]
+priv const SOUTH: u64 = 0
+priv const EAST: u64 = 1
+
+/// Keys that point somewhere, as `Input.arrows` has them.
+priv const POINTING: [(rubra.input.Key, Way); 8] = [
+    (.Up, .Up), (.W, .Up), (.Down, .Down), (.S, .Down)
+    (.Left, .Left), (.A, .Left), (.Right, .Right), (.D, .Right)
+]
+
+/// Looks at keys and gamepads, and notes what they did to what was seen last.
+priv fn use_keys(mut ui: Ui, input: rubra.input.Input, seconds: f32, mut taken: Taken) {
+    let has_choice = ui.before.any({ item => item.is_choosable && item.rank >= ui.lowest })
+    let is_shortcut = input.command() || input.control() || input.alt()
+    let are_ours = (has_choice || ui.lowest > 0) && !input.is_writing
+    // A window or popup leaves with Escape. Beside a panel the game gets the key unless it asked for it.
+    let takes_back = are_ours && (ui.keys.is_back_wanted || ui.popup.is_some())
+    ui.keys.are_ours = are_ours
+    ui.keys.is_back_wanted = false
+    ui.keys.seconds += seconds
+    ui.keys.flash = std.f32.max(ui.keys.flash - seconds, 0.0)
+
+    if !are_ours && opens_with_keys(input) { ui.keys.has_ring = true }
+    let does_press = false
+    let goes_back = false
+    if are_ours && !is_shortcut {
+        for (key, way) in POINTING {
+            if input.was_repeated(key) { go(mut ui, way) }
+        }
+        if input.was_repeated(.Tab) { go_on(mut ui, input.shift()) }
+        page_with_keys(mut ui, input)
+        does_press = input.was_pressed(.Enter) || input.was_pressed(.Space)
+        goes_back = takes_back && input.was_pressed(.Escape)
+    }
+    let by_pad = use_pads(mut ui, input, are_ours, takes_back, seconds, mut taken, mut goes_back)
+    if does_press || by_pad { press_chosen(mut ui) }
+    if goes_back { go_back(mut ui) }
+
+    let is_ours = are_ours && !is_shortcut
+    ui.keys.enter = take_held(input, .Enter, is_ours, ui.keys.enter, mut taken)
+    ui.keys.space = take_held(input, .Space, is_ours, ui.keys.space, mut taken)
+    ui.keys.escape = take_held(input, .Escape, takes_back && !is_shortcut, ui.keys.escape, mut taken)
+    if !is_ours { return }
+    for (key, _) in POINTING { hide(mut taken, key) }
+    for key in OTHER_KEYS { hide(mut taken, key) }
+}
+
+/// Whether the player pressed something that a menu may be opened with, which then shows what is chosen.
+priv fn opens_with_keys(input: rubra.input.Input) -> bool {
+    if input.was_pressed(.Escape) || input.was_pressed(.Enter) || input.was_pressed(.Tab) { return true }
+    for number in 0..rubra.input.PADS {
+        let .Some(pad) = input.pad(number) else { continue }
+        if pad.was_pressed(.Start) || pad.was_pressed(.Select) || pad.was_pressed(.South) { return true }
+    }
+    false
+}
+
+/// Other keys that move between widgets, and are of no use to a game meanwhile.
+priv const OTHER_KEYS: [rubra.input.Key; 5] = [.Tab, .PageUp, .PageDown, .Home, .End]
+
+/// Keeps what happens to a key from the game, from when it goes down for a widget until it is up again. That
+/// it is held is still seen, as nobody could tell otherwise when it comes up.
+priv fn take_held(
+    input: rubra.input.Input,
+    key: rubra.input.Key,
+    is_ours: bool,
+    was_ours: bool,
+    mut taken: Taken,
+) -> bool {
+    let is_mine = was_ours || is_ours && input.was_pressed(key)
+    if is_mine { silence(mut taken, key) }
+    is_mine && input.is_down(key)
+}
+
+/// Scrolls what is chosen by a page, or to one of its ends.
+priv fn page_with_keys(mut ui: Ui, input: rubra.input.Input) {
+    let part = scroll_of_chosen(ui)
+    if part == NONE { return }
+    let page = viewport(ui, ui.before[part]).high * 0.9
+    let all = most_offset(ui, ui.before[part])
+    if input.was_repeated(.PageDown) { scroll_by(mut ui, part, page) }
+    if input.was_repeated(.PageUp) { scroll_by(mut ui, part, -page) }
+    if input.was_pressed(.End) { scroll_by(mut ui, part, all) }
+    if input.was_pressed(.Home) { scroll_by(mut ui, part, -all) }
+}
+
+/// The innermost part around what is chosen that can scroll, or `NONE`.
+priv fn scroll_of_chosen(ui: Ui) -> u64 {
+    let part = find_mark(ui.before, ui.keys.chosen)
+    if part != NONE && !is_scrolling(ui.before[part].kind) { part = ui.before[part].scroll }
+    while part != NONE && most_offset(ui, ui.before[part]) <= 0.0 { part = ui.before[part].scroll }
+    part
+}
+
+/// Looks at all gamepads. Says whether the lower button was pressed, and sets `goes_back` for the right one.
+priv fn use_pads(
+    mut ui: Ui,
+    input: rubra.input.Input,
+    are_ours: bool,
+    takes_back: bool,
+    seconds: f32,
+    mut taken: Taken,
+    mut goes_back: bool,
+) -> bool {
+    let does_press = false
+    let way: Option<Way> = .None
+    for number in 0..rubra.input.PADS {
+        let .Some(pad) = input.pad(number) else {
+            ui.keys.pads[number] = [false; 6]
+            continue
+        }
+        for i in 0..PAD_BUTTONS.len() {
+            let is_down = pad.is_down(PAD_BUTTONS[i])
+            let was_ours = ui.keys.pads[number][i]
+            let is_wanted = are_ours && (i != EAST || takes_back)
+            // A gamepad tells anew in each frame what is down, so what is hidden seems to be pressed again.
+            let is_new = pad.was_pressed(PAD_BUTTONS[i]) && !was_ours && is_wanted
+            if is_new && i == SOUTH { does_press = true }
+            if is_new && i == EAST { goes_back = true }
+            let is_mine = is_down && (was_ours || is_wanted)
+            ui.keys.pads[number][i] = is_mine
+            taken.pads[number][i] = is_mine || was_ours || is_new
+        }
+        if !are_ours { continue }
+        taken.sticks[number] = true
+        if way.is_none() { way = way_of_pad(pad, ui.keys.way) }
+        if std.f32.abs(pad.right.y) > 0.0 {
+            taken.right_sticks[number] = scroll_of_chosen(ui) != NONE
+            scroll_by(mut ui, scroll_of_chosen(ui), -pad.right.y * SCROLL_BY_STICK * ui.size * seconds)
+        }
+    }
+    repeat_way(mut ui, way, seconds)
+    does_press
+}
+
+/// Where the cross or the left stick points, if it is far enough from the middle.
+priv fn way_of_pad(pad: rubra.input.Pad, before: Option<Way>) -> Option<Way> {
+    if pad.is_down(.Up) { return .Some(.Up) }
+    if pad.is_down(.Down) { return .Some(.Down) }
+    if pad.is_down(.Left) { return .Some(.Left) }
+    if pad.is_down(.Right) { return .Some(.Right) }
+
+    let (x, y) = (pad.left.x, pad.left.y)
+    let enough = if before.is_some() { STICK_UNTIL } else { STICK_FROM }
+    if std.f32.max(std.f32.abs(x), std.f32.abs(y)) < enough { return .None }
+    if std.f32.abs(x) > std.f32.abs(y) { return .Some(if x > 0.0 { .Right } else { .Left }) }
+    .Some(if y > 0.0 { .Up } else { .Down })
+}
+
+/// Goes one step when a stick or cross begins to point somewhere, and on and on after a while.
+priv fn repeat_way(mut ui: Ui, way: Option<Way>, seconds: f32) {
+    let is_new = way != ui.keys.way
+    ui.keys.way = way
+    let .Some(there) = way else { return }
+    ui.keys.next_step -= seconds
+    if !is_new && ui.keys.next_step > 0.0 { return }
+    ui.keys.next_step = if is_new { UNTIL_REPEAT } else { BETWEEN_REPEATS }
+    go(mut ui, there)
+}
+
+/// Shows the ring, and says whether it was not known before where the keys are. The first press only tells
+/// that, so that nobody presses something without having seen it.
+priv fn begins_with_keys(mut ui: Ui) -> bool {
+    let is_first = !ui.keys.has_ring && !ui.keys.is_known
+    ui.keys.has_ring = true
+    ui.keys.shall_show = true
+    is_first
+}
+
+/// Changes what is chosen, or goes from it to the nearest widget there.
+priv fn go(mut ui: Ui, way: Way) {
+    if begins_with_keys(mut ui) { return }
+    let at = find_mark(ui.before, ui.keys.chosen)
+    if at == NONE { return }
+
+    let item = ui.before[at]
+    if way is .Left | .Right && item.kind is .Slider | .Stepper {
+        ui.happened.stepped = .Some((item.mark, if way == .Right { 1 } else { -1 }))
+        return
+    }
+    if is_scrolling(item.kind) && way is .Up | .Down {
+        let by = if way == .Down { SCROLL_BY_KEY * ui.size } else { -SCROLL_BY_KEY * ui.size }
+        if can_scroll(ui, item, by) {
+            scroll_by(mut ui, at, by)
+            return
+        }
+    }
+    let next = nearest(ui, at, way)
+    if next != NONE { choose_item(mut ui, next) }
+}
+
+priv fn choose_item(mut ui: Ui, number: u64) {
+    ui.keys.chosen = ui.before[number].mark
+    ui.keys.seconds = 0.0
+}
+
+/// Goes to the next widget in the order in which they were asked for, and from the last one to the first.
+priv fn go_on(mut ui: Ui, is_backward: bool) {
+    if begins_with_keys(mut ui) { return }
+    let count = ui.before.len()
+    let at = find_mark(ui.before, ui.keys.chosen)
+    if at == NONE { return }
+    for step in 1..=count {
+        let next = if is_backward { (at + count - step) % count } else { (at + step) % count }
+        if can_choose(ui, ui.before[next]) {
+            choose_item(mut ui, next)
+            return
+        }
+    }
+}
+
+priv fn can_choose(ui: Ui, item: Item) -> bool { item.is_choosable && item.rank >= ui.lowest }
+
+/// Presses what is chosen.
+priv fn press_chosen(mut ui: Ui) {
+    if begins_with_keys(mut ui) { return }
+    let at = find_mark(ui.before, ui.keys.chosen)
+    if at == NONE || !(ui.before[at].kind is .Button | .Checkbox) { return }
+    ui.happened.pressed = .Some(ui.keys.chosen)
+    ui.keys.flash = FLASH
+}
+
+/// Closes what popped up, or tells the game that the player wants to leave.
+priv fn go_back(mut ui: Ui) {
+    ui.keys.has_ring = true
+    if ui.popup.is_some() {
+        ui.popup = .None
+        return
+    }
+    ui.happened.went_back = true
+}
+
+/// The nearest widget there, or `NONE`. One in the same part that scrolls counts also while it is out of
+/// view.
+priv fn nearest(ui: Ui, at: u64, way: Way) -> u64 {
+    let (best, least) = (NONE, std.f32.INFINITY)
+    // First what is seen, and only without any of that what is scrolled away in another part.
+    for shall_be_seen in [true, false] {
+        for i in 0..ui.before.len() {
+            let item = ui.before[i]
+            if i == at || !can_choose(ui, item) { continue }
+            let area = item.area
+            if item.scroll != ui.before[at].scroll && shall_be_seen {
+                let .Some(seen) = seen_part(item) else { continue }
+                area = seen
+            }
+            let far = distance_there(ui.before[at].area, area, way)
+            if far >= least { continue }
+            least = far
+            best = i
+        }
+        if best != NONE { return best }
+    }
+    NONE
+}
+
+/// How far a rectangle is from another one in a direction, or infinitely far when it does not lie there.
+priv fn distance_there(from: rubra.draw2d.Area, to: rubra.draw2d.Area, way: Way) -> f32 {
+    let right = to.x - (from.x + from.wide)
+    let left = from.x - (to.x + to.wide)
+    let below = to.y - (from.y + from.high)
+    let above = from.y - (to.y + to.high)
+    let off_x = std.f32.abs(to.x + to.wide / 2.0 - from.x - from.wide / 2.0)
+    let off_y = std.f32.abs(to.y + to.high / 2.0 - from.y - from.high / 2.0)
+    let (along, aside, off) = match way {
+        .Up => (above, std.f32.max(left, right), off_x)
+        .Down => (below, std.f32.max(left, right), off_x)
+        .Left => (left, std.f32.max(above, below), off_y)
+        .Right => (right, std.f32.max(above, below), off_y)
+    }
+    if along < -TOUCHING { return std.f32.INFINITY }
+    std.f32.max(along, 0.0) + std.f32.max(aside, 0.0) * ASIDE + off * OFF_MIDDLE
+}

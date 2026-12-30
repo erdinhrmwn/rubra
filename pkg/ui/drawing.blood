@@ -1,0 +1,272 @@
+/// Draws what was asked for: for each panel first all boxes and then all texts, which the card likes better
+/// than one after the other.
+namespace rubra.ui
+
+/// The ring around what is chosen lies so many points away from it, and is so thick.
+priv const RING_AWAY: f32 = 6.0
+priv const RING_THICK: f32 = 2.5
+/// Room around the text of a tip, and how wide one gets at most.
+priv const TIP_ROOM: f32 = 8.0
+priv const TIP_WIDE: f32 = 280.0
+
+priv fn draw_all(mut ui: Ui, mut sheet: rubra.draw2d.Sheet) {
+    let (placing, cut, mixing, shader) = (sheet.placing, sheet.cut, sheet.mixing, sheet.shader)
+    sheet.placing = rubra.draw2d.Affine.SAME
+    sheet.cut = .None
+    sheet.mixing = .Over
+    sheet.shader = .None
+
+    // Of several windows only the topmost one darkens what is behind it.
+    let top_window = ui.lowest / 2 * 2
+    for rank in 0..=ui.lowest {
+        for i in 0..ui.items.len() {
+            if !is_surface(ui.items[i].kind) || ui.items[i].rank != rank { continue }
+            if rank > 0 && rank == top_window { darken(ui, mut sheet) }
+            draw_boxes(ui, mut sheet, i)
+            draw_texts(ui, mut sheet, i)
+            sheet.cut = .None
+        }
+    }
+    draw_tip(mut ui, mut sheet)
+
+    sheet.placing = placing
+    sheet.cut = cut
+    sheet.mixing = mixing
+    sheet.shader = shader
+}
+
+priv fn darken(ui: Ui, mut sheet: rubra.draw2d.Sheet) {
+    sheet.area(rubra.draw2d.Area.new(0.0, 0.0, ui.wide, ui.high), ui.looks.behind)
+}
+
+/// Cuts off what lies outside of the part that scrolls, but only for what is seen in part, as each cut costs
+/// the card something. Says whether anything of it is seen at all.
+priv fn cut_for(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item, beyond: f32) -> bool {
+    let .Some(seen) = grown(item.area, beyond).common(grown(item.clip, beyond)) else { return false }
+    if seen_part(item).is_none() { return false }
+    let is_whole = item.scroll == NONE || seen_part(item) == Option<rubra.draw2d.Area>.Some(item.area)
+    sheet.cut = if is_whole { .None } else { .Some(seen) }
+    true
+}
+
+priv fn draw_boxes(ui: Ui, mut sheet: rubra.draw2d.Sheet, surface: u64) {
+    let looks = ui.looks
+    let (thick, round) = (sized(ui, looks.edge_thick), sized(ui, looks.round))
+    let panel = ui.items[surface]
+    sheet.area(panel.area, looks.panel, round * 1.5)
+    // What pops up lies on something of its own colour, and needs an edge that is seen there.
+    sheet.frame(panel.area, if panel.kind == .Popup { looks.faint } else { looks.edge }, thick, round * 1.5)
+    if most_offset(ui, panel) > 0.0 { draw_bar(ui, mut sheet, panel) }
+
+    for i in surface + 1..panel.end {
+        let item = ui.items[i]
+        if item.surface != surface || !cut_for(ui, mut sheet, item, 0.0) { continue }
+        match item.kind {
+            .Button => draw_button(ui, mut sheet, item, item.area)
+            .Checkbox => draw_checkbox(ui, mut sheet, item)
+            .Slider => draw_slider(ui, mut sheet, item)
+            .Stepper => draw_stepper(ui, mut sheet, item)
+            .Progress => draw_progress(ui, mut sheet, item)
+            .Line => sheet.area(item.area, looks.edge)
+            .Scroll => { if most_offset(ui, item) > 0.0 { draw_bar(ui, mut sheet, item) } }
+            _ => ()
+        }
+    }
+    sheet.cut = .None
+    draw_ring(ui, mut sheet, surface)
+}
+
+/// The colour of something that can be pressed, by what the pointer does with it.
+priv fn control_colour(ui: Ui, item: Item, is_under: bool) -> rubra.core.Colour {
+    let is_flashing = ui.keys.flash > 0.0 && ui.keys.chosen == item.mark
+    if is_flashing || is_under && ui.hand.held == item.mark { return ui.looks.pressed }
+    let is_resting = is_under && !ui.hand.is_down
+    if is_resting { ui.looks.under_pointer } else { ui.looks.control }
+}
+
+priv fn is_under(ui: Ui, item: Item) -> bool {
+    ui.hand.over == item.mark || ui.hand.is_finger && ui.hand.held == item.mark
+}
+
+/// A button, or one of both of a stepper. One that is switched off is only an outline.
+priv fn draw_button(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item, area: rubra.draw2d.Area) {
+    let looks = ui.looks
+    let (thick, round) = (sized(ui, looks.edge_thick), sized(ui, looks.round))
+    if !item.is_off {
+        let is_here = is_under(ui, item) && (item.kind != .Stepper || area.holds(ui.hand.place))
+        sheet.area(area, control_colour(ui, item, is_here), round)
+    }
+    sheet.frame(area, if item.is_off { looks.control } else { looks.edge }, thick, round)
+}
+
+priv fn draw_checkbox(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item) {
+    let looks = ui.looks
+    let (side, round) = (sized(ui, BOX), sized(ui, looks.round) * 0.7)
+    let top = std.f32.round(item.area.y + (item.area.high - side) / 2.0)
+    let box = rubra.draw2d.Area.new(item.area.x, top, side, side)
+    let is_on = item.part > 0.5
+    if is_on && !item.is_off {
+        sheet.area(box, looks.accent, round)
+    } else {
+        if !item.is_off { sheet.area(box, control_colour(ui, item, is_under(ui, item)), round) }
+        sheet.frame(box, looks.faint, sized(ui, 1.5), round)
+    }
+    if !is_on { return }
+    // A tick, in parts of the box.
+    let colour = if item.is_off { looks.faint } else { looks.on_accent }
+    let (left, low) = (math.Vec2.new(0.24, 0.52), math.Vec2.new(0.43, 0.71))
+    let right = math.Vec2.new(0.77, 0.31)
+    let corner = math.Vec2.new(box.x, box.y)
+    let thick = side * 0.12
+    sheet.line(corner.add(left.scale(side)), corner.add(low.scale(side)), colour, thick)
+    sheet.line(corner.add(low.scale(side)), corner.add(right.scale(side)), colour, thick)
+    sheet.circle(corner.add(low.scale(side)), thick / 2.0, colour)
+}
+
+priv fn draw_slider(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item) {
+    let looks = ui.looks
+    let track = slider_track(ui, item)
+    let (knob, high) = (knob_radius(ui), sized(ui, 6.0))
+    let y = track.y + track.high / 2.0
+    let x = track.x + knob + (track.wide - 2.0 * knob) * item.part
+    let round = std.f32.min(high / 2.0, sized(ui, looks.round))
+    let line = rubra.draw2d.Area.new(track.x, y - high / 2.0, track.wide, high)
+    if !item.is_off { sheet.area(line, looks.control, round) }
+    sheet.frame(line, looks.faint, sized(ui, 1.0), round)
+    let full = if item.is_off { looks.faint } else { looks.accent }
+    sheet.area(rubra.draw2d.Area.new(line.x, line.y, x - line.x, high), full, round)
+
+    let is_busy = !item.is_off && (is_under(ui, item) || ui.hand.held == item.mark)
+    let (around, within) = if item.is_off {
+        (looks.faint, looks.panel)
+    } else {
+        (if is_busy { looks.accent } else { looks.panel }, looks.text)
+    }
+    let box = rubra.draw2d.Area.new(x - knob, y - knob, 2.0 * knob, 2.0 * knob)
+    let round_knob = if looks.round > 0.0 { knob } else { 0.0 }
+    sheet.area(box, around, round_knob)
+    sheet.area(grown(box, -sized(ui, 2.0)), within, std.f32.max(round_knob - sized(ui, 2.0), 0.0))
+}
+
+priv fn draw_stepper(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item) {
+    let (less, more) = stepper_buttons(ui, item)
+    draw_button(ui, mut sheet, item, less)
+    draw_button(ui, mut sheet, item, more)
+    let colour = if item.is_off { ui.looks.faint } else { ui.looks.text }
+    let (long, thick) = (sized(ui, 12.0), sized(ui, 2.0))
+    for button in [less, more] {
+        let middle = middle_of(button)
+        sheet.area(rubra.draw2d.Area.new(middle.x - long / 2.0, middle.y - thick / 2.0, long, thick), colour)
+    }
+    let middle = middle_of(more)
+    sheet.area(rubra.draw2d.Area.new(middle.x - thick / 2.0, middle.y - long / 2.0, thick, long), colour)
+}
+
+priv fn draw_progress(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item) {
+    let looks = ui.looks
+    let high = sized(ui, PROGRESS_HIGH)
+    let area = item.area
+    let whole = rubra.draw2d.Area.new(area.x, area.y + area.high - high, area.wide, high)
+    let round = std.f32.min(sized(ui, looks.round), high / 2.0)
+    let kind = rubra.draw2d.BarKind {
+        colour: looks.accent
+        empty: looks.control
+        edge: looks.faint
+        thick: sized(ui, 1.0)
+        round
+    }
+    sheet.bar(whole, item.part, kind)
+}
+
+priv fn draw_bar(ui: Ui, mut sheet: rubra.draw2d.Sheet, item: Item) {
+    let is_pulled = ui.hand.drag is .Bar(_) && ui.hand.is_down && ui.hand.scrolled == item.mark
+    let colour = if is_pulled { ui.looks.accent } else { ui.looks.faint }
+    sheet.area(thumb_of(ui, item), colour, sized(ui, std.f32.min(ui.looks.round, BAR_WIDE / 2.0)))
+}
+
+priv fn draw_ring(ui: Ui, mut sheet: rubra.draw2d.Sheet, surface: u64) {
+    if !ui.keys.has_ring { return }
+    let at = find_mark(ui.items, ui.keys.chosen)
+    if at == NONE || ui.items[at].surface != surface { return }
+    let item = ui.items[at]
+    let away = sized(ui, RING_AWAY)
+    if !cut_for(ui, mut sheet, item, away) { return }
+    let round = if ui.looks.round > 0.0 { sized(ui, ui.looks.round) + away } else { 0.0 }
+    sheet.frame(grown(item.area, away), ui.looks.ring, sized(ui, RING_THICK), round)
+    sheet.cut = .None
+}
+
+priv fn draw_texts(ui: Ui, mut sheet: rubra.draw2d.Sheet, surface: u64) {
+    for i in surface + 1..ui.items[surface].end {
+        let item = ui.items[i]
+        if item.surface != surface || item.text_layout == NONE && item.shown_layout == NONE { continue }
+        if !cut_for(ui, mut sheet, item, 0.0) { continue }
+        let colour = if item.is_off || item.is_faint { ui.looks.faint } else { ui.looks.text }
+        let fonts = if item.kind == .Title { ui.looks.title_fonts } else { ui.looks.fonts }
+        if item.text_layout != NONE {
+            sheet.layout(ui.layouts[item.text_layout], text_place(ui, item), colour, fonts)
+        }
+        if item.shown_layout != NONE {
+            sheet.layout(ui.layouts[item.shown_layout], shown_place(ui, item), colour, fonts)
+        }
+    }
+}
+
+/// The upper left corner of the text of an item.
+priv fn text_place(ui: Ui, item: Item) -> math.Vec2 {
+    let area = item.area
+    let down = (area.high - ui.layouts[item.text_layout].high) / 2.0
+    let gap = sized(ui, ui.looks.gap)
+    match item.kind {
+        .Button => math.Vec2.new(area.x + gap, area.y + down)
+        .Checkbox => math.Vec2.new(area.x + sized(ui, BOX) + gap, area.y + down)
+        .Stepper => {
+            let is_above = area.wide - stepper_wide(ui, item) - gap < sized(ui, LEAST_TEXT)
+            math.Vec2.new(area.x, if is_above { area.y } else { area.y + down })
+        }
+        _ => math.Vec2.new(area.x, area.y)
+    }
+}
+
+/// The upper left corner of what an item shows at its right side.
+priv fn shown_place(ui: Ui, item: Item) -> math.Vec2 {
+    let shown: view rubra.draw2d.Layout = ui.layouts[item.shown_layout]
+    let area = item.area
+    if item.kind != .Stepper { return math.Vec2.new(area.x + area.wide - shown.wide, area.y) }
+    let (less, more) = stepper_buttons(ui, item)
+    let middle = (less.x + less.wide + more.x) / 2.0
+    math.Vec2.new(middle - shown.wide / 2.0, less.y + (less.high - shown.high) / 2.0)
+}
+
+/// Draws the tip of what the pointer rests on, a finger holds, or keys have chosen for a while.
+priv fn draw_tip(mut ui: Ui, mut sheet: rubra.draw2d.Sheet) {
+    let mark = tipped(ui)
+    let at = find_mark(ui.items, mark)
+    if at == NONE || ui.items[at].tip_past == ui.items[at].tip_from { return }
+    let item = ui.items[at]
+    let .Some(beside) = seen_part(item) else { return }
+
+    let room = sized(ui, TIP_ROOM)
+    let widest = std.f32.min(sized(ui, TIP_WIDE), ui.wide - 2.0 * (MARGIN + room))
+    let style = rubra.draw2d.TextStyle {
+        size: sized(ui, ui.looks.tip_size)
+        widest: .Some(std.f32.max(widest, 1.0))
+    }
+    let number = lay(mut ui, sheet, item.tip_from, item.tip_past, style, ui.looks.fonts)
+    let (wide, high) = (ui.layouts[number].wide + 2.0 * room, ui.layouts[number].high + 2.0 * room)
+    // Clear of the ring.
+    let away = sized(ui, RING_AWAY) + room / 2.0
+    let below = beside.y + beside.high + away
+    let has_room = below + high <= ui.high - MARGIN
+    let y = std.f32.round(if has_room { below } else { std.f32.max(beside.y - away - high, 0.0) })
+    let x = std.f32.round(std.f32.max(std.f32.min(beside.x, ui.wide - MARGIN - wide), 0.0))
+    sheet.area(rubra.draw2d.Area.new(x, y, wide, high), ui.looks.tip, sized(ui, ui.looks.round))
+    sheet.layout(ui.layouts[number], math.Vec2.new(x + room, y + room), ui.looks.on_tip, ui.looks.fonts)
+}
+
+/// The mark of what a tip is shown for, or 0.
+priv fn tipped(ui: Ui) -> u64 {
+    if ui.hand.is_finger && ui.hand.is_down && ui.hand.seconds >= UNTIL_TIP { return ui.hand.held }
+    if ui.keys.has_ring && ui.keys.seconds >= UNTIL_TIP { return ui.keys.chosen }
+    if !ui.hand.is_down && ui.hand.over_seconds >= UNTIL_TIP { ui.hand.over } else { 0 }
+}

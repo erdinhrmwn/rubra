@@ -1,0 +1,177 @@
+/// Widgets that a game asks for in each frame, for menus and tools.
+///
+/// `begin` looks at what the player did to what was seen last. Each widget then says at once what became of
+/// it. `end` gives everything of this frame its place, and draws it, so nothing is a frame behind.
+namespace rubra.ui
+
+/// Panels, buttons, sliders and more. Keep one, and ask it for everything anew in each frame.
+///
+///     ui.begin(mut window.input, window.sheet, window.seconds)
+///     ui.panel(.Middle, 320.0)
+///     if ui.button("Play") { is_playing = true }
+///     ui.end(mut window.sheet)
+pub struct Ui {
+    /// Colours, sizes and fonts. It may change at any time between two frames.
+    pub looks: Looks
+    /// Makes everything so many times as large, for players who want larger text.
+    pub size: f32
+    /// Whether widgets from here on are switched off: they are seen, but do nothing. Each panel begins with
+    /// `false`.
+    pub is_off: bool
+    /// On which side texts from here on stand. Each panel begins with `.Left`.
+    pub align: rubra.draw2d.TextAlign
+
+    /// Everything of this frame and of the one before.
+    priv items: Vec<Item>
+    priv before: Vec<Item>
+    /// The containers that are open, the innermost one last.
+    priv open: Vec<u64>
+    priv marks: Vec<u64>
+    /// All texts of this frame, and the columns of all rows.
+    priv letters: str
+    priv shares: Vec<f32>
+    /// Texts that are laid out. They are used again, so that they ask for no memory.
+    priv layouts: Vec<rubra.draw2d.Layout>
+    priv layouts_used: u64
+    /// The item that was asked for last.
+    priv last: u64
+    priv is_begun: bool
+    /// The window in points.
+    priv wide: f32
+    priv high: f32
+    /// Nothing below this rank can be used, as a window or something that popped up lies over it.
+    priv lowest: u64
+
+    priv hand: Hand
+    priv keys: Keys
+    priv happened: Happened
+    /// The popup that is open, and whether it was opened since the last `begin`.
+    priv popup: Option<u64>
+    priv is_popup_new: bool
+}
+
+/// What the player did in this frame, by the marks of widgets.
+priv struct Happened {
+    pressed: Option<u64> = .None
+    /// So many steps up or down.
+    stepped: Option<(u64, i64)> = .None
+    /// A slider, and how far it was put, from 0 to 1.
+    slid: Option<(u64, f32)> = .None
+    went_back: bool = false
+}
+
+/// Nothing is shown yet.
+pub fn Ui.new(looks: Looks = Looks.DARK) -> Ui {
+    Ui {
+        looks
+        size: 1.0
+        is_off: false
+        align: .Left
+        items: []
+        before: []
+        open: []
+        marks: []
+        letters: ""
+        shares: []
+        layouts: []
+        layouts_used: 0
+        last: 0
+        is_begun: false
+        wide: 0.0
+        high: 0.0
+        lowest: 0
+        hand: Hand {}
+        keys: Keys {}
+        happened: Happened {}
+        popup: .None
+        is_popup_new: false
+    }
+}
+
+/// Begins a frame. What the player meant for a widget is taken out of `input` here, so do this before the
+/// game looks at it. `seconds` is how long the last frame took.
+pub fn Ui.begin(mut ui: Ui, mut input: rubra.input.Input, sheet: rubra.draw2d.Sheet, seconds: f32)
+requires ui.size > 0.0 && seconds >= 0.0 {
+    if ui.is_begun { stop_for("begin was called twice, and end was not") }
+    std.mem.swap(mut ui.items, mut ui.before)
+    ui.items.clear()
+    ui.marks.clear()
+    ui.letters.clear()
+    ui.shares.clear()
+    ui.is_begun = true
+    ui.is_off = false
+    ui.align = .Left
+    ui.wide = sheet.wide
+    ui.high = sheet.high
+    ui.happened = Happened {}
+    forget_popup(mut ui)
+
+    let taken = Taken {}
+    use_pointer(mut ui, input, seconds, mut taken)
+    use_keys(mut ui, input, seconds, mut taken)
+    take_out(mut input, taken)
+}
+
+/// Ends the frame: gives everything its place, and draws it on top of what is on the sheet.
+pub fn Ui.end(mut ui: Ui, mut sheet: rubra.draw2d.Sheet) {
+    if !ui.is_begun { stop_for("end was called without begin") }
+    end_surface(mut ui)
+    ui.is_begun = false
+    ui.lowest = 0
+    for item in ui.items { ui.lowest = std.num.max(ui.lowest, item.rank) }
+    lay_out(mut ui, sheet)
+    settle_choice(mut ui)
+    if show_chosen(mut ui) { place_all(mut ui) }
+    draw_all(mut ui, mut sheet)
+}
+
+/// Whether the pointer or a finger is used by widgets now, or a window lies over the game. What was clicked
+/// is taken out of the input, but what is held down is still seen there, as `Input.is_clicking` and
+/// `fingers`. A game that shoots for as long as a button is held asks this first.
+pub fn Ui.has_pointer(ui: Ui) -> bool { ui.hand.is_ours }
+
+/// Whether keys and gamepads move between widgets now. Arrows and sticks are taken out of the input then.
+/// Only Enter and Space can still be seen as held down while they press something.
+pub fn Ui.has_keys(ui: Ui) -> bool { ui.keys.are_ours }
+
+/// Whether the player wants to leave what is on top, with Escape or the right button of a gamepad. It
+/// belongs to the panel or window that asks, and is only told to the topmost one. When nobody asks, the game
+/// gets the key.
+///
+///     ui.window("Paused", 300.0)
+///     if ui.went_back() { is_paused = false }
+pub fn Ui.went_back(mut ui: Ui) -> bool {
+    if ui.open.is_empty() { stop_for("went_back needs a panel or a window around it") }
+    let surface = ui.items[ui.open[0]]
+    let rank = ui.items[ui.items[ui.open[ui.open.len() - 1]].surface].rank
+    if std.num.max(surface.rank, rank) < ui.lowest { return false }
+    ui.keys.is_back_wanted = true
+    ui.happened.went_back
+}
+
+/// Whether the pointer is over the widget that was asked for last, for a sound or a picture beside it.
+pub fn Ui.is_under_pointer(ui: Ui) -> bool { is_last(ui, ui.hand.over) }
+
+/// Whether the player holds the widget that was asked for last, such as a slider.
+pub fn Ui.is_held(ui: Ui) -> bool { is_last(ui, ui.hand.held) }
+
+/// Whether keys or a gamepad are at the widget that was asked for last, so that it has the ring.
+pub fn Ui.is_chosen(ui: Ui) -> bool { ui.keys.has_ring && is_last(ui, ui.keys.chosen) }
+
+priv fn is_last(ui: Ui, mark: u64) -> bool {
+    mark != 0 && ui.last < ui.items.len() && ui.items[ui.last].mark == mark
+}
+
+/// Lets keys and gamepads go on from the widget that was asked for last. Do this once, such as when a menu
+/// opens whose second button is the usual one.
+pub fn Ui.choose(mut ui: Ui) requires !ui.items.is_empty() { ui.keys.chosen = ui.items[ui.last].mark }
+
+/// Closes a popup that the game no longer asks for.
+priv fn forget_popup(mut ui: Ui) {
+    let .Some(mark) = ui.popup else { return }
+    if !ui.is_popup_new && find_mark(ui.before, mark) == NONE { ui.popup = .None }
+    ui.is_popup_new = false
+}
+
+/// Points of the looks at the size that the player chose.
+priv fn sized(ui: Ui, points: f32) -> f32 { points * ui.size }

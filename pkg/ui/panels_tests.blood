@@ -1,0 +1,221 @@
+/// Windows that hold back what is behind them, and things that pop up.
+namespace rubra.ui
+
+/// What happened on a page with a question over it.
+@derive(Copy)
+priv struct Asked { is_asking: bool, plays: u64, leaves: u64, backs: u64 }
+
+priv fn asking_page(mut ui: Ui, mut own: Asked) {
+    ui.panel(.Middle, 400.0, high: 400.0)
+    if ui.button("Play") { own.plays += 1 }
+    if ui.button("Leave") { own.is_asking = true }
+    if ui.went_back() { own.backs += 1 }
+    if !own.is_asking { return }
+    ui.window("Leave the game?", 260.0)
+    if ui.button("Yes") { own.leaves += 1 }
+    if ui.button("No") || ui.went_back() { own.is_asking = false }
+}
+
+priv fn ask_frame(mut desk: Desk, mut own: Asked) -> rubra.input.Input {
+    game_sees(mut desk, { mut ui => asking_page(mut ui, mut own) })
+}
+
+priv fn asking_desk(mut own: Asked) -> Desk {
+    let desk = new_desk()
+    let _ = ask_frame(mut desk, mut own)
+    desk
+}
+
+test "ui.windows: nothing behind a window can be clicked, and the game gets neither clicks nor arrows" {
+    let own = Asked { is_asking: false, plays: 0, leaves: 0, backs: 0 }
+    let desk = asking_desk(mut own)
+    click_on(mut desk, "Leave", { mut ui => asking_page(mut ui, mut own) })
+    assert own.is_asking && own.leaves == 0
+    let window = desk.ui.items[item_with(desk.ui, "Yes").surface]
+    assert window.kind == .Window && std.f32.abs(middle_of(window.area).x - 400.0) <= 1.0
+
+    click_on(mut desk, "Play", { mut ui => asking_page(mut ui, mut own) })
+    assert own.plays == 0
+    point_at(mut desk, at(3.0, 3.0))
+    desk.input.click(.Left)
+    desk.input.scroll(at(0.0, 5.0))
+    desk.input.press(.Down)
+    let seen = ask_frame(mut desk, mut own)
+    assert !seen.was_clicked(.Left) && seen.wheel == at(0.0, 0.0) && seen.arrows() == at(0.0, 0.0)
+    assert desk.ui.has_pointer() && desk.ui.has_keys()
+    desk.input.let_go_all()
+    let _ = ask_frame(mut desk, mut own)
+
+    click_on(mut desk, "No", { mut ui => asking_page(mut ui, mut own) })
+    assert !own.is_asking && own.leaves == 0
+    click_on(mut desk, "Play", { mut ui => asking_page(mut ui, mut own) })
+    assert own.plays == 1
+}
+
+test "ui.windows: keys stay in the window, Escape closes it, and what was chosen before is chosen again" {
+    let own = Asked { is_asking: false, plays: 0, leaves: 0, backs: 0 }
+    let desk = asking_desk(mut own)
+    for key in [rubra.input.Key.Down, .Down, .Enter] {
+        type_key(mut desk, key, { mut ui => asking_page(mut ui, mut own) })
+    }
+    assert own.is_asking && chosen_text(desk.ui) == "Yes" && desk.ui.keys.has_ring
+    for text in ["No", "Yes", "No"] {
+        type_key(mut desk, .Tab, { mut ui => asking_page(mut ui, mut own) })
+        assert chosen_text(desk.ui) == text
+    }
+    type_key(mut desk, .Escape, { mut ui => asking_page(mut ui, mut own) })
+    assert !own.is_asking && own.backs == 0 && chosen_text(desk.ui) == "Leave"
+    let _ = ask_frame(mut desk, mut own)
+    type_key(mut desk, .Escape, { mut ui => asking_page(mut ui, mut own) })
+    assert own.backs == 1
+}
+
+test "ui.windows: of two windows the last one is on top, and what is behind it is darkened once" {
+    let desk = new_desk()
+    let pressed: [u64; 2] = [0; 2]
+    frame(mut desk, { mut ui => two_windows(mut ui, mut pressed) })
+    // The dark one has four corners, and those get less light as it is not solid.
+    assert dark_boxes(desk.sheet) == 1
+    let (one, two) = (item_with(desk.ui, "One"), item_with(desk.ui, "Two"))
+    assert desk.ui.items[two.surface].rank > desk.ui.items[one.surface].rank
+    assert surface_at_now(desk.ui, middle_of(two.area)) == two.surface
+    // The first one is wider, so its button is still seen at the side of the second one.
+    for place in [at(one.area.x + 9.0, middle_of(one.area).y), middle_of(two.area)] {
+        point_at(mut desk, place)
+        desk.input.click(.Left)
+        desk.input.unclick(.Left)
+        frame(mut desk, { mut ui => two_windows(mut ui, mut pressed) })
+    }
+    assert pressed[0] == 0 && pressed[1] == 1
+}
+
+priv fn two_windows(mut ui: Ui, mut pressed: [u64; 2]) {
+    ui.window("First", 400.0)
+    if ui.button("One") { pressed[0] += 1 }
+    ui.window("Second", 200.0)
+    if ui.button("Two") { pressed[1] += 1 }
+}
+
+/// How many boxes are as solid as what is laid behind a window.
+priv fn dark_boxes(sheet: rubra.draw2d.Sheet) -> u64 {
+    let solid = Looks.DARK.behind.to_light().w
+    let count: u64 = 0
+    for corner in sheet.kept_corners() {
+        let light: [f32; 4] = corner.light.to_array()
+        if is_near(light[3], solid) { count += 1 }
+    }
+    count / 4
+}
+
+/// The surface that a click would hit in the next frame.
+priv fn surface_at_now(ui: Ui, place: math.Vec2) -> u64 {
+    let next = ui.clone()
+    std.mem.swap(mut next.items, mut next.before)
+    surface_at(next, place)
+}
+
+/// What a player chose from what popped up.
+@derive(Copy)
+priv struct Level { chosen: u64, behind: u64 }
+
+priv fn level_page(mut ui: Ui, mut own: Level) {
+    ui.panel(.UpperLeft, 300.0)
+    if ui.button("Difficulty") { ui.open_popup("levels") }
+    if ui.begin_popup("levels", 160.0) {
+        for (i, text) in [(1u64, "Easy"), (2, "Hard")] {
+            if !ui.button(text) { continue }
+            own.chosen = i
+            ui.close_popup()
+        }
+        ui.end_popup()
+    }
+    if ui.button("Behind") { own.behind += 1 }
+}
+
+test "ui.windows: what pops up lies below its button and over the rest, and closes when something is chosen" {
+    let desk = new_desk()
+    let own = Level { chosen: 0, behind: 0 }
+    frame(mut desk, { mut ui => level_page(mut ui, mut own) })
+    let was = item_with(desk.ui, "Behind").area
+    click_on(mut desk, "Difficulty", { mut ui => level_page(mut ui, mut own) })
+    let (easy, button) = (item_with(desk.ui, "Easy"), item_with(desk.ui, "Difficulty"))
+    let popup = desk.ui.items[easy.surface]
+    assert popup.kind == .Popup && popup.area.y >= button.area.y + button.area.high
+    assert popup.area.x == button.area.x && item_with(desk.ui, "Behind").area == was
+    // "Behind" is covered by it, so a click there hits what is on top.
+    assert popup.area.holds(middle_of(was))
+    click_at(mut desk, middle_of(was), { mut ui => level_page(mut ui, mut own) })
+    assert own.behind == 0
+    if desk.ui.popup.is_none() { click_on(mut desk, "Difficulty", { mut ui => level_page(mut ui, mut own) }) }
+    click_on(mut desk, "Hard", { mut ui => level_page(mut ui, mut own) })
+    assert own.chosen == 2 && desk.ui.popup.is_none()
+    click_on(mut desk, "Behind", { mut ui => level_page(mut ui, mut own) })
+    assert own.behind == 1
+}
+
+test "ui.windows: what popped up closes with a click beside it, which does nothing else, and with Escape" {
+    let desk = new_desk()
+    let own = Level { chosen: 0, behind: 0 }
+    frame(mut desk, { mut ui => level_page(mut ui, mut own) })
+    click_on(mut desk, "Difficulty", { mut ui => level_page(mut ui, mut own) })
+    // A click on its own button closes it as well, and does not open it again.
+    click_on(mut desk, "Difficulty", { mut ui => level_page(mut ui, mut own) })
+    assert desk.ui.popup.is_none()
+    click_on(mut desk, "Difficulty", { mut ui => level_page(mut ui, mut own) })
+    point_at(mut desk, at(700.0, 500.0))
+    desk.input.click(.Left)
+    let seen = game_sees(mut desk, { mut ui => level_page(mut ui, mut own) })
+    assert !seen.was_clicked(.Left) && desk.ui.popup.is_none()
+    desk.input.unclick(.Left)
+    frame(mut desk, { mut ui => level_page(mut ui, mut own) })
+
+    for key in [rubra.input.Key.Down, .Enter] {
+        type_key(mut desk, key, { mut ui => level_page(mut ui, mut own) })
+    }
+    assert desk.ui.popup.is_some() && chosen_text(desk.ui) == "Easy"
+    type_key(mut desk, .Escape, { mut ui => level_page(mut ui, mut own) })
+    assert desk.ui.popup.is_none() && chosen_text(desk.ui) == "Difficulty" && own.chosen == 0
+}
+
+priv fn list_below(mut ui: Ui) {
+    ui.panel(.LowerRight, 160.0)
+    if ui.button("Open") { ui.open_popup("list") }
+    if ui.begin_popup("list", 300.0) {
+        for i in 0..3u64 { let _ = ui.button("Entry $i") }
+        ui.end_popup()
+    }
+}
+
+test "ui.windows: what pops up at the bottom of the window goes above its button" {
+    let desk = new_desk(400.0, 300.0)
+    frame(mut desk, { mut ui => list_below(mut ui) })
+    click_on(mut desk, "Open", { mut ui => list_below(mut ui) })
+    let popup = desk.ui.items[item_with(desk.ui, "Entry 0").surface].area
+    assert popup.y + popup.high <= item_with(desk.ui, "Open").area.y
+    assert lies_in(popup, rubra.draw2d.Area.new(0.0, 0.0, 400.0, 300.0))
+}
+
+test "ui.windows: panels lie at the nine places of a window, or where a game puts them" {
+    let desk = new_desk()
+    let places = [
+        (rubra.draw2d.Spot.UpperLeft, 0.0f32, 0.0f32), (.Upper, 0.5, 0.0), (.UpperRight, 1.0, 0.0)
+        (.Left, 0.0, 0.5), (.Middle, 0.5, 0.5), (.Right, 1.0, 0.5)
+        (.LowerLeft, 0.0, 1.0), (.Lower, 0.5, 1.0), (.LowerRight, 1.0, 1.0)
+    ]
+    frame(mut desk, { mut ui =>
+        for (spot, _, _) in places {
+            ui.panel(spot, 200.0, high: 100.0)
+            ui.space(1.0)
+        }
+        ui.panel(.Middle, 80.0, at: .Some(at(33.0, 44.0)), name: "over a head")
+        ui.space(1.0)
+    })
+    for i in 0..places.len() {
+        let area = desk.ui.items[i * 2].area
+        assert std.f32.abs(area.x - MARGIN - places[i].1 * (800.0 - 2.0 * MARGIN - 200.0)) <= 1.0
+        assert std.f32.abs(area.y - MARGIN - places[i].2 * (600.0 - 2.0 * MARGIN - 100.0)) <= 1.0
+        assert area.high == 100.0
+    }
+    let last = desk.ui.items[places.len() * 2].area
+    assert last.x == 33.0 && last.y == 44.0 && last.wide == 80.0
+}

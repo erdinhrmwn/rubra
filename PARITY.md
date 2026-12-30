@@ -177,12 +177,12 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `audio.thread` 5: mixed on a thread of its own on every system, and loudspeakers that come and go. **Better:** no gaps at 44,100 samples a second
 
 ## Interface
-- [ ] `ui.basics` 6a: panels, labels, buttons, checkboxes, sliders, steppers, progress, tooltips
-- [ ] `ui.looks` 6a: three styles, sizes, any font
-- [ ] `ui.layout` 6a: rows and columns
+- [x] `ui.basics` 6a: panels, labels, buttons, checkboxes, sliders, steppers, progress, tooltips
+- [x] `ui.looks` 6a: three styles, sizes, any font
+- [x] `ui.layout` 6a: rows and columns
 - [ ] `ui.text-boxes` 6b: one line and many: marking, copy, cut, paste, wrapping, undo, letters being composed
-- [ ] `ui.scrolling` 6a: parts that scroll
-- [ ] `ui.windows` 6a: windows that hold back what is behind, and things that pop up
+- [x] `ui.scrolling` 6a: parts that scroll
+- [x] `ui.windows` 6a: windows that hold back what is behind, and things that pop up
 - [ ] `ui.dropdowns` 6b: choosing one of many
 - [ ] `ui.tabs` 6b: tabs
 - [ ] `ui.split-panes` 6b: panes with a border to drag
@@ -190,7 +190,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `ui.colour-picker` 6b: a colour picker, also by number
 - [ ] `ui.long-lists` 6b: lists of any length
 - [ ] `ui.outlines` 6b: trees that open and close
-- [ ] `ui.gamepad` 6a: all of it with keys or a gamepad
+- [x] `ui.gamepad` 6a: all of it with keys or a gamepad
 - [ ] `ui.anchors` 6b: things that hold on to an edge, a corner or the middle, for screens of every shape, and that keep clear of notches and round corners
 - [ ] `ui.languages` 6b: texts from a table for each language, with numbers and plurals, changed while the game runs, and a message for each text that is missing
 - [ ] `ui.for-everyone` 6b: subtitles for what is said and heard, with who or what it is, and colours to choose for those who mix some up. Nothing is said by its colour alone
@@ -223,10 +223,10 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.systems` 1: systems in an order that they ask for, and a message when that is impossible
 - [x] `game.events` 1: events that each reader sees once
 - [x] `game.random` 1: chance that comes out the same again
-- [ ] `game.stage` 6a: one stage for bodies, looks, figures and time, so that the smallest game stays small
+- [x] `game.stage` 6a: one stage for bodies, looks, figures and time, so that the smallest game stays small
 - [x] `game.paths` 1: lifts and other things that are sent somewhere, and carry who stands on them
-- [ ] `game.flat-stage` 6a: the same for flat games: bodies of `physics2d`, looks, maps of tiles, somebody who runs, and time, without a package for 3D
-- [ ] `game.hanging` 6a: things that hang on others and go along with them
+- [x] `game.flat-stage` 6a: the same for flat games: bodies of `physics2d`, looks, maps of tiles, somebody who runs, and time, without a package for 3D
+- [x] `game.hanging` 6a: things that hang on others and go along with them
 - [x] `game.smooth` 2: things drawn between two steps, so that nothing trembles at any frame rate
 - [x] `game.camera` 2: a camera that follows softly, looks around with mouse and stick, and aims
 - [x] `game.camera-walls` 2: a camera that comes nearer when a wall is in the way

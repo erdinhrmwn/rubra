@@ -1,0 +1,334 @@
+/// What the mouse and fingers do to widgets.
+namespace rubra.ui
+
+/// A finger that went further than this many points no longer means the button below it.
+priv const FAR_FOR_FINGER: f32 = 10.0
+/// Seconds until a tip comes up, and until something that is held goes on by itself, and then between steps.
+priv const UNTIL_TIP: f32 = 0.5
+priv const UNTIL_REPEAT: f32 = 0.4
+priv const BETWEEN_REPEATS: f32 = 0.08
+/// A click may miss the bar at the side by so many points.
+priv const BESIDE_BAR: f32 = 4.0
+/// A mouse that moves by less in a frame was only touched, and hides no ring.
+priv const SHAKING: f32 = 2.0
+
+/// What a finger that went down on something turned out to do.
+@derive(Copy, Eq)
+priv enum Drag {
+    /// It may still become a press.
+    Nothing
+    Slide
+    /// It moves what lies in a part that scrolls.
+    Pull
+    /// It holds the bar at the side of that, so many points below the bar's upper end.
+    Bar(f32)
+}
+
+/// The mouse, or the first finger, from frame to frame.
+priv struct Hand {
+    place: math.Vec2 = math.Vec2.ZERO
+    /// The finger that is used, or none for the mouse.
+    finger: Option<u64> = .None
+    /// Whether fingers were used last, so that nothing lies under a pointer.
+    is_finger: bool = false
+    /// Whether it went down on something of ours, and is not up yet.
+    is_down: bool = false
+    from: math.Vec2 = math.Vec2.ZERO
+    /// The mark of what it went down on, and of what scrolls there.
+    held: u64 = 0
+    scrolled: u64 = 0
+    drag: Drag = .Nothing
+    /// Seconds that it was held, and up to the next step of a stepper.
+    seconds: f32 = 0.0
+    next_step: f32 = 0.0
+    has_repeated: bool = false
+    /// What is under the pointer, and for how many seconds.
+    over: u64 = 0
+    over_seconds: f32 = 0.0
+    /// Whether a game should leave the pointer alone.
+    is_ours: bool = false
+    /// Buttons of the mouse that went down on something of ours.
+    buttons: [bool; 5] = [false; 5]
+    /// Fingers that lay on the screen in the last frame, and whether they are ours.
+    known: [u64; 10] = [0; 10]
+    known_ours: [bool; 10] = [false; 10]
+    known_count: u64 = 0
+}
+
+/// What the mouse or a finger did since the last frame.
+@derive(Copy)
+priv struct Move { place: math.Vec2, is_down: bool, went_down: bool, came_up: bool }
+
+priv const MOUSE_BUTTONS: [rubra.input.MouseButton; 5] = [.Left, .Right, .Middle, .Back, .Forward]
+
+/// Looks at the mouse and at fingers, and notes what they did to what was seen last.
+priv fn use_pointer(mut ui: Ui, input: rubra.input.Input, seconds: f32, mut taken: Taken) {
+    // While the pointer is held in place, the mouse looks around and clicks on nothing.
+    let is_mouse_here = input.pointer_mode != .Held
+    let moved = read_move(mut ui, input, is_mouse_here)
+    let was = ui.hand.place
+    ui.hand.place = moved.place
+    let surface = if is_mouse_here || ui.hand.is_finger { surface_at(ui, moved.place) } else { NONE }
+    // What lies over everything takes the pointer wherever it is.
+    let is_ours = surface != NONE || ui.lowest > 0
+
+    if moved.went_down { go_down(mut ui, surface, is_ours) }
+    if ui.hand.is_down && (moved.is_down || moved.came_up) { hold(mut ui, moved, was, seconds) }
+    if ui.hand.is_down && !moved.is_down { come_up(mut ui, moved) }
+    look_under(mut ui, surface, seconds)
+
+    if is_mouse_here { turn_wheel(mut ui, input.wheel.y, surface) }
+    ui.hand.is_ours = is_ours && !ui.hand.is_finger || ui.hand.is_down || ui.lowest > 0
+    take_pointer(mut ui, input, is_ours, mut taken)
+}
+
+/// What the finger did that is used, or the mouse when there is none.
+priv fn read_move(mut ui: Ui, input: rubra.input.Input, is_mouse_here: bool) -> Move {
+    let rests = Move { place: ui.hand.place, is_down: false, went_down: false, came_up: false }
+    let fingers = input.fingers()
+    if ui.hand.finger is .Some(number) {
+        if fingers.find_index({ finger => finger.number == number }) is .Some(i) {
+            return Move { place: fingers[i].place, is_down: true, ..rests }
+        }
+        ui.hand.finger = .None
+        return Move { came_up: true, ..rests }
+    }
+    for finger in fingers {
+        // One that went down beside all widgets stays the game's, while another one presses a button.
+        if is_known_finger(ui, finger.number) || !is_over_ours(ui, finger.place) { continue }
+        ui.hand.is_finger = true
+        ui.hand.finger = .Some(finger.number)
+        return Move { place: finger.place, is_down: true, went_down: true, came_up: false }
+    }
+    if !is_mouse_here { return rests }
+
+    let went_down = input.was_clicked(.Left)
+    let is_moved = input.mouse_way.length() > SHAKING
+    if went_down || is_moved { ui.hand.is_finger = false }
+    if is_moved && ui.keys.has_ring {
+        ui.keys.has_ring = false
+        ui.keys.is_known = false
+    }
+    if ui.hand.is_finger { return rests }
+    Move {
+        place: input.mouse
+        is_down: input.is_clicking(.Left)
+        went_down
+        came_up: input.was_let_go(.Left)
+    }
+}
+
+priv fn is_known_finger(ui: Ui, number: u64) -> bool {
+    for i in 0..ui.hand.known_count {
+        if ui.hand.known[i] == number { return true }
+    }
+    false
+}
+
+/// Whether a place belongs to widgets: a panel lies there, or a window over everything.
+priv fn is_over_ours(ui: Ui, place: math.Vec2) -> bool { ui.lowest > 0 || surface_at(ui, place) != NONE }
+
+/// The topmost panel, popup or window at a place, or `NONE`. One that is held back is none.
+priv fn surface_at(ui: Ui, place: math.Vec2) -> u64 {
+    let found = NONE
+    for i in 0..ui.before.len() {
+        let item = ui.before[i]
+        if !is_surface(item.kind) || item.rank < ui.lowest || !item.area.holds(place) { continue }
+        if found == NONE || item.rank >= ui.before[found].rank { found = i }
+    }
+    found
+}
+
+/// The widget at a place of a surface, also one that is switched off, or `NONE`.
+priv fn widget_at(ui: Ui, surface: u64, place: math.Vec2) -> u64 {
+    if surface == NONE { return NONE }
+    for i in surface..ui.before[surface].end {
+        let item = ui.before[i]
+        if item.surface != surface || item.mark == 0 || is_scrolling(item.kind) { continue }
+        if seen_part(item) is .Some(area) && area.holds(place) { return i }
+    }
+    NONE
+}
+
+/// The innermost part at a place that can scroll at all, or `NONE`.
+priv fn scroll_at(ui: Ui, surface: u64, place: math.Vec2) -> u64 {
+    if surface == NONE { return NONE }
+    let found = NONE
+    for i in surface..ui.before[surface].end {
+        let item = ui.before[i]
+        if item.surface != surface || !is_scrolling(item.kind) || most_offset(ui, item) <= 0.0 { continue }
+        if seen_part(item) is .Some(area) && area.holds(place) { found = i }
+    }
+    found
+}
+
+priv fn go_down(mut ui: Ui, surface: u64, is_ours: bool) {
+    // A click beside what popped up closes it, and does nothing else.
+    if ui.popup is .Some(mark) && (surface == NONE || ui.before[surface].mark != mark) { ui.popup = .None }
+    if !is_ours { return }
+
+    let place = ui.hand.place
+    ui.hand.is_down = true
+    ui.hand.from = place
+    ui.hand.held = 0
+    ui.hand.scrolled = 0
+    ui.hand.drag = .Nothing
+    ui.hand.seconds = 0.0
+    ui.hand.next_step = UNTIL_REPEAT
+    ui.hand.has_repeated = false
+    ui.keys.has_ring = false
+    ui.keys.is_known = false
+
+    let part = scroll_at(ui, surface, place)
+    if part != NONE {
+        ui.hand.scrolled = ui.before[part].mark
+        let thumb = thumb_of(ui, ui.before[part])
+        let is_beside = place.x >= thumb.x - BESIDE_BAR * ui.size
+        if is_beside && !ui.hand.is_finger {
+            let grip = place.y - thumb.y
+            // Beside the thumb the middle of it jumps to the pointer.
+            ui.hand.drag = .Bar(if grip >= 0.0 && grip <= thumb.high { grip } else { thumb.high / 2.0 })
+            return
+        }
+    }
+    let widget = widget_at(ui, surface, place)
+    if widget == NONE || ui.before[widget].is_off || !is_widget(ui.before[widget].kind) { return }
+    ui.hand.held = ui.before[widget].mark
+    ui.keys.chosen = ui.hand.held
+    ui.keys.is_known = true
+    let is_on_track = slider_track(ui, ui.before[widget]).holds(place)
+    if ui.before[widget].kind == .Slider && is_on_track && !ui.hand.is_finger { ui.hand.drag = .Slide }
+}
+
+/// What is held goes on: a knob follows, a part that scrolls is pulled, a stepper counts.
+priv fn hold(mut ui: Ui, moved: Move, was: math.Vec2, seconds: f32) {
+    if !moved.went_down { ui.hand.seconds += seconds }
+    let held = find_mark(ui.before, ui.hand.held)
+    let went = moved.place.sub(ui.hand.from).abs()
+    let is_far = std.f32.max(went.x, went.y) > FAR_FOR_FINGER
+    if ui.hand.is_finger && ui.hand.drag == .Nothing && is_far {
+        let is_slider = held != NONE && ui.before[held].kind == .Slider
+        ui.hand.drag = if is_slider && went.x > went.y { .Slide } else { .Pull }
+        // From here on it means no button any more.
+        if ui.hand.drag == .Pull { ui.hand.held = 0 }
+    }
+    match ui.hand.drag {
+        .Slide => { if held != NONE { slide_to(mut ui, held, moved.place) } }
+        .Pull => scroll_by(mut ui, find_mark(ui.before, ui.hand.scrolled), was.y - moved.place.y)
+        .Bar(grip) => pull_bar(mut ui, grip)
+        .Nothing => {
+            if held != NONE && ui.before[held].kind == .Stepper { repeat_step(mut ui, held, seconds) }
+        }
+    }
+}
+
+priv fn slide_to(mut ui: Ui, slider: u64, place: math.Vec2) {
+    let track = slider_track(ui, ui.before[slider])
+    let knob = knob_radius(ui)
+    let part = (place.x - track.x - knob) / std.f32.max(track.wide - 2.0 * knob, 1.0)
+    ui.happened.slid = .Some((ui.before[slider].mark, within_one(part)))
+}
+
+/// Counts on after a while, as long as the pointer stays on the same button of a stepper.
+priv fn repeat_step(mut ui: Ui, stepper: u64, seconds: f32) {
+    ui.hand.next_step -= seconds
+    if ui.hand.next_step > 0.0 { return }
+    ui.hand.next_step = BETWEEN_REPEATS
+    ui.hand.has_repeated = true
+    step_at(mut ui, stepper)
+}
+
+priv fn step_at(mut ui: Ui, stepper: u64) {
+    let item = ui.before[stepper]
+    let (less, more) = stepper_buttons(ui, item)
+    if less.holds(ui.hand.place) { ui.happened.stepped = .Some((item.mark, -1)) }
+    if more.holds(ui.hand.place) { ui.happened.stepped = .Some((item.mark, 1)) }
+}
+
+/// The pointer or finger is lifted. What it went down on is pressed when it is still there.
+priv fn come_up(mut ui: Ui, moved: Move) {
+    ui.hand.is_down = false
+    let held = find_mark(ui.before, ui.hand.held)
+    let drag = ui.hand.drag
+    ui.hand.held = 0
+    if !moved.came_up || held == NONE || drag != .Nothing { return }
+    let surface = surface_at(ui, moved.place)
+    if widget_at(ui, surface, moved.place) != held { return }
+
+    let is_on_track = slider_track(ui, ui.before[held]).holds(moved.place)
+    match ui.before[held].kind {
+        .Slider => { if is_on_track { slide_to(mut ui, held, moved.place) } }
+        .Stepper => { if !ui.hand.has_repeated { step_at(mut ui, held) } }
+        _ => { ui.happened.pressed = .Some(ui.before[held].mark) }
+    }
+}
+
+/// Notes what lies under the pointer, and for how long.
+priv fn look_under(mut ui: Ui, surface: u64, seconds: f32) {
+    let widget = if ui.hand.is_finger { NONE } else { widget_at(ui, surface, ui.hand.place) }
+    let over = if widget == NONE { 0 } else { ui.before[widget].mark }
+    ui.hand.over_seconds = if over == ui.hand.over { ui.hand.over_seconds + seconds } else { 0.0 }
+    ui.hand.over = over
+}
+
+/// Scrolls the innermost part under the pointer that can still go there, or the one around it.
+priv fn turn_wheel(mut ui: Ui, way: f32, surface: u64) {
+    if way == 0.0 || surface == NONE { return }
+    let part = scroll_at(ui, surface, ui.hand.place)
+    while part != NONE {
+        if can_scroll(ui, ui.before[part], way) {
+            scroll_by(mut ui, part, way)
+            return
+        }
+        part = ui.before[part].scroll
+    }
+}
+
+priv fn can_scroll(ui: Ui, item: Item, way: f32) -> bool {
+    if way > 0.0 { item.offset < most_offset(ui, item) } else { item.offset > 0.0 }
+}
+
+/// Scrolls something of the last frame, from where this frame takes over how far it is.
+priv fn scroll_by(mut ui: Ui, part: u64, way: f32) {
+    if part == NONE { return }
+    let most = most_offset(ui, ui.before[part])
+    ui.before[part].offset = std.f32.clamp(ui.before[part].offset + way, 0.0, most)
+}
+
+priv fn pull_bar(mut ui: Ui, grip: f32) {
+    let part = find_mark(ui.before, ui.hand.scrolled)
+    if part == NONE { return }
+    let item = ui.before[part]
+    let view = viewport(ui, item)
+    let free = view.high - thumb_of(ui, item).high
+    let to = if free > 0.0 { within_one((ui.hand.place.y - grip - view.y) / free) } else { 0.0 }
+    scroll_by(mut ui, part, to * most_offset(ui, item) - item.offset)
+}
+
+/// Says what of the pointer the game shall not see.
+priv fn take_pointer(mut ui: Ui, input: rubra.input.Input, is_ours: bool, mut taken: Taken) {
+    for i in 0..MOUSE_BUTTONS.len() {
+        let button = MOUSE_BUTTONS[i]
+        if input.was_clicked(button) { ui.hand.buttons[i] = is_ours }
+        taken.buttons[i] = ui.hand.buttons[i]
+        if !input.is_clicking(button) { ui.hand.buttons[i] = false }
+    }
+    taken.wheel = is_ours
+    taken.way = taken.buttons.any({ is_ours => is_ours })
+
+    let (known, known_ours): ([u64; 10], [bool; 10]) = ([0; 10], [false; 10])
+    let fingers = input.fingers()
+    for i in 0..fingers.len() {
+        let number = fingers[i].number
+        let is_mine = is_over_ours(ui, fingers[i].place)
+        for k in 0..ui.hand.known_count {
+            if ui.hand.known[k] == number { is_mine = ui.hand.known_ours[k] }
+        }
+        known[i] = number
+        known_ours[i] = is_mine
+        taken.fingers[i] = is_mine
+    }
+    ui.hand.known = known
+    ui.hand.known_ours = known_ours
+    ui.hand.known_count = fingers.len()
+}
