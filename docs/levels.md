@@ -3,7 +3,7 @@
 How a level is written down. Stage 6a reads the first half of this, 6b the rest, the editor of stage 15 writes it, and stage 18 loads it in squares. It is settled as a whole before the
 first of them, because every level that was made would have to change with it. Whole sizes, degrees and things that stand still were agreed on 29 December 2026.
 
-**Built so far** is the reading of what [6a](#which-stage-does-what) has, in [`rubra.core`](../pkg/core/README.md). What was tried before that is [at the end](#what-was-tried).
+**Built so far** is the reading of what [6a](#which-stage-does-what) has, in [`rubra.core`](../pkg/core/README.md), and all components in 3D, in [`rubra.scene`](../pkg/scene/README.md). What was tried before that is [at the end](#what-was-tried).
 
 ## What it has to do
 

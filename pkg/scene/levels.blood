@@ -1,0 +1,190 @@
+/// A level becomes things on a stage, as often as wanted.
+namespace rubra.scene
+
+/// What a level became on a stage. The lists of numbers come from the level, so ask with the same one.
+pub struct Built {
+    /// For each of `level.things` its entity, in the same order. Some may have been taken away since.
+    pub entities: Vec<rubra.core.Entity>
+}
+
+/// The thing with this id.
+///
+///     let hero = built.find(level, "hero")
+pub fn Built.find(built: Built, level: rubra.core.Level, id: str) -> Option<rubra.core.Entity> {
+    let .Some(number) = level.find(id) else { return .None }
+    .Some(built.entities[number])
+}
+
+/// All things that are made from this prefab, in the order of the level.
+pub fn Built.from_prefab(built: Built, level: rubra.core.Level, name: str) -> Vec<rubra.core.Entity> {
+    [ built.entities[i] for i in level.from_prefab(name) ]
+}
+
+/// All things that have this tag, in the order of the level.
+pub fn Built.with_tag(built: Built, level: rubra.core.Level, tag: str) -> Vec<rubra.core.Entity> {
+    [ built.entities[i] for i in level.with_tag(tag) ]
+}
+
+/// Puts everything on the stage that a level has, beside what is there already. The level has to be read
+/// with a `level_reader`.
+///
+/// `model` is asked once for each name that a `look` has as its `model`, and says which model of the picture
+/// that is. Without an answer such a thing is seen in the shape of its body, so a test or a server passes
+/// `{ _ => .None }`.
+///
+///     let built = stage.build(level, { name => .Some(assets.model(mut picture, "models/$name.glb")) })?
+///     for i in 0..level.things.len() {
+///         if level.component<Coin>(level.things[i], "coin") is .Some(coin) {
+///             let _ = coins.insert(built.entities[i], coin)
+///         }
+///     }
+///
+/// Values that cannot be, such as a ball without a size, are mistakes with their line. Then nothing is built.
+pub fn Stage.build(
+    mut stage: Stage,
+    level: rubra.core.Level,
+    model: str -> Option<rubra.draw.ModelId>,
+) -> Built fails { rubra.core.BadLevel } requires !level.is_flat {
+    let plans = plans_of(level, stage.world)?
+    let models: Map<str, Option<rubra.draw.ModelId>> = Map.new()
+    for plan in plans {
+        let .Some(name) = plan.model else { continue }
+        if !models.contains(name) { models.insert(name.clone(), model(name)) }
+    }
+
+    let entities: Vec<rubra.core.Entity> = Vec.with_capacity(plans.len())
+    for thing in level.things {
+        let entity = stage.entities.spawn()
+        let _ = stage.places.set(entity, thing.placing())
+        entities.push(entity)
+    }
+    let areas = add_own_areas(mut stage, plans, entities)
+    hang_all(mut stage, level, plans, entities, areas)
+
+    // Bodies come when all things are where they belong. What others hang on comes first, so that it is known
+    // whether that is loose.
+    for is_hanging in [false, true] {
+        for i in 0..plans.len() {
+            if level.things[i].on.is_some() == is_hanging { give_solid(mut stage, plans[i], entities[i]) }
+        }
+    }
+    for i in 0..plans.len() {
+        if areas[i] is .Some(area) && plans[i].area is .Some(body) {
+            // Nobody visits themselves.
+            let filter = rubra.physics.Filter { ignores: .Some(entities[i]), ..body.filter }
+            put_body(mut stage, area, rubra.physics.Body { filter, ..body })
+        }
+        if plans[i].lamp is .Some(lamp) { let _ = stage.lamps.insert(entities[i], lamp) }
+        give_look(mut stage, plans[i], entities[i], models)
+    }
+    Built { entities }
+}
+
+/// The thing that an area belongs to. A thing of a level with a `body` and an `area` has two bodies, and an
+/// entity of its own for the second one. For every other entity it is that itself, so ask it of each visit.
+///
+///     for visit in stage.entered { let door = stage.thing_of(visit.area) }
+pub fn Stage.thing_of(stage: Stage, area: rubra.core.Entity) -> rubra.core.Entity {
+    if stage.areas.get(area) is .Some(thing) { thing.to_owned() } else { area }
+}
+
+/// An entity for each area of a thing that has another body.
+priv fn add_own_areas(
+    mut stage: Stage,
+    plans: Vec<Plan>,
+    entities: Vec<rubra.core.Entity>,
+) -> Vec<Option<rubra.core.Entity>> {
+    let areas: Vec<Option<rubra.core.Entity>> = Vec.filled(plans.len(), .None)
+    for i in 0..plans.len() {
+        let is_second = plans[i].body.is_some() || plans[i].build.is_some()
+        if plans[i].area.is_none() || !is_second { continue }
+        let area = stage.entities.spawn()
+        let _ = stage.places.set(area, rubra.core.Placing.SAME)
+        let _ = stage.areas.insert(area, entities[i])
+        areas[i] = .Some(area)
+    }
+    areas
+}
+
+/// Hangs all things where they belong and sends them on their ways, before any of them has a body. It is the
+/// same as `hang`, `give_path` and `give_spin` for each. Those look at all that hangs every time, though.
+priv fn hang_all(
+    mut stage: Stage,
+    level: rubra.core.Level,
+    plans: Vec<Plan>,
+    entities: Vec<rubra.core.Entity>,
+    areas: Vec<Option<rubra.core.Entity>>,
+) {
+    let is_borne = Vec.filled<bool>(plans.len(), false)
+    for thing in level.things {
+        if thing.on is .Some(on) { is_borne[on] = true }
+    }
+    for i in 0..plans.len() {
+        let is_led = level.things[i].on.is_some() || plans[i].path.is_some() || plans[i].spin.is_some()
+        if !is_led && !is_borne[i] && areas[i].is_none() { continue }
+        let _ = stage.tree.put(entities[i], level.things[i].placing())
+        if is_led {
+            let _ = stage.led.insert(entities[i], Led {})
+        } else {
+            stage.bearers.push(entities[i])
+        }
+    }
+    // From the last one on, as most things hang on one before them. So the way up from there is short while
+    // it is made sure that nothing hangs on itself.
+    for back in 0..plans.len() {
+        let i = plans.len() - 1 - back
+        if level.things[i].on is .Some(on) { let _ = stage.tree.hang(entities[i], .Some(entities[on])) }
+        if areas[i] is .Some(area) {
+            let _ = stage.tree.put(area, rubra.core.Placing.SAME, .Some(entities[i]))
+            let _ = stage.led.insert(area, Led {})
+        }
+    }
+    for i in 0..plans.len() {
+        if plans[i].path.is_none() && plans[i].spin.is_none() { continue }
+        add_bead(mut stage, entities[i])
+        if plans[i].path is .Some(way) { send_bead(mut stage, entities[i], way.stops.clone(), way.how) }
+        if plans[i].spin is .Some(spin) { spin_bead(mut stage, entities[i], spin) }
+    }
+
+    stage.tree.update()
+    for i in 0..plans.len() {
+        for entity in [entities[i], areas[i] ?? entities[i]] {
+            if !stage.led.has(entity) { continue }
+            if placing_in_tree(stage, entity) is .Some(placing) { let _ = stage.places.set(entity, placing) }
+        }
+    }
+}
+
+/// Gives a thing its body, or its legs. An area is a body when there is no other.
+priv fn give_solid(mut stage: Stage, plan: Plan, entity: rubra.core.Entity) {
+    if plan.build is .Some(build) {
+        let .Some(now) = stage.places.at(entity, 1.0) else { return }
+        if !stage.led.has(entity) {
+            stand_up(mut stage, entity, build, now)
+            return
+        }
+        let _ = stage.seated.insert(entity, build)
+        put_body(mut stage, entity, build.body_at(now.position))
+    } else if plan.body is .Some(body) {
+        put_body(mut stage, entity, body)
+    } else if plan.area is .Some(area) {
+        put_body(mut stage, entity, area)
+    }
+}
+
+/// Gives a thing its look. A body without one gets the usual look, as with `add`.
+priv fn give_look(
+    mut stage: Stage,
+    plan: Plan,
+    entity: rubra.core.Entity,
+    models: Map<str, Option<rubra.draw.ModelId>>,
+) {
+    let .Some(look) = plan.look else {
+        if plan.body.is_some() || plan.build.is_some() { let _ = stage.looks.insert(entity, Look {}) }
+        return
+    }
+    if plan.model is .Some(name) && models.get_cloned(name) is .Some(answer) && answer is .Some(id) {
+        look.form = .Model(id)
+    }
+    let _ = stage.looks.insert(entity, look)
+}

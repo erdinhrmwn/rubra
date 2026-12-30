@@ -1,0 +1,339 @@
+/// From what a level says about a thing to what a stage makes of it. Everything is looked at before anything
+/// is built, so that a level with a mistake leaves the stage as it was.
+namespace rubra.scene
+
+/// So many mistakes are looked for. A `BadLevel` tells one less, and that there are more.
+priv const MOST_FOUND: u64 = 21
+priv const MOST_LOOKED_UP: u64 = 100
+/// Faster than half a turn within a step nobody could tell which way something turns.
+priv const FASTEST_SPIN: f32 = 180.0 * 60.0
+/// How much of the way from the middle of a cone to its edge is at full strength, as in `rubra.draw.Cone`.
+priv const FULL_PART: f32 = 2.0 / 3.0
+/// Whoever ducks is still this much higher than wide, in metres.
+priv const LEAST_NECK: f32 = 0.01
+
+/// What becomes of a thing.
+priv struct Plan {
+    body: Option<rubra.physics.Body> = .None
+    area: Option<rubra.physics.Body> = .None
+    look: Option<Look> = .None
+    /// The name of its model, for which `look` has no form yet.
+    model: Option<str> = .None
+    lamp: Option<rubra.draw.Lamp> = .None
+    build: Option<rubra.character.Build> = .None
+    path: Option<Way> = .None
+    /// Radians a second around its own axes.
+    spin: Option<math.Vec3> = .None
+}
+
+priv struct Way { stops: Vec<math.Vec3>, how: rubra.physics.Travel }
+
+/// Whoever looks for mistakes: those that were found, in which thing it looks now, and how many lines it
+/// has looked up in the file.
+priv struct Judge { wrong: Vec<rubra.core.Mistake>, at: u64, looked_up: u64 }
+
+/// What a stage makes of all things, in the order of `level.things`.
+priv fn plans_of(
+    level: rubra.core.Level,
+    world: rubra.physics.World,
+) -> Vec<Plan> fails { rubra.core.BadLevel } {
+    let judge = Judge { wrong: [], at: 0, looked_up: 0 }
+    check_view(mut judge, level)
+    let plans: Vec<Plan> = Vec.with_capacity(level.things.len())
+    for i in 0..level.things.len() {
+        judge.at = i
+        plans.push(plan_of(mut judge, level, world))
+        if judge.is_tired() { break }
+    }
+    if !judge.wrong.is_empty() { fail rubra.core.BadLevel.new(judge.wrong) }
+    plans
+}
+
+priv fn plan_of(mut judge: Judge, level: rubra.core.Level, world: rubra.physics.World) -> Plan {
+    let thing: view rubra.core.Thing = level.things[judge.at]
+    let plan = Plan {}
+    let body = level.component<BodyPart>(thing, "body")
+    if body is .Some(part) { plan.body = body_of(mut judge, level, part, world.surfaces) }
+    let area = level.component<AreaPart>(thing, "area")
+    if area is .Some(part) { plan.area = area_of(mut judge, level, part) }
+    let walker = level.component<WalkerPart>(thing, "walker")
+    if walker is .Some(part) { plan.build = build_of(mut judge, level, part, world.gravity.length()) }
+    let lamp = level.component<LampPart>(thing, "lamp")
+    if lamp is .Some(part) { plan.lamp = lamp_of(mut judge, level, part) }
+    let path = level.component<PathPart>(thing, "path")
+    if path is .Some(part) { plan.path = way_of(mut judge, level, part) }
+    if level.component<rubra.core.Triple>(thing, "spin") is .Some(part) {
+        plan.spin = spin_of(mut judge, level, part.vec)
+    }
+    if level.component<LookPart>(thing, "look") is .Some(part) {
+        let has_shape = body.is_some() || area.is_some() || walker.is_some()
+        plan.look = look_of(mut judge, level, part, has_shape)
+        if part.model is .Some(file) { plan.model = .Some(file.name.clone()) }
+    }
+    let is_loose = body is .Some(part) && part.kind.kind is .Loose
+    check_together(mut judge, level, plan, is_loose, body.is_some() && walker.is_some())
+    plan
+}
+
+/// Components that contradict each other.
+priv fn check_together(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    plan: Plan,
+    is_loose: bool,
+    has_two_bodies: bool,
+) {
+    if has_two_bodies {
+        judge.tell(level, "body", "somebody who walks has a body already, so leave one of them out")
+    }
+    for (name, is_there) in [("path", plan.path.is_some()), ("spin", plan.spin.is_some())] {
+        if is_there && is_loose {
+            judge.tell(level, "body.kind", "what is \"loose\" goes where it is pushed, and has no \"$name\"")
+        }
+        if is_there && plan.build.is_some() {
+            judge.tell(level, name, "somebody who walks has no \"$name\"")
+        }
+    }
+}
+
+priv fn Judge.tell(mut judge: Judge, level: rubra.core.Level, value: str, why: str) {
+    if judge.is_tired() { return }
+    judge.looked_up += 1
+    let found = level.mistake_in(level.things[judge.at], value, why)
+    // One in a prefab is one mistake, however many things are made from that.
+    if !judge.wrong.contains(found) { judge.wrong.push(move found) }
+}
+
+/// Whether it is enough. Each line that is looked up means to read the file once more.
+priv fn Judge.is_tired(judge: Judge) -> bool {
+    judge.wrong.len() >= MOST_FOUND || judge.looked_up >= MOST_LOOKED_UP
+}
+
+/// Tells when `is_right` is not so, and returns it.
+priv fn Judge.wants(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    is_right: bool,
+    value: str,
+    why: str,
+) -> bool {
+    if !is_right { judge.tell(level, value, why) }
+    is_right
+}
+
+/// The one shape that a component has, or nothing. One that cannot be is told.
+priv fn Judge.shape(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    part: str,
+    box: Option<rubra.core.Triple>,
+    ball: Option<f32>,
+    capsule: Option<rubra.core.Pair>,
+) -> Option<rubra.physics.Shape> {
+    if box is .Some(size) {
+        let shape = rubra.physics.Shape.Box(size.vec.scale(0.5))
+        let why = "\"$part.box\" has the whole length of each side, and none can be below a millimetre"
+        if !judge.wants(level, is_possible(shape), "$part.box", why) { return .None }
+        return .Some(shape)
+    }
+    if ball is .Some(radius) {
+        let shape = rubra.physics.Shape.Ball(radius)
+        let why = "\"$part.ball\" is a radius, and cannot be below half a millimetre"
+        if !judge.wants(level, is_possible(shape), "$part.ball", why) { return .None }
+        return .Some(shape)
+    }
+    let .Some(size) = capsule else { return .None }
+    let (height, radius) = (size.vec.x, size.vec.y)
+    let shape = rubra.physics.Shape.Capsule { half: height / 2.0 - radius, radius }
+    let why = "\"$part.capsule\" has its whole height and then its radius, and is at least as high as wide"
+    if !judge.wants(level, is_possible(shape), "$part.capsule", why) { return .None }
+    .Some(shape)
+}
+
+priv fn is_possible(shape: rubra.physics.Shape) -> bool {
+    shape.is_solid() && shape.reach() < rubra.physics.FAR
+}
+
+/// Whether a number is one, and from `least` to `most`.
+priv fn is_within(x: f32, least: f32, most: f32) -> bool { x >= least && x <= most }
+
+priv fn is_above_zero(x: f32) -> bool { x > 0.0 && x < rubra.physics.FAR }
+
+priv fn body_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    part: BodyPart,
+    surfaces: rubra.physics.Surfaces,
+) -> Option<rubra.physics.Body> {
+    let has_shape = part.box.is_some() || part.ball.is_some() || part.capsule.is_some()
+    if !judge.wants(level, has_shape, "body", "a \"body\" needs a \"box\", a \"ball\" or a \"capsule\"") {
+        return .None
+    }
+    let .Some(shape) = judge.shape(level, "body", part.box, part.ball, part.capsule) else { return .None }
+    let kind = part.kind.kind
+    let filter = if kind is .Loose { rubra.physics.Filter.PROP } else { rubra.physics.Filter.WORLD }
+    if part.layer is .Some(layer) { filter = filter_of(layer) }
+    let plain = rubra.physics.Body { kind, filter, ..rubra.physics.Body.fixed(shape, math.Vec3.ZERO) }
+
+    let density = part.density ?? surfaces.of(part.material.material).density
+    let mass = shape.volume() * density
+    let is_heavy = is_above_zero(density) && mass > 0.0 && mass.is_finite()
+    if !judge.wants(level, is_heavy, "body.density", "\"body.density\" has to be above 0") { return .None }
+    let made = plain.made_of(surfaces, part.material.material)
+    .Some(if kind is .Loose { made.with_mass(mass) } else { made })
+}
+
+priv fn area_of(mut judge: Judge, level: rubra.core.Level, part: AreaPart) -> Option<rubra.physics.Body> {
+    let has_shape = part.box.is_some() || part.ball.is_some() || part.capsule.is_some()
+    if !judge.wants(level, has_shape, "area", "an \"area\" needs a \"box\", a \"ball\" or a \"capsule\"") {
+        return .None
+    }
+    let .Some(shape) = judge.shape(level, "area", part.box, part.ball, part.capsule) else { return .None }
+    let .Some(layer) = part.layer else { return .Some(rubra.physics.Body.area(shape, math.Vec3.ZERO)) }
+    if layer.number == WATER_LAYER { return .Some(rubra.physics.Body.water(shape, math.Vec3.ZERO)) }
+    .Some(rubra.physics.Body { filter: filter_of(layer), ..rubra.physics.Body.area(shape, math.Vec3.ZERO) })
+}
+
+/// The look of a thing. That of a model has no form until the game has said which model it is.
+priv fn look_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    part: LookPart,
+    has_shape: bool,
+) -> Option<Look> {
+    let has_size = is_above_zero(part.size)
+    let is_sound = judge.wants(level, has_size, "look.size", "\"look.size\" has to be above 0")
+    let shape = judge.shape(level, "look", part.box, part.ball, part.capsule)
+    let own_shape = part.box.is_some() || part.ball.is_some() || part.capsule.is_some()
+    let nothing = "there is nothing to see: give the \"look\" a \"model\" or a shape, or the thing a \"body\""
+    let is_seen = part.model.is_some() || own_shape || has_shape
+    if !judge.wants(level, is_seen, "look", nothing) { is_sound = false }
+
+    let finish = Finish {
+        metal: part.metal ?? 0.0
+        roughness: part.roughness ?? 0.8
+        glow: part.glow ?? 0.0
+    }
+    for (name, number, most) in [
+        ("metal", finish.metal, 1.0f32)
+        ("roughness", finish.roughness, 1.0)
+        ("glow", finish.glow, rubra.physics.FAR)
+    ] {
+        let span = if name == "glow" { "cannot be below 0" } else { "goes from 0 to 1" }
+        let why = "\"look.$name\" $span"
+        if !judge.wants(level, is_within(number, 0.0, most), "look.$name", why) { is_sound = false }
+    }
+    let says_finish = part.metal.is_some() || part.roughness.is_some() || part.glow.is_some()
+    if part.model.is_some() && says_finish {
+        let name = "glow"
+        if part.roughness.is_some() { name = "roughness" }
+        if part.metal.is_some() { name = "metal" }
+        judge.tell(level, "look.$name", "a model has materials of its own, and no \"$name\" from here")
+        is_sound = false
+    }
+    if !is_sound || own_shape && shape.is_none() { return .None }
+
+    let placing = rubra.core.Placing { scale: math.Vec3.splat(part.size) }
+    let is_model = part.model.is_some()
+    let usual = if is_model { rubra.core.Colour.WHITE } else { Look {}.colour }
+    .Some(Look {
+        colour: part.colour ?? usual
+        form: if shape is .Some(own) { Form.Shape(own) } else { Form.Body }
+        finish: if is_model { .None } else { .Some(finish) }
+        placing
+        is_hidden: part.hidden
+        ..Look {}
+    })
+}
+
+priv fn lamp_of(mut judge: Judge, level: rubra.core.Level, part: LampPart) -> Option<rubra.draw.Lamp> {
+    let is_bright = is_within(part.strength, 0.0, rubra.physics.FAR)
+    let is_sound = judge.wants(level, is_bright, "lamp.strength", "\"lamp.strength\" cannot be below 0")
+    if !judge.wants(level, is_above_zero(part.reach), "lamp.reach", "\"lamp.reach\" has to be above 0") {
+        is_sound = false
+    }
+    let lamp = rubra.draw.Lamp {
+        at: math.Vec3.ZERO
+        colour: part.colour
+        strength: part.strength
+        reach: part.reach
+    }
+    if part.cone is .Some(degrees) {
+        let why = "\"lamp.cone\" is an angle from edge to edge, above 0 and below 180 degrees"
+        if !judge.wants(level, degrees > 0.0 && degrees < 180.0, "lamp.cone", why) { is_sound = false }
+        let outer = degrees * rubra.core.RADIANS_PER_DEGREE / 2.0
+        lamp.cone = .Some(rubra.draw.Cone { way: math.Vec3.NEG_Z, inner: outer * FULL_PART, outer })
+    }
+    if is_sound { .Some(lamp) } else { .None }
+}
+
+priv fn build_of(
+    mut judge: Judge,
+    level: rubra.core.Level,
+    part: WalkerPart,
+    gravity: f32,
+) -> Option<rubra.character.Build> {
+    let usual = rubra.character.Build {}
+    let run_speed = part.run_speed ?? usual.run_speed
+    let is_sound = true
+    for (name, number) in [("height", part.height), ("radius", part.radius), ("run_speed", run_speed)] {
+        let why = "\"walker.$name\" has to be above 0"
+        if !judge.wants(level, is_above_zero(number), "walker.$name", why) { is_sound = false }
+    }
+    let least = 2.0 * part.radius + LEAST_NECK
+    let why = "\"walker.height\" has to be more than twice the \"radius\""
+    if is_sound && !judge.wants(level, part.height > least, "walker.height", why) { is_sound = false }
+    let jumps = part.jump_height ?? 0.0
+    let too_low = "\"walker.jump_height\" cannot be below 0"
+    if !judge.wants(level, is_within(jumps, 0.0, rubra.physics.FAR), "walker.jump_height", too_low) {
+        is_sound = false
+    }
+    if !is_sound { return .None }
+
+    // Whoever is smaller is so in every way. A jump begins with the speed that is used up at its height.
+    let size = part.height / usual.height
+    let leaps = std.f32.sqrt(2.0 * gravity * jumps)
+    .Some(rubra.character.Build {
+        height: part.height
+        ducked_height: std.f32.max(usual.ducked_height * size, least)
+        radius: part.radius
+        mass: std.f32.max(usual.mass * size * size * size, 0.001)
+        run_speed
+        jump_speed: if part.jump_height.is_some() { leaps } else { usual.jump_speed }
+        walk_stride: usual.walk_stride * size
+        run_stride: usual.run_stride * size
+        ducked_stride: usual.ducked_stride * size
+        climb_stride: usual.climb_stride * size
+        swim_stride: usual.swim_stride * size
+        ..usual
+    })
+}
+
+priv fn way_of(mut judge: Judge, level: rubra.core.Level, part: PathPart) -> Option<Way> {
+    let has_stops = !part.stops.is_empty()
+    let is_sound = judge.wants(level, has_stops, "path.stops", "a \"path\" needs at least one stop")
+    if !judge.wants(level, is_above_zero(part.speed), "path.speed", "\"path.speed\" has to be above 0") {
+        is_sound = false
+    }
+    let can_wait = is_within(part.wait, 0.0, rubra.physics.FAR)
+    if !judge.wants(level, can_wait, "path.wait", "\"path.wait\" cannot be below 0") { is_sound = false }
+    if !is_sound { return .None }
+    let how = rubra.physics.Travel { speed: part.speed, wait: part.wait, repeats: part.repeats.repeats }
+    .Some(Way { stops: [ stop.vec for stop in part.stops ], how })
+}
+
+priv fn spin_of(mut judge: Judge, level: rubra.core.Level, degrees: math.Vec3) -> Option<math.Vec3> {
+    let why = "\"spin\" is in degrees a second, and below 30 turns"
+    if !judge.wants(level, degrees.length() < FASTEST_SPIN, "spin", why) { return .None }
+    .Some(degrees.scale(rubra.core.RADIANS_PER_DEGREE))
+}
+
+priv fn check_view(mut judge: Judge, level: rubra.core.Level) {
+    let .Some(view) = level.view<ViewPart>() else { return }
+    if view.distance is .Some(distance) && !is_within(distance, 0.0, rubra.physics.FAR) {
+        judge.wrong.push(level.mistake("view.distance", "\"view.distance\" cannot be below 0"))
+    }
+    if view.tilt is .Some(tilt) && !is_within(tilt, -90.0, 90.0) {
+        judge.wrong.push(level.mistake("view.tilt", "\"view.tilt\" goes from -90 to 90 degrees"))
+    }
+}

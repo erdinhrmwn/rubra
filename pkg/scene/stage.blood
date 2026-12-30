@@ -53,6 +53,9 @@ pub struct Stage {
     /// Which version of its model each thing shows.
     priv versions: rubra.core.Store<u64>
     priv shapes: Shapes
+    priv finishes: Map<FinishKey, KeptFinish>
+    /// Areas that belong to a thing with another body, by which `thing_of` finds that.
+    priv areas: rubra.core.Store<rubra.core.Entity>
 }
 
 /// An empty stage, on which things fall as on Earth.
@@ -83,6 +86,8 @@ pub fn Stage.new() -> Stage {
         actors: rubra.core.Store.new()
         versions: rubra.core.Store.new()
         shapes: Shapes {}
+        finishes: Map.new()
+        areas: rubra.core.Store.new()
     }
 }
 
@@ -90,9 +95,11 @@ pub fn Stage.new() -> Stage {
 /// Entities are counted from the beginning again, so empty the stores of the game as well.
 pub fn Stage.clear(mut stage: Stage) {
     let figures = std.mem.take(mut stage.figures)
+    let finishes = std.mem.take(mut stage.finishes)
     let shapes = stage.shapes
     stage = Stage.new()
     stage.figures = move figures
+    stage.finishes = move finishes
     stage.shapes = shapes
 }
 
@@ -149,6 +156,7 @@ priv fn forget(mut stage: Stage, entity: rubra.core.Entity) {
     let _ = stage.places.remove(entity)
     let _ = stage.actors.remove(entity)
     let _ = stage.versions.remove(entity)
+    let _ = stage.areas.remove(entity)
     let _ = stage.entities.despawn(entity)
     stage.gone.push(entity)
 }
@@ -158,12 +166,10 @@ priv fn forget(mut stage: Stage, entity: rubra.core.Entity) {
 /// possible, which it is not for somebody who walks.
 pub fn Stage.give_body(mut stage: Stage, entity: rubra.core.Entity, body: rubra.physics.Body) -> bool {
     if stage.walkers.has(entity) || stage.seated.has(entity) { return false }
-    let .Some(now) = stage.places.at(entity, 1.0) else { return false }
-    stage.world.add(entity, rubra.physics.Body { position: now.position, rotation: now.rotation, ..body })
-    if stage.led.has(entity) {
-        let _ = stage.led.insert(entity, Led {})
-        lead(mut stage, entity)
-    }
+    if stage.placing(entity).is_none() { return false }
+    put_body(mut stage, entity, body)
+    // What hangs on it may be in a team with it now.
+    if stage.tree.has(entity) { share_team(mut stage, entity) }
     true
 }
 
@@ -181,8 +187,8 @@ pub fn Stage.placing(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.co
 }
 
 /// Puts a thing somewhere else at once: its middle, or the feet of somebody who walks. When it hangs on
-/// something, `at` is as seen from that. What is loose is at rest there, and a path ends. Without a
-/// `rotation` it stays turned as it is. Returns whether it is there.
+/// something, `at` is as seen from that. What is loose is at rest there, a path ends, and a spin goes on.
+/// Without a `rotation` it stays turned as it is. Returns whether it is there.
 pub fn Stage.put(
     mut stage: Stage,
     entity: rubra.core.Entity,
@@ -196,6 +202,7 @@ pub fn Stage.put(
             placing.position = at
             placing.rotation = rotation ?? placing.rotation
         })
+        move_bead(mut stage, entity)
         settle_below(mut stage, entity)
         return true
     }
@@ -205,6 +212,7 @@ pub fn Stage.put(
         let _ = stage.walkers.insert(entity, rubra.character.Walker.new(build, facing_of(build, turned)))
     }
     settle(mut stage, entity, rubra.core.Placing { position: at, rotation: turned })
+    move_bead(mut stage, entity)
     if stage.tree.has(entity) { settle_below(mut stage, entity) }
     true
 }
@@ -225,14 +233,14 @@ priv fn settle(mut stage: Stage, entity: rubra.core.Entity, placing: rubra.core.
         let _ = stage.tree.edit(entity, { mut root => root = placing })
     }
     let position = middle_of(stage, entity, placing)
-    let .Some(found) = stage.world.body(entity) else { return }
-    let body = rubra.physics.Body { position, rotation: placing.rotation, ..found.to_owned() }
-    if body.kind is .Loose {
-        body.velocity = math.Vec3.ZERO
-        body.spin = math.Vec3.ZERO
-    }
-    // Put in anew and not only moved: what is not loose would go unnoticed for a while at its new place.
-    stage.world.add(entity, body)
+    let _ = stage.world.edit(entity, { mut body =>
+        body.position = position
+        body.rotation = placing.rotation
+        if body.kind is .Loose {
+            body.velocity = math.Vec3.ZERO
+            body.spin = math.Vec3.ZERO
+        }
+    })
 }
 
 priv fn placing_of(body: rubra.physics.Body) -> rubra.core.Placing {

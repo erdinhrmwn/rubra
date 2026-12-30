@@ -118,7 +118,7 @@ pub fn Stage.hang(
 Hangs a thing on another one, `at` as seen from the middle of that, or from the feet of somebody who
 walks. It goes along and turns with it, and may hang on something that hangs itself. Its body is driven
 until `let_go`, and goes through what it hangs on when that is loose. Somebody who walks sits still
-meanwhile. A path that it had ends.
+meanwhile. A path that it had ends, and a spin goes on.
 
 Returns whether that was possible: both have to be there, and nothing hangs on itself, over whatever else.
 
@@ -148,6 +148,114 @@ pub fn Stage.hangs_on(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.c
 
 What a thing hangs on, if it does.
 
+## level_reader
+
+```blood
+pub fn level_reader() -> rubra.core.LevelReader
+```
+
+A reader for levels in 3D that knows all components of Rubra: `body`, `area`, `look`, `lamp`, `walker`,
+`path` and `spin`, and the `view`. Name those of the game to it as well, and then read.
+
+```blood
+let reader = rubra.scene.level_reader()
+reader.component<Coin>("coin")
+let level = reader.read("levels/harbour.toml")?
+```
+
+## level_camera
+
+```blood
+pub fn level_camera(level: rubra.core.Level) -> rubra.camera.Camera
+```
+
+A camera that sees a level as its `view` says: from `distance` metres behind the place `at`, turned and
+tilted like that. Whom it follows after that it goes to softly. Without a `view` it is a new one.
+
+```blood
+let camera = rubra.scene.level_camera(level)
+```
+
+## Built
+
+```blood
+pub struct Built {
+    /// For each of `level.things` its entity, in the same order. Some may have been taken away since.
+    pub entities: Vec<rubra.core.Entity>
+}
+```
+
+What a level became on a stage. The lists of numbers come from the level, so ask with the same one.
+
+## Built.find
+
+```blood
+pub fn Built.find(built: Built, level: rubra.core.Level, id: str) -> Option<rubra.core.Entity>
+```
+
+The thing with this id.
+
+```blood
+let hero = built.find(level, "hero")
+```
+
+## Built.from_prefab
+
+```blood
+pub fn Built.from_prefab(built: Built, level: rubra.core.Level, name: str) -> Vec<rubra.core.Entity>
+```
+
+All things that are made from this prefab, in the order of the level.
+
+## Built.with_tag
+
+```blood
+pub fn Built.with_tag(built: Built, level: rubra.core.Level, tag: str) -> Vec<rubra.core.Entity>
+```
+
+All things that have this tag, in the order of the level.
+
+## Stage.build
+
+```blood
+pub fn Stage.build(
+    mut stage: Stage,
+    level: rubra.core.Level,
+    model: str -> Option<rubra.draw.ModelId>,
+) -> Built fails { rubra.core.BadLevel } requires !level.is_flat
+```
+
+Puts everything on the stage that a level has, beside what is there already. The level has to be read
+with a `level_reader`.
+
+`model` is asked once for each name that a `look` has as its `model`, and says which model of the picture
+that is. Without an answer such a thing is seen in the shape of its body, so a test or a server passes
+`{ _ => .None }`.
+
+```blood
+let built = stage.build(level, { name => .Some(assets.model(mut picture, "models/$name.glb")) })?
+for i in 0..level.things.len() {
+    if level.component<Coin>(level.things[i], "coin") is .Some(coin) {
+        let _ = coins.insert(built.entities[i], coin)
+    }
+}
+
+```
+Values that cannot be, such as a ball without a size, are mistakes with their line. Then nothing is built.
+
+## Stage.thing_of
+
+```blood
+pub fn Stage.thing_of(stage: Stage, area: rubra.core.Entity) -> rubra.core.Entity
+```
+
+The thing that an area belongs to. A thing of a level with a `body` and an `area` has two bodies, and an
+entity of its own for the second one. For every other entity it is that itself, so ask it of each visit.
+
+```blood
+for visit in stage.entered { let door = stage.thing_of(visit.area) }
+```
+
 ## Look
 
 ```blood
@@ -157,6 +265,8 @@ pub struct Look {
     pub colour: rubra.core.Colour = rubra.core.Colour.LIGHT_GREY
     /// What it is made of, from `Picture.keep_material`. A model has its own.
     pub material: rubra.draw.MaterialId = rubra.draw.PLAIN
+    /// The same said without a picture, and going before `material`.
+    pub finish: Option<Finish> = .None
     pub form: Form = .Body
     /// Where it is drawn as seen from the thing, how it is turned there, and how large it is.
     pub placing: rubra.core.Placing = rubra.core.Placing.SAME
@@ -169,6 +279,23 @@ What a thing looks like. It is seen where the thing is, between its last two ste
 ```blood
 let _ = stage.looks.edit(door, { mut look => look.colour = rubra.core.Colour.RED })
 ```
+
+## Finish
+
+```blood
+@derive(Copy, Eq)
+pub struct Finish {
+    /// From 0 for wood or skin to 1 for bare metal.
+    pub metal: f32 = 0.0
+    /// From 0 for a mirror to 1 for chalk.
+    pub roughness: f32 = 0.8
+    /// How strongly it shines in its own colour. 0 is not at all.
+    pub glow: f32 = 0.0
+}
+```
+
+What a surface is like. The stage keeps a material for each one that is different, for as long as the
+picture lasts. So do not change these numbers from frame to frame.
 
 ## Form
 
@@ -237,7 +364,7 @@ Returns whether that was possible, which it is not without stops or for somebody
 pub fn Stage.take_path(mut stage: Stage, entity: rubra.core.Entity) -> bool
 ```
 
-Ends the path of a thing, right where it is. Returns whether it had one.
+Ends the path of a thing, right where it is. Returns whether it was still on its way.
 
 ## Stage.is_on_path
 
@@ -246,6 +373,18 @@ pub fn Stage.is_on_path(stage: Stage, entity: rubra.core.Entity) -> bool
 ```
 
 Whether a thing is still on its way along a path. One that goes to and fro always is.
+
+## Stage.give_spin
+
+```blood
+pub fn Stage.give_spin(mut stage: Stage, entity: rubra.core.Entity, spin: math.Vec3) -> bool
+```
+
+Lets a thing turn on and on, by `spin` radians a second around its own `x`, `y` and `z`, such as a
+turntable or a bar that sweeps people off. Whoever stands on it is carried round. It can go along a path
+meanwhile. Its body is driven from then on, until it gets a `spin` of 0.
+
+Returns whether that was possible, which it is not for somebody who walks.
 
 ## STEPS_PER_SECOND
 
@@ -382,8 +521,8 @@ pub fn Stage.put(
 ```
 
 Puts a thing somewhere else at once: its middle, or the feet of somebody who walks. When it hangs on
-something, `at` is as seen from that. What is loose is at rest there, and a path ends. Without a
-`rotation` it stays turned as it is. Returns whether it is there.
+something, `at` is as seen from that. What is loose is at rest there, a path ends, and a spin goes on.
+Without a `rotation` it stays turned as it is. Returns whether it is there.
 
 ## Stage.push
 

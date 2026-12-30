@@ -1,6 +1,6 @@
 # rubra.scene
 
-Puts a game in 3D on one stage: bodies, looks, figures and time.
+Puts a game in 3D on one stage: bodies, looks, figures and time, by hand or from a level.
 
 **When to leave it out:** A game that keeps its own order, or uses a single package. A flat game takes [`rubra.scene2d`](../scene2d/README.md).
 
@@ -120,6 +120,14 @@ let _ = stage.looks.edit(crate, { mut look =>
 })
 ```
 
+A `Finish` says how metallic and how rough a shape is, and how much it glows, without a picture at hand. What a game made with `Picture.keep_material` goes into `Look.material`.
+
+<!-- at hand: mut stage: rubra.scene.Stage, lantern: rubra.core.Entity -->
+```blood
+let shining = rubra.scene.Finish { roughness: 1.0, glow: 2.0 }
+let _ = stage.looks.edit(lantern, { mut look => look.finish = .Some(shining) })
+```
+
 `Look.placing` says where it is drawn as seen from the thing, how it is turned and how large it is, such as for a model that stands on its origin. `stage.draw` sets the eye of the picture and puts in everything that has a
 look and every lamp. Sun, sky, and whatever a game wants to draw itself go into the same picture before or after it. `stage.placing` says where, for things of the game's own.
 
@@ -168,18 +176,76 @@ let _ = stage.give_path(lift, stops, rubra.physics.Travel { speed: 2.0, wait: 1.
 
 The stops are as seen from where it is now, which is a stop as well when the way repeats. It takes along who stands on it, and what hangs on something keeps its path there.
 
+`give_spin` lets a thing turn on and on around its own axes, such as a turntable or a bar that sweeps people off, along a path as well:
+
+<!-- at hand: mut stage: rubra.scene.Stage, table: rubra.core.Entity -->
+```blood
+let _ = stage.give_spin(table, math.Vec3.new(0.0, 1.0, 0.0))
+```
+
+### Build a level
+
+[docs/levels.md](../../docs/levels.md) says how a level is written. `level_reader` knows all components of Rubra, and a game names its own to it. `build` puts everything on the stage, and gives the entity of each of `level.things`.
+
+<!-- at hand: mut stage: rubra.scene.Stage, mut picture: rubra.draw.Picture, mut assets: rubra.game.Assets; needs: rubra.core.Files -->
+```blood
+@derive(Copy, std.Json)
+priv struct Coin { worth: u64 = 1 }
+
+priv fn begin(
+    mut stage: rubra.scene.Stage,
+    mut picture: rubra.draw.Picture,
+    mut assets: rubra.game.Assets,
+    mut coins: rubra.core.Store<Coin>,
+) -> rubra.camera.Camera needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    let reader = rubra.scene.level_reader()
+    reader.component<Coin>("coin")
+    let level = reader.read("levels/harbour.toml")?
+
+    let built = stage.build(level, { name => .Some(assets.model(mut picture, "models/$name.glb")) })?
+    for i in 0..level.things.len() {
+        if level.component<Coin>(level.things[i], "coin") is .Some(coin) {
+            let _ = coins.insert(built.entities[i], coin)
+        }
+    }
+    rubra.scene.level_camera(level)
+}
+```
+
+- **Names of models go to the game**, each once, and it says which model of the picture that is. A test or a server has no picture and passes `{ _ => .None }`. Such things are then seen in the shape of their body.
+- `built.find(level, "hero")`, `built.from_prefab(level, "coin")` and `built.with_tag(level, "rest")` find entities.
+- **A thing with a `body` and an `area` has two bodies**, and the area is an entity that hangs on it. So ask `thing_of` for whom an area belongs to, which is right for all others too:
+
+<!-- at hand: mut stage: rubra.scene.Stage, mut coins: rubra.core.Store<u64>, mut points: u64 -->
+```blood
+for i in 0..stage.entered.len() {
+    let coin = stage.thing_of(stage.entered[i].area)
+    if coins.get(coin) is .Some(worth) {
+        points += worth
+        let _ = stage.take_away(coin)
+    }
+}
+```
+
+- `level_camera` begins where the `view` of the level says, and then follows whom the game names.
+- What cannot be, such as a ball without a size or a `path` for somebody who walks, is a mistake with its line. All are told at once, and nothing is built then.
+- The same level can be built as often as wanted, also twice on one stage. After `clear` it plays to the last bit as the first time.
+- Whoever walks is as tall and fast as the level says. Somebody smaller weighs less and takes shorter strides. Their figure is given to them by the game, with `give_figure`.
+- A crate that is `"loose"` is on the layer `"prop"` when it says no other, so that areas notice it. What stands still or is driven is part of the walls.
+
 ### Test a game by playing it
 
 A stage needs no window. A test calls `step`, or `advance` with any time, and looks at `position` and at what happened. `rubra.headless` draws its picture without one.
 
 ## Limits
 
-- Levels cannot be read yet.
 - A thing has one body. One that is solid and notices who comes near takes a second thing for the area, which hangs on it.
 - The body of something that hangs on a loose thing is behind by as much as that changed its speed in one step: a few millimetres, and some centimetres for one step after a hard landing. What is seen is always right.
 - What hangs on something loose is in one team with it, see `rubra.physics.Filter`. An area does not notice those of its own team, and so not who carries it.
 - Things have no size of their own, only looks have: a crate that is twice as large needs another body.
-- Paths are straight, and a thing keeps its turn on them.
+- Paths are straight, and a thing does not turn to where they go.
+- A spin is below half a turn in a step, which is 30 turns a second.
+- A finish that is different is a material of its own in the picture, and stays there. So do not change one from frame to frame.
 - Draw a stage into the same picture each time. A new picture works as well, but one that has other meshes in it already may show those in place of balls and boxes.
 - Each new `Stage` that is drawn keeps up to three small meshes in the picture. `clear` uses those that are there.
 - A capsule is drawn of three parts, so one that is seen through shows its inner ends.
@@ -196,9 +262,6 @@ Not measured yet. A frame that goes on as before asks for no memory.
 [`rubra.model`](../model/README.md). Of Blood's own packages: `math`.
 
 ## What is missing
-
-**A level becomes a stage**, later in stage 6: [`rubra.core`](../core/README.md) reads the file, and this package builds what is in it, as often as wanted. Things are asked for by the id that they have in the file. How that file is
-written is settled in [docs/levels.md](../../docs/levels.md).
 
 Each name is a line of [PARITY.md](../../PARITY.md).
 

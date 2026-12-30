@@ -1,0 +1,425 @@
+namespace rubra.scene
+
+@derive(Copy, std.Json)
+priv struct TestCoin { worth: u64 = 1 }
+
+@derive(std.Json)
+priv struct TestGame { title: str = "", seconds: u32 = 60 }
+
+priv const HEAD: str = "rubra = 1\n"
+
+priv fn test_reader() -> rubra.core.LevelReader {
+    let reader = level_reader()
+    reader.component<TestCoin>("coin")
+    reader.game<TestGame>()
+    reader
+}
+
+/// A level that has `text` from the second line on.
+priv fn read_test(text: str) -> rubra.core.Level fails { rubra.core.BadLevel } {
+    test_reader().read_text("a.toml", std.bytes.of_str("$HEAD$text"))?
+}
+
+priv fn build_test(mut stage: Stage, level: rubra.core.Level) -> Built fails { rubra.core.BadLevel } {
+    stage.build(level, { _ => .None })?
+}
+
+/// The harbour of docs/levels.md, as the reader has it for its own tests.
+priv fn harbour() -> rubra.core.Level needs { std.sys.Fs } fails { rubra.core.BadLevel, std.sys.IoError } {
+    let text = std.sys.Fs.read("pkg/core/testdata/harbour.toml")?
+    test_reader().read_text("levels/harbour.toml", text)?
+}
+
+priv fn body_of_thing(stage: Stage, entity: rubra.core.Entity) -> rubra.physics.Body {
+    let .Some(body) = stage.world.body(entity) else { return block(math.Vec3.ONE, math.Vec3.ZERO) }
+    body.to_owned()
+}
+
+test "game.levels: the harbour of the format page is built whole, and played" {
+    let level = provide { std.sys.Host } { harbour()? }
+    let stage = Stage.new()
+    let asked: Vec<str> = []
+    let built = stage.build(level, { name =>
+        asked.push(name.clone())
+        .None
+    })?
+    assert asked == ["crate"] && built.entities.len() == 5
+    let worth: rubra.core.Store<u64> = rubra.core.Store.new()
+    for i in 0..level.things.len() {
+        if level.component<TestCoin>(level.things[i], "coin") is .Some(coin) {
+            let _ = worth.insert(built.entities[i], coin.worth)
+        }
+    }
+    let ferry = built.find(level, "ferry").get()?
+    let crate = built.find(level, "k3f9a2mx").get()?
+    let coin = built.find(level, "b7wq4e2c").get()?
+    let hero = built.find(level, "start").get()?
+    assert built.from_prefab(level, "coin") == [coin] && built.find(level, "nobody").is_none()
+    assert is_near(place(stage, coin), vec(-3.4, 3.6, -4.0), 0.0001)
+
+    // The crate is of wood, a metre wide, loose, and turned by an eighth of a circle.
+    let wood = stage.world.surfaces.of(rubra.physics.Material.WOOD).density
+    let body = body_of_thing(stage, crate)
+    assert body.kind is .Loose && std.f32.abs(body.mass - wood) < 0.01
+    let along = body.rotation.mul_vec3(math.Vec3.X)
+    assert is_near(along, vec(std.f32.sqrt(0.5), 0.0, -std.f32.sqrt(0.5)), 0.0001)
+
+    // The ferry goes 6.8 metres at 2.5 a second, waits for 1.5 seconds, and comes back.
+    step_for(mut stage, 60)
+    assert is_near(place(stage, ferry), vec(-0.9, 2.9, -4.0), 0.001)
+    assert is_near(place(stage, coin), vec(-0.9, 3.6, -4.0), 0.001)
+    step_for(mut stage, 120)
+    assert is_near(place(stage, ferry), vec(3.4, 2.9, -4.0), 0.001)
+    step_for(mut stage, 180)
+    // 6 seconds are 2.72 there, 1.5 of waiting and 1.78 on the way back.
+    assert is_near(place(stage, ferry), vec(3.4 - 1.78 * 2.5, 2.9, -4.0), 0.01)
+    assert is_near(place(stage, crate), vec(0.0, 0.5, 1.0), 0.01)
+
+    // Somebody comes to life where the level says, and goes to where they look.
+    assert stage.give_walker(hero) && stage.steer(hero, vec(0.0, 0.0, -4.0))
+    let .Some(walker) = stage.walkers.get(hero) else { assert false; return }
+    assert std.f32.abs(std.f32.abs(walker.facing()) - std.f32.PI) < 0.001
+    step_for(mut stage, 60)
+    assert stage.is_standing(hero) && place(stage, hero).z < 6.5 && place(stage, hero).z > 5.5
+
+    assert stage.put(hero, place(stage, coin).add(vec(0.0, -0.6, 0.0)))
+    stage.step()
+    let visit = stage.entered.get(0)?
+    let .Some(points) = worth.get(coin) else { assert false; return }
+    assert stage.thing_of(visit.area) == coin && visit.guest == hero && points == 20
+}
+
+test "game.levels: built again on a cleared stage, everything goes as the first time to the last bit" {
+    let level = provide { std.sys.Host } { harbour()? }
+    let stage = Stage.new()
+    let sums: Vec<u64> = []
+    for _ in 0..3 {
+        let built = build_test(mut stage, level)?
+        let crate = built.find(level, "k3f9a2mx").get()?
+        let _ = stage.push(crate, vec(2.0, 3.0, 1.0))
+        step_for(mut stage, 200)
+        sums.push(sum_of(stage, built.entities))
+        stage.clear()
+    }
+    assert sums[0] == sums[1] && sums[1] == sums[2]
+    // Beside each other on one stage there are two of everything.
+    let one = build_test(mut stage, level)?
+    let other = build_test(mut stage, level)?
+    assert stage.entities.len() == 10 && one.find(level, "quay") != other.find(level, "quay")
+}
+
+test "game.levels: things hang on others that come later, over any number of them" {
+    let level = read_test("""
+[thing.lamp]
+on = "arm"
+at = [0, 0, 1]
+tags = ["shines"]
+lamp = { strength = 3, reach = 7, colour = "red", cone = 90 }
+[thing.arm]
+on = "post"
+at = [1, 0, 0]
+turn = [0, 90, 0]
+body = { box = [2, 1, 1] }
+[thing.post]
+at = [10, 5, 0]
+turn = [0, 90, 0]
+body = { capsule = [2, 0.25], kind = "driven" }
+""")?
+    let stage = Stage.new()
+    let built = build_test(mut stage, level)?
+    let shining = built.with_tag(level, "shines")
+    assert shining.len() == 1 && built.with_tag(level, "dark").is_empty()
+    let lamp = shining[0]
+    // A quarter turn takes x to -z, and a second one z to -z.
+    assert is_near(place(stage, built.entities[1]), vec(10.0, 5.0, -1.0), 0.0001)
+    assert is_near(place(stage, lamp), vec(10.0, 5.0, -2.0), 0.0001)
+    assert stage.hangs_on(lamp) == .Some(built.entities[1])
+    let .Some(light) = stage.lamps.get(lamp) else { assert false; return }
+    let cone = light.cone.get()?
+    assert light.strength == 3.0 && light.reach == 7.0 && light.colour == rubra.core.Colour.RED
+    assert std.f32.abs(cone.outer - std.f32.PI / 4.0) < 0.0001 && cone.way == math.Vec3.NEG_Z
+    let post = body_of_thing(stage, built.entities[2])
+    assert post.shape == rubra.physics.Shape.Capsule { half: 0.75, radius: 0.25 }
+
+    let _ = stage.world.edit(built.entities[2], { mut body => body.velocity = vec(0.0, 1.0, 0.0) })
+    step_for(mut stage, 60)
+    assert is_near(place(stage, lamp), vec(10.0, 6.0, -2.0), 0.001)
+    // What is let go is again what the level said.
+    assert stage.let_go(built.entities[1]) && body_of_thing(stage, built.entities[1]).kind is .Fixed
+}
+
+test "game.levels: a door has a body and an area, and a visit leads to the door" {
+    let level = read_test("""
+[thing.ground]
+at = [0, -0.5, 0]
+body = { box = [40, 1, 40] }
+[thing.door]
+at = [0, 1, 0]
+turn = [0, 90, 0]
+body = { box = [2, 2, 0.2], kind = "driven", layer = "prop" }
+area = { box = [2, 2, 4] }
+[thing.hero]
+at = [-5, 0, 0]
+turn = [0, 90, 0]
+walker = { height = 1.2, radius = 0.25, run_speed = 3, jump_height = 0.8 }
+[thing.pool]
+at = [0, 1, 9]
+area = { ball = 1, layer = "water" }
+""")?
+    let stage = Stage.new()
+    let built = build_test(mut stage, level)?
+    let door = built.find(level, "door").get()?
+    let hero = built.find(level, "hero").get()?
+    let _ = stage.steer(hero, vec(3.0, 0.0, 0.0))
+    let came_at: Option<f32> = .None
+    for _ in 0..180 {
+        stage.step()
+        for visit in stage.entered {
+            // The door itself is in its area, and no news.
+            assert visit.guest == hero && stage.thing_of(visit.area) == door
+            came_at = .Some(place(stage, hero).x)
+        }
+    }
+    // Two metres before the door, and a radius before that. A step is 5 cm.
+    let x = came_at.get()?
+    assert x > -2.26 && x < -2.18
+    // The door is as solid as it is wide: they stand before it.
+    assert std.f32.abs(place(stage, hero).x + 0.1 + 0.25) < 0.02
+    assert stage.thing_of(hero) == hero
+
+    let highest: f32 = 0.0
+    let _ = stage.jump(hero)
+    for _ in 0..60 {
+        stage.step()
+        highest = std.f32.max(highest, place(stage, hero).y)
+    }
+    assert std.f32.abs(highest - 0.8) < 0.05
+    assert stage.world.contents(vec(0.0, 1.0, 9.5)) & rubra.physics.WATER != 0
+    let pool = body_of_thing(stage, built.entities[3])
+    assert pool.is_area && pool.material == rubra.physics.Material.WATER
+    let opened = stage.world.len()
+    assert stage.take_away(door) && stage.world.len() == opened - 2 && stage.gone.len() == 2
+}
+
+test "game.levels: a turntable carries round who stands on it, and a bar sweeps off who is in its way" {
+    let level = read_test("""
+[thing.table]
+at = [0, -0.1, 0]
+body = { box = [6, 0.2, 6] }
+spin = [0, 90, 0]
+[thing.rider]
+at = [2, 0, 0]
+walker = {}
+[thing.floor]
+at = [40, -0.5, 0]
+body = { box = [6, 1, 6] }
+[thing.bar]
+at = [40, 0.6, 0]
+body = { box = [5.6, 0.4, 0.2] }
+spin = [0, 90, 0]
+[thing.victim]
+at = [42.4, 0, -0.8]
+walker = {}
+[thing.wheel]
+at = [20, 0, 0]
+turn = [0, 90, 0]
+spin = [0, 0, 180]
+path = { stops = [[0, 0, 3]], speed = 1, repeats = "once" }
+[thing.seat]
+on = "wheel"
+at = [1, 0, 0]
+""")?
+    let stage = Stage.new()
+    let built = build_test(mut stage, level)?
+    assert body_of_thing(stage, built.entities[0]).kind is .Driven
+    step_for(mut stage, 60)
+    // A quarter turn in a second takes x to -z. At first they slip a little, until they are as fast.
+    assert is_near(place(stage, built.entities[1]), vec(0.0, 0.0, -2.0), 0.2)
+    let victim = built.find(level, "victim").get()?
+    assert place(stage, victim).distance(vec(42.4, 0.0, -0.8)) > 1.0
+    let table = body_of_thing(stage, built.entities[0])
+    assert is_near(table.rotation.mul_vec3(math.Vec3.X), math.Vec3.NEG_Z, 0.01)
+
+    // The wheel turns around its own z, which is x in the world, and goes along that: half a turn a second.
+    let going = built.find(level, "wheel").get()?
+    let seat = built.find(level, "seat").get()?
+    let wheel = place(stage, going)
+    assert is_near(wheel, vec(21.0, 0.0, 0.0), 0.001)
+    assert is_near(place(stage, seat).sub(wheel), vec(0.0, 0.0, 1.0), 0.02)
+    step_for(mut stage, 30)
+    let above = place(stage, seat).sub(place(stage, going))
+    assert is_near(above, vec(0.0, -1.0, 0.0), 0.02)
+    step_for(mut stage, 120)
+    assert is_near(place(stage, going), vec(23.0, 0.0, 0.0), 0.001)
+}
+
+test "game.levels: a look says the form, the colour and what it is made of, and a model is asked for once" {
+    let level = read_test("""
+[prefab.crate]
+look = { model = "crate", size = 2 }
+[thing.a]
+is = "crate"
+at = [-3, 3, 0]
+[thing.b]
+is = "crate"
+at = [3, 3, 0]
+look.hidden = true
+[thing.coin]
+area = { ball = 0.5 }
+look = { ball = 1, colour = "#FF0000", glow = 1, roughness = 1 }
+[thing.unseen]
+at = [0, 3, 0]
+area = { ball = 1 }
+[thing.wall]
+at = [0, -3, 0]
+body = { box = [4, 1, 1] }
+look = { colour = "blue", metal = 1, roughness = 0.2 }
+""")?
+    let picture = rubra.draw.Picture.new()
+    let model = rubra.model.Model {
+        meshes: [rubra.draw.cube_mesh()]
+        materials: [rubra.model.Material { is_unlit: true }]
+        parts: [rubra.model.Part { mesh: 0, node: 0 }]
+        figure: rubra.model.Figure { nodes: [rubra.model.Node {}] }
+    }
+    let asked: u64 = 0
+    let stage = Stage.new()
+    let built = stage.build(level, { name =>
+        asked += 1
+        assert name == "crate"
+        (try picture.keep_model(model)).ok()
+    })?
+    assert asked == 1
+    picture.shadows.is_on = false
+    picture.sky = .Plain(rubra.core.Colour.BLACK)
+    picture.sunlight.strength = 0.0
+    picture.light_above = rubra.core.Colour.BLACK
+    picture.light_below = rubra.core.Colour.BLACK
+    stage.draw(camera_ahead(), mut picture)
+    let found = colours_in(picture, [(-3.9, 3.9), (3.0, 3.0), (0.0, 0.8), (0.0, 3.0), (-1.9, -3.0)])
+    let black = rubra.core.Colour.BLACK
+    assert found[0] == rubra.core.Colour.WHITE && found[1] == black && found[3] == black
+    // In the dark only what glows is seen.
+    assert found[2].r > 200 && found[2].g < 30 && found[4] == black
+    let .Some(wall) = stage.looks.get(built.entities[4]) else { assert false; return }
+    assert wall.finish == .Some(Finish { metal: 1.0, roughness: 0.2 }) && wall.colour == BLUE
+    // Every finish is kept once, however often it is drawn, and anew in a new picture.
+    let count = picture.kept_materials().len
+    picture.clear()
+    stage.draw(camera_ahead(), mut picture)
+    assert picture.kept_materials().len == count
+    assert count_in(picture) == 3
+    // The model is not in that one.
+    assert stage.take_away(built.entities[0]) && stage.take_away(built.entities[1])
+    assert seen_at(mut stage, [(0.0, 0.0)])[0].r > 200
+}
+
+test "game.levels: an area notices a loose crate, and somebody is not pushed by what they carry" {
+    let level = read_test("""
+[thing.ground]
+at = [0, -0.5, 0]
+body = { box = [40, 1, 40] }
+[thing.gate]
+at = [5, 1, 0]
+area = { box = [2, 2, 2] }
+[thing.crate]
+at = [5, 4, 0]
+body = { ball = 0.3, kind = "loose", density = 300 }
+[thing.hero]
+walker = {}
+[thing.shield]
+on = "hero"
+at = [0, 1, 0.2]
+body = { box = [1, 1, 0.2] }
+""")?
+    let stage = Stage.new()
+    let built = build_test(mut stage, level)?
+    let hero = built.find(level, "hero").get()?
+    let crate = built.find(level, "crate").get()?
+    let mass = body_of_thing(stage, crate).mass
+    assert std.f32.abs(mass - 300.0 * 4.0 / 3.0 * std.f32.PI * 0.027) < 0.01
+    let count: u64 = 0
+    for _ in 0..90 {
+        stage.step()
+        if stage.entered.any({ visit => visit.guest == crate }) { count += 1 }
+    }
+    assert count == 1
+    // The shield stands right in their body.
+    assert is_near(place(stage, hero), math.Vec3.ZERO, 0.01)
+    let _ = stage.steer(hero, vec(0.0, 0.0, 4.0))
+    step_for(mut stage, 60)
+    assert place(stage, hero).z > 3.5
+}
+
+test "game.levels: levels one after the other leave nothing more in the picture" {
+    let level = read_test("""
+[thing.a]
+body = { box = [1, 1, 1] }
+look = { metal = 1 }
+[thing.b]
+at = [2, 0, 0]
+look = { ball = 1, glow = 1 }
+""")?
+    let stage = Stage.new()
+    let picture = rubra.draw.Picture.new()
+    let _ = build_test(mut stage, level)?
+    stage.draw(camera_ahead(), mut picture)
+    let (materials, meshes) = (picture.kept_materials().len, picture.kept().len)
+    for _ in 0..3 {
+        stage.clear()
+        let _ = build_test(mut stage, level)?
+        picture.clear()
+        stage.draw(camera_ahead(), mut picture)
+    }
+    assert count_in(picture) == 2
+    assert picture.kept_materials().len == materials && picture.kept().len == meshes
+}
+
+test "game.levels: the camera begins where the level says" {
+    let camera = level_camera(provide { std.sys.Host } { harbour()? })
+    let eye = camera.eye()
+    let down = 24.0 * std.f32.PI / 180.0
+    // Nine metres behind the place, which it looks at from above.
+    let expected = vec(0.0, 1.0 + 9.0 * std.f32.sin(down), 10.0 + 9.0 * std.f32.cos(down))
+    assert is_near(eye.place, expected, 0.001)
+    assert is_near(camera.forward(), vec(0.0, -std.f32.sin(down), -std.f32.cos(down)), 0.001)
+
+    let aside = level_camera(read_test("[view]\nat = [1, 2, 3]\nturn = 450\ntilt = 0\ndistance = 12\n")?)
+    assert is_near(aside.eye().place, vec(-11.0, 2.0, 3.0), 0.001) && aside.furthest == 12.0
+    let usual = level_camera(read_test("")?)
+    assert usual.distance == rubra.camera.Camera.new().distance
+}
+
+/// Things of all kinds, of which most hang on something, turn or go somewhere.
+priv fn large_level(count: u64) -> rubra.core.Level fails { rubra.core.BadLevel } {
+    let text = "[prefab.coin]\narea = { ball = 0.3 }\nlook = { ball = 0.3, colour = \"gold\" }\n"
+    for i in 0..count / 4 {
+        // Here and there, and not one behind the other.
+        let x = i * 373 % 1009 * 3
+        let z = i * 617 % 1013 * 9
+        text.push("[thing.f$i]\nat = [$x, 0, $z]\nbody = { box = [2, 0.2, 2] }\narea = { box = [2, 2, 2] }\n")
+        text.push("path = { stops = [[0, 1, 0]] }\n")
+        text.push("[thing.c$i]\nis = \"coin\"\non = \"f$i\"\nat = [0, 1, 0]\n")
+        text.push("[thing.b$i]\nat = [$x, 5, $z]\nbody = { ball = 0.5, kind = \"loose\" }\n")
+        text.push("[thing.h$i]\non = \"b$i\"\nat = [0, 1, 0]\nbody = { box = [0.2, 0.2, 0.2] }\n")
+    }
+    read_test(text)?
+}
+
+/// A thousand things take 35 million steps and two thousand 76. Looking at all of them for each one that
+/// hangs would take thousands of millions.
+@budget(max_steps: 100_000_000)
+priv fn build_within_reason(mut stage: Stage, level: rubra.core.Level) -> bool {
+    let built = try build_test(mut stage, level)
+    built.is_ok()
+}
+
+test "game.levels: twice as many things take twice as long to build, and not four times" {
+    let level = large_level(2000)?
+    assert level.things.len() == 2000
+    let stage = Stage.new()
+    assert build_within_reason(mut stage, level)
+    assert stage.entities.len() == 2500 && stage.world.len() == 2500
+    stage.step()
+    assert stage.gone.is_empty()
+}

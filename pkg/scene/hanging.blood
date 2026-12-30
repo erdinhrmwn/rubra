@@ -18,7 +18,7 @@ priv struct Own { kind: rubra.physics.Kind, filter: rubra.physics.Filter }
 /// Hangs a thing on another one, `at` as seen from the middle of that, or from the feet of somebody who
 /// walks. It goes along and turns with it, and may hang on something that hangs itself. Its body is driven
 /// until `let_go`, and goes through what it hangs on when that is loose. Somebody who walks sits still
-/// meanwhile. A path that it had ends.
+/// meanwhile. A path that it had ends, and a spin goes on.
 ///
 /// Returns whether that was possible: both have to be there, and nothing hangs on itself, over whatever else.
 pub fn Stage.hang(
@@ -37,6 +37,7 @@ pub fn Stage.hang(
     let _ = stage.tree.put(entity, rubra.core.Placing { position: at, rotation }, .Some(on))
     stage.bearers.retain({ bearer => bearer != entity })
     lead(mut stage, entity)
+    move_bead(mut stage, entity)
     settle_below(mut stage, entity)
     true
 }
@@ -58,7 +59,11 @@ pub fn Stage.let_go(mut stage: Stage, entity: rubra.core.Entity) -> bool {
     let .Some(here) = stage.places.at(entity, 1.0) else { return false }
     let _ = stage.take_path(entity)
     let _ = stage.tree.put(entity, here)
-    stop_leading(mut stage, entity)
+    if stage.rails.has(entity) {
+        move_bead(mut stage, entity)
+    } else {
+        stop_leading(mut stage, entity)
+    }
     if stage.seated.get(entity) is .Some(build) { stand_up(mut stage, entity, build.to_owned(), here) }
     share_team(mut stage, entity)
     true
@@ -113,22 +118,47 @@ priv fn stop_leading(mut stage: Stage, entity: rubra.core.Entity) {
 /// Puts everything that hangs on something loose into one team with it, so that a sword does not push whoever
 /// holds it, and nobody bumps into what they carry. What is driven or fixed cannot be pushed anyway.
 priv fn share_team(mut stage: Stage, entity: rubra.core.Entity) {
-    let top = entity
-    while stage.tree.parent(top) is .Some(above) { top = above }
-    let team: u32 = 0
-    if stage.world.body(top) is .Some(body) && body.kind is .Loose {
-        team = if body.filter.team == 0 { FIRST_OWN_TEAM | top.index } else { body.filter.team }
-        if body.filter.team != team { let _ = stage.world.edit(top, { mut b => b.filter.team = team }) }
-    }
+    let team = team_above(mut stage, entity)
     let all = [entity].to_vec()
     all.append_move(stage.tree.below(entity))
     for one in all {
         let .Some(led) = stage.led.get(one) else { continue }
         let .Some(own) = led.own else { continue }
-        let wanted = if team == 0 { own.filter } else { rubra.physics.Filter { team, ..own.filter } }
+        let wanted = in_team(own.filter, team)
         let .Some(body) = stage.world.body(one) else { continue }
         if body.filter != wanted { let _ = stage.world.edit(one, { mut b => b.filter = wanted }) }
     }
+}
+
+/// The team of what a thing hangs on in the end, when that is loose, or 0. One that has none gets one.
+priv fn team_above(mut stage: Stage, entity: rubra.core.Entity) -> u32 {
+    let top = entity
+    while stage.tree.parent(top) is .Some(above) { top = above }
+    let .Some(body) = stage.world.body(top) else { return 0 }
+    if !(body.kind is .Loose) { return 0 }
+    if body.filter.team != 0 { return body.filter.team }
+    let team = FIRST_OWN_TEAM | top.index
+    let _ = stage.world.edit(top, { mut b => b.filter.team = team })
+    team
+}
+
+priv fn in_team(filter: rubra.physics.Filter, team: u32) -> rubra.physics.Filter {
+    if team == 0 { filter } else { rubra.physics.Filter { team, ..filter } }
+}
+
+/// Gives a thing a body where it is, or a driven one while the stage says where it goes.
+priv fn put_body(mut stage: Stage, entity: rubra.core.Entity, body: rubra.physics.Body) {
+    let .Some(now) = stage.places.at(entity, 1.0) else { return }
+    let position = middle_of(stage, entity, now)
+    let placed = rubra.physics.Body { position, rotation: now.rotation, ..body }
+    if stage.led.has(entity) {
+        let _ = stage.led.insert(entity, Led { own: .Some(Own { kind: body.kind, filter: body.filter }) })
+        placed.kind = .Driven
+        if stage.tree.parent(entity).is_some() {
+            placed.filter = in_team(body.filter, team_above(mut stage, entity))
+        }
+    }
+    stage.world.add(entity, placed)
 }
 
 /// Before a step: gives everything that is led the speed with which it ends this step where it should.
@@ -138,8 +168,8 @@ priv fn lead_all(mut stage: Stage, seconds: f32) {
     for row in 0..stage.led.len() {
         let entity = stage.led.owner(row)
         let .Some(bead) = stage.rails.body(entity) else { continue }
-        let position = bead.position
-        let _ = stage.tree.edit(entity, { mut placing => placing.position = position })
+        let placing = placing_of(bead)
+        let _ = stage.tree.edit(entity, { mut own => own = placing })
     }
     // What others hang on is taken to go on as it does. For something loose that is off by as much as its
     // speed changes in this step, and the next step makes up for it. What is seen is right at once, see

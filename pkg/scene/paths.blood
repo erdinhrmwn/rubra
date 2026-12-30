@@ -1,4 +1,7 @@
-/// Things that go from stop to stop, such as a lift.
+/// Things that go their way by themselves: from stop to stop, such as a lift, or round and round, such as a
+/// turntable. The physics knows how to do both. Each such thing has a bead in a world of its own, where
+/// nothing meets, and is where that is as seen from what it hangs on. So it works in the same way for things
+/// without a body.
 namespace rubra.scene
 
 /// Sends a thing from stop to stop, whatever is in its way, such as a lift. The stops are as seen from
@@ -19,11 +22,76 @@ pub fn Stage.give_path(
     move stops: Vec<math.Vec3>,
     how: rubra.physics.Travel = rubra.physics.Travel {},
 ) -> bool requires how.speed > 0.0 && how.wait >= 0.0 {
-    if stage.walkers.has(entity) || stops.is_empty() { return false }
-    if stage.places.at(entity, 1.0).is_none() { return false }
-    let _ = stage.take_path(entity)
+    if stops.is_empty() || !begin_ride(mut stage, entity) { return false }
+    send_bead(mut stage, entity, move stops, how)
+    true
+}
+
+/// Ends the path of a thing, right where it is. Returns whether it was still on its way.
+pub fn Stage.take_path(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    let was_under_way = stage.rails.halt(entity)
+    end_ride(mut stage, entity)
+    was_under_way
+}
+
+/// Whether a thing is still on its way along a path. One that goes to and fro always is.
+pub fn Stage.is_on_path(stage: Stage, entity: rubra.core.Entity) -> bool { stage.rails.travels(entity) }
+
+/// Lets a thing turn on and on, by `spin` radians a second around its own `x`, `y` and `z`, such as a
+/// turntable or a bar that sweeps people off. Whoever stands on it is carried round. It can go along a path
+/// meanwhile. Its body is driven from then on, until it gets a `spin` of 0.
+///
+/// Returns whether that was possible, which it is not for somebody who walks.
+pub fn Stage.give_spin(mut stage: Stage, entity: rubra.core.Entity, spin: math.Vec3) -> bool {
+    if !begin_ride(mut stage, entity) { return false }
+    spin_bead(mut stage, entity, spin)
+    end_ride(mut stage, entity)
+    true
+}
+
+/// Makes sure that a thing has a bead, and goes where that is.
+priv fn begin_ride(mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    if stage.walkers.has(entity) || stage.placing(entity).is_none() { return false }
+    if stage.rails.has(entity) { return true }
     bring_into_tree(mut stage, entity)
-    let .Some(from) = stage.tree.placing(entity) else { return false }
+    add_bead(mut stage, entity)
+    if !stage.led.has(entity) {
+        stage.bearers.retain({ bearer => bearer != entity })
+        lead(mut stage, entity)
+    }
+    true
+}
+
+/// Takes the bead of a thing away when it neither goes nor turns any more.
+priv fn end_ride(mut stage: Stage, entity: rubra.core.Entity) {
+    let .Some(bead) = stage.rails.body(entity) else { return }
+    if bead.spin != math.Vec3.ZERO || stage.rails.travels(entity) { return }
+    let _ = stage.rails.remove(entity)
+    if stage.tree.parent(entity).is_some() { return }
+    stop_leading(mut stage, entity)
+    let _ = stage.world.edit(entity, { mut body =>
+        body.velocity = math.Vec3.ZERO
+        body.spin = math.Vec3.ZERO
+    })
+}
+
+/// Puts a bead where a thing is in the tree.
+priv fn add_bead(mut stage: Stage, entity: rubra.core.Entity) {
+    let .Some(from) = stage.tree.placing(entity) else { return }
+    let nothing = rubra.physics.Filter { layers: 0, meets: 0 }
+    let bead = rubra.physics.Body.driven(.Ball(1.0), from.position)
+    let ghost = rubra.physics.Body { rotation: from.rotation, is_ghost: true, filter: nothing, ..bead }
+    stage.rails.add(entity, ghost)
+}
+
+/// Sends the bead of a thing along stops as seen from where it is.
+priv fn send_bead(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    move stops: Vec<math.Vec3>,
+    how: rubra.physics.Travel,
+) {
+    let .Some(from) = stage.tree.placing(entity) else { return }
     for i in 0..stops.len() { stops[i] = from.position.add(from.rotation.mul_vec3(stops[i])) }
     let travel = how
     if !(how.repeats is .Once) {
@@ -35,29 +103,19 @@ pub fn Stage.give_path(
         stops.push(from.position)
         travel.repeats = .Again
     }
-
-    // The physics knows how to go from stop to stop. In a world of its own, where nothing meets, it does so
-    // for what hangs on something and for what has no body as well.
-    let nothing = rubra.physics.Filter { layers: 0, meets: 0 }
-    let bead = rubra.physics.Body.driven(.Ball(1.0), from.position)
-    stage.rails.add(entity, rubra.physics.Body { is_ghost: true, filter: nothing, ..bead })
     let _ = stage.rails.send(entity, move stops, travel)
-    if !stage.led.has(entity) {
-        stage.bearers.retain({ bearer => bearer != entity })
-        lead(mut stage, entity)
-    }
-    true
 }
 
-/// Ends the path of a thing, right where it is. Returns whether it had one.
-pub fn Stage.take_path(mut stage: Stage, entity: rubra.core.Entity) -> bool {
-    if !stage.rails.remove(entity) { return false }
-    if stage.tree.parent(entity).is_none() {
-        stop_leading(mut stage, entity)
-        let _ = stage.world.edit(entity, { mut body => body.velocity = math.Vec3.ZERO })
-    }
-    true
+/// Turns the bead of a thing on and on around the axes of the thing. Around one that it turns about itself,
+/// so that it stays the same one.
+priv fn spin_bead(mut stage: Stage, entity: rubra.core.Entity, spin: math.Vec3) {
+    let _ = stage.rails.edit(entity, { mut bead => bead.spin = bead.rotation.mul_vec3(spin) })
 }
 
-/// Whether a thing is still on its way along a path. One that goes to and fro always is.
-pub fn Stage.is_on_path(stage: Stage, entity: rubra.core.Entity) -> bool { stage.rails.travels(entity) }
+/// Takes the bead of a thing along that was put elsewhere in the tree. Its spin stays that of the thing.
+priv fn move_bead(mut stage: Stage, entity: rubra.core.Entity) {
+    let .Some(before) = stage.rails.body(entity) else { return }
+    let spin = before.rotation.conjugate().mul_vec3(before.spin)
+    add_bead(mut stage, entity)
+    spin_bead(mut stage, entity, spin)
+}
