@@ -1,0 +1,170 @@
+namespace rubra.physics2d
+
+/// Whether every contact that needs a seat has exactly one, no loose body is twice in a batch, and all that
+/// is written down about it is right.
+priv fn is_well_seated(world: World) -> bool {
+    let sits: Vec<u64> = Vec.filled(world.patches.len(), 0)
+    for i in 0..world.seats.len() {
+        let seats = world.seats[i]
+        let (alone, count) = (Seats { column: seats.column, ..NO_SEATS }, 0u64)
+        for k in 0..4 {
+            let patch = seats.patches[k]
+            if patch == 0 { continue }
+            let at = patch.to_u64()
+            if world.seat_of[at].to_u64() != i * 4 + k || !has_room(world, alone, patch) { return false }
+            sits[at] += 1
+            alone.patches[k] = patch
+            count += 1
+        }
+        if count != seats.count { return false }
+    }
+    for at in 1..world.patches.len() {
+        let needs = world.patches[at].count > 0 && does_move(world, at.to_u32())
+        if sits[at] > 1 || (sits[at] == 1) != needs { return false }
+    }
+    world.newcomers.is_empty() && knows_room(world)
+}
+
+test "physics2d.seats: whoever comes and goes, each contact sits once and beside no other of its body" {
+    let s = heap(3)
+    let chance = rubra.core.Random.new(4)
+    let (kept, anew): (u64, u64) = (0, 0)
+    for i in 0..900 {
+        let before = world_changes(s.world)
+        play(mut s, 1)
+        // Nobody may sit by the old order where somebody fell asleep since.
+        if s.world.is_seated {
+            assert is_well_seated(s.world)
+            if before > 0 && s.world.seat_changes >= before { kept += 1 } else { anew += 1 }
+        }
+        if i % 9 == 0 {
+            let _ = s.world.remove(s.world.owners[2 + chance.below(s.world.owners.len() - 2)])
+            let at = vec(chance.between(-5.0, 5.0), -14.0)
+            let _ = put_in(mut s, Body.loose(any_shape(mut chance, i), at, 600.0))
+            assert !s.world.is_seated || is_well_seated(s.world)
+        }
+    }
+    assert kept > 100 && anew > 10
+}
+
+priv fn world_changes(world: World) -> u64 { if world.is_seated { world.seat_changes } else { 0 } }
+
+test "physics2d.seats: whoever comes sits where there is room, and else opens a batch" {
+    let s = on_ground()
+    s.world.may_sleep = false
+    for i in 0..40 { let _ = put_in(mut s, crate_at(i.to_f32() * 2.0 - 40.0, -0.5)) }
+    // Four that land one after the other.
+    let late: Vec<rubra.core.Entity> = []
+    for i in 0..4 { late.push(put_in(mut s, crate_at(i.to_f32() * 2.0 + 41.0, -3.0 - i.to_f32() * 2.0))) }
+    play(mut s, 20)
+    let before = s.world.seats.len()
+    assert before == 10 && s.world.roomy.is_empty() && s.world.seat_changes == 0
+    let others = s.world.seats[3].patches
+    play(mut s, 160)
+    // They share one batch, and all others stay where they are.
+    assert s.world.seats.len() == before + 1 && s.world.seat_changes == 4
+    assert s.world.roomy.is_empty() && is_well_seated(s.world)
+    // One that jumps leaves its seat empty, and comes back to it.
+    assert s.world.edit(late[1], { mut b => b.velocity = vec(0.0, -3.0) })
+    play(mut s, 20)
+    assert s.world.seats[before].count == 3 && s.world.roomy == [before.to_u32()].to_vec()
+    play(mut s, 60)
+    assert s.world.seats[before].count == 4 && s.world.roomy.is_empty()
+    assert s.world.seats[3].patches == others && s.world.seat_changes == 6
+}
+
+/// Plays two worlds that are the same, one of which works all contacts out anew in every step.
+priv fn stay_the_same(mut one: Scene, mut other: Scene, steps: u64) -> bool {
+    for _ in 0..steps {
+        other.world.is_laid_old = true
+        play(mut one, 1)
+        play(mut other, 1)
+        if one.world.sum() != other.world.sum() { return false }
+    }
+    true
+}
+
+test "physics2d.solver: what is kept about contacts is what would be worked out anew, to the last bit" {
+    // Without joints, as one that pulls changes how a body turns, and then all are worked out anew.
+    let (one, other) = (bouncing_heap(), bouncing_heap())
+    assert stay_the_same(mut one, mut other, 400)
+    for i in 0..10 {
+        change_something(mut one.world, i)
+        change_something(mut other.world, i)
+        assert stay_the_same(mut one, mut other, 40)
+    }
+}
+
+priv fn bouncing_heap() -> Scene {
+    let s = heap(9)
+    for i in 2..60 { assert s.world.edit(s.world.owners[i * 2], { mut b => b.bounce = 0.6 }) }
+    s
+}
+
+/// Changes what may be changed about a body, or about how contacts are.
+priv fn change_something(mut world: World, what: u64) {
+    world.wake_all()
+    let owner = world.owners[20 + what * 10]
+    match what {
+        0 => world.contact_hertz = 24.0
+        1 => world.contact_damping = 7.0
+        2 => world.small_steps = 5
+        3 => assert world.edit(owner, { mut b => b.mass = b.mass * 6.0 })
+        4 => assert world.edit(owner, { mut b => b.friction = 0.05 })
+        5 => assert world.edit(owner, { mut b => b.bounce = 0.7 })
+        6 => assert world.edit(owner, { mut b => b.locks.turn = true })
+        7 => assert world.edit(owner, { mut b => b.kind = .Fixed })
+        // Two far from each other in the heap, which pull hard, and then no longer.
+        8 => {
+            let far = world.owners[25]
+            let .Some(from) = world.body(owner) else { return }
+            let .Some(to) = world.body(far) else { return }
+            let joint = Joint.rope(owner, from.position.add(vec(0.2, 0.1)), far, to.position, .Some(0.5))
+            assert world.join(rubra.core.Entity { index: 9999, generation: 1 }, joint)
+        }
+        _ => assert world.unjoin(rubra.core.Entity { index: 9999, generation: 1 })
+    }
+}
+
+test "physics2d.seats: contacts that lie still are not worked out again" {
+    let s = on_ground()
+    s.world.may_sleep = false
+    for i in 0..8 { let _ = put_in(mut s, crate_at(i.to_f32() * 2.0 - 8.0, -0.5)) }
+    play(mut s, 120)
+    // Something that only working them out would mend.
+    s.world.batches[1].lever_a = same(77.0)
+    play(mut s, 1)
+    assert lane(s.world.batches[1].lever_a, 0) == 77.0
+    s.world.is_laid_old = true
+    play(mut s, 1)
+    assert lane(s.world.batches[1].lever_a, 0) != 77.0
+}
+
+test "physics2d.solver: somebody who stands still drops through a platform, whichever of both came first" {
+    for is_platform_first in [true, false] {
+        let s = empty_scene()
+        s.world.may_sleep = false
+        // It is on its way, but so slowly that nobody has to look at what lies on it.
+        let fixed = Body.platform(vec(2.0, 0.1), vec(0.0, 0.0))
+        let platform = Body { kind: .Driven, velocity: vec(0.00001, 0.0), ..fixed }
+        if is_platform_first { let _ = put_in(mut s, platform.clone()) }
+        let e = put_in(mut s, crate_at(0.0, -0.6))
+        if !is_platform_first { let _ = put_in(mut s, platform) }
+        play(mut s, 200)
+        assert abs(place(s, e).y + 0.6) < 0.01
+        assert s.world.drop(e)
+        play(mut s, 60)
+        assert place(s, e).y > 1.0
+    }
+}
+
+test "physics2d.solver: what sleeps on a lift wakes as soon as that goes, however slowly" {
+    let s = empty_scene()
+    let lift = put_in(mut s, Body.driven(.Box(vec(1.0, 0.1)), vec(0.0, 0.0)))
+    let e = put_in(mut s, crate_at(0.0, -0.6))
+    play(mut s, 300)
+    assert s.world.sleeps(e)
+    assert s.world.edit(lift, { mut b => b.velocity = vec(0.0, -0.01) })
+    play(mut s, 2)
+    assert !s.world.sleeps(e)
+}

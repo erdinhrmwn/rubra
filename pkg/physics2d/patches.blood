@@ -28,6 +28,8 @@ priv struct Patch {
     count: u32
     /// Whether they have pushed each other, and so are known to touch.
     touches: bool
+    /// Whether no batch was laid out for it yet as it is now.
+    is_new: bool
     /// From which side a line was touched. See `Touch`.
     side: f32
     /// The normal, and the way from the middle of the first body to the middle of the spots.
@@ -72,6 +74,7 @@ priv const NO_PATCH: Patch = Patch {
     piece_b: 0
     count: 0
     touches: false
+    is_new: true
     side: 0.0
     normal_and_arm: ZEROS
     arm_and_anchor: ZEROS
@@ -103,54 +106,10 @@ priv fn spot_from_a(patch: Patch, i: u64) -> math.Vec2 {
     arm.add(out_of(normal_of(patch)).scale(lane(patch.places_and_gaps, i)))
 }
 
-/// Two that were seen apart are looked at again when they are nearer than this part of how far ahead contacts
-/// are found. Whoever is further away and gets pushed is still stopped by walls.
-priv const CLOSE_PART: f32 = 0.25
-
-/// Finds out how the two of a link touch, unless that is known well enough.
-///
-/// Most of them are near without touching, or touch as they did a step ago. Both are seen from what lies
-/// close together: the link, the tracks, the speeds and the stands.
-priv fn meet(mut world: World, at: u64, seconds: f32) {
-    let link: view Link = world.links[at]
-    let (a, b) = bodies_of(link)
-    let (one, two): (view Trail, view Trail) = (world.tracks[a], world.tracks[b])
-    if link.patch == NONE {
-        let ways = one.way + two.way
-        // Two that are close are held however slow they are: something else may push them together.
-        let close = world.sizes.reach * CLOSE_PART
-        if ways + (one.ahead + two.ahead).to_f64() < link.apart_until || link.is_visit { return }
-        // Things that fall side by side go a long way without coming nearer.
-        let place = point_in(world.stands[b].place - world.stands[a].place)
-        let turned = (one.turned + two.turned - link.turned).to_f32()
-        let left = link.apart - turned - place.distance(link.place) - close
-        if nearing(world.motions[a], world.motions[b], one, two, seconds) < left {
-            world.links[at].apart_until = ways + left.to_f64()
-            return
-        }
-    }
-    let are_both_awake = world.moves[a] && world.moves[b]
-    // Nothing changed between two that rest, and they still hold each other up.
-    if !are_both_awake && !link.is_stale && !world.moves[a] && !world.moves[b] { return }
-    if link.patch != NONE && !link.is_stale && !is_let_down(world, link, one, two) {
-        let is_same = link.epoch_a == one.epoch && link.epoch_b == two.epoch
-        let patch: view Patch = world.patches[link.patch.to_u64()]
-        if is_same || still_fits(patch, world.stands[a], world.stands[b]) {
-            let (epoch_a, epoch_b) = (one.epoch, two.epoch)
-            if !is_same {
-                world.links[at].epoch_a = epoch_a
-                world.links[at].epoch_b = epoch_b
-            }
-            if !are_both_awake { poke(mut world, a, b) }
-            return
-        }
-    }
-    look_closely(mut world, at, a, b, seconds)
-}
-
 /// Works out anew how the two of a link touch.
-priv fn look_closely(mut world: World, at: u64, a: u64, b: u64, seconds: f32) {
+priv fn look_closely(mut world: World, at: u64, seconds: f32) {
     let link = world.links[at]
+    let (a, b) = bodies_of(link)
     world.links[at].is_stale = false
     let (one, two) = (world.tracks[a], world.tracks[b])
     let side = if link.patch == NONE { 0.0 } else { world.patches[link.patch.to_u64()].side }
@@ -183,8 +142,10 @@ priv fn look_closely(mut world: World, at: u64, a: u64, b: u64, seconds: f32) {
         // How many spots there are does not matter to who sits where.
         world.patches[link.patch.to_u64()] = patch
     } else {
-        world.links[at].patch = keep_patch(mut world, patch)
-        world.is_seated = false
+        let place = keep_patch(mut world, patch)
+        world.links[at].patch = place
+        world.newcomers.push(place)
+        count_change(mut world)
     }
     poke(mut world, a, b)
 }
@@ -210,7 +171,7 @@ priv fn part(mut world: World, at: u32) {
     if world.patches[at.to_u64()].touches { tell_parted(mut world, at.to_u64()) }
     world.patches[at.to_u64()] = NO_PATCH
     world.free_patches.push(at)
-    world.is_seated = false
+    leave_seat(mut world, at)
 }
 
 /// Remembers to wake up who sleeps, as somebody touches it who does not.

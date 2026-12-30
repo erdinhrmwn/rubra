@@ -163,21 +163,6 @@ priv fn stand_of(state: State, locks: Locks) -> Stand {
     }
 }
 
-priv fn lay_out_all(mut world: World, h: f32) {
-    world.open_batches.clear()
-    let soft = spring_of(world.contact_hertz, world.contact_damping, h)
-    // Against something that never moves contacts can be twice as stiff.
-    let firm = spring_of(world.contact_hertz * 2.0, world.contact_damping, h)
-    let count = world.seats.len()
-    world.batches.truncate(count)
-    while world.batches.len() < count { world.batches.push(NO_BATCH) }
-    for i in 0..count {
-        let patches = world.seats[i].patches
-        lay_out(world.patches, world.stands, world.motions, patches, soft, firm, mut world.batches[i])
-        if world.batches[i].is_apart { world.open_batches.push(i.to_u32()) }
-    }
-}
-
 @inline(always)
 priv fn places_of(stands: [Stand], slots: [u32; 4]) -> Four {
     exchanged(
@@ -214,150 +199,27 @@ priv fn along_with(
 @inline(always)
 priv fn less(x: simd<f32, 4>) -> simd<f32, 4> { ZEROS - x }
 
-/// Turns up to four patches into a batch.
-priv fn lay_out(
-    patches: [Patch],
-    stands: [Stand],
-    motions: [Motion],
-    at: [u32; 4],
-    soft: Spring,
-    firm: Spring,
-    mut batch: Batch,
-) {
-    let p: view Patch = patches[at[0].to_u64()]
-    let q: view Patch = patches[at[1].to_u64()]
-    let r: view Patch = patches[at[2].to_u64()]
-    let s: view Patch = patches[at[3].to_u64()]
-    let (a, b) = ([p.a, q.a, r.a, s.a], [p.b, q.b, r.b, s.b])
-    let (place_a, place_b) = (places_of(stands, a), places_of(stands, b))
-    let (ease_a, ease_b) = (eases_of(stands, a), eases_of(stands, b))
-    let one = exchanged(p.normal_and_arm, q.normal_and_arm, r.normal_and_arm, s.normal_and_arm)
-    let two = exchanged(p.arm_and_anchor, q.arm_and_anchor, r.arm_and_anchor, s.arm_and_anchor)
-    let three = exchanged(p.anchor_and_across, q.anchor_and_across, r.anchor_and_across, s.anchor_and_across)
-    let four = exchanged(p.across_and_radii, q.across_and_radii, r.across_and_radii, s.across_and_radii)
-    let spots = exchanged(p.places_and_gaps, q.places_and_gaps, r.places_and_gaps, s.places_and_gaps)
-    let pushes = exchanged(p.pushes_and_there, q.pushes_and_there, r.pushes_and_there, s.pushes_and_there)
-    let (nx, ny) = (one.x, one.y)
-
-    // The way along the contact is (ny, -nx), and a turn moves a point at r by r turned by a quarter.
-    let lever_a = one.z * ny - one.w * nx
-    let lever_b = two.x * ny - two.y * nx
-    let out_a = fma(one.z, nx, one.w * ny)
-    let out_b = fma(two.x, nx, two.y * ny)
-    let (slide_a, slide_b) = (ZEROS - out_a, ZEROS - out_b)
-    let (round_a, round_b) = (four.z, four.w)
-
-    // How the gaps have changed since the spots were found.
-    let normal = (nx, ny)
-    let between = fma(nx, place_b.x - place_a.x, ny * (place_b.y - place_a.y))
-    let opened = between + along_with(normal, place_b, three.x, three.y)
-        - along_with(normal, place_a, two.z, two.w) - round_a - round_b
-    let opened_along = along_with(normal, place_b, four.x, four.y)
-        - along_with(normal, place_a, three.z, three.w)
-
-    let (xx, yy) = (nx * nx, ny * ny)
-    let lifts = fma(ease_a.x + ease_b.x, xx, (ease_a.y + ease_b.y) * yy)
-        + fma(ease_a.z * lever_a, lever_a, ease_b.z * lever_b * lever_b)
-    let tips = fma(ease_a.z, lever_a, ease_b.z * lever_b)
-    let turns = ease_a.z + ease_b.z
-    let (turn_a, turn_b) = (lever_a * ease_a.z, lever_b * ease_b.z)
-    let (straight_x, straight_y) = (ease_a.x + ease_b.x, ease_a.y + ease_b.y)
-    let slides = fma(ease_a.x + ease_b.x, yy, (ease_a.y + ease_b.y) * xx)
-        + fma(ease_a.z * slide_a, slide_a, ease_b.z * slide_b * slide_b)
-
-    batch = Batch {
-        a
-        b
-        patches: at
-        grips: [NO_GRIP; 2]
-        count: std.num.max(std.num.max(p.count, q.count), std.num.max(r.count, s.count)).to_u64()
-        normal_x: nx
-        normal_y: ny
-        push_a: Four { x: less(nx * ease_a.x), y: less(ny * ease_a.y), z: less(turn_a), w: less(ease_a.z) }
-        push_b: Four { x: nx * ease_b.x, y: ny * ease_b.y, z: turn_b, w: ease_b.z }
-        rub_a: Four { x: less(ny * ease_a.x), y: nx * ease_a.y, z: less(slide_a * ease_a.z), w: ZEROS }
-        rub_b: Four { x: ny * ease_b.x, y: less(nx * ease_b.y), z: slide_b * ease_b.z, w: ZEROS }
-        push_slides: fma(nx * ny, straight_x - straight_y, fma(slide_a, turn_a, slide_b * turn_b))
-        tip_slides: fma(slide_a, ease_a.z, slide_b * ease_b.z)
-        lever_a
-        lever_b
-        slide_a
-        slide_b
-        out_a: out_a - round_a
-        out_b: out_b + round_b
-        slide_mass: over(slides)
-        rate: ZEROS
-        share: ZEROS
-        keep: ZEROS
-        friction: numbers(p.friction, q.friction, r.friction, s.friction)
-        bounce: numbers(p.bounce, q.bounce, r.bounce, s.bounce)
-        rub: numbers(p.rub, q.rub, r.rub, s.rub)
-        usual: numbers(p.usual, q.usual, r.usual, s.usual)
-        gives: ZEROS
-        total: ZEROS
-        opened: ZEROS
-        opened_along: ZEROS
-        slip: numbers(p.slip, q.slip, r.slip, s.slip)
-        least_slip: 0.0
-        met: ZEROS
-        bounces: p.bounce > 0.0 || q.bounce > 0.0 || r.bounce > 0.0 || s.bounce > 0.0
-        is_noted: false
-        is_apart: false
-        is_hit: false
-        firm: ZEROS
-    }
-    let is_firm = ((ease_a.x + ease_a.y) == ZEROS) | ((ease_b.x + ease_b.y) == ZEROS)
-    batch.is_noted = batch.bounces || !(p.touches && q.touches && r.touches && s.touches)
-    // An empty place has none, and does not count.
-    let slip = pick(batch.slip > ZEROS, batch.slip, same(std.f32.INFINITY))
-    batch.least_slip = std.simd.f32x4.reduce_min(slip)
-    batch.firm = pick(is_firm, ONES, ZEROS)
-    batch.rate = pick(is_firm, same(firm.rate), same(soft.rate))
-    batch.share = pick(is_firm, same(firm.share), same(soft.share))
-    batch.keep = pick(is_firm, same(firm.keep), same(soft.keep))
-
-    let (speed_a, speed_b) = (speeds_in(motions, a), speeds_in(motions, b))
-    let (parting, tipping) = along_normal(batch, speed_a, speed_b)
-    let all_u = [spots.x, spots.y]
-    let all_gaps = [spots.z, spots.w]
-    let all_pushes = [pushes.x, pushes.y]
-    let all_there = [pushes.z, pushes.w]
-    // Both spots are as far from the middle, and are lifted alike, so that it still leans back as before.
-    batch.gives = batch.keep / (batch.share * batch.rate) * fma(spots.x * spots.x, turns, lifts)
-    let lifted = batch.usual * batch.gives
-    for k in 0..batch.count {
-        let (u, there) = (all_u[k], all_there[k])
-        let gap = (all_gaps[k] + fma(u, opened_along, opened) - lifted) * there
-        if std.simd.boolx4.any(gap > ZEROS) { batch.is_apart = true }
-        let here = fma(u, tips, lifts)
-        let tips_here = fma(u, turns, tips)
-        batch.grips[k] = Grip {
-            u
-            gap
-            push: all_pushes[k]
-            mass: over(fma(u, tips_here, here)) * there
-            lifts: here
-            tips: tips_here
-            closing: ZEROS - fma(u, tipping, parting)
-        }
-    }
-}
-
 /// Carries the pushes back to the patches for the next step, and tells who began to touch.
 priv fn carry_back(mut world: World) {
     let sizes = world.sizes
     for i in 0..world.batches.len() {
         let batch: view Batch = world.batches[i]
-        let (rub, total, gives, patches) = (batch.rub, batch.total, batch.gives, batch.patches)
-        let (first, last, met) = (batch.grips[0].push, batch.grips[1].push, batch.met)
+        let (rub, total, patches, met) = (batch.rub, batch.total, batch.patches, batch.met)
+        let (first, last) = (batch.grips[0].push, batch.grips[1].push)
+        let there = world.laid[i].there
+        let pushes = exchanged(first, last, there[0], there[1])
+        let each = [pushes.x, pushes.y, pushes.z, pushes.w]
         let closing = larger(larger(batch.grips[0].closing, batch.grips[1].closing), ZEROS)
+        let push = pick(there[1] > ZEROS, (first + last) * same(0.5), first + last)
+        let (usual, settling) = used_to(batch.usual, push, batch.gives, sizes)
         for k in 0..4 {
             let at = patches[k].to_u64()
             if at == 0 { continue }
-            let (one, other) = (lane(first, k), lane(last, k))
-            let given = Given { first: one, last: other, rub: lane(rub, k), total: lane(total, k) }
-            let is_settling = keep_pushes(mut world.patches[at], given, lane(gives, k), sizes)
-            if is_settling { let_settle(mut world, at) }
+            world.patches[at].pushes_and_there = each[k]
+            world.patches[at].rub = lane(rub, k)
+            world.patches[at].total = lane(total, k)
+            world.patches[at].usual = lane(usual, k)
+            if settling >> k.to_u32() & 1 != 0 { let_settle(mut world, at) }
             if world.patches[at].touches || lane(met, k) <= 0.0 { continue }
             world.patches[at].touches = true
             tell_joined(mut world, at, lane(closing, k))
@@ -365,25 +227,22 @@ priv fn carry_back(mut world: World) {
     }
 }
 
-/// What a patch pushed with: at each spot, along the contact, and in all of the step.
-@derive(Copy)
-priv struct Given { first: f32, last: f32, rub: f32, total: f32 }
-
-/// Remembers what a contact pushed with, and lets it get used to what it carries. The deeper it gave way the
-/// longer that takes, as a tall pile would begin to swing, and what is as good as used to it is left alone
-/// for the same reason. Returns whether it is still on its way there.
-priv fn keep_pushes(mut patch: Patch, given: Given, gives: f32, sizes: Sizes) -> bool {
-    let there = patch.pushes_and_there
-    patch.pushes_and_there = numbers(given.first, given.last, lane(there, 2), lane(there, 3))
-    patch.rub = given.rub
-    patch.total = given.total
-    let sum = given.first + given.last
-    let push = if patch.count == 2 { sum / 2.0 } else { sum }
-    let (more, lifted) = (push - patch.usual, patch.usual * gives)
-    let (off, allowed) = (std.f32.abs(more) * gives, sizes.settled + lifted * NEARLY_SETTLED)
-    if off < allowed * SETTLED_PART { return false }
-    patch.usual += more * SETTLES / (1.0 + lifted / sizes.heavy)
-    off >= allowed
+/// Lets four contacts get used to what they carry. The deeper one gave way the longer that takes, as a tall
+/// pile would begin to swing, and what is as good as used to it is left alone for the same reason. Returns
+/// what they are used to now, and a bit for each that is still on its way there.
+@inline(always)
+priv fn used_to(
+    usual: simd<f32, 4>,
+    push: simd<f32, 4>,
+    gives: simd<f32, 4>,
+    sizes: Sizes,
+) -> (simd<f32, 4>, u32) {
+    let (more, lifted) = (push - usual, usual * gives)
+    let off = std.simd.f32x4.abs(more) * gives
+    let allowed = same(sizes.settled) + lifted * same(NEARLY_SETTLED)
+    let next = usual + more * same(SETTLES) / (ONES + lifted / same(sizes.heavy))
+    let now = pick(off < allowed * same(SETTLED_PART), usual, next)
+    (now, std.simd.boolx4.bitmask(off >= allowed))
 }
 
 /// Until a contact is used to its load bodies are in no hurry to rest on it.

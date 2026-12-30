@@ -1,0 +1,106 @@
+/// Tells the pairs that have to be looked at closely in this step from all others, which are most of them.
+namespace rubra.physics2d
+
+/// Two that were seen apart are looked at again when they are nearer than this part of how far ahead contacts
+/// are found. Whoever is further away and gets pushed is still stopped by walls.
+priv const CLOSE_PART: f32 = 0.25
+
+/// Finds out how the two of each link touch, unless that is known well enough.
+///
+/// Most of them are near without touching, or touch as they did a step ago. Which of the two it is changes
+/// from one link to the next as if by chance, so a loop that asks and turns off would often have to begin
+/// again. In place of that each kind gets a list of its own, and within a list nearly all go the same way.
+priv fn meet_all(mut world: World, seconds: f32) {
+    let (coming, staying) = sort_links(
+        world.links,
+        world.tracks,
+        world.moves,
+        mut world.coming,
+        mut world.staying,
+    )
+    // As many contacts as this may come in one step.
+    keep_ready(mut world.newcomers, world.links.len())
+    for i in 0..coming {
+        let at = world.coming[i].to_u64()
+        if !is_still_apart(mut world, at, seconds) { look_closely(mut world, at, seconds) }
+    }
+    for i in 0..staying {
+        let at = world.staying[i].to_u64()
+        if !is_still_held(mut world, at) { look_closely(mut world, at, seconds) }
+    }
+}
+
+/// Lists the links that do not touch and may come closer, and those that touch and may have moved. Returns
+/// how many there are of each. All others are as they were a step ago.
+priv fn sort_links(
+    links: [Link],
+    tracks: [Trail],
+    moves: [bool],
+    mut coming: Vec<u32>,
+    mut staying: Vec<u32>,
+) -> (u64, u64) {
+    while coming.len() < links.len {
+        coming.push(0)
+        staying.push(0)
+    }
+    let (first, second) = (0u64, 0u64)
+    for i in 0..links.len {
+        let link: view Link = links[i]
+        let (a, b) = bodies_of(link)
+        let (one, two): (view Trail, view Trail) = (tracks[a], tracks[b])
+        // As numbers, since `&&` would turn off at each of them.
+        let is_apart = one_if(link.patch == NONE)
+        // Two that are close are held however slow they are: something else may push them together.
+        let ways = one.way + two.way + (one.ahead + two.ahead).to_f64()
+        let is_near = one_if(ways >= link.apart_until) & one_if(!link.is_visit)
+        let is_changed = (link.epoch_a ^ one.epoch) | (link.epoch_b ^ two.epoch)
+        let is_other = one_if(is_changed != 0) | one_if(link.is_stale) | one_if(one.falls)
+            | one_if(two.falls) | one_if(!moves[a]) | one_if(!moves[b])
+        coming[first] = i.to_u32()
+        first += is_apart & is_near
+        staying[second] = i.to_u32()
+        second += (is_apart ^ 1) & is_other
+    }
+    (first, second)
+}
+
+@inline(always)
+priv fn one_if(is_so: bool) -> u64 { if is_so { 1 } else { 0 } }
+
+/// Whether two that do not touch cannot do it in this step either.
+priv fn is_still_apart(mut world: World, at: u64, seconds: f32) -> bool {
+    let link: view Link = world.links[at]
+    let (a, b) = bodies_of(link)
+    let (one, two): (view Trail, view Trail) = (world.tracks[a], world.tracks[b])
+    // Things that fall side by side go a long way without coming nearer.
+    let place = point_in(world.stands[b].place - world.stands[a].place)
+    let turned = (one.turned + two.turned - link.turned).to_f32()
+    let close = world.sizes.reach * CLOSE_PART
+    let left = link.apart - turned - place.distance(link.place) - close
+    if nearing(world.motions[a], world.motions[b], one, two, seconds) < left {
+        let until = one.way + two.way + left.to_f64()
+        world.links[at].apart_until = until
+        return true
+    }
+    // Nothing changed between two that rest.
+    !link.is_stale && !world.moves[a] && !world.moves[b]
+}
+
+/// Whether two that touch still do it in the same way.
+priv fn is_still_held(mut world: World, at: u64) -> bool {
+    let link: view Link = world.links[at]
+    let (a, b) = bodies_of(link)
+    if link.is_stale { return false }
+    // Two that rest still hold each other up.
+    if !world.moves[a] && !world.moves[b] { return true }
+    let (one, two): (view Trail, view Trail) = (world.tracks[a], world.tracks[b])
+    if is_let_down(world, link, one, two) { return false }
+    let is_same = link.epoch_a == one.epoch && link.epoch_b == two.epoch
+    let patch: view Patch = world.patches[link.patch.to_u64()]
+    if !is_same && !still_fits(patch, world.stands[a], world.stands[b]) { return false }
+    let (epoch_a, epoch_b) = (one.epoch, two.epoch)
+    world.links[at].epoch_a = epoch_a
+    world.links[at].epoch_b = epoch_b
+    if !(world.moves[a] && world.moves[b]) { poke(mut world, a, b) }
+    true
+}

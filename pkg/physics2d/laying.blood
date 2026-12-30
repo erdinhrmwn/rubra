@@ -1,0 +1,217 @@
+/// Gets batches ready for the solver: once for as long as their contacts are kept, and in each step only what
+/// changed about them.
+namespace rubra.physics2d
+
+/// What of four patches never changes while they touch in the same way, and is only read once in a step to
+/// see how their gaps have changed. It lies apart from the batch, which is gone through over and over.
+@derive(Copy)
+priv struct Laid {
+    /// Which patches these are. When they still are, and none of them is new, the batch is as good as before.
+    patches: [u32; 4]
+    /// Where the middle of the spots is as each body sees it, within what is round.
+    anchor_a: (simd<f32, 4>, simd<f32, 4>)
+    anchor_b: (simd<f32, 4>, simd<f32, 4>)
+    /// The way along the contact as each body sees it.
+    across_a: (simd<f32, 4>, simd<f32, 4>)
+    across_b: (simd<f32, 4>, simd<f32, 4>)
+    round_a: simd<f32, 4>
+    round_b: simd<f32, 4>
+    /// How far both spots were apart when they were found, and 1 where there is one.
+    gaps: [simd<f32, 4>; 2]
+    there: [simd<f32, 4>; 2]
+}
+
+priv const NO_PAIR: (simd<f32, 4>, simd<f32, 4>) = (ZEROS, ZEROS)
+
+priv const NO_LAID: Laid = Laid {
+    patches: [NONE; 4]
+    anchor_a: NO_PAIR
+    anchor_b: NO_PAIR
+    across_a: NO_PAIR
+    across_b: NO_PAIR
+    round_a: ZEROS
+    round_b: ZEROS
+    gaps: [ZEROS; 2]
+    there: [ZEROS; 2]
+}
+
+/// Gets all batches ready. What a contact is stays the same as long as it is kept, so most of a batch is only
+/// worked out when one of its patches is new, or a body has become heavier or lighter.
+priv fn lay_out_all(mut world: World, h: f32) {
+    world.open_batches.clear()
+    let soft = spring_of(world.contact_hertz, world.contact_damping, h)
+    // Against something that never moves contacts can be twice as stiff.
+    let firm = spring_of(world.contact_hertz * 2.0, world.contact_damping, h)
+    let springs = (soft, firm)
+    if springs != world.springs { world.is_laid_old = true }
+    world.springs = springs
+    let count = world.seats.len()
+    world.batches.truncate(count)
+    world.laid.truncate(count)
+    while world.batches.len() < count {
+        world.batches.push(NO_BATCH)
+        world.laid.push(NO_LAID)
+    }
+    for i in 0..count {
+        let patches = world.seats[i].patches
+        if world.is_laid_old || patches != world.laid[i].patches || has_new(world.patches, patches) {
+            lay_out(world.patches, world.stands, patches, soft, firm, mut world.batches[i], mut world.laid[i])
+            for at in patches { world.patches[at.to_u64()].is_new = false }
+        }
+        measure_batch(world.patches, world.stands, world.motions, world.laid[i], mut world.batches[i])
+        if world.batches[i].is_apart { world.open_batches.push(i.to_u32()) }
+    }
+    world.is_laid_old = false
+}
+
+@inline(always)
+priv fn has_new(patches: [Patch], at: [u32; 4]) -> bool {
+    patches[at[0].to_u64()].is_new || patches[at[1].to_u64()].is_new || patches[at[2].to_u64()].is_new
+        || patches[at[3].to_u64()].is_new
+}
+
+/// Turns up to four patches into a batch, as far as that stays the same while they are kept.
+priv fn lay_out(
+    patches: [Patch],
+    stands: [Stand],
+    at: [u32; 4],
+    soft: Spring,
+    firm: Spring,
+    mut batch: Batch,
+    mut laid: Laid,
+) {
+    let p: view Patch = patches[at[0].to_u64()]
+    let q: view Patch = patches[at[1].to_u64()]
+    let r: view Patch = patches[at[2].to_u64()]
+    let s: view Patch = patches[at[3].to_u64()]
+    let (a, b) = ([p.a, q.a, r.a, s.a], [p.b, q.b, r.b, s.b])
+    let (ease_a, ease_b) = (eases_of(stands, a), eases_of(stands, b))
+    let one = exchanged(p.normal_and_arm, q.normal_and_arm, r.normal_and_arm, s.normal_and_arm)
+    let two = exchanged(p.arm_and_anchor, q.arm_and_anchor, r.arm_and_anchor, s.arm_and_anchor)
+    let three = exchanged(p.anchor_and_across, q.anchor_and_across, r.anchor_and_across, s.anchor_and_across)
+    let four = exchanged(p.across_and_radii, q.across_and_radii, r.across_and_radii, s.across_and_radii)
+    let spots = exchanged(p.places_and_gaps, q.places_and_gaps, r.places_and_gaps, s.places_and_gaps)
+    let pushes = exchanged(p.pushes_and_there, q.pushes_and_there, r.pushes_and_there, s.pushes_and_there)
+    let (nx, ny) = (one.x, one.y)
+
+    // The way along the contact is (ny, -nx), and a turn moves a point at r by r turned by a quarter.
+    let lever_a = one.z * ny - one.w * nx
+    let lever_b = two.x * ny - two.y * nx
+    let out_a = fma(one.z, nx, one.w * ny)
+    let out_b = fma(two.x, nx, two.y * ny)
+    let (slide_a, slide_b) = (ZEROS - out_a, ZEROS - out_b)
+    let (round_a, round_b) = (four.z, four.w)
+
+    let (xx, yy) = (nx * nx, ny * ny)
+    let lifts = fma(ease_a.x + ease_b.x, xx, (ease_a.y + ease_b.y) * yy)
+        + fma(ease_a.z * lever_a, lever_a, ease_b.z * lever_b * lever_b)
+    let tips = fma(ease_a.z, lever_a, ease_b.z * lever_b)
+    let turns = ease_a.z + ease_b.z
+    let (turn_a, turn_b) = (lever_a * ease_a.z, lever_b * ease_b.z)
+    let (straight_x, straight_y) = (ease_a.x + ease_b.x, ease_a.y + ease_b.y)
+    let slides = fma(ease_a.x + ease_b.x, yy, (ease_a.y + ease_b.y) * xx)
+        + fma(ease_a.z * slide_a, slide_a, ease_b.z * slide_b * slide_b)
+    let is_firm = ((ease_a.x + ease_a.y) == ZEROS) | ((ease_b.x + ease_b.y) == ZEROS)
+    let slip = numbers(p.slip, q.slip, r.slip, s.slip)
+
+    laid = Laid {
+        patches: at
+        anchor_a: (two.z, two.w)
+        anchor_b: (three.x, three.y)
+        across_a: (three.z, three.w)
+        across_b: (four.x, four.y)
+        round_a
+        round_b
+        gaps: [spots.z, spots.w]
+        there: [pushes.z, pushes.w]
+    }
+    batch = Batch {
+        a
+        b
+        patches: at
+        grips: [NO_GRIP; 2]
+        count: std.num.max(std.num.max(p.count, q.count), std.num.max(r.count, s.count)).to_u64()
+        normal_x: nx
+        normal_y: ny
+        push_a: Four { x: less(nx * ease_a.x), y: less(ny * ease_a.y), z: less(turn_a), w: less(ease_a.z) }
+        push_b: Four { x: nx * ease_b.x, y: ny * ease_b.y, z: turn_b, w: ease_b.z }
+        rub_a: Four { x: less(ny * ease_a.x), y: nx * ease_a.y, z: less(slide_a * ease_a.z), w: ZEROS }
+        rub_b: Four { x: ny * ease_b.x, y: less(nx * ease_b.y), z: slide_b * ease_b.z, w: ZEROS }
+        push_slides: fma(nx * ny, straight_x - straight_y, fma(slide_a, turn_a, slide_b * turn_b))
+        tip_slides: fma(slide_a, ease_a.z, slide_b * ease_b.z)
+        lever_a
+        lever_b
+        slide_a
+        slide_b
+        out_a: out_a - round_a
+        out_b: out_b + round_b
+        slide_mass: over(slides)
+        rate: pick(is_firm, same(firm.rate), same(soft.rate))
+        share: pick(is_firm, same(firm.share), same(soft.share))
+        keep: pick(is_firm, same(firm.keep), same(soft.keep))
+        friction: numbers(p.friction, q.friction, r.friction, s.friction)
+        bounce: numbers(p.bounce, q.bounce, r.bounce, s.bounce)
+        slip
+        // An empty place has none, and does not count.
+        least_slip: std.simd.f32x4.reduce_min(pick(slip > ZEROS, slip, same(std.f32.INFINITY)))
+        bounces: p.bounce > 0.0 || q.bounce > 0.0 || r.bounce > 0.0 || s.bounce > 0.0
+        firm: pick(is_firm, ONES, ZEROS)
+        ..NO_BATCH
+    }
+    // Both spots are as far from the middle, and are lifted alike, so that it still leans back as before.
+    batch.gives = batch.keep / (batch.share * batch.rate) * fma(spots.x * spots.x, turns, lifts)
+    let all_u = [spots.x, spots.y]
+    for k in 0..batch.count {
+        let u = all_u[k]
+        let here = fma(u, tips, lifts)
+        let tips_here = fma(u, turns, tips)
+        batch.grips[k] = Grip {
+            u
+            mass: over(fma(u, tips_here, here)) * laid.there[k]
+            lifts: here
+            tips: tips_here
+            ..NO_GRIP
+        }
+    }
+}
+
+/// Begins a step with a batch: how its gaps have changed since the spots were found, and what the patches
+/// pushed with a step ago.
+priv fn measure_batch(patches: [Patch], stands: [Stand], motions: [Motion], laid: Laid, mut batch: Batch) {
+    let at = laid.patches
+    let p: view Patch = patches[at[0].to_u64()]
+    let q: view Patch = patches[at[1].to_u64()]
+    let r: view Patch = patches[at[2].to_u64()]
+    let s: view Patch = patches[at[3].to_u64()]
+    let pushes = exchanged(p.pushes_and_there, q.pushes_and_there, r.pushes_and_there, s.pushes_and_there)
+    let (place_a, place_b) = (places_of(stands, batch.a), places_of(stands, batch.b))
+    let (nx, ny) = (batch.normal_x, batch.normal_y)
+    let normal = (nx, ny)
+    let between = fma(nx, place_b.x - place_a.x, ny * (place_b.y - place_a.y))
+    let opened = between + along_with(normal, place_b, laid.anchor_b.0, laid.anchor_b.1)
+        - along_with(normal, place_a, laid.anchor_a.0, laid.anchor_a.1) - laid.round_a - laid.round_b
+    let opened_along = along_with(normal, place_b, laid.across_b.0, laid.across_b.1)
+        - along_with(normal, place_a, laid.across_a.0, laid.across_a.1)
+
+    batch.rub = numbers(p.rub, q.rub, r.rub, s.rub)
+    batch.usual = numbers(p.usual, q.usual, r.usual, s.usual)
+    batch.total = ZEROS
+    batch.opened = ZEROS
+    batch.opened_along = ZEROS
+    batch.met = ZEROS
+    batch.is_hit = false
+    batch.is_apart = false
+    batch.is_noted = batch.bounces || !(p.touches && q.touches && r.touches && s.touches)
+    let lifted = batch.usual * batch.gives
+    let all_pushes = [pushes.x, pushes.y]
+    for k in 0..batch.count {
+        let gap = (laid.gaps[k] + fma(batch.grips[k].u, opened_along, opened) - lifted) * laid.there[k]
+        if std.simd.boolx4.any(gap > ZEROS) { batch.is_apart = true }
+        batch.grips[k].gap = gap
+        batch.grips[k].push = all_pushes[k]
+    }
+    // Only for those that bounce, and to tell how hard two met.
+    if !batch.is_noted { return }
+    let (parting, tipping) = along_normal(batch, speeds_in(motions, batch.a), speeds_in(motions, batch.b))
+    for k in 0..batch.count { batch.grips[k].closing = ZEROS - fma(batch.grips[k].u, tipping, parting) }
+}
