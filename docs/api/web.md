@@ -137,6 +137,24 @@ pub fn Card.close(move card: Card) needs { Browser }
 
 Lets go of everything that is on the card. The page keeps the card itself.
 
+## Card.catch
+
+```blood
+pub fn Card.catch(
+    mut card: Card,
+    mut picture: rubra.draw.Picture,
+    room: rubra.draw.SurroundingsId,
+) needs { Browser } fails { Problem }
+```
+
+Looks from the middle of a room to all sides, so that everything smooth in it shows what stands around.
+What is in `picture` now is what will be seen, so leave the mirrors themselves out, or they stand in the
+way. Do it again when something moved that has to be seen. It takes as long as six pictures with few dots.
+
+```blood
+if window.picture.keep_surroundings(room) is .Some(hall) { window.catch(hall)? }
+```
+
 ## Dropped
 
 ```blood
@@ -434,6 +452,21 @@ pub fn Window.drop_target(mut w: Window, target: rubra.draw2d.Target) -> bool ne
 ```
 
 Lets go of a target, which no sheet may show any more. Returns whether it was there.
+
+## Window.catch
+
+```blood
+pub fn Window.catch(mut w: Window, room: rubra.draw.SurroundingsId) needs { Host } fails { Problem }
+```
+
+Catches what stands around a room of `picture`, so that mirrors, wet ground and all else that is smooth in
+it show that. What is in `picture` now is what will be seen: put everything in but the mirrors themselves,
+catch it, and go on with them. Do it again when something moved that has to be seen. It takes as long as
+six pictures with few dots.
+
+```blood
+if window.picture.keep_surroundings(room) is .Some(hall) { window.catch(hall)? }
+```
 
 ## CAN_QUIT
 

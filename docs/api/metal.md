@@ -190,6 +190,24 @@ pub fn Card.seconds(card: Card) -> f64
 
 Seconds that the card itself worked on the last picture.
 
+## Card.catch
+
+```blood
+pub fn Card.catch(
+    mut card: Card,
+    mut picture: rubra.draw.Picture,
+    room: rubra.draw.SurroundingsId,
+) needs { Metal } fails { Problem }
+```
+
+Looks from the middle of a room to all sides, so that everything smooth in it shows what stands around.
+What is in `picture` now is what will be seen, so leave the mirrors themselves out, or they stand in the
+way. Do it again when something moved that has to be seen. It takes as long as six pictures with few dots.
+
+```blood
+if window.picture.keep_surroundings(room) is .Some(hall) { window.catch(hall)? }
+```
+
 ## Screen
 
 ```blood

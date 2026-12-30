@@ -1,0 +1,219 @@
+/// Mirrors that show what stands around them.
+namespace rubra.metal
+
+/// A room with walls of different colours that shine by themselves, seen by nobody yet.
+priv const WALLS: [(math.Vec3, rubra.core.Colour); 6] = [
+    (math.Vec3.X, rubra.core.Colour.RED)
+    (math.Vec3.NEG_X, rubra.core.Colour.GREEN)
+    (math.Vec3.Y, rubra.core.Colour.BLUE)
+    (math.Vec3.NEG_Y, rubra.core.Colour.WHITE)
+    (math.Vec3.Z, rubra.core.Colour.YELLOW)
+    (math.Vec3.NEG_Z, rubra.core.Colour.MAGENTA)
+]
+priv const HALF: f32 = 4.0
+
+priv fn put_walls(mut picture: rubra.draw.Picture, paint: rubra.draw.MaterialId, only: u64 = 6) {
+    for i in 0..std.num.min(only, WALLS.len()) {
+        let (way, colour) = WALLS[i]
+        let size = math.Vec3.splat(HALF * 2.0 + 1.0).sub(way.abs().scale(HALF * 2.0 + 0.8))
+        let at = rubra.core.Placing { position: way.scale(HALF + 0.1), scale: size }
+        let _ = picture.mesh(picture.keep(rubra.draw.cube_mesh()), at, colour, paint)
+    }
+}
+
+/// A picture in the dark, with a room that was not caught yet.
+priv fn room_of_walls(only: u64) -> (rubra.draw.Picture, rubra.draw.SurroundingsId) fails { NoRoom } {
+    let picture = rubra.draw.Picture.new()
+    picture.sky = .Plain(rubra.core.Colour.BLACK)
+    picture.light_above = rubra.core.Colour.BLACK
+    picture.light_below = rubra.core.Colour.BLACK
+    picture.sunlight.strength = 0.0
+    let paint = picture.keep_material(rubra.model.Material { is_unlit: true })
+    put_walls(mut picture, paint, only)
+    let around = rubra.draw.Surroundings {
+        at: vec(0.5, -0.3, 0.2)
+        low: math.Vec3.splat(-HALF)
+        high: math.Vec3.splat(HALF)
+    }
+    let .Some(id) = picture.keep_surroundings(around) else { fail NoRoom {} }
+    (picture, id)
+}
+
+priv struct NoRoom {}
+
+/// The colour of the wall that a ray inside of the room comes to.
+priv fn wall_on(from: math.Vec3, way: math.Vec3) -> (rubra.core.Colour, math.Vec3) {
+    let best = (rubra.core.Colour.BLACK, from, std.f32.INFINITY)
+    for (out, colour) in WALLS {
+        let along = way.dot(out)
+        if along <= 0.0 { continue }
+        let far = (HALF - from.dot(out)) / along
+        if far < best.2 { best = (colour, from.add(way.scale(far)), far) }
+    }
+    (best.0, best.1)
+}
+
+test "draw.reflections: a smooth ball shows the walls around it where rays say, on the card and on the CPU" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        let (picture, room) = room_of_walls(6)?
+        let (ball, radius) = (vec(-0.8, 0.6, -0.5), 1.0f32)
+        let mirror = picture.keep_material(rubra.model.Material { metal: 1.0, roughness: 0.0 })
+        both.card.catch(mut picture, room)?
+        both.painter.catch(mut picture, room)?
+        picture.clear()
+        picture.ball(ball, radius, rubra.core.Colour.WHITE, mirror)
+        picture.look(vec(2.5, 1.0, 2.8), ball)
+        let shot = both.card.shoot(picture, 200, 200)?
+        let own = both.painter.shoot(picture, 200, 200)?
+        assert own.compare(shot, 8).dots < 40
+        let (looked_at, colours): (u64, Set<u32>) = (0, Set.new())
+        for y in 0..200u64 {
+            for x in 0..200u64 {
+                let (from, along) = picture.eye.ray_through(
+                    math.Vec2.new(x.to_f32() + 0.5, y.to_f32() + 0.5),
+                    200,
+                    200,
+                )
+                let half = from.sub(ball).dot(along)
+                let inside = half * half - from.sub(ball).length_sq() + radius * radius
+                // Near its edge a dot of the ball shows too much of the room.
+                if inside < 0.15 { continue }
+                let place = from.add(along.scale(-half - std.f32.sqrt(inside)))
+                let normal = place.sub(ball).scale(1.0 / radius)
+                let (colour, at) = wall_on(place, along.sub(normal.scale(2.0 * along.dot(normal))))
+                // Not where two walls meet.
+                let far = at.abs()
+                let at_walls: u64 = 0
+                for one in [far.x, far.y, far.z] {
+                    if one > HALF - 0.4 { at_walls += 1 }
+                }
+                if at_walls > 1 { continue }
+                let seen = shot.at(x, y)
+                assert is_within(seen, colour, 12)
+                looked_at += 1
+                let _ = colours.insert(colour.r.to_u32() << 16 | colour.g.to_u32() << 8 | colour.b.to_u32())
+            }
+        }
+        assert looked_at > 2000 && colours.len() >= 5
+        both.card.close()
+    }
+}
+
+test "draw.reflections: where nothing stands the sky is seen, and outside of the room nothing else" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        // Only the wall to the right is there.
+        let (picture, room) = room_of_walls(1)?
+        let wall = picture.keep_material(rubra.model.Material { is_unlit: true })
+        picture.sky = .Coloured(rubra.draw.ColouredSky {})
+        let mirror = picture.keep_material(rubra.model.Material { metal: 1.0, roughness: 0.0 })
+        picture.eye.lens = .Flat { high: 2.0 }
+        let seen: Vec<rubra.core.Colour> = []
+        for is_caught in [false, true] {
+            if is_caught {
+                picture.clear()
+                put_walls(mut picture, wall, 1)
+                card.catch(mut picture, room)?
+            }
+            for (x, side) in [(0.0f32, -1.0f32), (0.0, 1.0), (30.0, -1.0)] {
+                // A mirror that lies flat throws the look to the other side.
+                picture.clear()
+                let at = vec(x, 0.0, 0.0)
+                picture.plane(at, 1.0, rubra.core.Colour.WHITE, mirror)
+                picture.look(at.add(vec(side * 3.0, 1.0, 0.0)), at)
+                seen.push(card.shoot(picture, 20, 20)?.at(10, 10))
+            }
+            // The eye and the sky are as they were.
+            assert picture.sky is .Coloured(_) && picture.eye.lens == .Flat { high: 2.0 }
+        }
+        // To the right is the wall, to the left only sky, and far away as well.
+        assert is_within(seen[3], rubra.core.Colour.RED, 12) && !is_within(seen[0], rubra.core.Colour.RED, 60)
+        assert is_within(seen[4], seen[1], 3) && is_within(seen[5], seen[2], 1)
+        card.close()
+    }
+}
+
+test "draw.reflections: a rough mirror loses no light, and the card and the CPU show the same" {
+    provide { std.sys.Host, Metal } {
+        let both = both()?
+        let (picture, room) = room_of_walls(0)?
+        let shell = rubra.model.Material { is_unlit: true, is_two_sided: true }
+        let paint = picture.keep_material(shell)
+        let grey = rubra.core.Colour.new(120, 120, 120)
+        let _ = picture.mesh(picture.keep(rubra.draw.ball_mesh(9.0, 24)), rubra.core.Placing {}, grey, paint)
+        both.card.catch(mut picture, room)?
+        both.painter.catch(mut picture, room)?
+        for rough in [0.0f32, 0.35, 0.7, 1.0] {
+            picture.clear()
+            let mirror = picture.keep_material(rubra.model.Material { metal: 1.0, roughness: rough })
+            picture.ball(math.Vec3.ZERO, 1.0, rubra.core.Colour.WHITE, mirror)
+            picture.look(vec(0.0, 0.0, 4.0), math.Vec3.ZERO)
+            let shot = both.card.shoot(picture, 60, 60)?
+            for (x, y) in [(30u64, 30u64), (24, 33), (36, 25)] { assert is_within(shot.at(x, y), grey, 3) }
+            assert both.painter.shoot(picture, 60, 60)?.compare(shot, 3).dots < 10
+        }
+        both.card.close()
+    }
+}
+
+test "draw.reflections: the rougher a mirror is, the softer is the edge that it shows" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let last: f32 = 9.0
+        for rough in [0.0f32, 0.3, 0.6, 1.0] {
+            // Light to one side, and nothing to the other.
+            let (picture, room) = room_of_walls(1)?
+            card.catch(mut picture, room)?
+            picture.clear()
+            let mirror = picture.keep_material(rubra.model.Material { metal: 1.0, roughness: rough })
+            picture.ball(math.Vec3.ZERO, 1.0, rubra.core.Colour.WHITE, mirror)
+            picture.look(vec(0.0, 0.0, 4.0), math.Vec3.ZERO)
+            picture.eye.lens = .Flat { high: 2.0 }
+            let shot = card.shoot(picture, 200, 200)?
+            let steepest: f32 = 0.0
+            for x in 20..180u64 {
+                let (a, b) = (shot.at(x, 100).to_light().x, shot.at(x + 1, 100).to_light().x)
+                steepest = std.f32.max(steepest, std.f32.abs(b - a))
+            }
+            assert steepest < last * 0.8 && steepest > 0.0
+            last = steepest
+        }
+        card.close()
+    }
+}
+
+test "draw.reflections: rooms come and go, and one that is caught anew leaves the others as they are" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let (picture, first) = room_of_walls(6)?
+        card.catch(mut picture, first)?
+        let far = rubra.draw.Surroundings {
+            at: vec(50.0, 0.0, 0.0)
+            low: vec(46.0, -4.0, -4.0)
+            high: vec(54.0, 4.0, 4.0)
+        }
+        let .Some(second) = picture.keep_surroundings(far) else { fail NoRoom {} }
+        let mirror = picture.keep_material(rubra.model.Material { metal: 1.0, roughness: 0.0 })
+        let shots: Vec<rubra.draw.Shot> = []
+        for round in 0..3u64 {
+            if round == 1 { card.catch(mut picture, second)? }
+            if round == 2 { assert picture.drop_surroundings(first) && !picture.has_surroundings(first) }
+            picture.clear()
+            picture.ball(math.Vec3.ZERO, 1.0, rubra.core.Colour.WHITE, mirror)
+            picture.look(vec(0.0, 0.0, 4.0), math.Vec3.ZERO)
+            shots.push(card.shoot(picture, 50, 50)?)
+        }
+        assert shots[0].compare(shots[1], 1).dots == 0
+        assert is_within(shots[1].at(25, 25), rubra.core.Colour.YELLOW, 6)
+        assert shots[2].at(25, 25) == rubra.core.Colour.BLACK
+        assert picture.keep_surroundings(far) is .Some(third) && third != first
+        let none = rubra.draw.Surroundings { high: far.low, ..far }
+        assert picture.keep_surroundings(none).is_none()
+        for _ in 2..rubra.draw.MOST_SURROUNDINGS { assert picture.keep_surroundings(far).is_some() }
+        assert picture.keep_surroundings(far).is_none()
+        // What is not there any more is not caught, and that is no mistake.
+        card.catch(mut picture, first)?
+        card.close()
+    }
+}

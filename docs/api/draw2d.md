@@ -287,6 +287,58 @@ pub fn Sheet.seen(sheet: Sheet) -> Area
 The part of the world that is seen at most as the sheet is placed now. What lies outside of it need not
 be drawn. With a turned camera this is the upright rectangle around what is seen.
 
+## LEVELS_OF_CAUGHT
+
+```blood
+pub const LEVELS_OF_CAUGHT: u64 = 5
+```
+
+Versions from smooth to rough. The shader mixes the two that are closest.
+
+## size_of_caught
+
+```blood
+pub fn size_of_caught(dots: u64, rows: u64) -> (u64, u64)
+```
+
+How large the picture of so many rows is, when each shows so many dots from the zenith to the ground.
+
+## place_of_caught
+
+```blood
+pub fn place_of_caught(dots: u64, row: u64, level: u64) -> (u64, u64, u64, u64)
+```
+
+Where a version lies: its left and its upper edge, and how wide and high it is.
+
+## Sheet.put_sides_together
+
+```blood
+pub fn Sheet.put_sides_together(
+    mut sheet: Sheet,
+    sides: [Target],
+    ways: [(math.Vec3, math.Vec3, math.Vec3)],
+) fails { rubra.shader.Mistake } requires sides.len() == ways.len()
+```
+
+Puts six sides together onto a sheet that is twice as wide as it is high. `ways` are those that each side
+looks to, to its right, and up.
+
+## Sheet.put_caught
+
+```blood
+pub fn Sheet.put_caught(
+    mut sheet: Sheet,
+    around: Target,
+    all: Target,
+    row: u64,
+    dots: u64,
+) fails { rubra.shader.Mistake }
+```
+
+Puts a row of versions onto the sheet for the picture of all places. `around` shows everything at one
+place, and `all` is that picture as it was, of which the other rows stay.
+
 ## Below
 
 ```blood

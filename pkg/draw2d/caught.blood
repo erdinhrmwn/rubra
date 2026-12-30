@@ -1,0 +1,160 @@
+/// Puts what was seen from a place to all six sides together into one picture, for mirrors. It is worked out
+/// on sheets, so that every card can do it in the same way.
+///
+/// The picture has a row for each place. In a row lie five versions side by side, for mirrors from smooth to
+/// rough. Each shows everything around, twice as wide as it is high, with the zenith at its top.
+namespace rubra.draw2d
+
+/// Versions from smooth to rough. The shader mixes the two that are closest.
+pub const LEVELS_OF_CAUGHT: u64 = 5
+/// Each version has a dot more on all sides, which goes on around, so that no edge is seen.
+priv const EDGE: u64 = 1
+
+/// How large the picture of so many rows is, when each shows so many dots from the zenith to the ground.
+pub fn size_of_caught(dots: u64, rows: u64) -> (u64, u64) {
+    let (left, _, wide, _) = place_of_caught(dots, 0, LEVELS_OF_CAUGHT - 1)
+    (left + wide + EDGE, rows * (dots + 2 * EDGE))
+}
+
+/// Where a version lies: its left and its upper edge, and how wide and high it is.
+pub fn place_of_caught(dots: u64, row: u64, level: u64) -> (u64, u64, u64, u64) {
+    let left = EDGE
+    for i in 0..level { left += high_of(dots, i) * 2 + 2 * EDGE }
+    let high = high_of(dots, level)
+    (left, row * (dots + 2 * EDGE) + EDGE, high * 2, high)
+}
+
+priv fn high_of(dots: u64, level: u64) -> u64 { std.num.max(dots >> level, 1) }
+
+/// The way that a dot of such a version shows.
+priv const WAY_OF: str = """
+fn way_of(uv: vec2f) -> vec3f {
+    let turn = (uv.x - 0.5) * 6.2831853;
+    let down = uv.y * 3.1415927;
+    return vec3f(sin(turn) * sin(down), cos(down), -cos(turn) * sin(down));
+}
+"""
+
+/// Shows only what this side of the cube around the place has. `values` has the way to it, to its right and
+/// up.
+priv const ONE_SIDE: str = """
+fn painted(seen: Seen, own: vec4f) -> vec4f {
+    let way = way_of(seen.uv);
+    let straight = dot(way, values[0].xyz);
+    let most = max(abs(way.x), max(abs(way.y), abs(way.z)));
+    if straight < most { return vec4f(); }
+    let at = vec2f(dot(way, values[1].xyz), -dot(way, values[2].xyz)) / straight * 0.5 + 0.5;
+    return textureSampleLevel(image, image_sampler, at, 0.0);
+}
+"""
+
+/// Shows it as a rough mirror does: the mean of what its little slopes throw back, by GGX. Looks that stand
+/// for more dots go into smaller sizes of the picture, so that few are enough.
+priv const ROUGHER: str = """
+fn painted(seen: Seen, own: vec4f) -> vec4f {
+    let way = way_of(seen.uv);
+    let rough = values[0].x;
+    if rough <= 0.0 { return textureSampleLevel(image, image_sampler, seen.uv, 0.0); }
+    let alpha = rough * rough;
+    let helper = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(way.y) > 0.9);
+    let right = normalize(cross(helper, way));
+    let up = cross(way, right);
+    let dots = size_of_picture();
+    // How much of all around a dot in the middle of the picture shows.
+    let one_dot = 2.0 * 9.8696044 / (dots.x * dots.y);
+    var sum = vec4f();
+    var weight = 0.0;
+    for (var i = 0u; i < 64u; i++) {
+        // Places that fill a square evenly: a spiral by the golden angle.
+        let u = (f32(i) + 0.5) / 64.0;
+        let v = fract(f32(i) * 0.618034);
+        let rise = sqrt((1.0 - u) / (1.0 + (alpha * alpha - 1.0) * u));
+        let aside = sqrt(1.0 - rise * rise);
+        let turn = v * 6.2831853;
+        let slope = right * (aside * cos(turn)) + up * (aside * sin(turn)) + way * rise;
+        let light = slope * (2.0 * rise) - way;
+        let straight = dot(light, way);
+        if straight <= 0.0 { continue; }
+        let d = (rise * rise) * (alpha * alpha - 1.0) + 1.0;
+        let density = alpha * alpha / (3.1415927 * d * d) * 0.25;
+        let size = max(0.5 * log2(1.0 / (64.0 * density) / one_dot) + 1.0, 0.0);
+        let across = atan2(light.x, -light.z) / 6.2831853 + 0.5;
+        let down = acos(clamp(light.y, -1.0, 1.0)) / 3.1415927;
+        sum += textureSampleLevel(image, image_sampler, vec2f(across, down), size) * straight;
+        weight += straight;
+    }
+    return sum / max(weight, 0.0001);
+}
+"""
+
+/// Puts six sides together onto a sheet that is twice as wide as it is high. `ways` are those that each side
+/// looks to, to its right, and up.
+pub fn Sheet.put_sides_together(
+    mut sheet: Sheet,
+    sides: [Target],
+    ways: [(math.Vec3, math.Vec3, math.Vec3)],
+) fails { rubra.shader.Mistake } requires sides.len() == ways.len() {
+    sheet.shader = .Some(sheet.keep_shader("$WAY_OF$ONE_SIDE")?)
+    for i in 0..sides.len() {
+        let (way, right, up) = ways[i]
+        sheet.values = [way.extend(0.0), right.extend(0.0), up.extend(0.0), math.Vec4.ZERO]
+        let image = sheet.keep_target(sides[i])
+        sheet.whole_picture(image, Area.new(0.0, 0.0, sheet.wide, sheet.high), math.Vec2.ZERO)
+    }
+    sheet.shader = .None
+}
+
+/// Puts a row of versions onto the sheet for the picture of all places. `around` shows everything at one
+/// place, and `all` is that picture as it was, of which the other rows stay.
+pub fn Sheet.put_caught(
+    mut sheet: Sheet,
+    around: Target,
+    all: Target,
+    row: u64,
+    dots: u64,
+) fails { rubra.shader.Mistake } {
+    let own = place_of_caught(dots, row, 0).1.to_f32() - EDGE.to_f32()
+    let high = (dots + 2 * EDGE).to_f32()
+    let before = sheet.keep_target(all, Look { is_blocky: true })
+    for (from, to) in [(0.0f32, own), (own + high, all.high.to_f32())] {
+        if to <= from { continue }
+        let area = Area.new(0.0, from, all.wide.to_f32(), to - from)
+        sheet.picture(before, area, rubra.core.Colour.WHITE, .Some(area))
+    }
+
+    sheet.shader = .Some(sheet.keep_shader("$WAY_OF$ROUGHER")?)
+    let image = sheet.keep_target(around, Look { right: .Again })
+    for level in 0..LEVELS_OF_CAUGHT {
+        let rough = level.to_f32() / (LEVELS_OF_CAUGHT - 1).to_f32()
+        sheet.values = [math.Vec4.new(rough, 0.0, 0.0, 0.0), math.Vec4.ZERO, math.Vec4.ZERO, math.Vec4.ZERO]
+        let (left, top, wide, tall) = place_of_caught(dots, row, level)
+        let edge = EDGE.to_f32()
+        let area = Area.new(
+            left.to_f32() - edge,
+            top.to_f32() - edge,
+            wide.to_f32() + 2.0 * edge,
+            tall.to_f32() + 2.0 * edge,
+        )
+        sheet.whole_picture(image, area, math.Vec2.new(edge / wide.to_f32(), edge / tall.to_f32()))
+    }
+    sheet.shader = .None
+}
+
+/// Draws a picture into an area, whose edges lie so far outside of it, from 0 to 1.
+priv fn Sheet.whole_picture(mut sheet: Sheet, image: ImageId, area: Area, beyond: math.Vec2) {
+    let (right, bottom) = (area.x + area.wide, area.y + area.high)
+    let (low, high) = (beyond.neg(), math.Vec2.ONE.add(beyond))
+    let white = rubra.core.Colour.WHITE
+    sheet.triangles(
+        [
+            math.Vec2.new(area.x, area.y)
+            math.Vec2.new(right, area.y)
+            math.Vec2.new(right, bottom)
+            math.Vec2.new(area.x, bottom)
+        ],
+        [white, white, white, white],
+        [0, 1, 2, 0, 2, 3],
+        .Some(image),
+        [low, math.Vec2.new(high.x, low.y), high, math.Vec2.new(low.x, high.y)],
+    )
+}

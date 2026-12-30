@@ -3,6 +3,24 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/headless/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Painter.catch
+
+```blood
+pub fn Painter.catch(
+    mut painter: Painter,
+    mut picture: rubra.draw.Picture,
+    room: rubra.draw.SurroundingsId,
+) fails { Problem }
+```
+
+Looks from the middle of a room to all sides, so that everything smooth in it shows what stands around.
+What is in `picture` now is what will be seen, so leave the mirrors themselves out, or they stand in the
+way. Do it again when something moved that has to be seen. It takes as long as six pictures with few dots.
+
+```blood
+if window.picture.keep_surroundings(room) is .Some(hall) { window.catch(hall)? }
+```
+
 ## Dropped
 
 ```blood
@@ -309,6 +327,21 @@ pub fn Window.drop_target(mut w: Window, target: rubra.draw2d.Target) -> bool
 ```
 
 Lets go of a target. Returns whether it was there.
+
+## Window.catch
+
+```blood
+pub fn Window.catch(mut w: Window, room: rubra.draw.SurroundingsId) fails { Problem }
+```
+
+Catches what stands around a room of `picture`, so that mirrors, wet ground and all else that is smooth in
+it show that. What is in `picture` now is what will be seen: put everything in but the mirrors themselves,
+catch it, and go on with them. Do it again when something moved that has to be seen. It takes as long as
+six pictures with few dots.
+
+```blood
+if window.picture.keep_surroundings(room) is .Some(hall) { window.catch(hall)? }
+```
 
 ## Painter.shoot
 

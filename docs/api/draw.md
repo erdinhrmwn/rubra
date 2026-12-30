@@ -1758,6 +1758,9 @@ pub struct Picture {
     /// The light from everywhere while the sky is plain: from above, and thrown back by the ground.
     pub light_above: rubra.core.Colour
     pub light_below: rubra.core.Colour
+    /// How closely a mirror shows what stands around it: so many dots from the zenith to the ground. When it
+    /// changes, all surroundings have to be caught again.
+    pub mirror_dots: u64
 }
 ```
 
@@ -2601,6 +2604,129 @@ pub fn Picture.needs_shader(picture: Picture, mark: u64) -> bool
 ```
 
 Whether this shader is still kept, for a card that wants to know what it may let go of.
+
+## CAUGHT_AT
+
+```blood
+pub const CAUGHT_AT: u64 = 29
+```
+
+Where the shaders expect the pictures of all surroundings.
+
+## MOST_SURROUNDINGS
+
+```blood
+pub const MOST_SURROUNDINGS: u64 = 8
+```
+
+So many places can be caught in one picture.
+
+## Surroundings
+
+```blood
+@derive(Copy)
+pub struct Surroundings {
+    pub at: math.Vec3
+    /// The lowest and the highest corner of the room, such as its floor with one corner and its ceiling with
+    /// the other. What is caught is taken to stand along its walls. The closer it does, the better a mirror
+    /// fits.
+    pub low: math.Vec3
+    pub high: math.Vec3
+    /// So many metres outside of the room it is gone. In between it fades.
+    pub fades: f32 = 0.5
+}
+```
+
+A place from which everything around is caught, and the room that shows it.
+
+## SurroundingsId
+
+```blood
+@derive(Copy, Eq)
+pub struct SurroundingsId { index: u32, generation: u32 }
+```
+
+Surroundings that were given to a picture with `keep_surroundings`.
+
+## Picture.keep_surroundings
+
+```blood
+pub fn Picture.keep_surroundings(mut picture: Picture, room: Surroundings) -> Option<SurroundingsId>
+```
+
+Keeps a room that shows what is around a place in it. Nothing is seen of that until the window or the card
+has caught it. Where rooms lie in each other, the one that was kept first shows most. Nothing comes back
+when there are `MOST_SURROUNDINGS` already, or the room has no size.
+
+```blood
+let hall = picture.keep_surroundings(Surroundings { at: middle, low: corner, high: ceiling })
+// Once all things are in the picture, but for the mirrors themselves:
+window.catch(hall)?
+```
+
+## Picture.drop_surroundings
+
+```blood
+pub fn Picture.drop_surroundings(mut picture: Picture, id: SurroundingsId) -> bool
+```
+
+Forgets a room. Things in it show the sky again. Returns whether it was there.
+
+## Picture.has_surroundings
+
+```blood
+pub fn Picture.has_surroundings(picture: Picture, id: SurroundingsId) -> bool
+```
+
+Whether a room is still kept.
+
+## SurroundingsId.number
+
+```blood
+pub fn SurroundingsId.number(id: SurroundingsId) -> u64
+```
+
+The place of a room among the pictures of all of them.
+
+## ways_around
+
+```blood
+pub fn ways_around() -> [(math.Vec3, math.Vec3, math.Vec3); 6]
+```
+
+The six ways to look, each with what is to the right and above there.
+
+## Picture.look_around
+
+```blood
+pub fn Picture.look_around(mut picture: Picture, id: SurroundingsId, side: u64) requires side < 6
+```
+
+Lets a picture be seen from the middle of a room to one of its six sides, with nothing where the sky would
+be. It is for the package that draws. `end_catching` puts back what `begin_catching` gave.
+
+## Picture.begin_catching
+
+```blood
+pub fn Picture.begin_catching(mut picture: Picture) -> Eye
+```
+
+Begins to catch a room, and gives the eye as it was.
+
+## Picture.end_catching
+
+```blood
+pub fn Picture.end_catching(
+    mut picture: Picture,
+    id: SurroundingsId,
+    before: Eye,
+    went_well: bool,
+    is_new: bool = false,
+)
+```
+
+Ends it. From now on things in the room show what was caught, if it `went_well`. `is_new` says that the
+pictures of all other rooms are gone, as they were of another size or of another card.
 
 ## Terrain
 

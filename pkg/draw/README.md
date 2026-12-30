@@ -65,7 +65,29 @@ pub fn main() -> u8 {
 | Sky | `sky`: one colour, colours from the ground to the zenith with sun, stars and northern lights, or a picture of the game's own. Things are lit by it, and mirrors show it, blurred on rough ones |
 | Fog | `fog`: by distance in three ways, on the ground, and mixed with the sky |
 
-Mirrors show the sky, and not what stands around them. 
+Mirrors show the sky by themselves, and what stands around them once it is caught, see below. 
+## Mirrors and wet ground
+
+Whatever is smooth shows the sky. To show what stands around as well, a game says in which room, and from where that is caught. The card looks from there to all six sides, and everything smooth in the room shows it, softer the rougher
+it is. Of a sky there is nothing in it, so that one that changes is still right.
+
+<!-- at hand: mut window: rubra.macos.Window, wet: rubra.draw.MaterialId; needs: rubra.macos.Host -->
+```blood
+let street = rubra.draw.Surroundings {
+    at: math.Vec3.new(0.0, 1.4, 0.0)
+    low: math.Vec3.new(-4.0, 0.0, -11.0)
+    high: math.Vec3.new(4.0, 6.0, 11.0)
+}
+if window.picture.keep_surroundings(street) is .Some(room) {
+    // Everything that stands around is in the picture now, and the mirrors are not yet.
+    window.catch(room) catch { wrong => std.sys.Stdio.eprintln(wrong.why) }
+}
+window.picture.plane(math.Vec3.ZERO, 60.0, rubra.core.Colour.GREY, wet)
+```
+
+It is taken to stand along the walls of the room, so a room that fits the walls gives a mirror that fits as well. Up to eight rooms are kept, `drop_surroundings` makes place, and `mirror_dots` says how closely they show it. Catching is
+as much work as six small pictures: do it when a level begins or something large has moved, and not in every frame. A card has the same as `card.catch(mut picture, room)`.
+
 ## Models and figures
 
 `keep_model` takes a model from [`rubra.model`](../model/README.md) with its materials and pictures. After that any number of figures can be drawn with it, each in a pose of its own. The card
@@ -342,7 +364,7 @@ Three are ready: `keep_water` with waves, foam and a depth that is seen, `keep_l
 
 - Land has at most 4,096 by 4,096 heights, and no caves or overhanging rocks. Put those on it as meshes.
 - 128 lamps shine in one picture. Each that throws a shadow has everything around it drawn once more, or six times for one that shines everywhere, so ask only those that need it. What is closer to a lamp than 5 centimetres throws none, so that its own bulb does not hide it.
-- Mirrors show the sky alone.
+- What a mirror shows stands still until it is caught again, and what stands in the middle of a room and not along its walls is shown a little beside its place. A figure is not in it unless it was there when it was caught.
 - A shadow of the sun reaches 60 metres from the eye unless `Picture.shadows` says otherwise. What is seen through throws none.
 - A material has up to ten pictures. Those for reflection and coat are looked into the way the colour picture is, as cards have few samplers.
 - A KTX2 picture in blocks that has a single size gets no smaller ones, so it flickers far away: write such files with all sizes. One in BC7 or ASTC that begins with its lowest row is unpacked, and needs four
@@ -374,5 +396,4 @@ Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of
 
 | Stage | |
 |---:|---|
-| 8c | `draw.reflections` |
 | 18 | `draw.far-groups`, `draw.hidden`, `draw.far-shadows`, `draw.grass`, `draw.weather` |

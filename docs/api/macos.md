@@ -362,6 +362,21 @@ pub fn Window.drop_target(mut w: Window, target: rubra.draw2d.Target) -> bool ne
 
 Lets go of a target, which no sheet may show any more. Returns whether it was there.
 
+## Window.catch
+
+```blood
+pub fn Window.catch(mut w: Window, room: rubra.draw.SurroundingsId) needs { Host } fails { Problem }
+```
+
+Catches what stands around a room of `picture`, so that mirrors, wet ground and all else that is smooth in
+it show that. What is in `picture` now is what will be seen: put everything in but the mirrors themselves,
+catch it, and go on with them. Do it again when something moved that has to be seen. It takes as long as
+six pictures with few dots.
+
+```blood
+if window.picture.keep_surroundings(room) is .Some(hall) { window.catch(hall)? }
+```
+
 ## Classes
 
 ```blood

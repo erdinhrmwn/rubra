@@ -1,0 +1,188 @@
+/// What stands around, for mirrors, wet ground and everything else that is smooth.
+///
+/// A game says from which places it is caught. The card then looks from there to all six sides, and works out
+/// one picture of all of it, as mirrors see it that are smooth or more and more rough. Things in the room
+/// around such a place show it, where they would show only the sky otherwise.
+namespace rubra.draw
+
+/// Where the shaders expect the pictures of all surroundings.
+pub const CAUGHT_AT: u64 = 29
+/// So many places can be caught in one picture.
+pub const MOST_SURROUNDINGS: u64 = 8
+/// So many times four numbers the shader gets for each.
+priv const NUMBERS_OF_ROOM: u64 = 12
+/// How closely a mirror shows it when nobody says: dots from the zenith to the ground.
+priv const USUAL_DOTS: u64 = 256
+
+/// A place from which everything around is caught, and the room that shows it.
+@derive(Copy)
+pub struct Surroundings {
+    pub at: math.Vec3
+    /// The lowest and the highest corner of the room, such as its floor with one corner and its ceiling with
+    /// the other. What is caught is taken to stand along its walls. The closer it does, the better a mirror
+    /// fits.
+    pub low: math.Vec3
+    pub high: math.Vec3
+    /// So many metres outside of the room it is gone. In between it fades.
+    pub fades: f32 = 0.5
+}
+
+/// Surroundings that were given to a picture with `keep_surroundings`.
+@derive(Copy, Eq)
+pub struct SurroundingsId { index: u32, generation: u32 }
+
+@derive(Copy)
+priv struct KeptSurroundings {
+    room: Surroundings
+    generation: u32
+    is_there: bool
+    is_caught: bool
+}
+
+/// Keeps a room that shows what is around a place in it. Nothing is seen of that until the window or the card
+/// has caught it. Where rooms lie in each other, the one that was kept first shows most. Nothing comes back
+/// when there are `MOST_SURROUNDINGS` already, or the room has no size.
+///
+///     let hall = picture.keep_surroundings(Surroundings { at: middle, low: corner, high: ceiling })
+///     // Once all things are in the picture, but for the mirrors themselves:
+///     window.catch(hall)?
+pub fn Picture.keep_surroundings(mut picture: Picture, room: Surroundings) -> Option<SurroundingsId> {
+    let size = room.high.sub(room.low)
+    let has_size = size.x > 0.0 && size.y > 0.0 && size.z > 0.0
+    if !room.at.is_finite() || !size.is_finite() || !has_size { return .None }
+    let kept = KeptSurroundings { room, generation: 0, is_there: true, is_caught: false }
+    for i in 0..picture.surroundings.len() {
+        if picture.surroundings[i].is_there { continue }
+        kept.generation = picture.surroundings[i].generation.wrapping_add(1)
+        picture.surroundings[i] = kept
+        return .Some(SurroundingsId { index: i.to_u32(), generation: kept.generation })
+    }
+    if picture.surroundings.len() >= MOST_SURROUNDINGS { return .None }
+    picture.surroundings.push(kept)
+    .Some(SurroundingsId { index: (picture.surroundings.len() - 1).to_u32(), generation: 0 })
+}
+
+/// Forgets a room. Things in it show the sky again. Returns whether it was there.
+pub fn Picture.drop_surroundings(mut picture: Picture, id: SurroundingsId) -> bool {
+    if !picture.has_surroundings(id) { return false }
+    picture.surroundings[id.index.to_u64()].is_there = false
+    true
+}
+
+/// Whether a room is still kept.
+pub fn Picture.has_surroundings(picture: Picture, id: SurroundingsId) -> bool {
+    let .Some(kept) = picture.surroundings.get_view(id.index.to_u64()) else { return false }
+    kept.is_there && kept.generation == id.generation
+}
+
+/// The place of a room among the pictures of all of them.
+pub fn SurroundingsId.number(id: SurroundingsId) -> u64 { id.index.to_u64() }
+
+/// The six ways to look, each with what is to the right and above there.
+pub fn ways_around() -> [(math.Vec3, math.Vec3, math.Vec3); 6] {
+    let ways = [(math.Vec3.X, math.Vec3.X, math.Vec3.X); 6]
+    for i in 0..6u64 {
+        let way = WAYS_OF_CUBE[i]
+        let eye = Eye { place: math.Vec3.ZERO, goal: way }
+        let right = way.cross(up_for(eye, way)).normalize_or_zero()
+        ways[i] = (way, right, right.cross(way))
+    }
+    ways
+}
+
+/// Lets a picture be seen from the middle of a room to one of its six sides, with nothing where the sky would
+/// be. It is for the package that draws. `end_catching` puts back what `begin_catching` gave.
+pub fn Picture.look_around(mut picture: Picture, id: SurroundingsId, side: u64) requires side < 6 {
+    if !picture.has_surroundings(id) { return }
+    let at = picture.surroundings[id.index.to_u64()].room.at
+    let quarter = std.f32.PI / 2.0
+    picture.eye = Eye { place: at, goal: at.add(WAYS_OF_CUBE[side]), lens: .Wide { fov: quarter } }
+}
+
+/// Begins to catch a room, and gives the eye as it was.
+pub fn Picture.begin_catching(mut picture: Picture) -> Eye {
+    picture.hides_sky = true
+    picture.eye
+}
+
+/// Ends it. From now on things in the room show what was caught, if it `went_well`. `is_new` says that the
+/// pictures of all other rooms are gone, as they were of another size or of another card.
+pub fn Picture.end_catching(
+    mut picture: Picture,
+    id: SurroundingsId,
+    before: Eye,
+    went_well: bool,
+    is_new: bool = false,
+) {
+    picture.hides_sky = false
+    picture.eye = before
+    if is_new {
+        for i in 0..picture.surroundings.len() { picture.surroundings[i].is_caught = false }
+    }
+    if picture.has_surroundings(id) { picture.surroundings[id.index.to_u64()].is_caught = went_well }
+}
+
+/// Pushes what the shader needs of all rooms that were caught.
+priv fn push_surroundings(mut numbers: Vec<f32>, picture: Picture) {
+    let rooms: [f32; 96] = [0.0; 96]
+    let count: u64 = 0
+    for i in 0..picture.surroundings.len() {
+        let kept = picture.surroundings[i]
+        if !kept.is_there || !kept.is_caught { continue }
+        let (at, low, high) = (kept.room.at, kept.room.low, kept.room.high)
+        let fades = 1.0 / std.f32.max(kept.room.fades, 0.001)
+        let own = [at.x, at.y, at.z, i.to_f32(), low.x, low.y, low.z, fades, high.x, high.y, high.z, 0.0]
+        for k in 0..NUMBERS_OF_ROOM { rooms[count * NUMBERS_OF_ROOM + k] = own[k] }
+        count += 1
+    }
+    push_all(mut numbers, [count.to_f32(), std.num.max(picture.mirror_dots, 16).to_f32(), 0.0, 0.0])
+    push_all(mut numbers, rooms)
+}
+
+/// Looks into what was caught. Its rows and levels lie as `rubra.draw2d.place_of_caught` says.
+priv const AROUND: str = """
+@group(0) @binding(29) var caught_image: texture_2d<f32>;
+
+// One level of a row: how a mirror of a certain roughness sees everything that way.
+fn caught_level(row: f32, way: vec3f, level: f32) -> vec4f {
+    let dots = globals.caught.y;
+    let high = max(floor(dots / exp2(level)), 1.0);
+    var left = 1.0;
+    for (var i = 0.0; i < level; i += 1.0) { left += max(floor(dots / exp2(i)), 1.0) * 2.0 + 2.0; }
+    let across = atan2(way.x, -way.z) / 6.2831853 + 0.5;
+    let down = acos(clamp(way.y, -1.0, 1.0)) / 3.1415927;
+    let dot = vec2f(left + across * high * 2.0, row * (dots + 2.0) + 1.0 + down * high);
+    return textureSampleLevel(caught_image, sky_sampler, dot / vec2f(textureDimensions(caught_image)), 0.0);
+}
+
+// What comes to a place from one direction, as a mirror of this roughness sees it: what stands around, and
+// the sky where nothing does.
+fn around_in(place: vec3f, way: vec3f, rough: f32) -> vec3f {
+    let sky = sky_in(way, rough);
+    let count = i32(globals.caught.x);
+    if count == 0 { return sky; }
+    var sum = vec3f();
+    var rest = 1.0;
+    for (var i = 0; i < count; i++) {
+        let at = globals.rooms[i * 3];
+        let low = globals.rooms[i * 3 + 1];
+        let high = globals.rooms[i * 3 + 2].xyz;
+        let outside = max(max(low.xyz - place, place - high), vec3f(0.0));
+        let part = saturate(1.0 - length(outside) * low.w) * rest;
+        if part <= 0.0 { continue; }
+        // The ray goes on to a wall of the room, and what is there was caught from its middle.
+        let safe = select(way, vec3f(0.00001), abs(way) < vec3f(0.00001));
+        let walls = (select(low.xyz, high, safe > vec3f(0.0)) - place) / safe;
+        let far = max(min(walls.x, min(walls.y, walls.z)), 0.0);
+        let seen = normalize(place + way * far - at.xyz);
+        // 0.045 is as smooth as anything gets, see `paint`.
+        let level = clamp((rough - 0.045) / 0.955, 0.0, 1.0) * 4.0;
+        let less = min(floor(level), 3.0);
+        let light = mix(caught_level(at.w, seen, less), caught_level(at.w, seen, less + 1.0), level - less);
+        sum += (light.rgb + sky * (1.0 - light.a)) * part;
+        rest -= part;
+        if rest <= 0.001 { break; }
+    }
+    return sum + sky * rest;
+}
+"""
