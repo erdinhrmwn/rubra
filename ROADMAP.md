@@ -74,7 +74,7 @@ complete, and "first" the stage that begins it.
 | [`rubra.windows`](pkg/windows/README.md) | the same on Windows | vulkan, input, audio | 10 |
 | [`rubra.ios`](pkg/ios/README.md) | the same on iPhone and iPad | metal, input, audio | 11 |
 | [`rubra.android`](pkg/android/README.md) | the same on Android | vulkan, input, audio | 11 |
-| [`rubra.game`](pkg/game/README.md) | what a usual game needs of several packages at once: menus, a pause, settings, saved games | core, input, saves, audio, draw2d, ui | 6 |
+| [`rubra.game`](pkg/game/README.md) | what a usual game needs of several packages at once: menus, a pause, settings, saved games | core, input, saves, audio, draw, draw2d, model, ui | 6 |
 
 A package takes no other one along that a game may not want. So there are two stages, one for 3D and one for flat games, and `rubra.core` reads the files of levels for both. `rubra.draw` knows nothing of physics, and the packages for the systems nothing of stages, menus or saves: `rubra.core` says
 what a system has to offer, such as files and a window, and each system offers it. `rubra.game` ties them together for those who want that.

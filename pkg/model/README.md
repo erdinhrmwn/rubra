@@ -30,7 +30,7 @@ pub fn main() needs { std.sys.Stdio } fails { rubra.model.Refused, std.sys.IoErr
 
 ### Read a model from a file
 
-`read` takes the bytes of a GLB, or of a glTF file that has everything written into it. It gives back everything at once, or `Refused` with a reason that can be shown to a player.
+`read` takes the bytes of a GLB, or of a glTF file that has everything written into it. When its numbers or pictures lie in files beside it, `files_beside` names them, and `read_with` takes them along. It gives back everything at once, or `Refused` with a reason that can be shown to a player.
 
 <!-- at hand: bytes: [u8] -->
 ```blood

@@ -292,6 +292,20 @@ pub fn Figure.bone_matrices(
 Where each bone of a skin takes the corners that follow it. `out` is filled anew, and has to be as long as
 the skin has bones.
 
+## files_beside
+
+```blood
+pub fn files_beside(bytes: [u8], limits: Limits = Limits {}) -> Vec<str> fails { Refused }
+```
+
+The names of the files that a glTF file wants beside it, each once: its numbers first, and then its
+pictures. A GLB seldom wants any. They come from the file, so whoever reads them has to see that they stay
+in the folder of the model.
+
+```blood
+for name in rubra.model.files_beside(bytes)? { files.push((name.clone(), read_beside(name)?)) }
+```
+
 ## read
 
 ```blood
@@ -303,6 +317,23 @@ that is broken or asks for more than `limits` is refused as a whole, whatever is
 
 ```blood
 let hero = rubra.model.read(bytes)?
+```
+
+## read_with
+
+```blood
+pub fn read_with(
+    bytes: [u8],
+    files: [(str, Vec<u8>)],
+    limits: Limits = Limits {},
+) -> Model fails { Refused }
+```
+
+Reads a glTF file whose numbers or pictures lie in files beside it. `files_beside` says which ones, and
+`files` has them under the same names. A picture that is not among them stays `.Elsewhere`.
+
+```blood
+let hut = rubra.model.read_with(bytes, [("hut.bin", numbers)])?
 ```
 
 ## Material

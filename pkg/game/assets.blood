@@ -1,0 +1,312 @@
+/// Models, pictures, sounds, music, fonts and texts of a game, each by its name.
+///
+/// Whatever is missing or damaged does not end the game: something plain stands in for it, and
+/// `Assets.problems` has its name and what is wrong with it.
+namespace rubra.game
+
+/// Longer lists of mistakes help nobody.
+priv const MOST_PROBLEMS: u64 = 100
+/// Frames of music that say nothing, for one that is missing: a tenth of a second.
+priv const SILENT_FRAMES: u64 = 4800
+priv const SILENT_RATE: u32 = 48_000
+
+/// What a game has loaded so far. Each file is read once, however often it is asked for.
+///
+///     let assets = rubra.game.Assets.new()
+///     let crate = assets.model(mut window.picture, "models/crate.glb")
+///     let coin = assets.sound(mut window.mixer, "sounds/coin.wav")
+///     for problem in assets.problems { std.sys.Stdio.eprintln("${problem.file}: ${problem.why}") }
+pub struct Assets {
+    /// What could not be loaded, in the order in which it was asked for.
+    pub problems: Vec<rubra.core.FileProblem>
+    priv models: Map<str, rubra.draw.ModelId>
+    priv textures: Map<str, rubra.draw.ImageId>
+    priv pictures: Map<str, rubra.draw2d.ImageId>
+    priv sounds: Map<str, rubra.audio.Sound>
+    priv pieces: Map<str, rubra.audio.Music>
+    priv fonts: Map<str, rubra.draw2d.FontsId>
+}
+
+/// Nothing is loaded yet.
+pub fn Assets.new() -> Assets {
+    Assets {
+        problems: []
+        models: Map.new()
+        textures: Map.new()
+        pictures: Map.new()
+        sounds: Map.new()
+        pieces: Map.new()
+        fonts: Map.new()
+    }
+}
+
+/// Whether everything that was asked for so far is there and whole.
+pub fn Assets.is_whole(assets: Assets) -> bool { assets.problems.is_empty() }
+
+/// A model from a GLB, a glTF with the files beside it, or an OBJ. A grey crate of one metre stands in for
+/// one that is missing.
+///
+/// `simpler` are parts of its triangles for versions that are shown from further away.
+pub fn Assets.model(
+    mut assets: Assets,
+    mut picture: rubra.draw.Picture,
+    name: str,
+    simpler: [f32] = [],
+) -> rubra.draw.ModelId needs { rubra.core.Files } {
+    if assets.models.lookup(name) is .Some(known) { return known }
+    let model = assets.read_model(name) ?? grey_crate()
+    let id = match try picture.keep_model(model, simpler) {
+        .Ok(kept) => kept
+        .Err(broken) => {
+            note_problem(mut assets, name, broken.why)
+            keep_crate(mut picture)
+        }
+    }
+    assets.models.insert(name.clone(), id)
+    id
+}
+
+/// What is in the file of a model, for its figure and movements. It is read each time. Nothing comes back
+/// when it is missing or damaged, which is noted.
+///
+///     let hero = assets.read_model("models/hero.glb")
+pub fn Assets.read_model(
+    mut assets: Assets,
+    name: str,
+) -> Option<rubra.model.Model> needs { rubra.core.Files } {
+    let .Some(bytes) = read_asset(mut assets, name) else { return .None }
+    match try model_in(mut assets, name, bytes) {
+        .Ok(model) => .Some(move model)
+        .Err(problem) => {
+            note_problem(mut assets, problem.file, problem.why)
+            .None
+        }
+    }
+}
+
+/// A picture that lies on something in 3D, from PNG, JPEG, WebP or KTX2. Checks stand in for one that is
+/// missing.
+pub fn Assets.texture(
+    mut assets: Assets,
+    mut picture: rubra.draw.Picture,
+    name: str,
+) -> rubra.draw.ImageId needs { rubra.core.Files } {
+    if assets.textures.lookup(name) is .Some(known) { return known }
+    let bytes = read_asset(mut assets, name)
+    let id: Option<rubra.draw.ImageId> = .None
+    if bytes is .Some(file) {
+        match try picture.keep_file(file) {
+            .Ok(kept) => { id = .Some(kept) }
+            .Err(broken) => note_problem(mut assets, name, broken.why)
+        }
+    }
+    let checks = checked_dots()
+    let kept = id ?? picture.keep_dots(checks.bytes, checks.wide, checks.high)
+    assets.textures.insert(name.clone(), kept)
+    kept
+}
+
+/// A flat picture, from PNG, JPEG or WebP. Checks stand in for one that is missing.
+pub fn Assets.picture(
+    mut assets: Assets,
+    mut sheet: rubra.draw2d.Sheet,
+    name: str,
+    look: rubra.draw2d.Look = rubra.draw2d.Look {},
+) -> rubra.draw2d.ImageId needs { rubra.core.Files } {
+    if assets.pictures.lookup(name) is .Some(known) { return known }
+    let bytes = read_asset(mut assets, name)
+    let id: Option<rubra.draw2d.ImageId> = .None
+    if bytes is .Some(file) {
+        match try sheet.keep_file(file, look) {
+            .Ok(kept) => { id = .Some(kept) }
+            .Err(broken) => note_problem(mut assets, name, broken.why)
+        }
+    }
+    let kept = id ?? checked_dots().keep(mut sheet)
+    assets.pictures.insert(name.clone(), kept)
+    kept
+}
+
+/// A sound, from WAV, FLAC, QOA, Ogg Vorbis or MP3. Silence stands in for one that is missing.
+pub fn Assets.sound(
+    mut assets: Assets,
+    mut mixer: rubra.audio.Mixer,
+    name: str,
+) -> rubra.audio.Sound needs { rubra.core.Files } {
+    if assets.sounds.lookup(name) is .Some(known) { return known }
+    let bytes = read_asset(mut assets, name)
+    let clip = silent_clip()
+    if bytes is .Some(file) {
+        match try rubra.audio.Clip.open(file) {
+            .Ok(read) => { clip = move read }
+            .Err(bad) => note_problem(mut assets, name, bad.why)
+        }
+    }
+    let id = mixer.add(move clip)
+    assets.sounds.insert(name.clone(), id)
+    id
+}
+
+/// Music, which is read from its file while it plays. A moment of silence stands in for a piece that is
+/// missing.
+pub fn Assets.music(
+    mut assets: Assets,
+    mut mixer: rubra.audio.Mixer,
+    name: str,
+) -> rubra.audio.Music needs { rubra.core.Files } {
+    if assets.pieces.lookup(name) is .Some(known) { return known }
+    let stream: Option<rubra.audio.Stream> = .None
+    if read_asset(mut assets, name) is .Some(file) {
+        match try rubra.audio.Stream.open(file.clone()) {
+            .Ok(open) => { stream = .Some(move open) }
+            .Err(bad) => note_problem(mut assets, name, bad.why)
+        }
+    }
+    let id = mixer.add_music(stream.take() ?? silent_stream())
+    assets.pieces.insert(name.clone(), id)
+    id
+}
+
+/// A font, from TrueType, a collection or CFF. The font of `rubra.draw2d` stands in for one that is missing.
+pub fn Assets.font(
+    mut assets: Assets,
+    mut sheet: rubra.draw2d.Sheet,
+    name: str,
+) -> rubra.draw2d.FontsId needs { rubra.core.Files } {
+    if assets.fonts.lookup(name) is .Some(known) { return known }
+    let id = rubra.draw2d.PLAIN_FONTS
+    if read_asset(mut assets, name) is .Some(file) {
+        match try rubra.draw2d.Font.read(file) {
+            .Ok(font) => { id = sheet.keep_fonts(rubra.draw2d.Fonts.of(move font)) }
+            .Err(bad) => note_problem(mut assets, name, bad.why())
+        }
+    }
+    assets.fonts.insert(name.clone(), id)
+    id
+}
+
+/// A text, such as a level or a table. It is read each time, and is empty when it is missing.
+pub fn Assets.text(mut assets: Assets, name: str) -> str needs { rubra.core.Files } {
+    let .Some(bytes) = read_asset(mut assets, name) else { return "" }
+    std.text.from_utf8(bytes) catch {
+        std.Malformed { at } => {
+            note_problem(mut assets, name, "this is no text at byte $at")
+            ""
+        }
+    }
+}
+
+priv fn read_asset(mut assets: Assets, name: str) -> Option<Vec<u8>> needs { rubra.core.Files } {
+    match try rubra.core.Files.read(name) {
+        .Ok(bytes) => .Some(bytes)
+        .Err(problem) => {
+            note_problem(mut assets, name, problem.why)
+            .None
+        }
+    }
+}
+
+priv fn note_problem(mut assets: Assets, name: str, why: str) {
+    if assets.problems.len() >= MOST_PROBLEMS { return }
+    assets.problems.push(rubra.core.FileProblem { file: name.clone(), why: why.clone() })
+}
+
+/// Reads a model by what its name ends with, and with all that lies beside it.
+priv fn model_in(
+    mut assets: Assets,
+    name: str,
+    bytes: [u8],
+) -> rubra.model.Model needs { rubra.core.Files } fails { rubra.core.FileProblem } {
+    if std.text.ascii_lower_str(name).ends_with(".obj") {
+        return rubra.model.read_obj(bytes) catch { why => fail refused_model(name, why) }
+    }
+    let files: Vec<(str, Vec<u8>)> = []
+    for beside in rubra.model.files_beside(bytes) catch { why => fail refused_model(name, why) } {
+        // Its name comes from a file that may be anybody's. `read` refuses whatever leads out of the game.
+        let full = "${folder_of(name)}$beside"
+        match try rubra.core.Files.read(full) {
+            .Ok(content) => files.push((beside.clone(), move content))
+            .Err(problem) => {
+                // Without a picture it is still a model, and without its numbers it is none.
+                if !is_picture_name(beside) { fail problem }
+                note_problem(mut assets, full, problem.why)
+                files.push((beside.clone(), checked_file()))
+            }
+        }
+    }
+    rubra.model.read_with(bytes, files) catch { why => fail refused_model(name, why) }
+}
+
+priv fn is_picture_name(name: str) -> bool {
+    let small = std.text.ascii_lower_str(name)
+    [".png", ".jpg", ".jpeg", ".webp", ".ktx2"].any({ end => small.ends_with(end) })
+}
+
+priv fn refused_model(name: str, why: rubra.model.Refused) -> rubra.core.FileProblem {
+    rubra.core.FileProblem { file: name.clone(), why: why.why() }
+}
+
+/// The folder of a file with `/` at its end, or nothing when it lies in none.
+priv fn folder_of(name: str) -> str {
+    let end: u64 = 0
+    for i in 0..name.len() {
+        if name.byte(i) == '/' { end = i + 1 }
+    }
+    name[0..end]
+}
+
+priv fn silent_clip() -> rubra.audio.Clip {
+    let nothing: Vec<f32> = Vec.filled(SILENT_FRAMES, 0.0)
+    rubra.audio.Clip.from_one(SILENT_RATE, nothing)
+}
+
+priv fn checked_dots() -> rubra.draw2d.Dots {
+    rubra.draw2d.Dots.checks(64, 64, rubra.core.Colour.MAGENTA, rubra.core.Colour.BLACK)
+}
+
+/// The checks as a file, for a model that wants a picture.
+priv fn checked_file() -> Vec<u8> { checked_dots().to_png() ?? [] }
+
+/// A crate of one metre around its middle.
+priv fn grey_crate() -> rubra.model.Model {
+    let corners: Vec<math.Vec3> = []
+    for i in 0..8u64 {
+        let x = if i & 1 == 0 { -0.5 } else { 0.5 }
+        let y = if i & 2 == 0 { -0.5 } else { 0.5 }
+        let z = if i & 4 == 0 { -0.5 } else { 0.5 }
+        corners.push(math.Vec3 { x, y, z })
+    }
+    let triangles: Vec<u32> = [
+        0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4
+        2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5
+    ]
+    let mesh = rubra.model.Mesh { positions: corners, triangles }
+    rubra.model.Model {
+        meshes: [mesh.with_flat_normals()]
+        materials: [rubra.model.Material {}]
+        parts: [rubra.model.Part { mesh: 0, node: 0 }]
+        figure: rubra.model.Figure { nodes: [rubra.model.Node {}] }
+    }
+}
+
+priv fn keep_crate(mut picture: rubra.draw.Picture) -> rubra.draw.ModelId {
+    match try picture.keep_model(grey_crate()) {
+        .Ok(id) => id
+        .Err(broken) => {
+            // It has no pictures and few corners, so there is nothing to refuse. If there ever is, this says
+            // it.
+            assert broken.why.is_empty()
+            keep_crate(mut picture)
+        }
+    }
+}
+
+priv fn silent_stream() -> rubra.audio.Stream {
+    match try rubra.audio.Stream.open(silent_clip().to_qoa()) {
+        .Ok(stream) => move stream
+        .Err(bad) => {
+            assert bad.why.is_empty()
+            silent_stream()
+        }
+    }
+}

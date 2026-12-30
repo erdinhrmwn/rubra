@@ -795,7 +795,7 @@ pub layer Files.Memory(files: MemoryFiles): Files {
     }
     fn stamp(name: str) -> u64 {
         std.hot.with_box<Shelf, u64>(files.box, { shelf =>
-            let .Some(at) = place_of_file(shelf.game, name) else { return 0 }
+            let .Some(at) = shelf.game.find_index({ one => one.name == name }) else { return 0 }
             shelf.game[at].stamp
         })
     }

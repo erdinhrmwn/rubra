@@ -80,7 +80,7 @@ window.picture.model(crate, rubra.core.Placing.at(place))
 
 ## What Rubra loads
 
-Models as GLB, glTF with everything written into it, and OBJ. Pictures as PNG, JPEG, WebP and KTX2. Sounds as WAV, FLAC, QOA, Ogg Vorbis and MP3. Fonts as TrueType, collections and CFF.
+Models as GLB, glTF, also with files beside it, and OBJ. Pictures as PNG, JPEG, WebP and KTX2. Sounds as WAV, FLAC, QOA, Ogg Vorbis and MP3. Fonts as TrueType, collections and CFF.
 
 Any of them may come from anywhere, as each reader takes bytes and refuses what is damaged or too large. Two kinds of files need a command first, which [glTF Transform](https://gltf-transform.dev) has:
 

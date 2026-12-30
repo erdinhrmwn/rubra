@@ -1,6 +1,6 @@
 # rubra.game
 
-> **Not built yet.** Its first stage is 6. The page follows [the outline for packages](../../docs/package-page.md), and grows with the package.
+> **Only the files are built yet.** The rest comes in stage 6. The page follows [the outline for packages](../../docs/package-page.md), and grows with the package.
 
 Does what each game needs and no player notices until it is missing: a first menu, a pause, settings that are remembered, keys that can be changed, and saved games.
 
@@ -52,6 +52,25 @@ priv fn new_yard() -> Yard {
 }
 ```
 
+## What it can do
+
+### Load what the game brings along
+
+Each file is asked for by its name in one line, and read once, however often it is asked for.
+
+<!-- at hand: mut window: rubra.macos.Window; needs: rubra.core.Files, std.sys.Stdio -->
+```blood
+let assets = rubra.game.Assets.new()
+let crate = assets.model(mut window.picture, "models/crate.glb")
+let coin = assets.sound(mut window.mixer, "sounds/coin.wav")
+let song = assets.music(mut window.mixer, "music/meadow.ogg")
+let logo = assets.picture(mut window.sheet, "logo.png")
+for problem in assets.problems { std.sys.Stdio.eprintln("${problem.file}: ${problem.why}") }
+```
+
+What is missing or damaged does not end the game. A grey crate of one metre stands in for a model, checks for a picture, silence for a sound, and the font of `rubra.draw2d` for a font. A model may be a GLB, an OBJ, or a glTF
+with its numbers and pictures in files beside it.
+
 ## How it is meant
 
 - **It knows no stage**, neither the one for 3D nor the flat one, so both kinds of games can have it.
@@ -69,7 +88,7 @@ priv fn new_yard() -> Yard {
 - **What is missing does not end the game.** A grey crate, a checked picture or silence stands in, and the message has the name of the file and what was wrong with it. A game can ask for the reason, and stop.
 - **What developers need** comes in 6c: single steps, slow motion and the graph of times. A game that is given away can leave it out.
 
-**Needs, once complete:** [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.saves`](../saves/README.md), [`rubra.audio`](../audio/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.ui`](../ui/README.md).
+**Needs, once complete:** [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.saves`](../saves/README.md), [`rubra.audio`](../audio/README.md), [`rubra.draw`](../draw/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.model`](../model/README.md), [`rubra.ui`](../ui/README.md).
 
 ## What is missing
 
@@ -77,4 +96,4 @@ Everything. Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 6 | `sys.umbrella`, `game.assets`, `game.developer` |
+| 6 | `sys.umbrella`, `game.developer` |
