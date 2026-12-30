@@ -35,17 +35,17 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `core.tree` 1: things that hang on others: placing, moving to another parent, removing with all below
 - [x] `core.neighbours` 1: a grid that finds what is in a box, around a point, and in pairs
 - [x] `core.codes` 6a: deflate, zlib, zstd, base64 for links, SHA-256, codes to share a level or a save
-- [ ] `core.background` 8: work beside the game, such as reading and unpacking a file, that is handed over when it is done and never holds up a frame
+- [ ] `core.background` 8c: work beside the game, such as reading and unpacking a file, that is handed over when it is done and never holds up a frame
 
 ## Physics in 3D
 - [x] `physics.bodies` 1: loose, fixed and driven bodies; mass, place, turn and speeds, to read and to change
 - [x] `physics.shapes` 1: ball, box and capsule
-- [ ] `physics.more-shapes` 8: cylinder and tapered capsule. **Better:** up to four contacts also for cylinders and capsules on flat sides
-- [ ] `physics.hulls` 8: convex hulls from points or a mesh, wedge, prism, octahedron; 64 corners. **Better:** full faces in contact
-- [ ] `physics.compounds` 8: 16 shapes in one body. **Better:** a middle of mass of its own, so that lopsided things tip over
-- [ ] `physics.meshes` 8: ground and walls from triangles, without bumps at the edges between them. **Better:** a floor and two walls at once
-- [ ] `physics.height-fields` 8: uneven ground from heights
-- [ ] `physics.terrain` 8: bodies, balls and capsules on the terrain that is drawn. **Better:** whole faces and not only corners
+- [ ] `physics.more-shapes` 8a: cylinder and tapered capsule. **Better:** up to four contacts also for cylinders and capsules on flat sides
+- [ ] `physics.hulls` 8a: convex hulls from points or a mesh, wedge, prism, octahedron; 64 corners. **Better:** full faces in contact
+- [ ] `physics.compounds` 8a: 16 shapes in one body. **Better:** a middle of mass of its own, so that lopsided things tip over
+- [ ] `physics.meshes` 8a: ground and walls from triangles, without bumps at the edges between them. **Better:** a floor and two walls at once
+- [ ] `physics.height-fields` 8a: uneven ground from heights
+- [ ] `physics.terrain` 8c: bodies, balls and capsules on the terrain that is drawn. **Better:** whole faces and not only corners
 - [x] `physics.solver` 1: stacks, friction, bounce, numbers about each step. **Better:** see `better.stacks` and `better.fast`; when room for contacts runs out it grows
 - [x] `physics.sleep` 1: groups that rest and wake together, waking by place or all. **Better:** on from the start
 - [x] `physics.fast` 1: fast bodies that do not pass through things. **Better:** for all bodies, also turning ones and in pairs, and they bounce off
@@ -57,20 +57,20 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `physics.areas` 1: areas and water that notice who comes and goes. **Better:** nothing is too fast for them
 - [x] `physics.events` 1: contacts that begin, end and hit, with place, strength and material
 - [x] `physics.casts` 1: rays, first hit or all; searches in a box or shape; nearest point
-- [ ] `physics.sweeps` 8: moving a shape along a line, distance between shapes
+- [ ] `physics.sweeps` 8a: moving a shape along a line, distance between shapes
 - [x] `physics.trees` 1: trees for rays, searches and pairs. **Better:** also for moving bodies right after a step, without looking at every one
 - [x] `physics.characters` 1: slopes, steps up and down, jumping late or a little early, growing and ducking, pushing, moving and turning ground, ladders, ice, swimming with lift and
       drag
-- [ ] `physics.characters-anywhere` 8: the same on terrain and on walls of any kind
-- [ ] `physics.joints` 8: distance, spring, ball, hinge, fixed, slider, swing and twist, all six ways; limits, motors, driven to a goal, breaking with an event, forces to read, 1,024 or more
-- [ ] `physics.ragdolls` 8: a body of ten limbs or of one's own, following a movement, falling, hit at one limb, and back to a pose
-- [ ] `physics.hit-shapes` 8: a shape for each limb that goes along with the bones, so that a shot knows head, body, arm and leg. They push nobody, and take no time while nobody shoots
-- [ ] `physics.cloth` 8: cloth and rope with wind, folds, pins, also pinned to bodies, against shapes, terrain and the world
-- [ ] `physics.snapshots` 8: the whole world as bytes, going back to it, and a sum to compare two worlds
-- [ ] `physics.threads` 8: groups solved on several threads with the same outcome. **Better:** also inside one large pile
+- [ ] `physics.characters-anywhere` 8a: the same on terrain and on walls of any kind
+- [ ] `physics.joints` 8a: distance, spring, ball, hinge, fixed, slider, swing and twist, all six ways; limits, motors, driven to a goal, breaking with an event, forces to read, 1,024 or more
+- [ ] `physics.ragdolls` 8b: a body of ten limbs or of one's own, following a movement, falling, hit at one limb, and back to a pose
+- [ ] `physics.hit-shapes` 8b: a shape for each limb that goes along with the bones, so that a shot knows head, body, arm and leg. They push nobody, and take no time while nobody shoots
+- [ ] `physics.cloth` 8b: cloth and rope with wind, folds, pins, also pinned to bodies, against shapes, terrain and the world
+- [ ] `physics.snapshots` 8a: the whole world as bytes, going back to it, and a sum to compare two worlds
+- [ ] `physics.threads` 8a: groups solved on several threads with the same outcome. **Better:** also inside one large pile
 - [x] `physics.debug` 6c: outlines of bodies and contacts
-- [ ] `physics.debug-joints` 8: outlines of joints
-- [ ] `physics.vehicles` 8: cars and others on wheels, with springs, motor, brakes, steering and tyres that slip
+- [ ] `physics.debug-joints` 8a: outlines of joints
+- [ ] `physics.vehicles` 8b: cars and others on wheels, with springs, motor, brakes, steering and tyres that slip
 
 ## Physics in 2D
 - [x] `physics2d.bodies` 4: as in 3D, with one angle
@@ -109,11 +109,11 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `draw.particles` 2: bursts and streams with speed, size, colour, drag and gravity, bouncing off the world. **Better:** made into pictures on the card
 - [x] `draw.trails` 2: ribbons behind things
 - [x] `draw.decals` 2: marks on ground and walls that fade, also from a hit with the colour of its material
-- [ ] `draw.terrain` 8: land from heights or a picture: in parts, height and slope anywhere, rays, changing it
-- [ ] `draw.scatter` 8: trees and stones spread over land, by height, slope and distance
-- [ ] `draw.release` 8: pictures, materials and shaders that are let go of as meshes are, so that memory comes to rest
-- [ ] `draw.lamp-shadows` 8: lamps and spot lights that throw shadows, as many as a game allows, those that matter most first
-- [ ] `draw.reflections` 8: mirrors and wet ground show what stands around them, caught from places that the game chooses, and not only the sky
+- [ ] `draw.terrain` 8c: land from heights or a picture: in parts, height and slope anywhere, rays, changing it
+- [ ] `draw.scatter` 8c: trees and stones spread over land, by height, slope and distance
+- [ ] `draw.release` 8c: pictures, materials and shaders that are let go of as meshes are, so that memory comes to rest
+- [ ] `draw.lamp-shadows` 8c: lamps and spot lights that throw shadows, as many as a game allows, those that matter most first
+- [ ] `draw.reflections` 8c: mirrors and wet ground show what stands around them, caught from places that the game chooses, and not only the sky
 - [ ] `draw.far-groups` 18: many things that are far away, such as a wood or a village, as one light mesh, made beforehand, without a jump that is seen
 - [ ] `draw.hidden` 18: what is behind hills and houses is left out
 - [ ] `draw.far-shadows` 18: shadows of the sun up to a kilometre away, in more layers
@@ -249,7 +249,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.developer` 6c: for whoever makes the game: pause, single steps, slow motion, and how long each part of a frame took, as a graph
 - [ ] `game.rules` 15: rules that are chosen and not written, kept in the files of levels: when something happens, such as a touch, a key, a time that is over or a number that is reached, something is
       done, such as taking away, counting, a sound, opening a door or going to the next level. The list is short, a game can add to it in Blood, and a mistake names its line
-- [ ] `game.feet` 8: feet that stand on slopes and stairs, with hips that follow
+- [ ] `game.feet` 8b: feet that stand on slopes and stairs, with hips that follow
 - [ ] `game.streaming` 18: the squares of a large world come before somebody gets there and go behind them, within the memory that the game allows
 - [ ] `game.far-people` 18: people who are far away go on with their day in few and simple steps, and are where they should be when somebody comes near
 - [ ] `game.saves-parts` 18: a saved game keeps only what was changed, for each square
@@ -265,7 +265,7 @@ What both engines have around their packages. It lies in `tools/` and `examples/
 - [x] `tool.web` 7: build a game for the browser, and serve it on this computer
 - [ ] `tool.site` 12: the website, made from what the repository says
 - [x] `show.smallest` 6a: the smallest programs: a picture without a window, a window, physics alone, and a game to begin from
-- [ ] `show.features` 8: one demo with a scene for each thing that Rubra can do
+- [ ] `show.features` 8c: one demo with a scene for each thing that Rubra can do
 - [x] `show.games` 6a: whole games: "Collect the Balls", a small collecting game, and Breakout
 
 ## Making games and giving them away
@@ -300,7 +300,7 @@ These have no function to point to, so each has its proof. None may be given up 
 | [x] `better.stacks` 1 | Boxes that are stacked stay stacked | Towers of 20 and 40, pyramids of 210 and 465 and a block of 512 stand after a minute, with the settings that a game gets from the start |
 | [x] `better.fast` 1 | Slower than no rival in `bench` in any part, and faster in every scene of physics, in 3D and in 2D, on one thread | `bench`, with scenes chosen beforehand and each engine in the fastest way that it offers; less than 10% apart is a draw; each part when its stage is done. Measured on 30 December 2026 for physics in 3D and 2D, rays, entities, sound and pictures |
 | [x] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards. Beside the steadiest rival in `bench`, in every scene that is not chaos: each box at most 5 cm higher or lower than there, and none gone aside more than 1 cm further than the furthest there. Measured on 29 December 2026 |
-| [x] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and those for joints, meshes and shapes in stage 8 |
+| [x] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and those for joints, meshes and shapes in stage 8a |
 | [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest, in six games that begin differently. Measured on 30 December 2026: 7.4 MB from the first hour to the fourth, and nobody fell out |
 | [x] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |
 | [x] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |

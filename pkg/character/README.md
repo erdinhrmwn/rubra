@@ -153,4 +153,5 @@ About 1.9 microseconds for each of 1,000 people in a step of `walk`, and 0.1 for
 
 | Stage | |
 |---:|---|
-| 8 | `physics.characters-anywhere`, `game.feet` |
+| 8a | `physics.characters-anywhere` |
+| 8b | `game.feet` |

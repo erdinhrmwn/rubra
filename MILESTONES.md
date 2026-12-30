@@ -14,14 +14,14 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
   `bench/` with 100 figures that bones bend takes 2.46 ms for a picture, and 4.26 ms in the rival at its fastest. Flat physics is faster in all seven scenes, in the pit by little, and 20,000 sprites with 200 texts are a draw with the rival at its fastest,
   which draws them without smooth edges. The numbers are on the pages of the packages.
 - **In a browser:** the same games with [`rubra.web`](pkg/web/README.md), through WebGPU or WebGL 2. `rubra serve` shows one on this computer, and `rubra share NAME --web` packs it for a host of games. The hall takes 2.83 ms there, and 4.38 ms in the rival.
-- **Next:** stage 8, more physics, or stage 12 or 13, which can come right after stage 7 as well.
+- **Next:** stage 8a, more physics, or stage 12 or 13, which can come right after stage 7 as well.
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
 | 1. It stands | 0, 1 | The towers and pyramids of `bench` stay up, in less time than in the fastest rival there, on one thread | done |
 | 2. A game on the Mac | 2 to 6a | The game "Collect the Balls", in few lines | done |
 | 3. The same game in a browser | 7 | It plays there without a change to the game | done |
-| 4. All that a game needs | 6b, 6c, 8, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 18 | not begun |
+| 4. All that a game needs | 6b, 6c, 8a to 8c, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 18 | not begun |
 | 5. For everyone to see | 12 | The website, with games that run in it. It can come right after milestone 3 | not begun |
 | 6. Other systems | 10, 11 | The demo runs on real Linux and Windows machines, and on real phones | not begun |
 | 7. Made by sight, and given away | 13 to 15 | A level made in the editor, in an `.app` that opens on another Mac. Stage 13 can come right after milestone 2, and 14 and 15 after milestone 3 | not begun |
@@ -33,7 +33,7 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 ## Stages
 
 - [x] 0. Foundation: 29 December 2026, `2818f18`
-- [x] 1. Core and physics: 29 December 2026, `f633372`, and flat physics as fast on 30 December 2026, `c713d85`. Not tested: more than one thread, which comes in stage 8
+- [x] 1. Core and physics: 29 December 2026, `f633372`, and flat physics as fast on 30 December 2026, `c713d85`. Not tested: more than one thread, which comes in stage 8a
 - [x] 2. Shader and picture: 29 December 2026, `6747256`. Not tested: shaking a real gamepad, a display with more colours than usual by an instrument, fingers on a real
   screen, and any card but that of an M5
 - [x] 3. Models: 29 December 2026, `d35ef4c`. Not tested: cards that lack BC or ASTC, how long reading files takes, and feet in curves
@@ -44,7 +44,9 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 - [x] 6b. What an editor builds on: 30 December 2026, `c713d85`. Not tested: files that Tiled itself saved, the list of words of the system beside a box for text, and a screen with a notch
 - [x] 6c. Shooters, and tools for developers: 30 December 2026, `c713d85`. Not tested: the raw way of a real mouse, and how kicks and shaking feel
 - [x] 7. Browser: 30 December 2026, the commit after `a495d17`. Not tested: Firefox and Safari, sound by ear, a real gamepad, a finger, holding the pointer, and the page of a game on a real host
-- [ ] 8. More physics
+- [ ] 8a. More physics
+- [ ] 8b. What stands on it
+- [ ] 8c. Land, light, and work beside the game
 - [ ] 9. Ways
 - [ ] 10. Linux and Windows
 - [ ] 11. Phones

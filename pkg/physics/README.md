@@ -160,7 +160,7 @@ goes along with its head.
 world.outlines({ line => picture.line(line.from, line.to, line.colour) })
 ```
 
-Joints get theirs in stage 8, when there are any. `Looks` says what is shown. `Looks { speeds: true }` adds how fast everything is.
+Joints get theirs in stage 8a, when there are any. `Looks` says what is shown. `Looks { speeds: true }` adds how fast everything is.
 
 ## Limits
 
@@ -204,4 +204,6 @@ shows it again.
 
 | Stage | |
 |---:|---|
-| 8 | `physics.more-shapes`, `physics.sweeps`, `physics.hulls`, `physics.compounds`, `physics.meshes`, `physics.height-fields`, `physics.terrain`, `physics.joints`, `physics.ragdolls`, `physics.cloth`, `physics.snapshots`, `physics.threads`, `physics.vehicles`, `physics.hit-shapes`, `physics.debug-joints` |
+| 8a | `physics.more-shapes`, `physics.sweeps`, `physics.hulls`, `physics.compounds`, `physics.meshes`, `physics.height-fields`, `physics.joints`, `physics.snapshots`, `physics.threads`, `physics.debug-joints` |
+| 8b | `physics.ragdolls`, `physics.cloth`, `physics.vehicles`, `physics.hit-shapes` |
+| 8c | `physics.terrain` |

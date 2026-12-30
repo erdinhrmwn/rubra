@@ -428,4 +428,4 @@ No other package of Rubra. Of Blood's own packages: `math` and `toml`.
 
 | Stage | |
 |---:|---|
-| 8 | `core.background` |
+| 8c | `core.background` |
