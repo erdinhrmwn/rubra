@@ -1,0 +1,345 @@
+/// The island as a game: somebody who walks and drives, the coins, the people of the village, the day and the
+/// weather. It knows no system, so that the window and the measurement need only a few lines.
+namespace island
+
+/// Seconds of a game in which a day passes.
+priv const SECONDS_OF_DAY: f32 = 600.0
+priv const VILLAGERS: u64 = 40
+/// So near a coin it is picked up, in metres.
+priv const PICKS: f32 = 1.8
+/// How often the game is saved, in seconds.
+priv const SAVES_EVERY: f32 = 10.0
+/// So near the car one can get in.
+priv const AT_CAR: f32 = 5.0
+priv const CAR_HALF: math.Vec3 = math.Vec3 { x: 0.9, y: 0.4, z: 2.0 }
+priv const PERSON: rubra.core.Colour = rubra.core.Colour { r: 180, g: 110, b: 90 }
+priv const WEATHERS: [rubra.draw.Weather; 4] = [
+    rubra.draw.Weather.CLEAR, rubra.draw.Weather.CLOUDY, rubra.draw.Weather.RAINING, rubra.draw.Weather.MISTY
+]
+/// The name under which the game is saved.
+pub const SAVE: str = "island"
+pub const SAVE_VERSION: u64 = 1
+
+/// What the player does in a frame.
+@derive(Copy)
+pub struct Wish {
+    /// To the right and ahead, as `Input.arrows` says.
+    pub go: math.Vec2 = math.Vec2.ZERO
+    pub jumps: bool = false
+    /// Gets into the car or out of it.
+    pub uses: bool = false
+    pub brakes: bool = false
+    pub changes_weather: bool = false
+}
+
+/// What is kept of the hero.
+@derive(std.Json)
+priv struct HeroSave { coins: u64 = 0, x: f32, y: f32, z: f32 }
+
+pub struct Island {
+    pub stage: rubra.scene.Stage
+    pub squares: rubra.scene.Region<Shore>
+    pub camera: rubra.camera.Camera
+    pub hero: Option<rubra.core.Entity>
+    pub car: rubra.core.Entity
+    /// How many coins were picked up.
+    pub coins: u64
+    /// Why the saved game is not used or kept, for the player.
+    pub trouble: str
+    priv people: rubra.scene.People
+    priv lying: Vec<rubra.core.Entity> = []
+    priv day: rubra.draw.Day
+    priv weather: rubra.draw.Weathering
+    priv next_weather: u64 = 0
+    priv meadow: rubra.draw.Grass
+    priv saved: Option<rubra.saves.Parts>
+    priv since_save: f32 = 0.0
+}
+
+/// A new game in which the hero begins at `start`. With `saved` it goes on from there, and is kept there.
+pub fn Island.new(
+    mut picture: rubra.draw.Picture,
+    start: math.Vec3,
+    move saved: Option<rubra.saves.Parts> = .None,
+) -> Island needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    let reader = rubra.scene.level_reader()
+    let opened = reader.open("levels/village")?
+    let village = rubra.scene.LevelSquares.new("levels/village", opened)
+    let shore = Shore { tree: picture.keep(tree_mesh()), village }
+    let set = rubra.scene.RegionSet { size: SIDE, far: 800.0, near: 96.0 }
+    let squares = rubra.scene.Region.new(move shore, set)
+    squares.land = rubra.scene.Look { colour: rubra.core.Colour.new(84, 116, 52) }
+
+    let stage = rubra.scene.Stage.new()
+    add_sea(mut stage)
+    let hero = stage.add_walker(start, hero_build())
+    let beside = math.Vec3 { x: start.x + 4.0, y: start.y + 0.9, z: start.z + 3.0 }
+    let car = add_car(mut stage, beside)
+    let meadow = picture.keep_grass(rubra.draw.GrassKind { reach: 30.0, height: 0.4 })
+    let camera = rubra.camera.Camera.new()
+    camera.distance = 8.0
+    camera.tilt = -0.25
+    camera.turn = std.f32.PI / 2.0
+    picture.shadows.reach = 160.0
+    picture.shadows.layers = 3
+
+    let island = Island {
+        stage
+        squares
+        camera
+        hero: .Some(hero)
+        car
+        coins: 0
+        trouble: ""
+        people: villagers()
+        day: rubra.draw.Day { hour: 9.0 }
+        weather: rubra.draw.Weathering {}
+        meadow
+        saved
+    }
+    island.load()
+    island
+}
+
+priv fn hero_build() -> rubra.character.Build {
+    rubra.character.Build { walk_speed: 1.8, run_speed: 6.0 }
+}
+
+priv fn add_sea(mut stage: rubra.scene.Stage) {
+    let sea = stage.add_place(math.Vec3 { x: 0.0, y: -0.75, z: 0.0 })
+    let half = math.Vec3 { x: 2400.0, y: 0.5, z: 2400.0 }
+    let finish = rubra.scene.Finish { roughness: 0.25 }
+    let colour = rubra.core.Colour.new(40, 92, 130)
+    let look = rubra.scene.Look { colour, finish: .Some(finish), form: .Shape(.Box(half)) }
+    let _ = stage.looks.insert(sea, look)
+}
+
+priv fn add_car(mut stage: rubra.scene.Stage, at: math.Vec3) -> rubra.core.Entity {
+    let body = rubra.physics.Body.loose(.Box(CAR_HALF), at, 1.0).with_mass(1200.0)
+    body.rotation = math.Quat.from_rotation_y(std.f32.PI / 2.0)
+    let car = stage.add(body.clone(), rubra.scene.Look { colour: rubra.core.Colour.new(196, 60, 52) })
+    let _ = stage.give_wheels(car, rubra.physics.Vehicle.car(CAR_HALF))
+    car
+}
+
+/// The people of the village: in the morning out to the fields, at noon to the well, at night home.
+priv fn villagers() -> rubra.scene.People {
+    let people = rubra.scene.People.new(70.0)
+    for i in 0..VILLAGERS {
+        let angle = i.to_f32() * 0.157 + 0.05
+        let out = 48.0 + (i % 5).to_f32() * 8.0
+        let field = math.Vec3 {
+            x: VILLAGE_X + std.f32.cos(angle) * out
+            y: ROAD_HEIGHT
+            z: VILLAGE_Z + std.f32.sin(angle) * out
+        }
+        let well = math.Vec3 {
+            x: VILLAGE_X + std.f32.cos(angle * 3.0) * 4.0
+            y: ROAD_HEIGHT
+            z: VILLAGE_Z + std.f32.sin(angle * 3.0) * 4.0
+        }
+        let home = math.Vec3 {
+            x: VILLAGE_X + std.f32.cos(angle) * 20.0
+            y: ROAD_HEIGHT
+            z: VILLAGE_Z + std.f32.sin(angle) * 20.0
+        }
+        let early = (i % 8).to_f32() * 0.15
+        let stops: Vec<rubra.scene.Visit> = [
+            rubra.scene.Visit { hour: 7.0 + early, place: field, doing: 1 }
+            rubra.scene.Visit { hour: 12.0 + early, place: well, doing: 2 }
+            rubra.scene.Visit { hour: 13.0 + early, place: field, doing: 1 }
+            rubra.scene.Visit { hour: 18.0 + early, place: home, doing: 3 }
+        ]
+        let look = rubra.scene.Look { colour: PERSON }
+        let _ = people.add(rubra.scene.Person { stops, look })
+    }
+    people
+}
+
+/// Where the one who is watched is, and how fast they move.
+pub fn Island.watched(island: Island) -> (math.Vec3, math.Vec3) {
+    let entity = island.hero ?? island.car
+    let at = island.stage.position(entity) ?? math.Vec3.ZERO
+    let velocity = if island.stage.world.body(entity) is .Some(body) { body.velocity } else { math.Vec3.ZERO }
+    (at, velocity)
+}
+
+pub fn Island.is_driving(island: Island) -> bool { island.hero.is_none() }
+
+/// Goes on by the time of a frame.
+pub fn Island.frame(
+    mut island: Island,
+    mut helper: rubra.core.Helper<rubra.scene.SquareJob<Shore>, rubra.scene.SquareMade>,
+    wish: Wish,
+    seconds: f32,
+    clock: () -> u64,
+) needs { rubra.core.Files } {
+    if wish.uses { island.change_seat() }
+    if wish.changes_weather {
+        island.next_weather = (island.next_weather + 1) % WEATHERS.len()
+        island.weather.goal = WEATHERS[island.next_weather]
+    }
+    island.drive_or_walk(wish)
+
+    let (at, velocity) = island.watched()
+    island.squares.update(mut island.stage, mut helper, [(at, velocity)], clock)
+    for thing in island.stage.came {
+        if thing.kind == COIN { island.lying.push(thing.entity) }
+    }
+    for thing in island.stage.going {
+        island.lying.retain({ one => one != thing.entity })
+    }
+
+    island.live_people(at, seconds)
+    island.stage.advance(seconds)
+    island.pick_up()
+
+    island.day.hour = (island.day.hour + seconds * 24.0 / SECONDS_OF_DAY) % 24.0
+    island.weather.advance(std.f32.max(seconds, 0.0))
+    island.since_save += seconds
+    if island.since_save >= SAVES_EVERY { island.save() }
+}
+
+priv fn Island.live_people(mut island: Island, at: math.Vec3, seconds: f32) {
+    let squares: view rubra.scene.Region<Shore> = island.squares
+    island.people.advance(
+        mut island.stage,
+        island.day.hour,
+        SECONDS_OF_DAY / 24.0,
+        seconds,
+        [at],
+        { place => squares.is_ready(place) },
+    )
+}
+
+priv fn Island.drive_or_walk(mut island: Island, wish: Wish) {
+    if island.hero is .Some(hero) {
+        let turn = island.camera.turn
+        let ahead = math.Vec3 { x: std.f32.sin(turn), y: 0.0, z: std.f32.cos(turn) }
+        let right = math.Vec3 { x: -std.f32.cos(turn), y: 0.0, z: std.f32.sin(turn) }
+        let way = ahead.scale(wish.go.y).add(right.scale(wish.go.x))
+        let _ = island.stage.steer(hero, way.normalize_or_zero().scale(6.0))
+        if wish.jumps { let _ = island.stage.jump(hero) }
+    }
+    let is_driven = island.hero.is_none()
+    let _ = island.stage.vehicles.edit(island.car, { mut car =>
+        car.gas = if is_driven { wish.go.y } else { 0.0 }
+        car.steer = if is_driven { -wish.go.x } else { 0.0 }
+        car.brake = if is_driven && wish.brakes { 1.0 } else { 0.0 }
+        car.hand_brake = if is_driven { 0.0 } else { 1.0 }
+    })
+}
+
+/// Gets into the car when somebody stands beside it, and out of it beside its door.
+pub fn Island.change_seat(mut island: Island) {
+    let car_at = island.stage.position(island.car) ?? math.Vec3.ZERO
+    if island.hero is .Some(hero) {
+        let at = island.stage.position(hero) ?? math.Vec3.ZERO
+        if at.distance(car_at) > AT_CAR { return }
+        let _ = island.stage.take_away(hero)
+        island.hero = .None
+        return
+    }
+    let turn = if island.stage.world.body(island.car) is .Some(body) {
+        body.rotation
+    } else {
+        math.Quat.IDENTITY
+    }
+    let beside = car_at.add(turn.mul_vec3(math.Vec3 { x: 2.2, y: 0.0, z: 0.0 }))
+    let feet = math.Vec3 { y: std.f32.max(height(beside.x, beside.z), beside.y - 0.8) + 0.1, ..beside }
+    island.hero = .Some(island.stage.add_walker(feet, hero_build()))
+}
+
+priv fn Island.pick_up(mut island: Island) {
+    let (at, _) = island.watched()
+    let i: u64 = 0
+    while i < island.lying.len() {
+        let coin = island.lying[i]
+        let found = island.stage.position(coin) ?? math.Vec3 { x: 1.0e9, y: 0.0, z: 0.0 }
+        let is_near = std.f32.hypot(found.x - at.x, found.z - at.z) < PICKS
+            && std.f32.abs(found.y - at.y) < 3.0
+        if !is_near {
+            i += 1
+            continue
+        }
+        if island.squares.take(mut island.stage, coin) { island.coins += 1 }
+        let _ = island.lying.swap_remove(i) catch { std.NotFound {} => return }
+    }
+}
+
+/// Brings back what was saved. What cannot be read is told, and the rest is used.
+priv fn Island.load(mut island: Island) needs { rubra.core.Files } {
+    let .Some(saved) = island.saved.take() else { return }
+    match move (try saved.load<HeroSave>("hero")) {
+        .Ok(found) => {
+            if found is .Some(hero) {
+                island.coins = hero.coins
+                if island.hero is .Some(walker) {
+                    let _ = island.stage.put(walker, math.Vec3 { x: hero.x, y: hero.y, z: hero.z })
+                }
+            }
+        }
+        .Err(why) => { island.trouble = why.text() }
+    }
+    for x in -HALF_SQUARES..HALF_SQUARES {
+        for z in -HALF_SQUARES..HALF_SQUARES {
+            let square = rubra.core.Square { x, z }
+            match move (try saved.load<rubra.scene.SquareChanges>(square.name())) {
+                .Ok(found) => {
+                    if found is .Some(changes) { island.squares.restore(square, move changes) }
+                }
+                .Err(why) => { island.trouble = why.text() }
+            }
+        }
+    }
+    island.saved = .Some(move saved)
+}
+
+/// Keeps what changed since the last time.
+pub fn Island.save(mut island: Island) needs { rubra.core.Files } {
+    island.since_save = 0.0
+    let .Some(saved) = island.saved.take() else { return }
+    for (square, changes) in island.squares.changed(island.stage) { saved.put(square.name(), changes) }
+    let (at, _) = island.watched()
+    saved.put("hero", HeroSave { coins: island.coins, x: at.x, y: at.y, z: at.z })
+    let done = try saved.save()
+    if done is .Err(why) { island.trouble = why.why.clone() }
+    island.saved = .Some(move saved)
+}
+
+/// Whether a place is under the sky, so that no rain falls into a house.
+priv fn is_open(place: math.Vec3) -> bool {
+    if place.y > ROAD_HEIGHT + 3.6 { return true }
+    let houses = [
+        (40.0f32, 40.0f32), (64.0, 30.0), (90.0, 42.0), (32.0, 72.0),
+        (98.0, 72.0), (44.0, 100.0), (70.0, 108.0), (94.0, 100.0)
+    ]
+    !houses.any({ house =>
+        std.f32.abs(place.x - house.0) < 4.4 && std.f32.abs(place.z - house.1) < 3.4
+    })
+}
+
+/// Draws the island and what is written over it.
+pub fn Island.draw(
+    mut island: Island,
+    mut picture: rubra.draw.Picture,
+    mut sheet: rubra.draw2d.Sheet,
+    seconds: f32,
+) {
+    let now = island.weather.now
+    island.day.light(mut picture, now)
+    let (at, _) = island.watched()
+    island.camera.follow(at.add(math.Vec3 { x: 0.0, y: 1.6, z: 0.0 }), seconds)
+    island.stage.draw(island.camera, mut picture)
+    island.squares.draw(mut picture)
+    now.fall(mut picture, { place => is_open(place) })
+    picture.press_grass(at, if island.is_driving() { 2.0 } else { 0.8 })
+    island.meadow.draw(mut picture, { x, z => height(x, z) }, { x, z => grows(x, z) })
+
+    let hour = island.day.hour.to_u64()
+    let shown = "Coins ${island.coins}    $hour o'clock    E car   R weather"
+    sheet.text(shown, math.Vec2.new(20.0, 20.0), 18.0, rubra.core.Colour.WHITE)
+    if !island.trouble.is_empty() {
+        sheet.text(island.trouble, math.Vec2.new(20.0, 46.0), 16.0, rubra.core.Colour.WHITE)
+    }
+}

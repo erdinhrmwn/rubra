@@ -2,14 +2,14 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stages 0 to 9, 14 and 16 are built. Whole games can be made for a Mac and for browsers, played, and given to others.
+**Now:** stages 0 to 9, 14, 16 and 18 are built. Whole games can be made for a Mac and for browsers, played, and given to others.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; pictures with `rubra.shader`, `rubra.draw` and
   `rubra.metal`, and the same ones on the CPU with `rubra.headless`; models with `rubra.model`, whose figures bend on the card and walk without sliding feet; flat pictures, text and effects with `rubra.draw2d`, and flat physics with joints and runners
   with `rubra.physics2d`; sound and music with `rubra.audio`, mixed on a thread of its own; `rubra.input`, `rubra.camera`,
   and a window, sound and files on a Mac with `rubra.macos`. Games come together with `rubra.scene` and `rubra.scene2d`, levels from files, menus and widgets with `rubra.ui`, saves with `rubra.saves`, and
   settings, models by their name and tools for developers with `rubra.game`. `rubra new`, `rubra play` and `rubra share` begin, play and give away a game.
-- **To play:** [Collect the Balls](examples/balls/README.md), [Coins](examples/coins/README.md), [Breakout](examples/breakout/README.md), the [Shooting range](examples/range/README.md), and [a tour](examples/tour/README.md) with a scene for each thing that there is.
+- **To play:** [Collect the Balls](examples/balls/README.md), [Coins](examples/coins/README.md), [Breakout](examples/breakout/README.md), the [Shooting range](examples/range/README.md), and [a tour](examples/tour/README.md) with a scene for each thing that there is, and [the island](examples/island/README.md).
 - **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The hall in
   `bench/` with 100 figures that bones bend takes 2.46 ms for a picture, and 4.26 ms in the rival at its fastest. Flat physics is faster in all seven scenes, in the pit by little, and 20,000 sprites with 200 texts are a draw with the rival at its fastest,
   which draws them without smooth edges. The numbers are on the pages of the packages.
@@ -20,7 +20,8 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **Beside the game** a helper loads models, pictures and sounds, and what is dropped is gone from memory and from the card.
 - **Ways:** over grids and over maps made from any triangles, for one or for a crowd whose members keep clear of each other, and flocks.
 - **Flat figures and light:** figures with bones that bend, change clothes, reach and turn, and lamps in a flat world with shadows behind walls, tiles and bodies, and bumpy pictures.
-- **Next:** stage 18, large worlds. Then 19 and 12, in this order. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
+- **Large worlds:** squares of land that come and go without a loading screen, far things as one light mesh, grass, day and weather, people who go on with their day far away, and saved games in parts, shown by [the island](examples/island/README.md).
+- **Next:** stage 19, review and speed. Then 12. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
@@ -32,7 +33,7 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 | 6. Other systems | 10, 11 | The demo runs on real Linux and Windows machines, and on real phones | not begun |
 | 7. Made by sight, and given away | 13 to 15 | A level made in the editor, in an `.app` that opens on another Mac. Stage 14 comes first, for the large world | not begun |
 | 8. Flat games for phones | 16, 17 | A flat game with figures that bend, on a real phone, with something to buy in it | not begun |
-| 9. A large world | 18 | An island of 2 by 2 km that is crossed without a loading screen | not begun |
+| 9. A large world | 18 | An island of 2 by 2 km that is crossed without a loading screen | done |
 | 10. Faster than its rivals | 19 | Every scene that `bench` prints, after a review of the whole code | not begun |
 
 A release comes after milestone 4 at the earliest, and only if Rubra is faster than its rivals in the table that `bench` prints.
@@ -68,9 +69,13 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
   of a figure by eye, figures on stairs or lifts of a stage, lamps over a 3D picture, Safari and Firefox, and any card but that of an M5. Known to be slow or weak: figures bend on the processor, every lamp is worked out for every dot that it could
   reach, so many large lamps cost much, the shadows of each lamp are written anew in each frame, bumpy pictures cost one pass more, and a wall shorter than an 80th of its distance from a lamp may let light through
 
+- [x] 18. Large worlds: 31 December 2026, the commits after `8b2b8c0`. `rubra measure island`: no frame over 16 ms in three runs of four crossings each, the worst 3.6 ms on the way and 13.2 ms while beginning, and 106 to 123 MB. Not tested: the island
+  by hand in a window that runs, a saved game on a disk (only in memory), the far view of a level with components of the game, many people near at once, a car on rough land, WebGL 2 or WebGPU beyond 40 seconds of walking, Safari and Firefox,
+  and any card but that of an M5. Known to be slow or weak: in a browser there is no second thread, so a square is made within a frame, and some frames come late (3 of 2,400, the latest after 83 ms); the far group and the map of a square are
+  made anew each time it comes back; ways across squares follow one gate to the next and can be longer than on a map of the whole; a map part is sewn to its neighbours over every rectangle
+
 Next, in this order:
 
-- [ ] 18. Large worlds
 - [ ] 19. Review and speed
 - [ ] 12. Website
 

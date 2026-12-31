@@ -1,0 +1,231 @@
+/// What stands in each square of the island: trees, rocks at the shore, roads, coins, and the village, which
+/// is written down as a level.
+namespace island
+
+/// Kinds of things that the game has to tell apart.
+priv const COIN: u32 = 1
+
+/// Trees and rocks are looked for on a net of this many places along each side of a square.
+priv const PLACES: u64 = 10
+priv const TRUNK_HALF: f32 = 1.2
+priv const TRUNK_RADIUS: f32 = 0.3
+/// A piece of road is this long, and a coin lies on every so many of them.
+priv const PIECE: f32 = 8.0
+priv const COIN_EVERY: u64 = 6
+
+priv const ROAD: rubra.core.Colour = rubra.core.Colour { r: 92, g: 86, b: 80 }
+priv const ROCK: rubra.core.Colour = rubra.core.Colour { r: 138, g: 132, b: 122 }
+priv const GOLD: rubra.core.Colour = rubra.core.Colour { r: 242, g: 183, b: 5 }
+priv const BROWN: rubra.core.Colour = rubra.core.Colour { r: 108, g: 80, b: 54 }
+priv const LEAVES: rubra.core.Colour = rubra.core.Colour { r: 48, g: 100, b: 46 }
+
+/// Where the squares of the island come from.
+pub struct Shore {
+    priv tree: rubra.draw.MeshId
+    priv village: rubra.scene.LevelSquares
+}
+
+/// A tree in one mesh, with its colours in its corners, standing on its foot.
+pub fn tree_mesh() -> rubra.model.Mesh {
+    let trunk = painted(rubra.draw.cylinder_mesh(0.22, 2.4, 6), BROWN, 1.2)
+    let crown = painted(rubra.draw.cone_mesh(1.6, 3.6, 8), LEAVES, 3.8)
+    let first = trunk.positions.len().to_u32()
+    for point in crown.positions { trunk.positions.push(point) }
+    for normal in crown.normals { trunk.normals.push(normal) }
+    for colour in crown.colours { trunk.colours.push(colour) }
+    for index in crown.triangles { trunk.triangles.push(first + index) }
+    trunk.uvs = []
+    trunk.tangents = []
+    trunk
+}
+
+/// A mesh lifted so high, in one colour.
+priv fn painted(move mesh: rubra.model.Mesh, colour: rubra.core.Colour, up: f32) -> rubra.model.Mesh {
+    for i in 0..mesh.positions.len() { mesh.positions[i].y += up }
+    mesh.colours = Vec.filled(mesh.positions.len(), colour.to_light())
+    mesh
+}
+
+impl rubra.scene.SquareSource for Shore {
+    fn duplicate(source: Shore) -> Shore {
+        Shore { tree: source.tree, village: rubra.scene.SquareSource.duplicate(source.village) }
+    }
+
+    fn has(source: Shore, square: rubra.core.Square) -> bool {
+        square.x >= -HALF_SQUARES && square.x < HALF_SQUARES
+            && square.z >= -HALF_SQUARES && square.z < HALF_SQUARES
+    }
+
+    fn next_file(source: Shore, square: rubra.core.Square, files: [rubra.core.Gathered]) -> Option<str> {
+        if !rubra.scene.SquareSource.has(source.village, square) { return .None }
+        rubra.scene.SquareSource.next_file(source.village, square, files)
+    }
+
+    fn heights(source: Shore, square: rubra.core.Square, across: u64) -> Vec<f32> {
+        let step = SIDE / across.to_f32()
+        let low_x = square.x.to_f32() * SIDE - step
+        let low_z = square.z.to_f32() * SIDE - step
+        let out: Vec<f32> = Vec.with_capacity((across + 3) * (across + 3))
+        for z in 0..across + 3 {
+            for x in 0..across + 3 {
+                out.push(height(low_x + x.to_f32() * step, low_z + z.to_f32() * step))
+            }
+        }
+        out
+    }
+
+    fn things(
+        source: Shore,
+        square: rubra.core.Square,
+        files: [rubra.core.Gathered],
+    ) -> rubra.scene.SquareThings {
+        let things: Vec<rubra.scene.SquareThing> = []
+        for at in growth_of(square) { things.push(grown(source.tree, at, things.len())) }
+        let pieces = road_of(square)
+        for k in 0..pieces.len() {
+            things.push(rubra.scene.SquareThing {
+                id: "road$k"
+                at: pieces[k].0
+                turn: pieces[k].1
+                look: road_look()
+            })
+        }
+        let coins = coins_of(square)
+        for k in 0..coins.len() {
+            let at = coins[k]
+            things.push(rubra.scene.SquareThing { id: "coin$k", kind: COIN, at, look: coin_look() })
+        }
+        if !rubra.scene.SquareSource.has(source.village, square) {
+            return rubra.scene.SquareThings { things }
+        }
+        let village = rubra.scene.SquareSource.things(source.village, square, files)
+        rubra.scene.SquareThings { things, level: village.level }
+    }
+
+    fn made(source: Shore, square: rubra.core.Square, kind: u32) -> rubra.scene.SquareThing {
+        rubra.scene.SquareThing { id: "", kind, at: math.Vec3.ZERO, look: coin_look() }
+    }
+
+    fn view(
+        source: Shore,
+        square: rubra.core.Square,
+        files: [rubra.core.Gathered],
+    ) -> rubra.scene.SquareView {
+        let meshes: Vec<rubra.model.Mesh> = [
+            tree_mesh()
+            painted(rubra.draw.cube_mesh(), rubra.core.Colour.WHITE, 0.0)
+        ]
+        let things: Vec<rubra.draw.FarThing> = []
+        for at in growth_of(square) {
+            if at.is_rock {
+                let placing = rubra.core.Placing { position: at.at, scale: at.size, ..rubra.core.Placing {} }
+                things.push(rubra.draw.FarThing { mesh: 1, placing, colour: ROCK })
+            } else {
+                things.push(rubra.draw.FarThing { mesh: 0, placing: rubra.core.Placing.at(at.at) })
+            }
+        }
+        for (at, turn) in road_of(square) {
+            let size = math.Vec3 { x: PIECE, y: 0.12, z: ROAD_HALF * 2.0 }
+            let placing = rubra.core.Placing { position: at, rotation: turn, scale: size }
+            things.push(rubra.draw.FarThing { mesh: 1, placing, colour: ROAD })
+        }
+        if rubra.scene.SquareSource.has(source.village, square) {
+            let village = rubra.scene.SquareSource.view(source.village, square, files)
+            let first = meshes.len()
+            for mesh in village.meshes { meshes.push(painted(mesh.clone(), rubra.core.Colour.WHITE, 0.0)) }
+            for thing in village.things {
+                things.push(rubra.draw.FarThing { mesh: first + thing.mesh, placing: thing.placing })
+            }
+        }
+        rubra.scene.SquareView { meshes, things }
+    }
+}
+
+/// A tree or a rock: where it stands on the ground.
+@derive(Copy)
+priv struct Growth { at: math.Vec3, is_rock: bool, size: math.Vec3 }
+
+/// The trees and rocks of a square.
+priv fn growth_of(square: rubra.core.Square) -> Vec<Growth> {
+    let out: Vec<Growth> = []
+    let step = SIDE / PLACES.to_f32()
+    for i in 0..PLACES * PLACES {
+        let col = (i % PLACES).to_f32()
+        let row = (i / PLACES).to_f32()
+        let x = (square.x.to_f32() * SIDE) + (col + 0.15 + 0.7 * dice(square.x, square.z, i)) * step
+        let z = (square.z.to_f32() * SIDE) + (row + 0.15 + 0.7 * dice(square.x, square.z, i + 1000)) * step
+        let ground = height(x, z)
+        if from_road(x, z) < ROAD_HALF + 4.0 || from_village(x, z) < 100.0 { continue }
+        let out_far = std.f32.hypot(x, z)
+        if out_far > 870.0 {
+            if ground > -0.3 && dice(square.x, square.z, i + 2000) < 0.3 {
+                let wide = 0.5 + 1.6 * dice(square.x, square.z, i + 3000)
+                let size = math.Vec3 { x: wide, y: wide * 0.7, z: wide }
+                let at = math.Vec3 { x, y: ground + wide * 0.2, z }
+                out.push(Growth { at, is_rock: true, size })
+            }
+            continue
+        }
+        let is_wood = std.f32.sin(x * 0.019) * std.f32.sin(z * 0.023) > -0.15
+        if !is_wood || ground < 1.5 || dice(square.x, square.z, i + 2000) > 0.55 { continue }
+        out.push(Growth { at: math.Vec3 { x, y: ground, z }, is_rock: false, size: math.Vec3.ONE })
+    }
+    out
+}
+
+/// A tree or a rock as a thing with a body, so that nobody goes through it.
+priv fn grown(tree: rubra.draw.MeshId, one: Growth, number: u64) -> rubra.scene.SquareThing {
+    if one.is_rock {
+        let body = rubra.physics.Body.fixed(.Box(one.size.scale(0.5)), one.at)
+        let look = rubra.scene.Look { colour: ROCK }
+        return rubra.scene.SquareThing { id: "rock$number", at: one.at, body: .Some(body), look }
+    }
+    let middle = one.at.add(math.Vec3 { x: 0.0, y: TRUNK_HALF, z: 0.0 })
+    let trunk = rubra.physics.Shape.Cylinder { half: TRUNK_HALF, radius: TRUNK_RADIUS }
+    let foot = rubra.core.Placing.at(math.Vec3 { x: 0.0, y: -TRUNK_HALF, z: 0.0 })
+    let look = rubra.scene.Look { colour: rubra.core.Colour.WHITE, form: .Mesh(tree), placing: foot }
+    let body = rubra.physics.Body.fixed(trunk, middle)
+    rubra.scene.SquareThing { id: "tree$number", at: middle, body: .Some(body), look }
+}
+
+priv fn road_look() -> rubra.scene.Look {
+    let half = math.Vec3 { x: PIECE * 0.52, y: 0.06, z: ROAD_HALF }
+    rubra.scene.Look { colour: ROAD, form: .Shape(.Box(half)) }
+}
+
+priv fn coin_look() -> rubra.scene.Look {
+    rubra.scene.Look { colour: GOLD, form: .Shape(.Ball(0.3)) }
+}
+
+/// The pieces of both roads whose middle lies in a square, with how each is turned.
+priv fn road_of(square: rubra.core.Square) -> Vec<(math.Vec3, math.Quat)> {
+    let out: Vec<(math.Vec3, math.Quat)> = []
+    let count = (CROSS_REACH * 2.0 / PIECE).to_u64()
+    for k in 0..count {
+        let x = -CROSS_REACH + (k.to_f32() + 0.5) * PIECE
+        if rubra.core.Square.at(math.Vec3 { x, y: 0.0, z: CROSS_Z }, SIDE) != square { continue }
+        let at = math.Vec3 { x, y: height(x, CROSS_Z) + 0.02, z: CROSS_Z }
+        out.push((at, math.Quat.IDENTITY))
+    }
+    let around = (std.f32.TAU * RING / PIECE).to_u64()
+    for k in 0..around {
+        let angle = k.to_f32() / around.to_f32() * std.f32.TAU
+        let x = std.f32.cos(angle) * RING
+        let z = std.f32.sin(angle) * RING
+        if rubra.core.Square.at(math.Vec3 { x, y: 0.0, z }, SIDE) != square { continue }
+        let at = math.Vec3 { x, y: height(x, z) + 0.01, z }
+        out.push((at, math.Quat.from_rotation_y(-angle - std.f32.PI / 2.0)))
+    }
+    out
+}
+
+/// The coins along the roads that lie in a square.
+priv fn coins_of(square: rubra.core.Square) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let pieces = road_of(square)
+    for number in 0..pieces.len() {
+        if number % COIN_EVERY != 0 { continue }
+        out.push(pieces[number].0.add(math.Vec3 { x: 0.0, y: 0.9, z: 0.0 }))
+    }
+    out
+}

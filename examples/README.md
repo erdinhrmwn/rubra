@@ -17,6 +17,7 @@ No game is said to be possible before 6a, even when all of its parts are there: 
 | [Breakout](breakout/README.md) | A flat game with sharp text, a bat and bricks: five levels that can be drawn in an editor for text while it runs | 6a |
 | [Shooting range](range/README.md) (done) | Hit targets that pop up, for points and time, in first person, and watch the round again | 6c |
 | [A tour](tour/README.md) (done) | One scene for each thing that Rubra can do, twenty-three in all: `show.features` | 8c |
+| [The island](island/README.md) (done) | Walk and drive over 2 by 2 km, through day and night, without a loading screen: `better.large` | 18 |
 
 ## Flat games
 
@@ -38,7 +39,6 @@ No game is said to be possible before 6a, even when all of its parts are there: 
 | **Dust road** | Race against one's own best lap | `physics.vehicles`, `draw.terrain`, `core.replays` | 8 |
 | **Puppets** | Throw puppets down stairs, and see how they land | `physics.ragdolls`, `physics.joints`, `draw.lamp-shadows` | 8 |
 | **Market day** | Get through a crowd without bumping into anybody | `nav.mesh`, `nav.flocks`, `game.gait` | 9 |
-| **The island** | Walk and drive over 2 by 2 km, through day and night | `game.streaming`, `draw.weather`, `draw.grass`, `better.large` | 18 |
 
 ## No games at all
 
@@ -57,7 +57,7 @@ No game is said to be possible before 6a, even when all of its parts are there: 
 - **As a first flat game:** Three in a row. It needs no physics and no levels, so all of the work goes into how it feels.
 - **To put Rubra under strain:** Night shift for many things at once, and Demolition for stacks.
 
-Whoever wants to sell a game later should finish a small one first. The island is the last in its table for a good reason.
+Whoever wants to sell a game later should finish a small one first. The island took until stage 18 for a good reason.
 
 ## When one of them is made
 

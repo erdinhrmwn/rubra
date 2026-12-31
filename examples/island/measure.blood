@@ -1,0 +1,185 @@
+/// Crosses the island from end to end, running and driving, without a window, and counts every frame.
+namespace island
+
+priv const DOTS_WIDE: u64 = 1920
+priv const DOTS_HIGH: u64 = 1200
+priv const SECONDS_OF_FRAME: f32 = 1.0 / 60.0
+/// The road across the island is crossed between these two.
+priv const WEST: f32 = -900.0
+priv const EAST: f32 = 900.0
+/// The longest that a frame may take, in milliseconds.
+priv const LONGEST: f64 = 16.0
+/// A crossing that has not come to its end after so many frames is given up.
+priv const MOST_FRAMES: u64 = 60_000
+
+/// Whether the program was started to measure.
+priv fn asks_to_measure() -> bool needs { std.sys.Env } { std.os.args().any({ word => word == "measure" }) }
+
+/// What one crossing took.
+priv struct Crossing {
+    name: str
+    times: Vec<f64> = []
+    /// Frames in which the one who crosses did not get on.
+    stood: u64 = 0
+    arrived: bool = false
+}
+
+priv fn measure() -> u8 needs { rubra.macos.Host, rubra.core.Files, std.tasks.Tasks } {
+    let left: u8 = 0
+    rubra.core.with_helper<rubra.scene.SquareJob<Shore>, rubra.scene.SquareMade>({ mut helper =>
+        let done = try run_measure(mut helper)
+        if done is .Err(wrong) {
+            std.sys.Stdio.eprintln(wrong.why)
+            left = 1
+        }
+    })
+    left
+}
+
+priv fn run_measure(
+    mut helper: rubra.core.Helper<rubra.scene.SquareJob<Shore>, rubra.scene.SquareMade>,
+) needs { rubra.macos.Host, rubra.core.Files } fails { rubra.metal.Problem } {
+    let card = rubra.metal.open()?
+    let canvas = card.canvas(DOTS_WIDE, DOTS_HIGH)?
+    let picture = rubra.draw.Picture.new()
+    let sheet = rubra.draw2d.Sheet.new(DOTS_WIDE.to_f32(), DOTS_HIGH.to_f32())
+    let start = math.Vec3 { x: WEST, y: height(WEST, CROSS_Z) + 0.1, z: CROSS_Z }
+    let island = Island.new(mut picture, start) catch {
+        bad => fail rubra.metal.Problem { why: bad.text() }
+    }
+
+    // What it takes to begin, which a game would hide behind its first picture.
+    let beginning = Crossing { name: "beginning", arrived: true }
+    for _ in 0..600u64 {
+        let _ = one_frame(
+            mut island,
+            mut helper,
+            mut card,
+            mut canvas,
+            mut picture,
+            mut sheet,
+            Wish {},
+            mut beginning,
+        )?
+        if island.squares.is_settled() { break }
+    }
+    say(beginning, island)
+
+    cross(mut island, mut helper, mut card, mut canvas, mut picture, mut sheet, "running east", EAST)?
+    park_car(mut island, false)
+    cross(mut island, mut helper, mut card, mut canvas, mut picture, mut sheet, "driving west", WEST)?
+    park_car(mut island, true)
+    cross(mut island, mut helper, mut card, mut canvas, mut picture, mut sheet, "driving east", EAST)?
+    park_car(mut island, false)
+    cross(mut island, mut helper, mut card, mut canvas, mut picture, mut sheet, "driving west", WEST)?
+    canvas.close()
+    card.close()
+}
+
+/// Stands the car on the road beside whoever crosses, pointing the way that is to be driven, and gets them
+/// into it.
+priv fn park_car(mut island: Island, is_east: bool) {
+    let (at, _) = island.watched()
+    let along: f32 = if is_east { 1.0 } else { -1.0 }
+    let x = at.x + along * 3.0
+    let place = math.Vec3 { x, y: height(x, CROSS_Z) + 1.2, z: CROSS_Z }
+    let turned = math.Quat.from_rotation_y(along * std.f32.PI / 2.0)
+    let _ = island.stage.put(island.car, place, .Some(turned))
+    if island.hero is .Some(hero) {
+        let _ = island.stage.put(hero, place.add(math.Vec3 { x: 0.0, y: 0.0, z: 2.0 }))
+        island.change_seat()
+    }
+}
+
+priv fn cross(
+    mut island: Island,
+    mut helper: rubra.core.Helper<rubra.scene.SquareJob<Shore>, rubra.scene.SquareMade>,
+    mut card: rubra.metal.Card,
+    mut canvas: rubra.metal.Canvas,
+    mut picture: rubra.draw.Picture,
+    mut sheet: rubra.draw2d.Sheet,
+    name: str,
+    to: f32,
+) needs { rubra.macos.Host, rubra.core.Files } fails { rubra.metal.Problem } {
+    let crossing = Crossing { name: name.clone() }
+    let is_east = to > 0.0
+    // A new weather for each crossing.
+    let first = Wish { changes_weather: true }
+    one_frame(mut island, mut helper, mut card, mut canvas, mut picture, mut sheet, first, mut crossing)?
+    for _ in 0..MOST_FRAMES {
+        let (at, velocity) = island.watched()
+        if (is_east && at.x >= to) || (!is_east && at.x <= to) {
+            crossing.arrived = true
+            break
+        }
+        if std.f32.abs(velocity.x) < 0.5 { crossing.stood += 1 }
+        let wish = way_towards(mut island, at, velocity, is_east)
+        one_frame(mut island, mut helper, mut card, mut canvas, mut picture, mut sheet, wish, mut crossing)?
+    }
+    say(crossing, island)
+}
+
+/// Keeps to the road: the camera looks along it for the one who walks, and the car is steered back to it.
+priv fn way_towards(mut island: Island, at: math.Vec3, velocity: math.Vec3, is_east: bool) -> Wish {
+    let along: f32 = if is_east { 1.0 } else { -1.0 }
+    let back = std.f32.clamp((CROSS_Z - at.z) / 12.0, -0.6, 0.6)
+    let way = math.Vec3 { x: along, y: 0.0, z: back }.normalize_or_zero()
+    island.camera.turn = std.f32.atan2(way.x, way.z)
+    if !island.is_driving() { return Wish { go: math.Vec2.new(0.0, 1.0) } }
+
+    let turned = if island.stage.world.body(island.car) is .Some(body) {
+        body.rotation
+    } else {
+        math.Quat.IDENTITY
+    }
+    let ahead = turned.mul_vec3(math.Vec3.Z)
+    // Above 0 when the way lies to the left of the car.
+    let side = ahead.cross(way).y
+    let steer = std.f32.clamp(side * 1.5, -1.0, 1.0)
+    let speed = math.Vec2.new(velocity.x, velocity.z).length()
+    let gas: f32 = if speed < 25.0 { 0.7 } else { 0.0 }
+    Wish { go: math.Vec2.new(-steer, gas) }
+}
+
+/// One frame as a game has it: its steps, its laying out, and waiting until the card is done with it.
+priv fn one_frame(
+    mut island: Island,
+    mut helper: rubra.core.Helper<rubra.scene.SquareJob<Shore>, rubra.scene.SquareMade>,
+    mut card: rubra.metal.Card,
+    mut canvas: rubra.metal.Canvas,
+    mut picture: rubra.draw.Picture,
+    mut sheet: rubra.draw2d.Sheet,
+    wish: Wish,
+    mut crossing: Crossing,
+) needs { rubra.macos.Host, rubra.core.Files } fails { rubra.metal.Problem } {
+    let began = std.sys.Clock.now()
+    island.frame(mut helper, wish, SECONDS_OF_FRAME, { => std.sys.Clock.now() })
+    sheet.clear()
+    island.draw(mut picture, mut sheet, SECONDS_OF_FRAME)
+    card.paint_both(mut canvas, picture, sheet)?
+    card.finish(canvas)?
+    // As `Window.show` does, so that nothing of this frame is left for the next one.
+    picture.clear()
+    crossing.times.push((std.sys.Clock.now() - began).to_f64() / 1.0e6)
+}
+
+priv fn say(crossing: Crossing, island: Island) needs { rubra.macos.Host } {
+    let times = crossing.times.clone()
+    times.sort_by_key({ time => (time * 1000.0).to_u64() })
+    let count = times.len()
+    if count == 0 { return }
+    let over: u64 = 0
+    for time in times {
+        if time > LONGEST { over += 1 }
+    }
+    let memory = (std.perf.rss_bytes() ?? 0) / 1_048_576
+    let held = island.squares.bytes() / 1_048_576
+    let end = if crossing.arrived { "" } else { "  DID NOT ARRIVE" }
+    let (at, _) = island.watched()
+    let median = times[count / 2]
+    let worst = times[count - 1]
+    let line = "${crossing.name}: $count frames, median $median ms, worst $worst ms, over 16 ms: $over, "
+    std.sys.Stdio.eprintln(
+        "$line stood ${crossing.stood}, memory $memory MB, squares $held MB$end (x ${at.x}, z ${at.z})",
+    )
+}

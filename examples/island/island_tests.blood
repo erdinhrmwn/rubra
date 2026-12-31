@@ -1,0 +1,99 @@
+/// The island in a window that is not there.
+namespace island
+
+/// The files of the village, out of memory.
+priv fn village_files() -> rubra.core.MemoryFiles needs { std.sys.Fs } {
+    let files = rubra.core.MemoryFiles.new()
+    for name in ["levels/village/level.toml", "levels/village/x0_z0.toml"] {
+        let bytes = std.sys.Fs.read("examples/island/$name") catch { std.sys.IoError { .. } => continue }
+        files.put(name, bytes)
+    }
+    files
+}
+
+priv fn still_clock() -> u64 { 0 }
+
+/// Lets frames pass until everything around the one who is watched is there.
+priv fn settle(
+    mut island: Island,
+    mut helper: rubra.core.Helper<rubra.scene.SquareJob<Shore>, rubra.scene.SquareMade>,
+) needs { rubra.core.Files } {
+    for _ in 0..2000u64 {
+        island.frame(mut helper, Wish {}, 1.0 / 60.0, { => still_clock() })
+        if island.squares.is_settled() { return }
+    }
+}
+
+/// Picks a coin up, saves, begins again from what was saved, and says what there is.
+priv fn coin_and_back(
+    mut helper: rubra.core.Helper<rubra.scene.SquareJob<Shore>, rubra.scene.SquareMade>,
+) needs { rubra.core.Files } fails { std.NotFound } {
+    let picture = rubra.draw.Picture.new()
+    let start = math.Vec3 { x: 64.0, y: 4.1, z: -40.0 }
+    let saved = (try rubra.saves.Parts.open(SAVE, SAVE_VERSION)).ok()
+    let island = Island.new(mut picture, start, move saved) catch { bad => fail std.NotFound {} }
+    settle(mut island, mut helper)
+    let coins = island.lying.len()
+    assert coins > 0 && island.coins == 0
+
+    let coin = island.lying[0]
+    let at = island.stage.position(coin) ?? math.Vec3.ZERO
+    let .Some(hero) = island.hero else { assert false; return }
+    let _ = island.stage.put(hero, math.Vec3 { x: at.x, y: at.y - 0.8, z: at.z })
+    settle(mut island, mut helper)
+    for _ in 0..10 { island.frame(mut helper, Wish {}, 1.0 / 60.0, { => still_clock() }) }
+    assert island.coins == 1 && !island.lying.contains(coin)
+    island.save()
+
+    let saved = (try rubra.saves.Parts.open(SAVE, SAVE_VERSION)).ok()
+    let again = Island.new(mut picture, start, move saved) catch { bad => fail std.NotFound {} }
+    settle(mut again, mut helper)
+    assert again.coins == 1 && again.trouble.is_empty()
+    // Its neighbours are there, and it is not.
+    assert !again.lying.is_empty()
+    assert !again.lying.any({ one => (again.stage.position(one) ?? math.Vec3.ZERO).distance(at) < 0.5 })
+}
+
+test "better.large: a coin that was taken on the island stays taken in a saved game" {
+    let files = provide { std.sys.Host } { village_files() }
+    provide { rubra.core.Files.Memory(files), std.tasks.Tasks.Deterministic } {
+        assert std.tasks.Tasks.width() == 1
+        rubra.core.with_helper<rubra.scene.SquareJob<Shore>, rubra.scene.SquareMade>({ mut helper =>
+            assert (try coin_and_back(mut helper)).is_ok()
+        })
+    }
+    files.close()
+}
+
+/// Drives east for so many frames, and says how far the car came and how low it got below the road.
+priv fn drive(
+    mut helper: rubra.core.Helper<rubra.scene.SquareJob<Shore>, rubra.scene.SquareMade>,
+) needs { rubra.core.Files } fails { std.NotFound } {
+    let picture = rubra.draw.Picture.new()
+    let start = math.Vec3 { x: -700.0, y: 4.1, z: CROSS_Z }
+    let island = Island.new(mut picture, start) catch { bad => fail std.NotFound {} }
+    settle(mut island, mut helper)
+    park_car(mut island, true)
+    assert island.is_driving()
+    let lowest = ROAD_HEIGHT
+    for _ in 0..1200 {
+        let (at, velocity) = island.watched()
+        lowest = std.f32.min(lowest, at.y)
+        let wish = way_towards(mut island, at, velocity, true)
+        island.frame(mut helper, wish, 1.0 / 60.0, { => still_clock() })
+    }
+    let (at, _) = island.watched()
+    // More than two squares, and on the road all the way.
+    assert at.x > -400.0 && lowest > ROAD_HEIGHT - 0.5
+}
+
+test "better.large: a car crosses squares of the island and never falls through" {
+    let files = provide { std.sys.Host } { village_files() }
+    provide { rubra.core.Files.Memory(files), std.tasks.Tasks.Deterministic } {
+        assert std.tasks.Tasks.width() == 1
+        rubra.core.with_helper<rubra.scene.SquareJob<Shore>, rubra.scene.SquareMade>({ mut helper =>
+            assert (try drive(mut helper)).is_ok()
+        })
+    }
+    files.close()
+}
