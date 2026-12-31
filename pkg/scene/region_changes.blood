@@ -1,0 +1,252 @@
+/// What a game changed in a square: kept while the square is away, put on when it comes back, and small
+/// enough to be saved, one part for each square, see `rubra.saves.Parts`.
+namespace rubra.scene
+
+/// A thing that is loose and lies this much from where it came was moved, in metres.
+priv const MOVED: f32 = 0.05
+
+/// Where a thing of a square lies now, or one that the game added.
+@derive(std.Json)
+pub struct Lying {
+    pub id: str
+    /// What a source is asked to make, for one that was added.
+    pub kind: u32 = 0
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    /// How it is turned, as the numbers of a quaternion.
+    pub qx: f32
+    pub qy: f32
+    pub qz: f32
+    pub qw: f32
+}
+
+/// A value of the game in a square.
+@derive(std.Json)
+pub struct Noted {
+    pub name: str
+    pub value: str
+}
+
+/// All that was changed in one square, by the ids of its things.
+@derive(std.Json)
+pub struct SquareChanges {
+    /// Those that are gone for good.
+    pub taken: Vec<str> = []
+    pub moved: Vec<Lying> = []
+    pub added: Vec<Lying> = []
+    pub values: Vec<Noted> = []
+}
+
+/// The changes of one square, and whether the game has yet to hear of them.
+priv struct Kept {
+    square: rubra.core.Square
+    changes: SquareChanges
+    is_new: bool = false
+}
+
+priv fn lying(id: str, kind: u32, at: math.Vec3, turn: math.Quat) -> Lying {
+    Lying {
+        id: id.clone()
+        kind
+        x: at.x
+        y: at.y
+        z: at.z
+        qx: turn.x
+        qy: turn.y
+        qz: turn.z
+        qw: turn.w
+    }
+}
+
+priv fn place_of_lying(one: Lying) -> (math.Vec3, math.Quat) {
+    let at = math.Vec3 { x: one.x, y: one.y, z: one.z }
+    let turn = math.Quat { x: one.qx, y: one.qy, z: one.qz, w: one.qw }
+    (at, turn)
+}
+
+/// Where the changes of a square are, with a new and empty place for one that has none.
+priv fn kept_at(mut kept: Vec<Kept>, square: rubra.core.Square) -> u64 {
+    if kept.find_index({ one => one.square == square }) is .Some(at) { return at }
+    kept.push(Kept { square, changes: SquareChanges {} })
+    kept.len() - 1
+}
+
+/// The square that a thing of the stage came with, and its place among the things of it.
+priv fn found_in<S>(squares: Region<S>, entity: rubra.core.Entity) -> Option<(u64, u64)> {
+    for i in 0..squares.slots.len() {
+        let .Some(near) = squares.slots[i].near else { continue }
+        for k in 0..near.things.len() {
+            if near.things[k].entity == entity { return .Some((i, k)) }
+        }
+    }
+    .None
+}
+
+/// Takes a thing of a square away for good, such as a coin that was picked up. It does not come back with its
+/// square. Returns whether it was one of a square.
+pub fn Region.take<S>(mut squares: Region<S>, mut stage: Stage, entity: rubra.core.Entity) -> bool {
+    let .Some((slot, at)) = found_in(squares, entity) else { return false }
+    let .Some(near) = squares.slots[slot].near.take() else { return false }
+    let thing = near.things[at].clone()
+    near.things.retain({ one => one.entity != entity })
+    squares.slots[slot].near = .Some(move near)
+    let row = kept_at(mut squares.kept, thing.square)
+    squares.kept[row].is_new = true
+    let changes: view SquareChanges = squares.kept[row].changes
+    if changes.added.any({ one => one.id == thing.id }) {
+        squares.kept[row].changes.added.retain({ one => one.id != thing.id })
+    } else {
+        squares.kept[row].changes.taken.push(thing.id.clone())
+    }
+    squares.kept[row].changes.moved.retain({ one => one.id != thing.id })
+    let _ = stage.take_away(entity)
+    true
+}
+
+/// Puts a new thing into the square of a place, which the source makes from `kind`, see `SquareSource.made`.
+/// It comes back with the square. Nothing when the square is not whole.
+pub fn Region.add<S: SquareSource>(
+    mut squares: Region<S>,
+    mut stage: Stage,
+    kind: u32,
+    at: math.Vec3,
+    turn: math.Quat = math.Quat.IDENTITY,
+) -> Option<rubra.core.Entity> {
+    let square = rubra.core.Square.at(at, squares.set.size)
+    let .Some(slot) = slot_of(squares.slots, square) else { return .None }
+    let .Some(near) = squares.slots[slot].near.take() else { return .None }
+    let row = kept_at(mut squares.kept, square)
+    // A name that no thing of this square has had.
+    let number: u64 = 0
+    while squares.kept[row].changes.added.any({ one => one.id == "+$number" }) { number += 1 }
+    let id = "+$number"
+    let thing = squares.source.made(square, kind)
+    let placed = SquareThing { id: id.clone(), kind, at, turn, body: thing.body.clone(), look: thing.look }
+    let entity = put_thing(mut stage, placed)
+    near.things.push(Arrival { entity, square, id: id.clone(), kind, number: .None, home: at })
+    squares.slots[slot].near = .Some(move near)
+    squares.kept[row].changes.added.push(lying(id, kind, at, turn))
+    squares.kept[row].is_new = true
+    .Some(entity)
+}
+
+/// Notes a value of the game in a square, such as that its door is open.
+pub fn Region.set_value<S>(mut squares: Region<S>, square: rubra.core.Square, name: str, value: str) {
+    let row = kept_at(mut squares.kept, square)
+    squares.kept[row].is_new = true
+    squares.kept[row].changes.values.retain({ one => one.name != name })
+    squares.kept[row].changes.values.push(Noted { name: name.clone(), value: value.clone() })
+}
+
+/// What was noted under this name in a square.
+pub fn Region.value<S>(squares: Region<S>, square: rubra.core.Square, name: str) -> Option<str> {
+    let .Some(row) = squares.kept.find_index({ one => one.square == square }) else { return .None }
+    for noted in squares.kept[row].changes.values {
+        if noted.name == name { return .Some(noted.value.clone()) }
+    }
+    .None
+}
+
+/// Hands the changes of a saved game back, before the square comes. Those of a square that is there already
+/// only count when it comes the next time.
+pub fn Region.restore<S>(mut squares: Region<S>, square: rubra.core.Square, move changes: SquareChanges) {
+    let row = kept_at(mut squares.kept, square)
+    squares.kept[row].changes = move changes
+    squares.kept[row].is_new = false
+}
+
+/// The squares that were changed since this was asked the last time, with all their changes, for saving. It
+/// looks where the loose things of the squares that are there lie now.
+pub fn Region.changed<S>(
+    mut squares: Region<S>,
+    stage: Stage,
+) -> Vec<(rubra.core.Square, SquareChanges)> {
+    for i in 0..squares.slots.len() { note_moved(mut squares, stage, i) }
+    let out: Vec<(rubra.core.Square, SquareChanges)> = []
+    for i in 0..squares.kept.len() {
+        if !squares.kept[i].is_new { continue }
+        squares.kept[i].is_new = false
+        out.push((squares.kept[i].square, copy_of(squares.kept[i].changes)))
+    }
+    out
+}
+
+priv fn copies(all: Vec<Lying>) -> Vec<Lying> {
+    let out: Vec<Lying> = []
+    for one in all {
+        let (at, turn) = place_of_lying(one)
+        out.push(lying(one.id, one.kind, at, turn))
+    }
+    out
+}
+
+priv fn copy_of(changes: SquareChanges) -> SquareChanges {
+    SquareChanges {
+        taken: changes.taken.clone()
+        moved: copies(changes.moved)
+        added: copies(changes.added)
+        values: [ Noted { name: one.name.clone(), value: one.value.clone() } for one in changes.values ]
+    }
+}
+
+/// Notes the loose things of a square that are not where they came.
+priv fn note_moved<S>(mut squares: Region<S>, stage: Stage, slot: u64) {
+    let .Some(near) = squares.slots[slot].near else { return }
+    let moved: Vec<Lying> = []
+    for thing in near.things {
+        let .Some(body) = stage.world.body(thing.entity) else { continue }
+        if body.kind != .Loose || body.position.distance(thing.home) <= MOVED { continue }
+        moved.push(lying(thing.id, thing.kind, body.position, body.rotation))
+    }
+    if moved.is_empty() { return }
+    let row = kept_at(mut squares.kept, squares.slots[slot].square)
+    for i in 0..moved.len() {
+        if note_one(mut squares.kept[row].changes, moved[i]) { squares.kept[row].is_new = true }
+    }
+}
+
+/// Notes where one thing lies. False when that was known already.
+priv fn note_one(mut changes: SquareChanges, one: Lying) -> bool {
+    let (at, turn) = place_of_lying(one)
+    for i in 0..changes.added.len() {
+        if changes.added[i].id != one.id { continue }
+        if place_of_lying(changes.added[i]).0 == at { return false }
+        changes.added[i] = lying(one.id, one.kind, at, turn)
+        return true
+    }
+    for i in 0..changes.moved.len() {
+        if changes.moved[i].id != one.id { continue }
+        if place_of_lying(changes.moved[i]).0 == at { return false }
+        changes.moved[i] = lying(one.id, one.kind, at, turn)
+        return true
+    }
+    changes.moved.push(lying(one.id, one.kind, at, turn))
+    true
+}
+
+/// Leaves out what was taken, moves what lies elsewhere and adds what is new, before a square is put on the
+/// stage.
+priv fn apply_changes<S: SquareSource>(
+    squares: Region<S>,
+    square: rubra.core.Square,
+    mut things: SquareThings,
+) {
+    let .Some(row) = squares.kept.find_index({ one => one.square == square }) else { return }
+    let changes: view SquareChanges = squares.kept[row].changes
+    things.things.retain({ thing => !changes.taken.contains(thing.id) })
+    for one in changes.added {
+        let made = squares.source.made(square, one.kind)
+        let (at, turn) = place_of_lying(one)
+        things.things.push(
+            SquareThing {
+                id: one.id.clone()
+                kind: one.kind
+                at
+                turn
+                body: made.body.clone()
+                look: made.look
+            },
+        )
+    }
+}

@@ -158,6 +158,19 @@ Blood brings all of that. A game calls it directly, and the tests here show that
 | A save with a version and a sum | `rubra.saves.pack`, `pack_bytes` | `rubra.saves.unpack`, `unpack_bytes`, `version_of` |
 | A code to share | `rubra.saves.to_code` | `rubra.saves.from_code` |
 
+### Save a large world in parts
+
+`Parts` is a saved game of many parts, such as one for each square of a large world. `save` writes only the parts that changed, each to a file of its own, and last the list that names them. So when the power goes in the middle of it, the game that was saved
+before is still there as a whole, or the new one is. A part that is damaged is told by its key, and all others load.
+
+```blood
+priv fn keep_coins(taken: Vec<str>) needs { rubra.core.Files } fails { rubra.saves.Refused, rubra.core.FileProblem } {
+    let saved = rubra.saves.Parts.open("island", 1)?
+    saved.put("x0_z1", taken)
+    saved.save()?
+}
+```
+
 ## Limits
 
 - **The sum finds damage, and not cheating.** Who wants to can change a save or make up a code with a sum that fits. Do not trust one for anything that matters to others.
@@ -180,8 +193,4 @@ Not measured yet.
 
 ## What is missing
 
-Each name is a line of [PARITY.md](../../PARITY.md).
-
-| Stage | |
-|---:|---|
-| 18 | `game.saves-parts` |
+Nothing that is planned.

@@ -53,6 +53,69 @@ pub fn value_from_code<T: std.Json>(
 The value of such a code, in one call for `from_code` and `unpack`. More than `most` unpacked bytes are
 refused. Look at what comes out as well, as whoever made the code may have put anything into it.
 
+## Parts
+
+```blood
+pub struct Parts {
+}
+```
+
+A saved game in parts.
+
+## Parts.open
+
+```blood
+pub fn Parts.open(name: str, version: u64) -> Parts needs { rubra.core.Files } fails { Refused }
+```
+
+The saved game of this name, such as `"worlds/first"`. There is nothing in it when it was never saved. It
+fails when the list of its parts cannot be used.
+
+## Parts.keys
+
+```blood
+pub fn Parts.keys(parts: Parts) -> Vec<str>
+```
+
+The keys of all parts, saved or waiting to be, in order.
+
+## Parts.load
+
+```blood
+pub fn Parts.load<T: std.Json>(
+    mut parts: Parts,
+    key: str,
+) -> Option<T> needs { rubra.core.Files } fails { Refused }
+```
+
+A part, or nothing when there is none of this key. A part that is damaged or gone fails, and says which
+it is; all other parts can still be loaded.
+
+## Parts.put
+
+```blood
+pub fn Parts.put<T: std.Json>(mut parts: Parts, key: str, value: T)
+```
+
+Says what a part is from now on. It is written by the next `save`, when it is another one than before.
+
+## Parts.remove
+
+```blood
+pub fn Parts.remove(mut parts: Parts, key: str)
+```
+
+Takes a part out of the saved game, by the next `save`.
+
+## Parts.save
+
+```blood
+pub fn Parts.save(mut parts: Parts) needs { rubra.core.Files } fails { rubra.core.FileProblem }
+```
+
+Writes what changed since the last time. When it fails, the game that was saved before is whole, and
+calling it again writes the same once more.
+
 ## MOST_BYTES
 
 ```blood

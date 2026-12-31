@@ -1037,6 +1037,115 @@ pub fn Region.counts<S>(squares: Region<S>) -> (u64, u64)
 
 How many squares are whole, and how many are seen from far.
 
+## Lying
+
+```blood
+@derive(std.Json)
+pub struct Lying {
+    pub id: str
+    /// What a source is asked to make, for one that was added.
+    pub kind: u32 = 0
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    /// How it is turned, as the numbers of a quaternion.
+    pub qx: f32
+    pub qy: f32
+    pub qz: f32
+    pub qw: f32
+}
+```
+
+Where a thing of a square lies now, or one that the game added.
+
+## Noted
+
+```blood
+@derive(std.Json)
+pub struct Noted {
+    pub name: str
+    pub value: str
+}
+```
+
+A value of the game in a square.
+
+## SquareChanges
+
+```blood
+@derive(std.Json)
+pub struct SquareChanges {
+    /// Those that are gone for good.
+    pub taken: Vec<str> = []
+    pub moved: Vec<Lying> = []
+    pub added: Vec<Lying> = []
+    pub values: Vec<Noted> = []
+}
+```
+
+All that was changed in one square, by the ids of its things.
+
+## Region.take
+
+```blood
+pub fn Region.take<S>(mut squares: Region<S>, mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Takes a thing of a square away for good, such as a coin that was picked up. It does not come back with its
+square. Returns whether it was one of a square.
+
+## Region.add
+
+```blood
+pub fn Region.add<S: SquareSource>(
+    mut squares: Region<S>,
+    mut stage: Stage,
+    kind: u32,
+    at: math.Vec3,
+    turn: math.Quat = math.Quat.IDENTITY,
+) -> Option<rubra.core.Entity>
+```
+
+Puts a new thing into the square of a place, which the source makes from `kind`, see `SquareSource.made`.
+It comes back with the square. Nothing when the square is not whole.
+
+## Region.set_value
+
+```blood
+pub fn Region.set_value<S>(mut squares: Region<S>, square: rubra.core.Square, name: str, value: str)
+```
+
+Notes a value of the game in a square, such as that its door is open.
+
+## Region.value
+
+```blood
+pub fn Region.value<S>(squares: Region<S>, square: rubra.core.Square, name: str) -> Option<str>
+```
+
+What was noted under this name in a square.
+
+## Region.restore
+
+```blood
+pub fn Region.restore<S>(mut squares: Region<S>, square: rubra.core.Square, move changes: SquareChanges)
+```
+
+Hands the changes of a saved game back, before the square comes. Those of a square that is there already
+only count when it comes the next time.
+
+## Region.changed
+
+```blood
+pub fn Region.changed<S>(
+    mut squares: Region<S>,
+    stage: Stage,
+) -> Vec<(rubra.core.Square, SquareChanges)>
+```
+
+The squares that were changed since this was asked the last time, with all their changes, for saving. It
+looks where the loose things of the squares that are there lie now.
+
 ## SquareJob
 
 ```blood
@@ -1140,6 +1249,10 @@ pub trait SquareSource {
         square: rubra.core.Square,
         files: [rubra.core.Gathered],
     ) -> SquareThings
+
+    /// What a thing is that the game added with `Region.add`: its body and its look. Where it is does not
+    /// count.
+    fn made(source: Self, square: rubra.core.Square, kind: u32) -> SquareThing
 
     /// What is seen of it from far off.
     fn view(source: Self, square: rubra.core.Square, files: [rubra.core.Gathered]) -> SquareView

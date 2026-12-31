@@ -253,7 +253,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `game.feet` 8b: feet that stand on slopes and stairs, with hips that follow
 - [x] `game.streaming` 18: the squares of a large world come before somebody gets there and go behind them, within the memory that the game allows
 - [x] `game.far-people` 18: people who are far away go on with their day in few and simple steps, and are where they should be when somebody comes near
-- [ ] `game.saves-parts` 18: a saved game keeps only what was changed, for each square
+- [x] `game.saves-parts` 18: a saved game keeps only what was changed, for each square
 
 ## Tools and examples
 

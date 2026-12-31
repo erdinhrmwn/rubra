@@ -27,7 +27,7 @@ priv fn take_pieces<S: SquareSource>(
 }
 
 /// Takes in the next piece of the oldest square that is coming. False when there is none.
-priv fn take_piece<S>(mut squares: Region<S>, mut stage: Stage) -> bool {
+priv fn take_piece<S: SquareSource>(mut squares: Region<S>, mut stage: Stage) -> bool {
     let .Some(coming) = squares.coming.pop_front() else { return false }
     let .Some(at) = slot_of(squares.slots, coming.made.square) else { return true }
     if !coming.made.is_near {
@@ -55,8 +55,9 @@ priv fn take_far(mut slot: Slot, move made: SquareMade) {
 }
 
 /// The land comes first, as all else stands on it.
-priv fn begin_near<S>(mut squares: Region<S>, mut stage: Stage, at: u64, mut coming: Coming) {
+priv fn begin_near<S: SquareSource>(mut squares: Region<S>, mut stage: Stage, at: u64, mut coming: Coming) {
     let near = NearSquare { bytes: coming.made.bytes }
+    apply_changes(squares, squares.slots[at].square, mut coming.made.things)
     let land = std.mem.replace(mut coming.made.land, .None)
     let ground = std.mem.replace(mut coming.made.ground, .None)
     if land is .Some(terrain) && ground is .Some(made) {
@@ -95,14 +96,36 @@ priv fn build_level<S>(mut squares: Region<S>, mut stage: Stage, at: u64, mut co
             let _ = stage.take_away(entity)
             continue
         }
-        arrivals.push(Arrival { entity, square, id: thing.id.clone(), kind: 0, number: .Some(i) })
+        let home = stage.position(entity) ?? math.Vec3.ZERO
+        arrivals.push(Arrival { entity, square, id: thing.id.clone(), kind: 0, number: .Some(i), home })
     }
+    apply_to_level(squares, mut stage, square, mut arrivals)
     stage.came.append_cloned(arrivals)
     if squares.slots[at].near.take() is .Some(near) {
         near.things.append_cloned(arrivals)
         near.level = .Some(move level)
         squares.slots[at].near = .Some(move near)
     }
+}
+
+/// The same for the things of a level, which are built first.
+priv fn apply_to_level<S>(
+    squares: Region<S>,
+    mut stage: Stage,
+    square: rubra.core.Square,
+    mut arrivals: Vec<Arrival>,
+) {
+    let .Some(row) = squares.kept.find_index({ one => one.square == square }) else { return }
+    let changes: view SquareChanges = squares.kept[row].changes
+    for i in 0..arrivals.len() {
+        let id = arrivals[i].id.clone()
+        if changes.taken.contains(id) { let _ = stage.take_away(arrivals[i].entity) }
+        if changes.moved.find_index({ one => one.id == id }) is .Some(at) {
+            let (place, turn) = place_of_lying(changes.moved[at])
+            let _ = stage.put(arrivals[i].entity, place, .Some(turn))
+        }
+    }
+    arrivals.retain({ one => !changes.taken.contains(one.id) })
 }
 
 priv fn note_mistake<S>(mut squares: Region<S>, move why: str) {
@@ -121,7 +144,8 @@ priv fn add_things<S>(mut squares: Region<S>, mut stage: Stage, at: u64, mut com
         let thing: view SquareThing = coming.made.things.things[i]
         let entity = put_thing(mut stage, thing)
         let square = squares.slots[at].square
-        let arrival = Arrival { entity, square, id: thing.id.clone(), kind: thing.kind, number: .None }
+        let id = thing.id.clone()
+        let arrival = Arrival { entity, square, id, kind: thing.kind, number: .None, home: thing.at }
         stage.came.push(arrival.clone())
         near.things.push(move arrival)
     }
@@ -165,6 +189,9 @@ priv fn let_go<S>(mut squares: Region<S>, mut stage: Stage) {
         if squares.slots[i].want == NEAR { continue }
         // What is far has to be there before what is near goes, or there would be a hole.
         if squares.slots[i].want == FAR && squares.slots[i].far.is_none() { continue }
+        if squares.slots[i].near is .Some(one) && one.is_ready && !one.is_going {
+            note_moved(mut squares, stage, i)
+        }
         let .Some(near) = squares.slots[i].near.take() else { continue }
         if near.is_ready && !near.is_going {
             near.is_going = true

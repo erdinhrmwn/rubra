@@ -342,6 +342,24 @@ priv fn frame(
 - What is in `stage.going` is still there until the next `update`, so that the game can keep what was changed.
 - Where there is no second thread, as in a browser, `update` makes one square itself, and that frame takes as long as that.
 
+### Keep what was changed in a square
+
+What a game changes is kept for each square by the ids of its things, while the square is away and for a saved game: `take` for what is gone, `add` for what is new, `set_value` for values of the game, and loose things that lie elsewhere are noted by themselves. `changed` hands over
+the squares that changed since the last time, and `restore` hands a saved one back before its square comes.
+
+```blood
+priv fn keep(
+    mut squares: rubra.scene.Region<rubra.scene.LevelSquares>,
+    mut stage: rubra.scene.Stage,
+    coin: rubra.core.Entity,
+    mut saved: rubra.saves.Parts,
+) needs { rubra.core.Files } fails { rubra.core.FileProblem } {
+    let _ = squares.take(mut stage, coin)
+    for (square, changes) in squares.changed(stage) { saved.put(square.name(), changes) }
+    saved.save()?
+}
+```
+
 ### Let people go on with their day, far away too
 
 `People` know where they are at each hour. Far from everyone they have no body and no map, and are moved about once a second along the gates between squares. Near by they are walkers who are sent, at the very place where the clock had them.

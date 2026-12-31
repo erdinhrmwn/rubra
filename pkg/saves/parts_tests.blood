@@ -1,0 +1,136 @@
+namespace rubra.saves
+
+@derive(Eq, Show, std.Json)
+priv struct SquareSave { coins: u64 = 0, taken: Vec<str> = [] }
+
+/// Files of which only so many writes come through, as when the power goes. What was written and forgotten
+/// is counted as well.
+priv layer Failing(files: rubra.core.MemoryFiles, left: rubra.core.MemoryFiles): rubra.core.Files {
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } {
+        fail rubra.core.FileProblem { file: name.clone(), why: "not asked for in this test" }
+    }
+    fn stamp(name: str) -> u64 { 0 }
+    fn list(folder: str) -> Vec<str> { [] }
+    fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { files.kept(name) }
+    fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } {
+        if !spend(left) { fail rubra.core.FileProblem { file: name.clone(), why: "the power is gone" } }
+        files.put_kept(name, bytes)
+    }
+    fn forget(name: str) fails { rubra.core.FileProblem } {
+        if !spend(left) { fail rubra.core.FileProblem { file: name.clone(), why: "the power is gone" } }
+        files.put_kept(name, [])
+    }
+}
+
+/// The writes that are left, and those that were made.
+@derive(std.Json)
+priv struct Count { left: u64 = 0, made: u64 = 0 }
+
+priv fn count_of(left: rubra.core.MemoryFiles) -> Count {
+    let found = try unpack<Count>(left.kept("left") ?? [], 1)
+    found.ok() ?? Count {}
+}
+
+/// Takes one of the writes that are left, and notes how many were made.
+priv fn spend(left: rubra.core.MemoryFiles) -> bool {
+    let now = count_of(left)
+    if now.left == 0 { return false }
+    left.put_kept("left", pack(Count { left: now.left - 1, made: now.made + 1 }, 1))
+    true
+}
+
+priv fn allow(left: rubra.core.MemoryFiles, writes: u64) {
+    left.put_kept("left", pack(Count { left: writes }, 1))
+}
+
+priv fn written(left: rubra.core.MemoryFiles) -> u64 { count_of(left).made }
+
+priv fn key_of(i: u64) -> str { "x${i % 16}_z${i / 16}" }
+
+test "game.saves-parts: one change in 256 squares writes one small file and the list" {
+    let files = rubra.core.MemoryFiles.new()
+    let left = rubra.core.MemoryFiles.new()
+    provide { Failing(files, left) } {
+        let saved = Parts.open("game", 1)?
+        for i in 0..256u64 { saved.put(key_of(i), SquareSave { coins: i }) }
+        allow(left, 1000)
+        saved.save()?
+        assert written(left) == 257 && saved.keys().len() == 256
+
+        let again = Parts.open("game", 1)?
+        for i in 0..256u64 {
+            assert again.load<SquareSave>(key_of(i))? == .Some(SquareSave { coins: i })
+            again.put(key_of(i), SquareSave { coins: i })
+        }
+        again.put(key_of(70), SquareSave { coins: 1, taken: ["coin3"] })
+        allow(left, 1000)
+        again.save()?
+        // The new file, the list, and the old file that goes afterwards.
+        assert written(left) == 3
+        assert files.kept("game/${key_of(70)}.2").is_some()
+    }
+    files.close()
+    left.close()
+}
+
+test "game.saves-parts: a broken part is told, and the rest loads" {
+    let files = rubra.core.MemoryFiles.new()
+    let left = rubra.core.MemoryFiles.new()
+    provide { Failing(files, left) } {
+        allow(left, 100)
+        let saved = Parts.open("game", 1)?
+        saved.put("a", SquareSave { coins: 1 })
+        saved.put("b", SquareSave { coins: 2 })
+        saved.save()?
+        files.put_kept("game/a.1", std.bytes.of_str("nonsense"))
+        let again = Parts.open("game", 1)?
+        let broken = try again.load<SquareSave>("a")
+        let .Err(why) = broken else { assert false; return }
+        assert why.text().contains("\"a\"")
+        assert again.load<SquareSave>("b")? == .Some(SquareSave { coins: 2 })
+        assert again.load<SquareSave>("c")? == .None
+    }
+    files.close()
+    left.close()
+}
+
+/// The two parts of a saved game, or nothing when it cannot be read as a whole.
+priv fn both() -> Option<(u64, u64, u64)> needs { rubra.core.Files } {
+    let .Some(saved) = (try Parts.open("game", 1)).ok() else { return .None }
+    let .Some(a) = (try saved.load<SquareSave>("a")).ok() else { return .None }
+    let .Some(b) = (try saved.load<SquareSave>("b")).ok() else { return .None }
+    let .Some(c) = (try saved.load<SquareSave>("c")).ok() else { return .None }
+
+    .Some((coins_of(a), coins_of(b), coins_of(c)))
+}
+
+test "game.saves-parts: stopping after each single write leaves a whole saved game" {
+    let old: Option<(u64, u64, u64)> = .Some((1, 2, 0))
+    let new: Option<(u64, u64, u64)> = .Some((10, 0, 30))
+    let states: Vec<Option<(u64, u64, u64)>> = []
+    for writes in 0..8u64 {
+        let files = rubra.core.MemoryFiles.new()
+        let left = rubra.core.MemoryFiles.new()
+        provide { Failing(files, left) } {
+            allow(left, 100)
+            let saved = Parts.open("game", 1)?
+            saved.put("a", SquareSave { coins: 1 })
+            saved.put("b", SquareSave { coins: 2 })
+            saved.save()?
+            saved.put("a", SquareSave { coins: 10 })
+            saved.remove("b")
+            saved.put("c", SquareSave { coins: 30 })
+            allow(left, writes)
+            let _ = try saved.save()
+            states.push(both())
+        }
+        files.close()
+        left.close()
+    }
+    assert states.all({ state => state == old || state == new })
+    assert states[0] == old && states[7] == new
+}
+
+priv fn coins_of(one: Option<SquareSave>) -> u64 {
+    if one is .Some(found) { found.coins } else { 0 }
+}
