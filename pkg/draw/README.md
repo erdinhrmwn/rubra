@@ -60,7 +60,7 @@ pub fn main() -> u8 {
 | Materials | `keep_material` once, and then with every cube, ball or mesh that is made of it: rough or metal, clear coat, light through skin, glow, seen from both sides, with holes |
 | Pictures on them | `keep_file` for PNG, JPEG, WebP and KTX2, `keep_packed` for a KTX2 picture that was read already, or `keep_dots`. Their ids go to `keep_material`: colour, bumps, roughness and metal, shade, glow, reflection and its colour, and coat with its roughness and bumps. A mesh needs no directions for the bumps |
 | Large pictures | KTX2 with BC7 or ASTC stays packed on the card, which takes a quarter of the memory |
-| Shadows | The sun throws them by itself, in two layers by distance. `shadows` has how far they go, how fine and how dark they are |
+| Shadows | The sun throws them by itself, in two layers by distance, or up to four that each go further than the one before and take over softly: `reach` up to 1,000 metres with `layers: 4`. `shadows` has how far they go, how fine and how dark they are |
 | Shadows of lamps | `throws_shadow: true` for a lamp or a spot light. `shadows.lamps` is how many may at once, 4 unless the game says more. Of more, those that light most of what is seen do. A spot light needs one look at the things around it, and a lamp that shines everywhere six |
 | Sky | `sky`: one colour, colours from the ground to the zenith with sun, stars and northern lights, or a picture of the game's own. Things are lit by it, and mirrors show it, blurred on rough ones |
 | Fog | `fog`: by distance in three ways, on the ground, and mixed with the sky |

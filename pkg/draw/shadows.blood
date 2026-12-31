@@ -1,19 +1,29 @@
 /// The shadows of the sun. What is close to the eye has finer ones than what is further away.
 namespace rubra.draw
 
-/// Layers of shadows of the sun, from the finest on. Those of lamps come behind them.
-pub const LAYERS_OF_SHADOWS: u64 = 2
+/// Layers of shadows of the sun at least and at most, from the finest on. Those of lamps come behind those
+/// that are there.
+pub const LEAST_LAYERS_OF_SHADOWS: u64 = 2
+/// More than these would cost more than they give.
+pub const MOST_LAYERS_OF_SHADOWS: u64 = 4
 /// Something up to so many metres behind what is seen, towards the sun, still throws its shadow with its
-/// exact depth. What is further away throws one as well.
+/// exact depth. What is further away throws one as well. In the wider layers further out, hills that are far
+/// behind have to, so it grows with them.
 priv const BEHIND: f32 = 60.0
+/// Where the next layer begins to take over, as a part of how far a layer goes.
+priv const BLEND_FROM: f32 = 0.9
 
 /// How shadows are drawn.
 @derive(Copy)
 pub struct Shadows {
     pub is_on: bool = true
-    /// How far from the eye there are shadows, in metres, and how far the finer layer goes.
+    /// How far from the eye there are shadows, in metres, up to 1,000, and how far the finest layer goes.
     pub reach: f32 = 60.0
     pub fine: f32 = 20.0
+    /// How many layers there are, from 2 to 4. Between `fine` and `reach` each goes further than the one
+    /// before by the same factor, and each takes over from the last one softly. For shadows that are seen far
+    /// off, take 4.
+    pub layers: u64 = 2
     /// Dots along each side of a layer. More are sharper, and take longer.
     pub dots: u64 = 2048
     /// How dark a shadow is: 1 leaves nothing of the light.
@@ -36,13 +46,21 @@ priv struct Layer {
     y: f32
     depth: f32
     radius: f32
+    behind: f32
 }
 
 /// The layer that covers what is seen between two distances from the eye.
 ///
 /// It goes around a ball, so that it stays as large when the eye turns, and it only moves by whole dots. Else
 /// the edges of all shadows would shimmer whenever the eye moves.
-priv fn layer_around(sight: Sight, sun: math.Vec3, near: f32, far: f32, dots: u64) -> Layer {
+priv fn layer_around(
+    sight: Sight,
+    sun: math.Vec3,
+    near: f32,
+    far: f32,
+    dots: u64,
+    is_wide: bool = false,
+) -> Layer {
     let aside = sight.wide * sight.wide + sight.high * sight.high
     let (middle, radius) = ball_around(near, far, aside, sight.is_flat)
     let helper = if std.f32.abs(sun.y) > 0.99 { math.Vec3.X } else { math.Vec3.Y }
@@ -58,7 +76,46 @@ priv fn layer_around(sight: Sight, sun: math.Vec3, near: f32, far: f32, dots: u6
         y: std.f32.floor(at.dot(up) / dot) * dot
         depth: at.dot(sun)
         radius
+        behind: if is_wide { std.f32.max(BEHIND, radius) } else { BEHIND }
     }
+}
+
+/// How many layers these shadows have.
+priv fn count_of_layers(shadows: Shadows) -> u64 {
+    std.num.clamp(shadows.layers, LEAST_LAYERS_OF_SHADOWS, MOST_LAYERS_OF_SHADOWS)
+}
+
+/// How far each layer goes. What there are none of goes as far as the last one.
+priv fn shadow_edges(shadows: Shadows) -> [f32; 4] {
+    let count = count_of_layers(shadows)
+    let fine = std.f32.min(shadows.fine, shadows.reach)
+    let least = std.f32.max(fine, shadows.reach * 0.001)
+    let edges: [f32; 4] = [shadows.reach, shadows.reach, shadows.reach, shadows.reach]
+    edges[0] = fine
+    for i in 1..count - 1 {
+        let part = i.to_f32() / (count - 1).to_f32()
+        edges[i] = least * std.f32.pow(shadows.reach / least, part)
+    }
+    edges
+}
+
+/// The layers, of which the first `count_of_layers` are used and the rest are the last one again.
+priv fn layers_of(sight: Sight, sun: math.Vec3, near: f32, shadows: Shadows) -> [Layer; 4] {
+    let count = count_of_layers(shadows)
+    let edges = shadow_edges(shadows)
+    let dots = std.num.max(shadows.dots, 1)
+    let first = layer_around(sight, sun, near, edges[0], dots)
+    let layers: [Layer; 4] = [first, first, first, first]
+    for i in 1..4u64 {
+        if i >= count {
+            layers[i] = layers[i - 1]
+            continue
+        }
+        // Where two layers blend, the further one has to hold what the nearer one holds at its end.
+        let begins = if count > 2 { edges[i - 1] * BLEND_FROM } else { edges[i - 1] }
+        layers[i] = layer_around(sight, sun, begins, edges[i], dots, i >= 2)
+    }
+    layers
 }
 
 /// How far from the eye the middle of the smallest ball is that holds everything seen between two distances,
@@ -88,9 +145,9 @@ priv fn view_from_sun(mut view: ShadowView, picture: Picture, number: u64, layer
 /// The matrix that takes a place to a layer: across and up from -1 to 1, and away from the sun from 0 to 1.
 priv fn push_layer(mut numbers: Vec<f32>, layer: Layer) {
     let size = 1.0 / layer.radius
-    let deep = 1.0 / (2.0 * layer.radius + BEHIND)
+    let deep = 1.0 / (2.0 * layer.radius + layer.behind)
     let (r, u, w) = (layer.right.scale(size), layer.up.scale(size), layer.way.scale(deep))
-    let begin = layer.depth - layer.radius - BEHIND
+    let begin = layer.depth - layer.radius - layer.behind
     push_all(mut numbers, [r.x, u.x, w.x, 0.0, r.y, u.y, w.y, 0.0, r.z, u.z, w.z, 0.0])
     push_all(mut numbers, [-layer.x * size, -layer.y * size, -begin * deep, 1.0])
 }

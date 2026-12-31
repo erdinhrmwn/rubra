@@ -2110,13 +2110,22 @@ pub fn Picture.kept_poses(picture: Picture) -> [f32] from { picture }
 All poses of this frame one after the other, for the package that draws. `Batch.poses` says where that of
 each thing begins, in fours.
 
-## LAYERS_OF_SHADOWS
+## LEAST_LAYERS_OF_SHADOWS
 
 ```blood
-pub const LAYERS_OF_SHADOWS: u64 = 2
+pub const LEAST_LAYERS_OF_SHADOWS: u64 = 2
 ```
 
-Layers of shadows of the sun, from the finest on. Those of lamps come behind them.
+Layers of shadows of the sun at least and at most, from the finest on. Those of lamps come behind those
+that are there.
+
+## MOST_LAYERS_OF_SHADOWS
+
+```blood
+pub const MOST_LAYERS_OF_SHADOWS: u64 = 4
+```
+
+More than these would cost more than they give.
 
 ## Shadows
 
@@ -2124,9 +2133,13 @@ Layers of shadows of the sun, from the finest on. Those of lamps come behind the
 @derive(Copy)
 pub struct Shadows {
     pub is_on: bool = true
-    /// How far from the eye there are shadows, in metres, and how far the finer layer goes.
+    /// How far from the eye there are shadows, in metres, up to 1,000, and how far the finest layer goes.
     pub reach: f32 = 60.0
     pub fine: f32 = 20.0
+    /// How many layers there are, from 2 to 4. Between `fine` and `reach` each goes further than the one
+    /// before by the same factor, and each takes over from the last one softly. For shadows that are seen far
+    /// off, take 4.
+    pub layers: u64 = 2
     /// Dots along each side of a layer. More are sharper, and take longer.
     pub dots: u64 = 2048
     /// How dark a shadow is: 1 leaves nothing of the light.
