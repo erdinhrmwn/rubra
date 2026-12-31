@@ -98,6 +98,8 @@ pub fn Parts.put<T: std.Json>(mut parts: Parts, key: str, value: T)
 ```
 
 Says what a part is from now on. It is written by the next `save`, when it is another one than before.
+A value that could not be read again, such as one with a number that is none, makes `save` fail until
+this part is put anew or removed.
 
 ## Parts.remove
 
@@ -221,7 +223,8 @@ pub fn save<T: std.Json>(
 ```
 
 Keeps a value under a name, such as `"worlds/first"`. The save before stays beside it, as long as it is
-whole. When this fails, the last good save can still be loaded.
+whole, and one of a later version of the game is not pushed out by an older one. When this fails, the last
+good save can still be loaded.
 
 A value that could not be read again, such as one with a number that is none, is refused in place of kept.
 

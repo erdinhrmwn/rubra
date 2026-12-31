@@ -32,6 +32,8 @@ pub struct Parts {
     priv known: Map<str, Vec<u8>>
     /// What the next save writes, and takes away where it is nothing.
     priv waiting: Map<str, Option<Vec<u8>>>
+    /// Parts that were put and could not be read again, with the reason. Nothing is saved while there is one.
+    priv unreadable: Map<str, str>
 }
 
 /// The saved game of this name, such as `"worlds/first"`. There is nothing in it when it was never saved. It
@@ -44,12 +46,15 @@ pub fn Parts.open(name: str, version: u64) -> Parts needs { rubra.core.Files } f
         files: Map.new()
         known: Map.new()
         waiting: Map.new()
+        unreadable: Map.new()
     }
     let kept = rubra.core.Files.recall("$name/$LIST_OF_PARTS") catch {
         problem => fail .Damaged("it cannot be read, as ${problem.why}")
     }
     let .Some(bytes) = kept else { return parts }
     let listing = unpack<Listing>(bytes, version)?
+    // The next save counts on from here, and could not from the last number.
+    if listing.serial == std.u64.MAX { fail .Damaged("its list of parts counts too far") }
     parts.serial = listing.serial
     for entry in listing.parts {
         let _ = parts.files.insert(entry.key.clone(), entry.filing.serial)
@@ -96,14 +101,24 @@ pub fn Parts.load<T: std.Json>(
 }
 
 /// Says what a part is from now on. It is written by the next `save`, when it is another one than before.
+/// A value that could not be read again, such as one with a number that is none, makes `save` fail until
+/// this part is put anew or removed.
 pub fn Parts.put<T: std.Json>(mut parts: Parts, key: str, value: T) {
     let bytes = pack(value, parts.version)
+    let _ = parts.unreadable.remove(key)
     if !parts.waiting.contains(key) && parts.known.lookup(key) is .Some(before) && before == bytes { return }
+    let _ = unpack<T>(bytes, parts.version) catch {
+        refused => {
+            let _ = parts.unreadable.insert(key.clone(), "it could not be read again: ${refused.text()}")
+            return
+        }
+    }
     let _ = parts.waiting.insert(key.clone(), .Some(bytes))
 }
 
 /// Takes a part out of the saved game, by the next `save`.
 pub fn Parts.remove(mut parts: Parts, key: str) {
+    let _ = parts.unreadable.remove(key)
     if parts.files.contains(key) {
         let _ = parts.waiting.insert(key.clone(), .None)
     } else {
@@ -114,6 +129,10 @@ pub fn Parts.remove(mut parts: Parts, key: str) {
 /// Writes what changed since the last time. When it fails, the game that was saved before is whole, and
 /// calling it again writes the same once more.
 pub fn Parts.save(mut parts: Parts) needs { rubra.core.Files } fails { rubra.core.FileProblem } {
+    for key in parts.unreadable.keys_view() {
+        let why = parts.unreadable.lookup(key) ?? ""
+        fail rubra.core.FileProblem { file: "${parts.name}/$key", why }
+    }
     if parts.waiting.is_empty() { return }
     rubra.core.check_name("${parts.name}/$LIST_OF_PARTS")?
     let serial = parts.serial + 1

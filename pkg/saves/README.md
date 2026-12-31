@@ -46,7 +46,7 @@ priv fn go_on() -> (Progress, str) needs { rubra.core.Files } {
 }
 ```
 
-The save before the newest stays beside it, as `progress.before`. When the computer stops in the middle of writing, that one is used, and `lost` says why. A damaged save never pushes out the good one before it.
+The save before the newest stays beside it, as `progress.before`. When the computer stops in the middle of writing, that one is used, and `lost` says why. A damaged save never pushes out the good one before it. Nor does an older build of the game, which cannot read what a later one saved, push out the last of that.
 Things of a level are saved by their id, such as `quay`, and never by an entity, whose number is another one the next time.
 
 A game that has a usual value for the first time needs only one call. It never fails, and `lost` is there whenever a save could not be used:
@@ -161,7 +161,7 @@ Blood brings all of that. A game calls it directly, and the tests here show that
 ### Save a large world in parts
 
 `Parts` is a saved game of many parts, such as one for each square of a large world. `save` writes only the parts that changed, each to a file of its own, and last the list that names them. So when the power goes in the middle of it, the game that was saved
-before is still there as a whole, or the new one is. A part that is damaged is told by its key, and all others load.
+before is still there as a whole, or the new one is. A part that is damaged is told by its key, and all others load. A part with a number that is none makes `save` fail, and the game saved before stays.
 
 ```blood
 priv fn keep_coins(taken: Vec<str>) needs { rubra.core.Files } fails { rubra.saves.Refused, rubra.core.FileProblem } {
