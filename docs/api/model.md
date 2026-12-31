@@ -1169,6 +1169,21 @@ pub fn PackedPicture.of_dots(
 Packs dots of 4 bytes each, row after row from the upper left, as BC7 with every smaller size down to one
 dot. Cards in desktop computers read that as it is.
 
+## PictureMeaning.smaller
+
+```blood
+pub fn PictureMeaning.smaller(
+    meaning: PictureMeaning,
+    dots: [u8],
+    w: u32,
+    h: u32,
+    next_w: u32,
+    next_h: u32,
+) -> Vec<u8> requires next_w > 0 && next_h > 0 && next_w <= w && next_h <= h
+```
+
+The same picture with fewer dots. Each is the mean of all that it covers, mixed as `meaning` says.
+
 ## Move
 
 ```blood

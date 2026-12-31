@@ -1,0 +1,223 @@
+/// Making the files of a game ready: pictures for the card, sounds packed, and what only Blender reads turned
+/// into models. Sources are never changed. What comes out lies in a folder of its own under the same names,
+/// and only what differs from the last time is made again.
+namespace tools
+
+priv const READY: str = "dist/ready"
+/// The note beside the ready files of what each was made from.
+priv const MADE: str = "made.toml"
+/// Counted up whenever the same source would give other bytes, so that all is made again.
+priv const MAKER: str = "1"
+/// What is read before anything of it is made, so that the memory stays small.
+priv const AT_ONCE: u64 = 16
+
+/// What a run of the maker has done.
+pub struct Report {
+    /// The names of what was made anew.
+    pub made: Vec<str>
+    /// What went wrong, one line for each file.
+    pub told: Vec<str>
+    /// How many ready files were taken away, as they have no source any more.
+    pub removed: u64 = 0
+    /// How many bytes the sources of what was made have, and what came out of them.
+    pub before: u64 = 0
+    pub after: u64 = 0
+    /// How many files the game has.
+    pub files: u64 = 0
+}
+
+/// The folder where a game lies ready for a system: `mac`, `web`, or `play` for what `rubra play` needs.
+priv fn ready_folder(name: str, system: str) -> str { "$READY/$name/$system" }
+
+/// Makes the ready files of the game in `place` in the folder `out`, and says in one line what was done.
+/// With `only_foreign` it makes only what no game can read, and nothing else lies in `out`.
+priv fn make_ready(
+    place: str,
+    out: str,
+    only_foreign: bool = false,
+) -> Report needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let all = files_to_share(place)?
+    let report = Report { made: [], told: [] }
+    let settings = settings_of(place, all, mut report.told)?
+    let meanings = meanings_in_models(place, all)
+    make_folder(out)?
+
+    let old = noted_in(out)
+    let noted: Map<str, str> = Map.new()
+    let wanted: Set<str> = Set.new<str>()
+    let due: Vec<Due> = []
+    for source in all {
+        if is_settings(source, all) { continue }
+        let sort = sort_of(source)
+        if only_foreign && sort != .Foreign { continue }
+        let name = if sort == .Foreign { as_glb(source) } else { source.clone() }
+        if name != source && all.contains(name) {
+            report.told.push("$source: left out, as $name lies beside it and is taken")
+            continue
+        }
+        report.files += 1
+        wanted.insert(name.clone())
+        let own = settings.lookup(source) ?? Settings {}
+        let meaning = meanings.lookup(source)
+        let bytes = std.sys.Fs.read("$place/$source") catch {
+            _ => fail Stop { why: "cannot read $place/$source" }
+        }
+        let key = key_of(bytes, own, meaning)
+        if old.lookup(name) == .Some(key.clone()) && exists("$out/$name") {
+            noted.insert(name, key)
+            continue
+        }
+        due.push(Due { source: source.clone(), name, key, own, meaning, sort })
+    }
+
+    let from = 0u64
+    while from < due.len() {
+        let to = std.num.min(from + AT_ONCE, due.len())
+        make_some(place, out, due[from..to], mut noted, mut report)?
+        from = to
+    }
+    report.removed = remove_others(out, wanted)?
+    note_down(out, noted)?
+    say_done(out, report)
+    report
+}
+
+/// A file that has to be made.
+priv struct Due {
+    source: str
+    name: str
+    key: str
+    own: Settings
+    meaning: Option<rubra.model.PictureMeaning>
+    sort: Sort
+}
+
+priv fn key_of(bytes: [u8], own: Settings, meaning: Option<rubra.model.PictureMeaning>) -> str {
+    let said = "$MAKER|${own.written}|${shown_meaning(meaning)}|"
+    let hash = std.hash.Blake3.new()
+    hash.update(std.bytes.of_str(said))
+    hash.update(bytes)
+    std.enc.hex_str(hash.finish())
+}
+
+priv fn shown_meaning(meaning: Option<rubra.model.PictureMeaning>) -> str {
+    let .Some(one) = meaning else { return "" }
+    match one {
+        .Flat => "flat"
+        .Surface => "surface"
+        .Bumps => "bumps"
+        .Numbers => "numbers"
+    }
+}
+
+/// Makes these files, the reading and writing one after another and the packing all at once.
+priv fn make_some(
+    place: str,
+    out: str,
+    due: [Due],
+    mut noted: Map<str, str>,
+    mut report: Report,
+) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let jobs: Vec<Job> = []
+    for one in due {
+        let path = "$place/${one.source}"
+        let bytes = if one.sort == .Foreign {
+            match try through_blender(path, one.own) {
+                .Ok(glb) => move glb
+                .Err(why) => {
+                    report.told.push("${one.source}: ${why.why}")
+                    continue
+                }
+            }
+        } else {
+            std.sys.Fs.read(path) catch { _ => fail Stop { why: "cannot read $path" } }
+        }
+        let size = std.sys.Fs.stat(path) catch { _ => fail Stop { why: "cannot look at $path" } }
+        jobs.push(Job {
+            source: one.source.clone()
+            name: one.name.clone()
+            key: one.key.clone()
+            own: one.own.clone()
+            meaning: one.meaning
+            sort: one.sort
+            bytes
+            size: size.len
+        })
+    }
+    let done = std.tasks.par_map(jobs, converted)
+    for result in done {
+        let path = "$out/${result.name}"
+        make_folder(std.path.parent(path) ?? ".")?
+        // Written beside it and then put in its place, so that no half of a file is ever there.
+        std.sys.Fs.write("$path.part", result.bytes) catch { _ => fail Stop { why: "cannot write $path" } }
+        std.sys.Fs.rename("$path.part", path) catch { _ => fail Stop { why: "cannot write $path" } }
+        if result.why.is_empty() {
+            noted.insert(result.name.clone(), result.key.clone())
+            report.made.push(result.name.clone())
+            report.before += result.size
+            report.after += result.bytes.len()
+        } else {
+            report.told.push("${result.source}: ${result.why}")
+        }
+    }
+}
+
+/// Takes away every ready file that nothing wants, and returns how many.
+priv fn remove_others(out: str, wanted: Set<str>) -> u64 needs { std.sys.Host } fails { Stop } {
+    let gone = 0u64
+    for file in all_below(out, "")? {
+        if file == MADE || wanted.contains(file) { continue }
+        std.sys.Fs.remove("$out/$file") catch { _ => fail Stop { why: "cannot take $out/$file away" } }
+        if !file.ends_with(".part") { gone += 1 }
+    }
+    gone
+}
+
+priv fn noted_in(out: str) -> Map<str, str> needs { std.sys.Fs } {
+    let noted: Map<str, str> = Map.new()
+    let text: str = std.sys.Fs.read_text("$out/$MADE") ?? ""
+    let .Ok(.Table(entries)) = try toml.parse(text) else { return noted }
+    for entry in entries {
+        if entry.value is .Str(key) { noted.insert(entry.key.clone(), key.clone()) }
+    }
+    noted
+}
+
+priv fn note_down(out: str, noted: Map<str, str>) needs { std.sys.Fs } fails { Stop } {
+    let names: Vec<str> = [ name.clone() for name in noted.keys_view() ]
+    names.sort()
+    let text = std.bytes.Bytes.new()
+    text.push_str("# What each ready file was made from. It is written by `rubra`.\n")
+    for name in names {
+        toml.write_toml_basic_str(mut text, name)
+        text.push_str(" = ")
+        toml.write_toml_basic_str(mut text, noted.lookup(name) ?? "")
+        text.push_str("\n")
+    }
+    let path = "$out/$MADE"
+    std.sys.Fs.write("$path.part", std.bytes.Bytes.into_vec(move text)) catch {
+        _ => fail Stop { why: "cannot write $path" }
+    }
+    std.sys.Fs.rename("$path.part", path) catch { _ => fail Stop { why: "cannot write $path" } }
+}
+
+priv fn say_done(out: str, report: Report) needs { std.sys.Stdio } {
+    for line in report.told { say(line) }
+    let sizes = if report.before == 0 {
+        ""
+    } else {
+        ", ${shown_size(report.before)} -> ${shown_size(report.after)}"
+    }
+    let gone = if report.removed == 0 { "" } else { ", ${report.removed} taken away" }
+    say("ready in $out: ${report.made.len()} of ${report.files} files made$sizes$gone")
+}
+
+/// Makes a game ready in `out`, and returns the files that go to players, by their names there.
+priv fn ready_files(
+    place: str,
+    out: str,
+) -> Vec<str> needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let _ = make_ready(place, out)?
+    let all = all_below(out, "")?
+    [ file.clone() for file in all if file != MADE ]
+}

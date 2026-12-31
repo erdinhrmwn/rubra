@@ -279,10 +279,10 @@ What neither of the two engines had. It lies in `tools/`.
 - [ ] `tool.export-phones` 11: the same for the App Store and the Play Store, signed
 - [ ] `tool.crash-notes` 13: when a game stops at once, a file on the computer of the player says where in the game, on which system and in which version. It names no person and is sent by
       nobody but the player, who is shown where it lies
-- [ ] `tool.import` 14: pictures, models and sounds in the folder of a game are made ready by themselves, only those that changed, with settings that are kept beside them. Models come as glTF or OBJ; whatever
+- [x] `tool.import` 14: pictures, models and sounds in the folder of a game are made ready by themselves, only those that changed, with settings that are kept beside them. Models come as glTF or OBJ; whatever
       else there is goes through Blender first
 - [ ] `tool.atlas` 14: many small pictures packed into a few large ones, without a change to the game
-- [ ] `tool.packing` 14: pictures and sounds packed in the way that suits each system
+- [x] `tool.packing` 14: pictures and sounds packed in the way that suits each system
 - [ ] `tool.editor-view` 15: the level in a window: looking around, choosing, moving, turning and sizing things, with a grid to snap to
 - [ ] `tool.editor-things` 15: a tree of all things, and what can be set on the chosen one, from `game.properties`
 - [ ] `tool.editor-prefabs` 15: making, placing and changing prefabs, and seeing what differs from the first one

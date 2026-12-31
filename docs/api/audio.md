@@ -56,6 +56,15 @@ pub fn Clip.seconds(clip: Clip) -> f32
 
 How long it is, in seconds.
 
+## Clip.at_rate
+
+```blood
+pub fn Clip.at_rate(clip: Clip, rate: u32) -> Clip requires rate > 0
+```
+
+The same clip with another number of samples in a second. It sounds as long and as high as before. What is
+too high for the lower rate is taken out.
+
 ## Bus
 
 ```blood

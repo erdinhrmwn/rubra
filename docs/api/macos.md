@@ -135,6 +135,8 @@ pub struct Folders {
     /// What the game keeps. It is made when something is kept for the first time, and empty when this Mac has
     /// no place for it.
     pub data: str
+    /// Where a file of the game is looked for when it is not in `game`, or nothing.
+    pub ready: str = ""
 }
 ```
 
@@ -160,6 +162,8 @@ pub shareable service Surroundings {
     fn game() -> Option<str>
     /// The folder of the player.
     fn home() -> Option<str>
+    /// The folder that `RUBRA_READY` names.
+    fn ready() -> Option<str>
 }
 ```
 
@@ -180,6 +184,7 @@ Reading it is safe on any thread, as nothing in a game ever changes it.
 pub layer AsStarted: Surroundings needs { Started } {
     fn game() -> Option<str> { Started.named(c"RUBRA_GAME") }
     fn home() -> Option<str> { Started.named(c"HOME") }
+    fn ready() -> Option<str> { Started.named(c"RUBRA_READY") }
 }
 ```
 
@@ -192,9 +197,9 @@ pub layer GameFiles: rubra.core.Files needs {
     std.sys.Fs, std.sys.Process, std.sys.Stdio, Surroundings
 } {
     let own: Folders = own_folders()
-    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(own.game, name)? }
-    fn stamp(name: str) -> u64 { stamp_in(own.game, name) }
-    fn list(folder: str) -> Vec<str> { list_in(own.game, folder) }
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(folder_with(own, name), name)? }
+    fn stamp(name: str) -> u64 { stamp_in(folder_with(own, name), name) }
+    fn list(folder: str) -> Vec<str> { list_both(own, folder) }
     fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { recall_in(own.data, name)? }
     fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } { keep_in(own.data, name, bytes)? }
     fn forget(name: str) fails { rubra.core.FileProblem } { forget_in(own.data, name)? }
@@ -207,9 +212,9 @@ The service for files on a Mac, for this game. It is a part of `Host`.
 
 ```blood
 pub layer FilesIn(own: Folders): rubra.core.Files needs { std.sys.Fs, std.sys.Stdio } {
-    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(own.game, name)? }
-    fn stamp(name: str) -> u64 { stamp_in(own.game, name) }
-    fn list(folder: str) -> Vec<str> { list_in(own.game, folder) }
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(folder_with(own, name), name)? }
+    fn stamp(name: str) -> u64 { stamp_in(folder_with(own, name), name) }
+    fn list(folder: str) -> Vec<str> { list_both(own, folder) }
     fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { recall_in(own.data, name)? }
     fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } { keep_in(own.data, name, bytes)? }
     fn forget(name: str) fails { rubra.core.FileProblem } { forget_in(own.data, name)? }

@@ -1,0 +1,295 @@
+namespace tools
+
+/// A picture of 16 by 16 dots with waves, which a PNG cannot make much smaller.
+priv fn test_picture(seed: u64, wide: u32 = 16) -> Vec<u8> fails { image.Error } {
+    let chance = rubra.core.Random.new(seed)
+    let pixels: Vec<u8> = []
+    for _ in 0..wide.to_u64() * wide.to_u64() {
+        for _ in 0..3u64 { pixels.push(chance.below(32).to_u8() * 8) }
+        pixels.push(255)
+    }
+    image.png_encode(image.Image { w: wide, h: wide, pixels })?
+}
+
+/// A WAV of 16 bits with one channel.
+priv fn test_sound(frames: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("RIFF")
+    out.push_u32_le((36 + frames * 2).to_u32())
+    out.push_str("WAVEfmt ")
+    for number in [16u32, 0x0001_0001, 48_000, 96_000, 0x0010_0002] { out.push_u32_le(number) }
+    out.push_str("data")
+    out.push_u32_le((frames * 2).to_u32())
+    for i in 0..frames { out.push_u16_le((i % 100 * 300).to_u16()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn put(folder: str, name: str, bytes: [u8]) needs { std.sys.Host } fails { std.sys.IoError } {
+    let path = "$folder/$name"
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    std.sys.Fs.write(path, bytes.to_vec())?
+}
+
+priv fn text_of(folder: str, name: str, text: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    put(folder, name, std.bytes.of_str(text))?
+}
+
+priv fn holds(path: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(path) ?? [] }
+
+priv fn sorted(names: [str]) -> Vec<str> {
+    let out = [ name.clone() for name in names ]
+    out.sort()
+    out
+}
+
+test "tool.import: only what differs is made again, and what has no source goes" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rubra-ready")?
+        let (game, out) = ("${temp.path()}/game", "${temp.path()}/ready")
+        defer std.r#test.TempDir.close_quiet(move temp)
+        put(game, "pictures/a wall.png", test_picture(1)?)?
+        put(game, "pictures/floor.png", test_picture(2)?)?
+        put(game, "sounds/coin.wav", test_sound(4800))?
+        text_of(game, "levels/one.txt", "a level")?
+        text_of(game, "README.md", "not shared")?
+
+        provide { std.tasks.PoolTasks } {
+            let first = make_ready(game, out)?
+            assert first.made.len() == 4 && first.files == 4 && first.told.is_empty()
+            assert exists("$out/made.toml") && !exists("$out/README.md")
+            assert holds("$out/levels/one.txt") == std.bytes.of_str("a level")
+            assert holds("$out/sounds/coin.wav")[0..4] == b"qoaf"
+            assert first.after < first.before
+
+            assert make_ready(game, out)?.made.is_empty()
+
+            put(game, "pictures/floor.png", test_picture(3)?)?
+            assert make_ready(game, out)?.made == ["pictures/floor.png"]
+
+            text_of(game, "pictures/a wall.png.toml", "use = \"surface\"\n")?
+            let again = make_ready(game, out)?
+            assert again.made == ["pictures/a wall.png"] && again.told.is_empty()
+            assert rubra.model.PictureKind.of(holds("$out/pictures/a wall.png")) == .Some(.Ktx2)
+            assert !exists("$out/pictures/a wall.png.toml")
+
+            std.sys.Fs.remove("$game/pictures/floor.png")?
+            let after = make_ready(game, out)?
+            assert after.removed == 1 && after.made.is_empty() && !exists("$out/pictures/floor.png")
+            // Made again when the ready file was lost.
+            std.sys.Fs.remove("$out/sounds/coin.wav")?
+            assert make_ready(game, out)?.made == ["sounds/coin.wav"]
+            assert ready_files(game, out)? == ["levels/one.txt", "pictures/a wall.png", "sounds/coin.wav"]
+        }
+    }
+}
+
+test "tool.import: a broken file is told and the rest is made, as is a wrong word in settings" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rubra-broken")?
+        let (game, out) = ("${temp.path()}/game", "${temp.path()}/ready")
+        defer std.r#test.TempDir.close_quiet(move temp)
+        text_of(game, "broken.png", "no picture")?
+        put(game, "good.png", test_picture(1)?)?
+        text_of(game, "good.png.toml", "color = 1\n")?
+        text_of(game, "gone.png.toml", "pack = false\n")?
+
+        provide { std.tasks.PoolTasks } {
+            let report = make_ready(game, out)?
+            assert report.made == ["good.png"] && report.told.len() == 3
+            let told = std.text.join(sorted(report.told), "\n")
+            assert told.contains("broken.png: this is no picture")
+            assert told.contains("good.png.toml: `color` is not known here, and these are: use, pack")
+            assert told.contains("gone.png.toml: there is no file gone.png beside it")
+            // It goes on as it is, and is told again the next time.
+            assert holds("$out/broken.png") == std.bytes.of_str("no picture")
+            assert make_ready(game, out)?.told.len() == 3
+        }
+    }
+}
+
+test "tool.import: settings leave a file as it is, make it smaller and give a sound another rate" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rubra-settings")?
+        let (game, out) = ("${temp.path()}/game", "${temp.path()}/ready")
+        defer std.r#test.TempDir.close_quiet(move temp)
+        put(game, "big.png", test_picture(1, 64)?)?
+        text_of(game, "big.png.toml", "largest = 16\n")?
+        put(game, "kept.wav", test_sound(4800))?
+        text_of(game, "kept.wav.toml", "pack = false\n")?
+        put(game, "slow.wav", test_sound(4800))?
+        text_of(game, "slow.wav.toml", "rate = 24000\n")?
+
+        provide { std.tasks.PoolTasks } {
+            assert make_ready(game, out)?.told.is_empty()
+            let small = image.decode(holds("$out/big.png"), image.Caps {})?
+            assert small.w == 16 && small.h == 16
+            assert holds("$out/kept.wav") == test_sound(4800)
+            let slow = rubra.audio.Stream.open(holds("$out/slow.wav"))?
+            assert slow.rate() == 24_000 && slow.frames() == 2400
+        }
+    }
+}
+
+/// A GLB of one triangle whose material has a colour and bumps, both pictures inside of it.
+priv fn test_model(picture: [u8]) -> Vec<u8> {
+    let bin: Vec<u8> = []
+    for number in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        let bits = number.to_bits()
+        for i in 0..4u32 { bin.push((bits >> (i * 8)).to_u8()) }
+    }
+    let long = picture.len()
+    for byte in picture { bin.push(byte) }
+    let second = bin.len()
+    for byte in picture { bin.push(byte) }
+    let json = """
+    {"asset":{"version":"2.0"},"buffers":[{"byteLength":${bin.len()}}],
+    "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},
+    {"buffer":0,"byteOffset":36,"byteLength":$long},{"buffer":0,"byteOffset":$second,"byteLength":$long}],
+    "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+    "images":[{"bufferView":1,"mimeType":"image/png"},{"bufferView":2,"mimeType":"image/png"}],
+    "textures":[{"source":0},{"source":1}],
+    "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"normalTexture":{"index":1}}],
+    "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+    "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0}
+    """
+    glb_of(std.bytes.of_str(json), bin)
+}
+
+test "tool.import: pictures in a model are packed by what their material does with them" {
+    let made = model_ready(test_model(test_picture(1)?), Settings {})
+    let .Ok(packed) = made else {
+        assert false
+        return
+    }
+    let model = rubra.model.read(packed)?
+    assert model.meshes.len() == 1 && model.pictures.len() == 2
+    let colour = rubra.model.read_packed_picture(model.pictures[0].bytes)?
+    let bumps = rubra.model.read_packed_picture(model.pictures[1].bytes)?
+    assert colour.form == .Bc7 && colour.is_for_eyes && !bumps.is_for_eyes
+    assert model.meshes[0].positions.len() == 3
+}
+
+test "tool.import: a picture that a model names beside it gets its use from the material" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rubra-beside")?
+        let (game, out) = ("${temp.path()}/game", "${temp.path()}/ready")
+        defer std.r#test.TempDir.close_quiet(move temp)
+        put(game, "models/skin.png", test_picture(1)?)?
+        let json = """
+        {"asset":{"version":"2.0"},"images":[{"uri":"skin.png"}],"textures":[{"source":0}],
+        "materials":[{"normalTexture":{"index":0}}]}
+        """
+        text_of(game, "models/thing.gltf", json)?
+        provide { std.tasks.PoolTasks } {
+            assert make_ready(game, out)?.told.is_empty()
+        }
+        let skin = rubra.model.read_packed_picture(holds("$out/models/skin.png"))?
+        assert !skin.is_for_eyes
+    }
+}
+
+/// Lets Blender save a cube in a collection of its own.
+priv const SAVE_CUBE: str = """
+import bpy, sys
+path = sys.argv[sys.argv.index("--") + 1]
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.mesh.primitive_cube_add()
+cube = bpy.context.object
+group = bpy.data.collections.new("Wanted")
+bpy.context.scene.collection.children.link(group)
+group.objects.link(cube)
+bpy.ops.mesh.primitive_uv_sphere_add()
+bpy.ops.wm.save_as_mainfile(filepath=path)
+"""
+
+test "tool.import: a .blend becomes a .glb with only the collection that is named" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rubra-blend")?
+        let (game, out) = ("${temp.path()}/game", "${temp.path()}/ready")
+        defer std.r#test.TempDir.close_quiet(move temp)
+        text_of(game, "a box.blend", "no .blend at all")?
+
+        provide { std.tasks.PoolTasks } {
+            // With Blender or without it, the file that could not be turned into a model is named.
+            let bad = make_ready(game, out, true)?
+            assert bad.made.is_empty() && bad.told.len() == 1 && bad.told[0].starts_with("a box.blend: ")
+            if blender() is .Some(program) {
+                try_blend(program, game, out)?
+            } else {
+                say("tool.import: there is no Blender here, so a whole .blend was not tried")
+            }
+        }
+    }
+}
+
+priv fn try_blend(
+    program: str,
+    game: str,
+    out: str,
+) needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, Stop, rubra.model.Refused } {
+    let save = command_of([
+        program.clone(), "--background", "--factory-startup", "--python-expr", SAVE_CUBE.clone(), "--"
+        "$game/a box.blend"
+    ])
+    std.sys.Process.run_status(save)?
+    text_of(game, "a box.blend.toml", "only = \"Wanted\"\n")?
+    let report = make_ready(game, out, true)?
+    assert report.made == ["a box.glb"] && report.told.is_empty()
+    let model = rubra.model.read(holds("$out/a box.glb"))?
+    assert model.parts.len() == 1
+    assert make_ready(game, out, true)?.made.is_empty()
+    text_of(game, "a box.blend.toml", "only = \"Nothing\"\n")?
+    let wrong = make_ready(game, out, true)?
+    assert wrong.told.len() == 1 && wrong.told[0].contains("there is no collection called Nothing")
+}
+
+/// A FLAC with notes that say which part is repeated, in the place of those that it had. The facts about
+/// the stream are the first block and take 34 bytes.
+priv fn with_repeat(flac: [u8]) -> Vec<u8> {
+    let notes = std.bytes.Bytes.new()
+    notes.push_u32_le(0)
+    notes.push_u32_le(2)
+    for note in ["LOOPSTART=100", "LOOPLENGTH=200"] {
+        notes.push_u32_le(note.len().to_u32())
+        notes.push_str(note)
+    }
+    // Where the sound begins: after each block, up to the one that says that it is the last.
+    let sound = 4u64
+    while true {
+        let is_last = flac[sound] >= 0x80
+        let long = flac[sound + 1].to_u64() << 16 | flac[sound + 2].to_u64() << 8 | flac[sound + 3].to_u64()
+        sound += 4 + long
+        if is_last { break }
+    }
+    let out: Vec<u8> = []
+    for byte in flac[0..4 + 4 + 34] { out.push(byte) }
+    out[4] = 0
+    out.push(0x84)
+    for shift in [16u64, 8, 0] { out.push((notes.len() >> shift).to_u8()) }
+    for byte in notes.view_of() { out.push(byte) }
+    for byte in flac[sound..] { out.push(byte) }
+    out
+}
+
+test "tool.packing: sounds become QOA when that is smaller, but for one that says what to repeat" {
+    let plain = test_sound(4800)
+    let .Ok(packed) = sound_ready("coin.wav", plain, Settings {}) else {
+        assert false
+        return
+    }
+    assert packed[0..4] == b"qoaf" && packed.len() < plain.len() / 2
+    let flac = provide { std.sys.Host } { std.sys.Fs.read("pkg/audio/testdata/two_16.flac")? }
+    let looped = with_repeat(flac)
+    assert rubra.audio.Stream.open(looped.clone())?.repeated_part() == .Some((100, 300))
+    let .Ok(kept) = sound_ready("song.flac", looped, Settings {}) else {
+        assert false
+        return
+    }
+    assert kept == looped
+    let .Ok(smaller) = sound_ready("song.flac", flac, Settings {}) else {
+        assert false
+        return
+    }
+    // Without it the smaller one of both is taken.
+    assert smaller == flac || smaller[0..4] == b"qoaf" && smaller.len() < flac.len()
+}

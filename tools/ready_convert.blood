@@ -1,0 +1,124 @@
+/// Turning the bytes of one file into those of its ready one. Nothing here reads or writes files, so that
+/// many can be done at the same time.
+namespace tools
+
+/// A file that is to be converted.
+priv struct Job {
+    source: str
+    name: str
+    key: str
+    own: Settings
+    meaning: Option<rubra.model.PictureMeaning>
+    sort: Sort
+    bytes: Vec<u8>
+    /// The size of the source, which for what went through Blender is not that of `bytes`.
+    size: u64
+}
+
+/// What came of it. `why` says what was wrong, and then `bytes` are the ones that went in.
+priv struct Done {
+    source: str
+    name: str
+    key: str
+    bytes: Vec<u8>
+    size: u64
+    why: str
+}
+
+priv fn converted(job: Job) -> Done {
+    let bytes = job.bytes.clone()
+    let why = ""
+    let made: std.Result<Vec<u8>, str> = if !job.own.pack {
+        .Ok(job.bytes.clone())
+    } else {
+        match job.sort {
+            .Picture => picture_ready(job.bytes, job.own, job.own.meaning ?? job.meaning ?? .Flat)
+            .Sound => sound_ready(job.source, job.bytes, job.own)
+            .Model | .Foreign => model_ready(job.bytes, job.own)
+            .Other => .Ok(job.bytes.clone())
+        }
+    }
+    match made {
+        .Ok(out) => { bytes = out }
+        .Err(wrong) => { why = wrong }
+    }
+    Done {
+        source: job.source.clone()
+        name: job.name.clone()
+        key: job.key.clone()
+        bytes
+        size: job.size
+        why
+    }
+}
+
+/// The size of a picture whose longer side may have `largest` dots at most.
+priv fn size_within(wide: u32, high: u32, largest: u32) -> (u32, u32) {
+    let long = std.num.max(wide, high)
+    if largest == 0 || long <= largest { return (wide, high) }
+    (fitted(wide, largest, long), fitted(high, largest, long))
+}
+
+priv fn fitted(side: u32, largest: u32, long: u32) -> u32 {
+    std.num.max((side.to_u64() * largest.to_u64() / long.to_u64()).to_u32(), 1)
+}
+
+/// A flat picture is written as a PNG when that is smaller, and any other one for the card.
+priv fn picture_ready(
+    bytes: [u8],
+    own: Settings,
+    meaning: rubra.model.PictureMeaning,
+) -> std.Result<Vec<u8>, str> {
+    // What is packed already is as the card wants it.
+    if rubra.model.PictureKind.of(bytes) == .Some(.Ktx2) {
+        return match try rubra.model.read_packed_picture(bytes) {
+            .Ok(_) => .Ok(bytes.to_vec())
+            .Err(why) => .Err(why.why())
+        }
+    }
+    let read = match try image.decode(rubra.core.without_rest(bytes), image.Caps {}) {
+        .Ok(read) => move read
+        .Err(why) => return .Err("this is no picture: $why")
+    }
+    if read.w == 0 || read.h == 0 { return .Err("this picture is empty") }
+    let (wide, high) = size_within(read.w, read.h, own.largest)
+    let is_smaller = wide != read.w || high != read.h
+    let dots = if is_smaller {
+        meaning.smaller(read.pixels, read.w, read.h, wide, high)
+    } else {
+        read.pixels.clone()
+    }
+    if meaning != .Flat {
+        let packed = rubra.model.PackedPicture.of_dots(dots, wide, high, meaning)
+        return match try packed.to_ktx2(true) {
+            .Ok(file) => .Ok(file)
+            .Err(why) => .Err(why.why())
+        }
+    }
+    let is_png = rubra.model.PictureKind.of(bytes) == .Some(.Png)
+    if !is_png && !is_smaller { return .Ok(bytes.to_vec()) }
+    match try image.png_encode(image.Image { w: wide, h: high, pixels: dots }) {
+        .Ok(png) => if !is_smaller && png.len() >= bytes.len() { .Ok(bytes.to_vec()) } else { .Ok(png) }
+        .Err(why) => .Err("cannot be written as a PNG: $why")
+    }
+}
+
+/// WAV and FLAC as QOA, unless they have a part that is repeated, which QOA cannot say.
+priv fn sound_ready(name: str, bytes: [u8], own: Settings) -> std.Result<Vec<u8>, str> {
+    let small = std.text.ascii_lower_str(name)
+    if !small.ends_with(".wav") && !small.ends_with(".flac") { return .Ok(bytes.to_vec()) }
+    let stream = match try rubra.audio.Stream.open(bytes.to_vec()) {
+        .Ok(stream) => move stream
+        .Err(bad) => return .Err(bad.why.clone())
+    }
+    if stream.repeated_part().is_some() { return .Ok(bytes.to_vec()) }
+    let clip = match try rubra.audio.Clip.open(bytes) {
+        .Ok(clip) => move clip
+        // One that is too long to be held stays as it is, and is played from its file.
+        .Err(_) => return .Ok(bytes.to_vec())
+    }
+    let is_slower = own.rate > 0 && own.rate < stream.rate()
+    let packed = if is_slower { clip.at_rate(own.rate).to_qoa() } else { clip.to_qoa() }
+    if !is_slower && packed.len() >= bytes.len() { return .Ok(bytes.to_vec()) }
+    .Ok(packed)
+}

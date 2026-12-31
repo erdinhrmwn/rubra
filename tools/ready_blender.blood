@@ -1,0 +1,78 @@
+/// Models in formats that no game reads go through Blender, which runs without a window and writes a GLB.
+namespace tools
+
+/// What Blender does, in its own language, as nothing else can drive it.
+priv const IN_BLENDER: str = """
+import bpy, sys
+
+source, target, only = sys.argv[sys.argv.index("--") + 1:]
+kind = source.rsplit(".", 1)[-1].lower()
+
+def stop(why):
+    print("RUBRA: " + why)
+    sys.exit(1)
+
+if kind == "blend":
+    bpy.ops.wm.open_mainfile(filepath=source)
+else:
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    if kind == "stl":
+        bpy.ops.wm.stl_import(filepath=source)
+    elif kind == "fbx":
+        bpy.ops.import_scene.fbx(filepath=source)
+    elif hasattr(bpy.ops.wm, "collada_import"):
+        bpy.ops.wm.collada_import(filepath=source)
+    else:
+        stop("this Blender cannot read .dae any more, so save it as .glb or .fbx")
+
+if only:
+    group = bpy.data.collections.get(only)
+    if group is None:
+        stop("there is no collection called " + only)
+    names = {thing.name for thing in group.all_objects}
+    for thing in bpy.context.view_layer.objects:
+        thing.select_set(thing.name in names)
+
+bpy.ops.export_scene.gltf(filepath=target, export_format="GLB", use_selection=bool(only))
+"""
+
+/// Where Blender lies on a Mac when it is not among the programs.
+priv const BLENDER_APP: str = "/Applications/Blender.app/Contents/MacOS/Blender"
+
+/// The program of Blender: what `BLENDER` names, one among all programs, or the app.
+priv fn blender() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("BLENDER") is .Some(named) { return .Some(named) }
+    for folder in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if !folder.is_empty() && exists("$folder/blender") { return .Some("$folder/blender") }
+    }
+    if exists(BLENDER_APP) { .Some(BLENDER_APP.clone()) } else { .None }
+}
+
+/// The GLB that Blender makes of a file.
+priv fn through_blender(path: str, own: Settings) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
+    let .Some(program) = blender() else {
+        fail Stop { why: "needs Blender to become a .glb: get it from blender.org, or set BLENDER" }
+    }
+    let source = std.sys.Fs.resolve(path) catch { _ => fail Stop { why: "cannot find $path" } }
+    let work = "$READY/blender"
+    make_folder(work)?
+    let folder = std.sys.Fs.resolve(work) catch { _ => fail Stop { why: "cannot find $work" } }
+    let target = "$folder/out.glb"
+    if exists(target) {
+        std.sys.Fs.remove(target) catch { _ => fail Stop { why: "cannot take $target away" } }
+    }
+    let command = command_of([
+        program, "--background", "--factory-startup", "--python-exit-code", "1", "--python-expr"
+        IN_BLENDER.clone(), "--", source, target.clone(), own.only.clone()
+    ])
+    let done = std.sys.Process.run_status(command) catch {
+        why => fail Stop { why: "cannot run Blender: $why" }
+    }
+    if !(done.status is .Code(0)) || !exists(target) {
+        for line in "${done.stdout}\n${done.stderr}".lines() {
+            if line.starts_with("RUBRA: ") { fail Stop { why: line["RUBRA: ".len()..].clone() } }
+        }
+        fail Stop { why: "Blender could not turn it into a .glb" }
+    }
+    std.sys.Fs.read(target) catch { _ => fail Stop { why: "cannot read $target" } }
+}

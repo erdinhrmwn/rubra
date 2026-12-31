@@ -1,0 +1,279 @@
+/// The pictures in a model, packed by the part that their material gives them. The description of the file
+/// keeps all else as it is.
+namespace tools
+
+/// "glTF", "JSON" and "BIN" as numbers of 4 bytes, which begin a GLB and its two parts.
+priv const GLB_MAGIC: u32 = 0x4654_6C67
+priv const GLB_JSON: u32 = 0x4E4F_534A
+priv const GLB_BIN: u32 = 0x004E_4942
+/// Magic, version and length, and then length and kind of each part.
+priv const GLB_HEAD: u64 = 12
+priv const GLB_PART: u64 = 8
+priv const DATA_ADDRESS: str = "data:"
+priv const IN_BASE64: str = ";base64,"
+priv const PACKED_TYPE: str = "image/ktx2"
+
+/// A model as it lies in a file: its description and, in a GLB, its numbers.
+priv struct Parts { json: Vec<u8>, bin: Vec<u8>, is_glb: bool }
+
+priv fn parts_of(bytes: [u8]) -> Option<Parts> {
+    let is_glb = bytes.len() >= GLB_HEAD && std.bytes.load_u32_le(bytes, 0) == GLB_MAGIC
+    if !is_glb { return .Some(Parts { json: bytes.to_vec(), bin: [], is_glb: false }) }
+    let parts = Parts { json: [], bin: [], is_glb: true }
+    let at = GLB_HEAD
+    while at + GLB_PART <= bytes.len() {
+        let length = std.bytes.load_u32_le(bytes, at).to_u64()
+        let kind = std.bytes.load_u32_le(bytes, at + 4)
+        let from = at + GLB_PART
+        if length > bytes.len() - from { return .None }
+        if kind == GLB_JSON { parts.json = bytes[from..from + length].to_vec() }
+        if kind == GLB_BIN { parts.bin = bytes[from..from + length].to_vec() }
+        at = from + length
+    }
+    .Some(move parts)
+}
+
+priv fn glb_of(json: [u8], bin: [u8]) -> Vec<u8> {
+    let (json_long, bin_long) = ((json.len() + 3) / 4 * 4, (bin.len() + 3) / 4 * 4)
+    let whole = GLB_HEAD + GLB_PART + json_long + if bin.is_empty() { 0 } else { GLB_PART + bin_long }
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(GLB_MAGIC)
+    out.push_u32_le(2)
+    out.push_u32_le(whole.to_u32())
+    out.push_u32_le(json_long.to_u32())
+    out.push_u32_le(GLB_JSON)
+    out.push_bytes(json)
+    for _ in json.len()..json_long { out.push_byte(' ') }
+    if !bin.is_empty() {
+        out.push_u32_le(bin_long.to_u32())
+        out.push_u32_le(GLB_BIN)
+        out.push_bytes(bin)
+        for _ in bin.len()..bin_long { out.push_byte(0) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// What each picture of a model is used for, by its place in the list of pictures.
+priv fn meanings_of(model: rubra.model.Model) -> Map<u64, rubra.model.PictureMeaning> {
+    let found: Map<u64, rubra.model.PictureMeaning> = Map.new()
+    for material in model.materials {
+        // The strongest wish first: what is seen as colour is not to be stored as amounts.
+        let colours = [material.colour_picture, material.glow_picture, material.reflection_colour_picture]
+        let bumps = [material.bumps_picture, material.coat_bumps_picture]
+        let numbers = [
+            material.metal_and_roughness_picture, material.shade_picture, material.reflection_picture,
+            material.coat_picture, material.coat_roughness_picture
+        ]
+        for one in colours { note_meaning(mut found, one, .Surface) }
+        for one in bumps { note_meaning(mut found, one, .Bumps) }
+        for one in numbers { note_meaning(mut found, one, .Numbers) }
+    }
+    found
+}
+
+priv fn note_meaning(
+    mut found: Map<u64, rubra.model.PictureMeaning>,
+    one: Option<rubra.model.PictureUse>,
+    meaning: rubra.model.PictureMeaning,
+) {
+    let .Some(one) = one else { return }
+    let better = match found.lookup(one.picture) {
+        .Some(known) => rank(meaning) < rank(known)
+        .None => true
+    }
+    if better { found.insert(one.picture, meaning) }
+}
+
+priv fn rank(meaning: rubra.model.PictureMeaning) -> u64 {
+    match meaning {
+        .Surface | .Flat => 0
+        .Bumps => 1
+        .Numbers => 2
+    }
+}
+
+/// The meanings that models give to the pictures that lie beside them, by the name of each in the game.
+priv fn meanings_in_models(
+    place: str,
+    all: [str],
+) -> Map<str, rubra.model.PictureMeaning> needs { std.sys.Fs } {
+    let found: Map<str, rubra.model.PictureMeaning> = Map.new()
+    for name in all {
+        if sort_of(name) != .Model { continue }
+        let .Ok(bytes) = try std.sys.Fs.read("$place/$name") else { continue }
+        let .Ok(beside) = try rubra.model.files_beside(bytes) else { continue }
+        let folder: str = std.path.parent(name) ?? ""
+        let prefix = if folder.is_empty() || folder == "." { "" } else { "$folder/" }
+        let files: Vec<(str, Vec<u8>)> = []
+        for one in beside {
+            let content = if (try rubra.core.check_name(one)).is_ok() {
+                std.sys.Fs.read("$place/$prefix$one") ?? []
+            } else {
+                []
+            }
+            files.push((one.clone(), move content))
+        }
+        let .Ok(model) = try rubra.model.read_with(bytes, files) else { continue }
+        let meanings = meanings_of(model)
+        for at in 0..model.pictures.len() {
+            let .Some(meaning) = meanings.lookup(at) else { continue }
+            found.insert("$prefix${model.pictures[at].name}", meaning)
+        }
+    }
+    found
+}
+
+/// A GLB or glTF with the pictures inside of it packed for the card. A file that has none comes back as it
+/// is, and so does one whose numbers are packed in a way that would not survive being moved.
+priv fn model_ready(bytes: [u8], own: Settings) -> std.Result<Vec<u8>, str> {
+    let .Some(parts) = parts_of(bytes) else { return .Err("this GLB is cut off") }
+    let description = match try std.json.Value.parse_bytes(parts.json) {
+        .Ok(value) => move value
+        .Err(bad) => return .Err("the description is no JSON: ${bad.format()}")
+    }
+    let images = list_of(description, "images")
+    if images.is_empty() { return .Ok(bytes.to_vec()) }
+    let views = list_of(description, "bufferViews")
+    if views.any({ view => view.get_view("extensions").is_some() }) { return .Ok(bytes.to_vec()) }
+    // Without the files beside it, as they are handled on their own.
+    let beside = match try rubra.model.files_beside(bytes) {
+        .Ok(names) => [ (name.clone(), PLACEHOLDER.to_vec()) for name in names ]
+        .Err(why) => return .Err(why.why())
+    }
+    let has_outside_numbers = list_of(description, "buffers").any({ one => address_of(one) != "" })
+    let model = if has_outside_numbers {
+        return .Ok(bytes.to_vec())
+    } else {
+        match try rubra.model.read_with(bytes, beside) {
+            .Ok(model) => move model
+            .Err(why) => return .Err(why.why())
+        }
+    }
+    let meanings = meanings_of(model)
+
+    let new_views: Map<u64, Vec<u8>> = Map.new()
+    let changed = false
+    for i in 0..images.len() {
+        let .Some(meaning) = meanings.lookup(i) else { continue }
+        let image = images[i].clone()
+        let view = number_in(image, "bufferView")
+        let address = address_of(image)
+        let inside = if view is .Some(at) {
+            let .Some(one) = views.get_cloned(at) else { continue }
+            let from = number_in(one, "byteOffset") ?? 0
+            let long = number_in(one, "byteLength") ?? 0
+            if from > parts.bin.len() || long > parts.bin.len() - from { continue }
+            parts.bin[from..from + long].to_vec()
+        } else if address.starts_with(DATA_ADDRESS) && address.contains(IN_BASE64) {
+            let at = address.find(IN_BASE64) ?? 0
+            let text: str = address[at + IN_BASE64.len()..]
+            match try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) {
+                .Ok(one) => move one
+                .Err(_) => return .Err("a picture written into the file is damaged")
+            }
+        } else {
+            continue
+        }
+        let packed = picture_ready(inside, own, meaning)?
+        let typed = with_field(image, "mimeType", .Str(PACKED_TYPE.clone()))
+        if view is .Some(at) {
+            new_views.insert(at, move packed)
+            images[i] = typed
+        } else {
+            let written = "data:$PACKED_TYPE;base64,${std.enc.base64_str(packed, .Standard)}"
+            images[i] = with_field(typed, "uri", .Str(written))
+        }
+        changed = true
+    }
+    if !changed { return .Ok(bytes.to_vec()) }
+
+    let out = with_field(description, "images", list_value(images))
+    let bin: Vec<u8> = []
+    if parts.is_glb && !parts.bin.is_empty() {
+        let moved = moved_views(views, parts.bin, new_views, mut bin)
+        out = with_field(out, "bufferViews", list_value(moved))
+        let buffers = list_of(description, "buffers")
+        if !buffers.is_empty() {
+            buffers[0] = with_field(buffers[0], "byteLength", std.json.Value.from_u64(bin.len()))
+            out = with_field(out, "buffers", list_value(buffers))
+        }
+    }
+    let json = std.bytes.of_str(out.encode())
+    .Ok(if parts.is_glb { glb_of(json, bin) } else { json })
+}
+
+/// Puts all views one after another into `bin`, with the new bytes of those that were replaced.
+priv fn moved_views(
+    views: [std.json.Value],
+    old: [u8],
+    new: Map<u64, Vec<u8>>,
+    mut bin: Vec<u8>,
+) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..views.len() {
+        let one = views[i].clone()
+        if (number_in(one, "buffer") ?? 0) != 0 {
+            out.push(one)
+            continue
+        }
+        let from = std.num.min(number_in(one, "byteOffset") ?? 0, old.len())
+        let long = std.num.min(number_in(one, "byteLength") ?? 0, old.len() - from)
+        let content = new.lookup(i) ?? old[from..from + long].to_vec()
+        while bin.len() % 4 != 0 { bin.push(0) }
+        let at = with_field(one, "byteOffset", std.json.Value.from_u64(bin.len()))
+        out.push(with_field(at, "byteLength", std.json.Value.from_u64(content.len())))
+        bin.append_move(move content)
+    }
+    out
+}
+
+priv fn list_of(value: std.json.Value, name: str) -> Vec<std.json.Value> {
+    if value.get_view(name) is .Some(.List(items)) {
+        return [ one.clone() for one in std.buf.view_of(items) ]
+    }
+    []
+}
+
+priv fn list_value(items: [std.json.Value]) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for one in items { std.buf.push(mut out, one.clone()) }
+    .List(move out)
+}
+
+priv fn number_in(value: std.json.Value, name: str) -> Option<u64> {
+    let .Some(found) = value.get_view(name) else { return .None }
+    found.as_u64()
+}
+
+priv fn address_of(value: std.json.Value) -> str {
+    let .Some(found) = value.get_view("uri") else { return "" }
+    found.as_str() ?? ""
+}
+
+/// The same object with this value under that name.
+priv fn with_field(object: std.json.Value, name: str, value: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = object else { return object.clone() }
+    let new_keys = std.buf.new<str>()
+    let new_values = std.buf.new<std.json.Value>()
+    let found = false
+    for i in 0..std.buf.len(keys) {
+        let key = std.buf.get(keys, i).clone()
+        let is_it = key == name
+        if is_it { found = true }
+        let kept = if is_it { value.clone() } else { std.buf.get(values, i).clone() }
+        std.buf.push(mut new_values, move kept)
+        std.buf.push(mut new_keys, move key)
+    }
+    if !found {
+        std.buf.push(mut new_keys, name.clone())
+        std.buf.push(mut new_values, value.clone())
+    }
+    .Object { keys: move new_keys, values: move new_values }
+}
+
+/// A picture of one dot, in the place of a file beside a model that is not looked at.
+priv const PLACEHOLDER: [u8; 68] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 0
+    0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 248, 15, 0, 1, 5, 1, 1, 39
+    24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
+]

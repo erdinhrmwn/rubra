@@ -8,6 +8,9 @@ priv const LARGEST_FILE: u64 = 1 << 29
 priv const KEPT_BELOW: str = "Library/Application Support"
 /// Names the folder of a game that is still being made. `rubra play` sets it.
 priv const GAME_FOLDER: str = "RUBRA_GAME"
+/// Names a folder with what was made ready for a game that is still being made, such as a model out of a
+/// `.blend`. A file that is not in the folder of the game is looked for there.
+priv const READY_FOLDER: str = "RUBRA_READY"
 
 /// Where the files of a game are.
 pub struct Folders {
@@ -16,6 +19,8 @@ pub struct Folders {
     /// What the game keeps. It is made when something is kept for the first time, and empty when this Mac has
     /// no place for it.
     pub data: str
+    /// Where a file of the game is looked for when it is not in `game`, or nothing.
+    pub ready: str = ""
 }
 
 /// Where the files of this game are, such as for a line that tells the player where the saves lie.
@@ -24,11 +29,15 @@ pub struct Folders {
 /// the program. What it keeps lies in `~/Library/Application Support/NAME`, with the name of that folder, of
 /// the `.app` or of the program.
 pub fn folders() -> Folders needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    folders_around(std.sys.Env.var(GAME_FOLDER) ?? "", std.sys.Env.var("HOME") ?? "")
+    let own = folders_around(std.sys.Env.var(GAME_FOLDER) ?? "", std.sys.Env.var("HOME") ?? "")
+    own.ready = std.sys.Env.var(READY_FOLDER) ?? ""
+    own
 }
 
 priv fn own_folders() -> Folders needs { std.sys.Fs, std.sys.Process, Surroundings } {
-    folders_around(Surroundings.game() ?? "", Surroundings.home() ?? "")
+    let own = folders_around(Surroundings.game() ?? "", Surroundings.home() ?? "")
+    own.ready = Surroundings.ready() ?? ""
+    own
 }
 
 priv fn folders_around(wanted: str, home: str) -> Folders needs { std.sys.Fs, std.sys.Process } {
@@ -76,6 +85,8 @@ pub shareable service Surroundings {
     fn game() -> Option<str>
     /// The folder of the player.
     fn home() -> Option<str>
+    /// The folder that `RUBRA_READY` names.
+    fn ready() -> Option<str>
 }
 
 /// Reading it is safe on any thread, as nothing in a game ever changes it.
@@ -87,6 +98,7 @@ pub shareable extern service Started {
 pub layer AsStarted: Surroundings needs { Started } {
     fn game() -> Option<str> { Started.named(c"RUBRA_GAME") }
     fn home() -> Option<str> { Started.named(c"HOME") }
+    fn ready() -> Option<str> { Started.named(c"RUBRA_READY") }
 }
 
 /// The service for files on a Mac, for this game. It is a part of `Host`.
@@ -94,9 +106,9 @@ pub layer GameFiles: rubra.core.Files needs {
     std.sys.Fs, std.sys.Process, std.sys.Stdio, Surroundings
 } {
     let own: Folders = own_folders()
-    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(own.game, name)? }
-    fn stamp(name: str) -> u64 { stamp_in(own.game, name) }
-    fn list(folder: str) -> Vec<str> { list_in(own.game, folder) }
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(folder_with(own, name), name)? }
+    fn stamp(name: str) -> u64 { stamp_in(folder_with(own, name), name) }
+    fn list(folder: str) -> Vec<str> { list_both(own, folder) }
     fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { recall_in(own.data, name)? }
     fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } { keep_in(own.data, name, bytes)? }
     fn forget(name: str) fails { rubra.core.FileProblem } { forget_in(own.data, name)? }
@@ -107,12 +119,31 @@ pub layer GameFiles: rubra.core.Files needs {
 ///     let folders = rubra.macos.Folders { game: "games/coins", data: throw_away }
 ///     provide { rubra.macos.FilesIn(folders) } { play() }
 pub layer FilesIn(own: Folders): rubra.core.Files needs { std.sys.Fs, std.sys.Stdio } {
-    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(own.game, name)? }
-    fn stamp(name: str) -> u64 { stamp_in(own.game, name) }
-    fn list(folder: str) -> Vec<str> { list_in(own.game, folder) }
+    fn read(name: str) -> Vec<u8> fails { rubra.core.FileProblem } { read_in(folder_with(own, name), name)? }
+    fn stamp(name: str) -> u64 { stamp_in(folder_with(own, name), name) }
+    fn list(folder: str) -> Vec<str> { list_both(own, folder) }
     fn recall(name: str) -> Option<Vec<u8>> fails { rubra.core.FileProblem } { recall_in(own.data, name)? }
     fn keep(name: str, bytes: [u8]) fails { rubra.core.FileProblem } { keep_in(own.data, name, bytes)? }
     fn forget(name: str) fails { rubra.core.FileProblem } { forget_in(own.data, name)? }
+}
+
+/// The folder that a file of the game is read from: that of the game, unless only the ready one has it.
+priv fn folder_with(own: Folders, name: str) -> str needs { std.sys.Fs } {
+    if own.ready.is_empty() { return own.game.clone() }
+    if (try look_for(own.game, name)) is .Ok(.None) && (try look_for(own.ready, name)) is .Ok(.Some(_)) {
+        return own.ready.clone()
+    }
+    own.game.clone()
+}
+
+priv fn list_both(own: Folders, below: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let found = list_in(own.game, below)
+    if own.ready.is_empty() { return found }
+    for name in list_in(own.ready, below) {
+        if !found.contains(name) { found.push(name.clone()) }
+    }
+    found.sort()
+    found
 }
 
 priv fn read_in(folder: str, name: str) -> Vec<u8> needs { std.sys.Fs } fails { rubra.core.FileProblem } {
