@@ -17,7 +17,7 @@ after a minute, and plays four hours of a small game: figures, a lift, water, st
 games begin in another way each, as a single one may just be lucky. It fails when a box is more than 5 cm higher
 or lower than in the rival, when one went aside more than 1 cm further than the furthest there or more than 5 cm in a minute, when somebody falls out of the world, or when the memory still
 grows in the second half. How far apart a box is in both is shown and does not count, as a stack may lean either way. On 1 January 2027 it fails on one line, the pyramid of 210 cylinders:
-it is 9.1 cm aside after a minute, and in Rapier 19.8.
+it is 9.3 cm aside after a minute, and in Rapier 19.8.
 
 | Rival | What is measured | Where |
 |---|---|---|
@@ -30,9 +30,8 @@ it is 9.1 cm aside after a minute, and in Rapier 19.8.
 
 **What is the same for all:** the things in `scenes.blood`, 500 kg for each cubic metre, friction 0.5, no bounce, 60 steps a second, 60 steps before the clock starts and 600 that count, nothing
 asleep, one thread, and the best of three runs. The rivals are built for this processor. Rubra is built as games are, for every Mac with Apple silicon; building it for this
-processor changes its times in physics by less than 1.5%. The tables of joints, threads and flat figures were measured
-like that. In the other tables the programs in Rust were built for every Mac with Apple silicon as well, as Cargo did not see their setting. Rapier steps the net of balls within 0.5% of the same
-time either way.
+processor changes its times in physics by less than 1.5%. The tables on this page are of 1 January 2027, on a MacBook with an M5 and Blood 0.0.28, each number the middle of three
+rounds, but for models, which were not measured again.
 
 **Rubble** is the scene `4000 boxes that fall over`: made as the heap of 1,000 is, with 40 layers. It leans and falls while the clock runs, so that most of what touches has gaps
 and keeps changing. It was added because no other scene shows that, and its times are in the table of [ROADMAP.md](../ROADMAP.md).
@@ -49,16 +48,16 @@ began, as nothing pushes.
 
 | Scene | Engine | ms for a step | Delta | Apart, mm | Afterwards |
 |---|---|---:|---:|---:|---|
-| Net of 900 balls on 1,740 joints | Rubra | 0.384 | | 372.5 | holds |
-| | Rapier 0.36.1 | 0.404 | +5% | 548.9 | **broke and flew** |
-| | Jolt 5.7.0 | 0.521 | +36% | 642.8 | **broke** |
-| | Jolt 5.7.0, 2 parts | 1.019 | +165% | 199.4 | holds |
-| 20 chains with weights | Rubra | 0.133 | | 35.8 | holds |
-| | Rapier 0.36.1 | 0.198 | +49% | 37.0 | holds |
-| | Jolt 5.7.0 | 0.249 | +87% | 46.4 | holds |
-| | Jolt 5.7.0, 2 parts | 0.499 | +275% | 17.4 | holds |
+| Net of 900 balls on 1,740 joints | Rubra | 0.386 | | 372.5 | holds |
+| | Rapier 0.36.1 | 0.404 | +4% | 548.9 | **broke and flew** |
+| | Jolt 5.7.0 | 0.515 | +34% | 642.8 | **broke** |
+| | Jolt 5.7.0, 2 parts | 1.023 | +166% | 199.4 | holds |
+| 20 chains with weights | Rubra | 0.134 | | 35.8 | holds |
+| | Rapier 0.36.1 | 0.199 | +49% | 37.0 | holds |
+| | Jolt 5.7.0 | 0.253 | +89% | 46.4 | holds |
+| | Jolt 5.7.0, 2 parts | 0.496 | +271% | 17.4 | holds |
 
-Each time is the middle of three runs on 1 January 2027 on a MacBook with an M5. The net is close to a draw with Rapier, which there lets joints come half a metre apart. Jolt with two parts
+The net is close to a draw with Rapier, which there lets joints come half a metre apart. Jolt with two parts
 takes much longer and keeps both scenes tighter: the net to 199 mm and the chains to 17 mm. Rapier has a second kind of joint, which cannot come apart and cannot make a loop, so that it could
 take the chains and not the net. It was not measured. In Rubra balls and plain hinges push four at a time, those that share no body and in an order that ends where one by one does.
 
@@ -69,25 +68,24 @@ as that order costs more there than threads give back. Of these three only the n
 
 | Scene | Engine | 1 thread | 4 threads | Times as fast |
 |---|---|---:|---:|---:|
-| Heap of 1,000 boxes | Rubra | 0.228 | 0.228 | 1.0 |
-| | Rapier 0.36.1 | 0.352 | 0.223 | 1.6 |
-| | Jolt 5.7.0 | 0.776 | 0.321 | 2.4 |
-| | Jolt 5.7.0, 2 parts | 1.174 | 0.561 | 2.1 |
-| 1,000 boxes, balls and capsules in a pit | Rubra | 0.628 | 0.627 | 1.0 |
-| | Rapier 0.36.1 | 0.767 | 0.432 | 1.8 |
-| | Jolt 5.7.0 | 1.307 | 0.798 | 1.6 |
-| | Jolt 5.7.0, 2 parts | 2.244 | 1.455 | 1.5 |
-| Net of 900 balls on 1,740 joints | Rubra | 0.384 | 0.370 | 1.0 |
-| | Rapier 0.36.1 | 0.403 | 0.247 | 1.6 |
-| | Jolt 5.7.0 | 0.522 | 0.302 | 1.7 |
-| | Jolt 5.7.0, 2 parts | 1.031 | 0.603 | 1.7 |
+| Heap of 1,000 boxes | Rubra | 0.216 | 0.216 | 1.0 |
+| | Rapier 0.36.1 | 0.351 | 0.222 | 1.6 |
+| | Jolt 5.7.0 | 0.774 | 0.322 | 2.4 |
+| | Jolt 5.7.0, 2 parts | 1.173 | 0.562 | 2.1 |
+| 1,000 boxes, balls and capsules in a pit | Rubra | 0.566 | 0.586 | 1.0 |
+| | Rapier 0.36.1 | 0.767 | 0.429 | 1.8 |
+| | Jolt 5.7.0 | 1.311 | 0.797 | 1.6 |
+| | Jolt 5.7.0, 2 parts | 2.246 | 1.452 | 1.5 |
+| Net of 900 balls on 1,740 joints | Rubra | 0.385 | 0.370 | 1.0 |
+| | Rapier 0.36.1 | 0.403 | 0.244 | 1.7 |
+| | Jolt 5.7.0 | 0.523 | 0.302 | 1.7 |
+| | Jolt 5.7.0, 2 parts | 1.025 | 0.606 | 1.7 |
 
-Milliseconds for a step, each the middle of three runs on 1 January 2027. **On four threads Rubra loses all three to Rapier.** It gains from threads only in larger worlds: a heap of 4,000
-boxes takes it 3.93 ms on one thread and 2.52 ms on four. How far the joints of the net came apart is as in the table of joints, but in Rubra on four threads, where it is 390.2 mm.
+Milliseconds for a step. **On four threads Rubra loses the pit and the net to Rapier**, and draws the heap. It gains from threads only in larger worlds: a heap of 4,000
+boxes takes it 3.78 ms on one thread and 2.63 ms on four. How far the joints of the net came apart is as in the table of joints, but in Rubra on four threads, where it is 390.2 mm.
 
 **Flat figures** are of `flat_figures.blood`: 100 paper people of 10 pieces on bones that walk, 16 lamps that go around of which 4 throw shadows, and 50 walls, in 2560 by 1440 dots. The pieces
-are stiff, so nothing bends. **Rubra is alone here:** the sprites of Bevy 0.20.1 have neither bones nor lamps, and no other rival here draws flat pictures. A frame takes 1.56 ms, the middle of
-three runs on 31 December 2026 on a MacBook with an M5.
+are stiff, so nothing bends. **Rubra is alone here:** the sprites of Bevy 0.20.1 have neither bones nor lamps, and no other rival here draws flat pictures. A frame takes 1.55 ms.
 
 **Rays** are 20,000 from all sides, sixty times over and the best of those, at the heap of 1,000 boxes, right after a step in which all of them moved. Rubra and Rapier also tell which way is out where a ray hits, and Jolt only
 how far it is. That all three hit as often and as far away on average shows that they did the same work.
@@ -103,11 +101,11 @@ parts here.
 
 | Engine | ms for a frame |
 |---|---:|
-| Rubra | 2.05 |
-| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, one thread | 4.26 (+108%) |
-| Bevy 0.20.1 as it comes, on one thread | 4.44 (+117%) |
+| Rubra | 2.06 |
+| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, one thread | 4.25 (+106%) |
+| Bevy 0.20.1 as it comes, on one thread | 4.44 (+116%) |
 
-Each is the middle of three runs on 29 December 2026 on a MacBook with an M5. Rubra draws on one thread. The two pictures are nearly the same: one dot in 800 differs by more than a tenth of
+Rubra draws on one thread. The two pictures are nearly the same: one dot in 800 differs by more than a tenth of
 the whole range, most of them at the edges of shadows. Rubra also sorts all sparks by distance, which one mesh does not.
 
 **Pictures in a browser** are of both halls in Chrome, by `rubra bench web`, which is not part of `rubra bench`. The program for Bevy is the same as on the Mac, built for WebGPU with
@@ -117,12 +115,12 @@ the canvas of the page and Bevy onto a picture of the same size, as in its progr
 
 | Engine | stiff parts | skins |
 |---|---:|---:|
-| Rubra, WebGPU | 2.61 | 2.83 |
-| Rubra, WebGL 2 | 5.33 | 7.47 |
-| Bevy 0.20.1, WebGPU, as it comes | 4.43 (+70%) | 4.38 (+55%) |
-| Bevy 0.20.1, WebGPU, orders straight from the processor | 4.53 (+74%) | 4.40 (+55%) |
+| Rubra, WebGPU | 2.77 | 2.99 |
+| Rubra, WebGL 2 | 5.68 | 7.55 |
+| Bevy 0.20.1, WebGPU, as it comes | 4.37 (+58%) | 4.30 (+44%) |
+| Bevy 0.20.1, WebGPU, orders straight from the processor | 4.49 (+62%) | 4.36 (+46%) |
 
-Milliseconds for a frame, each the middle of three runs on 30 December 2026 in Chrome 159 on a MacBook with an M5. How both look was compared by eye. For this `rubra bench build` needs
+Milliseconds for a frame, each the middle of three runs on 1 January 2027 in Chrome 159. How both look was compared by eye. For this `rubra bench build` needs
 `wasm-bindgen`, once: `cargo install wasm-bindgen-cli --version 0.2.131`.
 
 **Pictures with skins** are of the same hall, in which each figure is one mesh that 12 bones bend on the card (`figures.blood`). The mesh is that of the twelve stretched balls, with as many
@@ -133,11 +131,11 @@ of `figures.blood`, and the program for Bevy draws it when its last word is `sti
 
 | Engine | ms for a frame |
 |---|---:|
-| Rubra | 2.46 |
-| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, all threads | 4.26 (+73%) |
-| Bevy 0.20.1 as it comes, on one thread | 4.31 (+75%) |
+| Rubra | 2.34 |
+| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, all threads | 4.13 (+76%) |
+| Bevy 0.20.1 as it comes, on one thread | 4.17 (+78%) |
 
-Again the middle of three runs on the same day. One dot in 1,000 differs by more than a tenth of the whole range. Skins take 20% longer than stiff parts in Rubra, and no longer in Bevy.
+One dot in 1,000 differs by more than a tenth of the whole range. Skins take 14% longer than stiff parts in Rubra, and no longer in Bevy.
 
 What Bevy does with them is what its guides show, with what its source says is least work:
 - `SkinnedMesh` with an entity for each bone. The bones hang on nothing, as the formulas say where each is in the world, so Bevy has no tree to walk through.
@@ -158,16 +156,16 @@ half a centimetre apart, and what comes down by closing these gaps does not coun
 
 | Scene | Rubra | Rapier 0.36.1, in 2D | Delta |
 |---|---:|---:|---:|
-| Pyramid of 210 boxes | 0.026 | 0.044 | +70% |
-| Pyramid of 5,050 boxes | 0.809 | 1.257, falls | +56% |
-| Wall of 900 boxes | 0.061 | 0.130 | +112% |
+| Pyramid of 210 boxes | 0.026 | 0.044 | +68% |
+| Pyramid of 5,050 boxes | 0.822 | 1.252, falls | +52% |
+| Wall of 900 boxes | 0.063 | 0.130 | +109% |
 | Tower of 20 boxes | 0.001 | 0.003 | +128% |
 | Tower of 40 boxes | 0.003 | 0.005, falls | +95% |
-| 2,000 boxes, balls, capsules and hexagons in a pit | 0.442 | 0.489 | +11% |
-| Net of 900 balls on 1,740 hinges | 0.103 | 0.128 | +25% |
+| 2,000 boxes, balls, capsules and hexagons in a pit | 0.449 | 0.489 | +9% |
+| Net of 900 balls on 1,740 hinges | 0.102 | 0.129 | +27% |
 | A ray at the things in the pit, in nanoseconds | 224 | 305 | +35% |
 
-Milliseconds for a step, each the middle of three runs on 30 December 2026 on a MacBook with an M5. In the pit it is won by little, with 10 or 11% in each of the runs. All 20,000 rays hit the same in both, and are as long together.
+Milliseconds for a step. The pit is close to a draw, with 9 or 10% in each of the runs. All 20,000 rays hit the same in both, and are as long together.
 
 **Flat pictures** are of the scene in `flat.blood`, which was written before Rubra had letters: 20,000 sprites that go around and turn, each with a colour of its own and one of 16 frames of one sheet, and
 200 texts whose numbers change in each frame, in 2560 by 1440 dots. Both engines read the same scene, the same picture and the same font, which is the one that comes with Bevy. Bevy has an
@@ -175,13 +173,13 @@ entity for each sprite and each text, as in its own tests of many sprites and ma
 
 | Engine | ms for a frame |
 |---|---:|
-| Rubra, on one thread | 1.83 |
-| Bevy 0.20.1 at its fastest: without smooth edges, on all threads | 1.96 (+7%) |
-| Bevy 0.20.1 with smooth edges as in Rubra, on all threads | 3.30 (+80%) |
-| Bevy 0.20.1 without smooth edges, on one thread | 3.38 (+85%) |
-| Bevy 0.20.1 with smooth edges, on one thread | 3.93 (+115%) |
+| Rubra, on one thread | 1.61 |
+| Bevy 0.20.1 at its fastest: without smooth edges, on all threads | 1.85 (+15%) |
+| Bevy 0.20.1 with smooth edges as in Rubra, on all threads | 3.29 (+104%) |
+| Bevy 0.20.1 without smooth edges, on one thread | 3.36 (+109%) |
+| Bevy 0.20.1 with smooth edges, on one thread | 3.46 (+115%) |
 
-Each is the middle of three runs on 30 December 2026 on a MacBook with an M5. Without smooth edges Bevy does less work, and with it is close to a draw. Rubra draws the sprites from smaller sizes of their picture as well, which
+Without smooth edges Bevy does less work, and still takes longer. Rubra draws the sprites from smaller sizes of their picture as well, which
 Bevy does not.
 
 **Sound** is of 64 sounds that go round and round, in `sounds.blood`: 512 samples at a time for each side, 1,000 times, the best of five runs, on one thread and without a loudspeaker. They play as
@@ -190,11 +188,11 @@ printed as well, and is the same in both, but for the places: there each engine 
 
 | How they play | Rubra | Kira 0.12.6 |
 |---|---:|---:|
-| As they are | 0.49 | 4.30 (+778%) |
+| As they are | 0.49 | 4.30 (+776%) |
 | Each at a speed of its own | 3.11 | 4.82 (+55%) |
-| Each also at a place in the world | 3.61 | 20.65 (+472%) |
+| Each also at a place in the world | 3.64 | 20.66 (+468%) |
 
-Nanoseconds for each sample of each sound, the middle of three runs on 30 December 2026 on a MacBook with an M5.
+Nanoseconds for each sample of each sound.
 
 **Models** are measured in Rubra alone, in `models.blood` and `walkers.blood`: standing a figure, making a mesh simpler, unpacking pictures, and people who walk about. No rival here does the
 same work by itself. The numbers are on the pages of [`rubra.model`](../pkg/model/README.md) and [`rubra.character`](../pkg/character/README.md).

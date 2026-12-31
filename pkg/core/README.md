@@ -452,25 +452,25 @@ let light = teal.to_light()
 
 ## How fast it is
 
-Nanoseconds for each entity, on 29 December 2026 on a MacBook with an M5, with Blood 0.0.26, the middle of three runs of `rubra bench entities`, which measures it again. "At its fastest" is
+Nanoseconds for each entity, on 1 January 2027 on a MacBook with an M5, with Blood 0.0.28, the middle of three runs of `rubra bench entities`, which measures it again. "At its fastest" is
 Bevy without a system around a loop, without noting what was changed, with all that are alike made at once, and with components kept so that they change quickly. A delta is how much longer
 that takes than the way of Rubra beside it, and below 0 it is shorter. Below 10% it is close to a draw.
 
 | Entities | Work | Bevy 0.20.1 | At its fastest | `Store` | Delta | `Vec3Store` | Delta |
 |---:|---|---:|---:|---:|---:|---:|---:|
-| 10,000 | move those that have a speed, with `update_with` | 0.24 | 0.13 | 0.13 | 0% | 0.19 | -30% |
+| 10,000 | move those that have a speed, with `update_with` | 0.24 | 0.13 | 0.13 | 0% | 0.19 | -31% |
 | 10,000 | the same in bulk, here with `add_scaled` | 0.18 | 0.13 | 0.13 | -3% | | |
-| 10,000 | make one with its components | 13.31 | 9.35 | 7.64 | +22% | 9.41 | -1% |
-| 10,000 | find one by its entity | 2.55 | 2.55 | 1.45 | +76% | 1.32 | +93% |
-| 10,000 | take a component away and give it back | 40.69 | 25.65 | 4.60 | +458% | 7.93 | +223% |
+| 10,000 | make one with its components | 13.08 | 9.35 | 7.63 | +23% | 9.56 | -2% |
+| 10,000 | find one by its entity | 2.46 | 2.46 | 1.45 | +70% | 1.33 | +85% |
+| 10,000 | take a component away and give it back | 40.78 | 25.18 | 4.57 | +451% | 7.79 | +223% |
 | 100,000 | move those that have a speed, with `update_with` | 0.28 | 0.23 | 0.23 | 0% | 0.25 | -8% |
 | 100,000 | the same in bulk, here with `add_scaled` | 0.26 | 0.23 | 0.23 | 0% | | |
-| 100,000 | make one with its components | 11.15 | 8.50 | 6.53 | +30% | 8.25 | +3% |
-| 100,000 | find one by its entity | 3.73 | 3.73 | 2.41 | +55% | 2.11 | +77% |
-| 100,000 | take a component away and give it back | 42.83 | 25.93 | 4.70 | +452% | 8.13 | +219% |
+| 100,000 | make one with its components | 11.13 | 8.57 | 6.42 | +33% | 8.24 | +4% |
+| 100,000 | find one by its entity | 3.73 | 3.73 | 2.45 | +52% | 2.17 | +72% |
+| 100,000 | take a component away and give it back | 42.70 | 25.66 | 4.63 | +454% | 8.01 | +220% |
 
-Moving many is a draw for a `Store`, and a `Vec3Store` is slower there. A loop of one's own over the rows of a `Store` takes 0.31. What Bevy keeps so that it changes quickly takes it 1.02
-to go through, in place of 0.13.
+Moving many is a draw for a `Store`, and a `Vec3Store` is slower there. A loop of one's own over the rows of a `Store` took 0.31 on 29 December 2026. What Bevy keeps so that it changes quickly
+takes it 1.00 to go through, in place of 0.13.
 
 ## What it needs
 

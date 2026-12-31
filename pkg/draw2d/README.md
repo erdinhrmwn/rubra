@@ -303,18 +303,18 @@ sheet.picture(coin, rubra.draw2d.Area.new(10.0, 10.0, 16.0, 16.0))
 
 ## How fast it is
 
-A frame with 20,000 sprites that go around and turn, and 200 texts whose numbers change each time, in 2560 by 1440 dots with 4 samples for each. It was measured on 30 December 2026 on a MacBook with an M5, with Blood
-0.0.26, and is the middle of three runs of `rubra bench flat`, which measures it again.
+A frame with 20,000 sprites that go around and turn, and 200 texts whose numbers change each time, in 2560 by 1440 dots with 4 samples for each. It was measured on 1 January 2027 on a MacBook with an M5, with Blood
+0.0.28, and is the middle of three runs of `rubra bench flat`, which measures it again.
 
 | Engine | ms for a frame |
 |---|---:|
-| Rubra, on one thread | 1.83 |
-| Bevy 0.20.1 at its fastest: without smooth edges, on all threads | 1.96 (+7%) |
-| Bevy 0.20.1 with smooth edges as in Rubra, on all threads | 3.30 (+80%) |
-| Bevy 0.20.1 without smooth edges, on one thread | 3.38 (+85%) |
-| Bevy 0.20.1 with smooth edges, on one thread | 3.93 (+115%) |
+| Rubra, on one thread | 1.61 |
+| Bevy 0.20.1 at its fastest: without smooth edges, on all threads | 1.85 (+15%) |
+| Bevy 0.20.1 with smooth edges as in Rubra, on all threads | 3.29 (+104%) |
+| Bevy 0.20.1 without smooth edges, on one thread | 3.36 (+109%) |
+| Bevy 0.20.1 with smooth edges, on one thread | 3.46 (+115%) |
 
-Half of the time in Rubra goes into filling the sheet, on one thread. Below 10% it is close to a draw.
+Below 10% it is close to a draw.
 
 ## What it needs
 

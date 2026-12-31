@@ -54,8 +54,8 @@ alone, which takes all three.
 
 ## How fast it is
 
-The hall of [`bench`](../../bench/README.md), with 400 boxes, 100 figures with bones, 30 lamps, two layers of shadows and 5,000 sparks in 2560 by 1440 dots, takes 2.46 ms for each frame.
-Bevy 0.20.1 takes 4.26 ms at its fastest. Measured on 29 December 2026 on a MacBook with an M5.
+The hall of [`bench`](../../bench/README.md), with 400 boxes, 100 figures with bones, 30 lamps, two layers of shadows and 5,000 sparks in 2560 by 1440 dots, takes 2.34 ms for each frame.
+Bevy 0.20.1 takes 4.13 ms at its fastest. Measured on 1 January 2027 on a MacBook with an M5.
 
 ## What it needs
 

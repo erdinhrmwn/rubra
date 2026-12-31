@@ -359,7 +359,7 @@ A joint shows where it holds both, and the line that it turns around or goes alo
 - What is no number any more is taken out before the next step, and `world.lost` names it.
 - A snapshot has everything in it, also the ground: with a mesh of 100,000 triangles that is some 2.2 MB. It is for the same version of this package.
 - More threads help only large worlds. Below 2,500 patches of touch, a joint counting as one and a half, `step_on_threads` steps as `step` does: heaps of 250 to 2,000 boxes take the
-  same time either way. Four threads are 1.4 times as fast as one with a heap of 3,000 boxes and 1.6 times with 4,000. In a browser there is one.
+  same time either way. Four threads are 1.2 times as fast as one with a heap of 3,000 boxes and 1.4 times with 4,000. In a browser there is one.
 
 ## How fast it is
 
@@ -368,29 +368,31 @@ which measures it again. The delta is how much longer the rival takes; below 10%
 
 | Scene | Rubra | Rapier 0.36.1 | Delta | Jolt 5.7.0 | Delta |
 |---|---:|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.077 | 0.115 | +49% | 0.173 | +125% |
-| Pyramid of 465 boxes | 0.188 | 0.268 | +43% | 0.467, falls | +148% |
-| Block of 512 boxes | 0.105 | 0.213 | +103% | 0.264 | +151% |
-| Tower of 20 boxes | 0.004 | 0.008 | +100% | 0.011, falls | +175% |
-| Tower of 40 boxes | 0.008 | 0.014 | +75% | 0.022, falls | +175% |
-| Heap of 1,000 boxes | 0.227 | 0.351 | +55% | 0.758 | +234% |
-| 4,000 boxes that fall over | 3.927 | 1.852 | -53% | 7.417 | +89% |
-| 1,000 balls in a pit | 0.477 | 0.531 | +11% | 1.033 | +117% |
-| 1,000 capsules in a pit | 0.593 | 0.671 | +13% | 1.357 | +129% |
-| 1,000 of all three in a pit | 0.628 | 0.769 | +22% | 1.310 | +109% |
-| Pyramid of 210 cylinders | 0.079 | 0.119 | +51% | 0.176 | +123% |
-| 1,000 cylinders in a pit | 1.239 | 1.392 | +12% | 2.072 | +67% |
-| 1,000 hulls of 16 corners in a pit | 0.985 | 0.990 | +1% | 1.830 | +86% |
-| 1,000 compounds of two boxes in a pit | 1.139 | 1.158 | +2% | 1.758 | +54% |
-| A ray at that heap, in nanoseconds | 191 | 204 | +7% | 270 | +41% |
+| Pyramid of 210 boxes | 0.074 | 0.116 | +57% | 0.174 | +136% |
+| Pyramid of 465 boxes | 0.169 | 0.269 | +59% | 0.474, falls | +181% |
+| Block of 512 boxes | 0.105 | 0.213 | +102% | 0.271 | +157% |
+| Tower of 20 boxes | 0.004 | 0.008 | +94% | 0.011, falls | +154% |
+| Tower of 40 boxes | 0.008 | 0.014 | +70% | 0.022, falls | +171% |
+| Heap of 1,000 boxes | 0.216 | 0.352 | +63% | 0.773 | +258% |
+| 4,000 boxes that fall over | 3.565 | 1.843 | -48% | 7.428 | +108% |
+| 1,000 balls in a pit | 0.480 | 0.533 | +11% | 1.029 | +114% |
+| 1,000 capsules in a pit | 0.577 | 0.670 | +16% | 1.357 | +135% |
+| 1,000 of all three in a pit | 0.567 | 0.767 | +35% | 1.311 | +131% |
+| Pyramid of 210 cylinders | 0.073 | 0.119 | +62% | 0.173 | +137% |
+| 1,000 cylinders in a pit | 1.135 | 1.392 | +23% | 2.080 | +83% |
+| 1,000 hulls of 16 corners in a pit | 0.768 | 0.990 | +29% | 1.827 | +137% |
+| 1,000 compounds of two boxes in a pit | 0.993 | 1.154 | +16% | 1.751 | +76% |
+| 1,000 of all three on a mesh | 0.985 | 1.076 | +9% | 1.532 | +55% |
+| 1,000 of all three on uneven ground | 0.988 | 1.100 | +11% | 1.565 | +58% |
+| A ray at that heap, in nanoseconds | 192 | 205 | +7% | 268 | +40% |
 
 The 4,000 boxes were added on 31 December 2026. **There Rubra loses to Rapier.**
 
-What was not compared: many threads.
+The scene on a mesh and the ray are a draw. On four threads Rubra is behind Rapier in two scenes of three and draws the third: [bench](../../bench/README.md).
 
-Every box in the five stacks of boxes ends up as high as in Rapier, to 0.6 cm. To the side they are up to 9.6 cm apart in the pyramid of 465 and 6.0 cm in the tower of 40, and there the
-boxes of Rapier went further from where they began than those of Rubra: 7.2 cm against 4.5, and 5.1 against 1.2. In the pyramid of 210 it is the other way round, with 2.1 against 2.3.
-The pyramid of 210 cylinders is a wall one of them deep, which sways in both: after 11 seconds one is 14.3 cm aside in Rubra and 13.5 in Rapier, and after a minute 9.1 and 19.8.
+Every box in the five stacks of boxes ends up as high as in Rapier, to 0.6 cm. To the side they are up to 9.2 cm apart in the pyramid of 465 and 6.2 cm in the tower of 40, and there the
+boxes of Rapier went further from where they began than those of Rubra: 7.2 cm against 4.3, and 5.1 against 1.4. In the pyramid of 210 it is the other way round, with 2.1 against 2.4.
+The pyramid of 210 cylinders is a wall one of them deep, which sways in both: after 11 seconds one is 14.4 cm aside in Rubra and 13.5 in Rapier, and after a minute 9.3 and 19.8.
 `rubra measure` shows it again.
 
 ## What it needs
