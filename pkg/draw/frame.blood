@@ -58,6 +58,8 @@ pub struct Frame {
     priv chosen: Vec<Lamp>
     /// The first tile of each lamp that throws shadows.
     priv tiles: Vec<Option<u64>>
+    /// The ball around each thing that may throw a shadow, found once for all that sun and lamps see.
+    priv casters: Vec<math.Vec4>
     /// What is seen through: how far away and which of `waiting`, as one number to sort by.
     priv by_distance: Vec<u64>
     priv waiting: Vec<Waiting>
@@ -89,6 +91,7 @@ pub fn Frame.new() -> Frame {
         depths: Depths {}
         chosen: []
         tiles: []
+        casters: []
         by_distance: []
         waiting: []
     }
@@ -171,7 +174,7 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
     let looking = Looking { sight, near: picture.eye.near }
     draw_hiders(mut frame.depths, picture, looking)
     frame.left_out = lay_out_things(
-        mut frame.solids, picture, false, frame.depths, looking,
+        mut frame.solids, picture, frame.depths, looking,
         { middle, radius => is_within(planes, middle, radius) },
     )
     for piece in picture.pieces {
@@ -202,8 +205,13 @@ priv fn lay_out_shadows(
 ) {
     let suns = count_of_layers(picture.shadows)
     let count: u64 = 0
+    let has_lamps = frame.tiles.any({ tile => tile.is_some() })
+    if has_sun || has_lamps { find_casters(mut frame.casters, picture) }
     if has_sun {
-        for i in 0..suns { view_from_sun(mut frame.views[i], picture, i, layers[i], picture.shadows.dots) }
+        for i in 0..suns {
+            let dots = picture.shadows.dots
+            view_from_sun(mut frame.views[i], picture, frame.casters, i, layers[i], dots)
+        }
         count = suns
     }
     // By their tiles, so that all of a layer are one after the other.
@@ -211,7 +219,7 @@ priv fn lay_out_shadows(
     loop {
         let .Some(lamp) = frame.tiles.find_index({ first => first == .Some(tile) }) else { break }
         let one = frame.chosen[lamp]
-        count = view_from_lamp(mut frame.views, count, picture, one, tile, tiles, suns)
+        count = view_from_lamp(mut frame.views, count, picture, frame.casters, one, tile, tiles, suns)
         tile += tiles_for(frame.chosen[lamp])
     }
     frame.count_of_views = count
@@ -230,11 +238,11 @@ priv fn push_cells(mut numbers: Vec<f32>, wide: u64, high: u64, lamps: u64) {
     push_all(mut numbers, [across, down, deep, words])
 }
 
-/// Puts those things into a batch that `is_wanted` says, by the ball around each.
+/// Puts those things into a batch that the eye sees: `is_wanted` says which by the ball around each. Returns
+/// how many of them are hidden.
 priv fn lay_out_things(
     mut batch: Batch,
     picture: Picture,
-    only_shadows: bool,
     depths: Depths,
     looking: Looking,
     is_wanted: (math.Vec3, f32) -> bool,
@@ -248,18 +256,14 @@ priv fn lay_out_things(
             let things = kept.crowds[crowd].things.view_of()
             let material = kept.crowds[crowd].material.to_u64()
             if things.is_empty() || !is_simple(picture.materials[material].states) { continue }
-            if only_shadows && !picture.materials[material].throws_shadow { continue }
             let first = batch.things.len() / NUMBERS_OF_THING
             for i in 0..things.len() / NUMBERS_OF_THING {
                 let thing = things[i * NUMBERS_OF_THING..(i + 1) * NUMBERS_OF_THING]
-                // What is held is always seen, and throws no shadow, as nobody sees who holds it.
-                if is_held(thing) {
-                    if only_shadows { continue }
-                } else {
+                // What is held is always seen.
+                if !is_held(thing) {
                     let (middle, radius) = ball_of(thing, ball_in(kept, crowd, i))
                     if !is_wanted(middle, radius) { continue }
-                    // What is hidden still throws a shadow.
-                    if !only_shadows && is_hidden(depths, looking, middle, radius) {
+                    if is_hidden(depths, looking, middle, radius) {
                         hidden += 1
                         continue
                     }
@@ -274,6 +278,70 @@ priv fn lay_out_things(
         }
     }
     hidden
+}
+
+/// Whether the things of a crowd are among what may throw a shadow.
+priv fn casts(picture: Picture, crowd: view Crowd) -> bool {
+    let material = crowd.material.to_u64()
+    !crowd.things.is_empty()
+        && is_simple(picture.materials[material].states)
+        && picture.materials[material].throws_shadow
+}
+
+/// The ball around each thing that may throw a shadow, in the order in which `lay_out_casters` comes to them.
+priv fn find_casters(mut balls: Vec<math.Vec4>, picture: Picture) {
+    balls.clear()
+    for mesh in 0..picture.meshes.len() {
+        let kept: view KeptMesh = picture.meshes[mesh]
+        if kept.triangles.is_empty() { continue }
+        for crowd in 0..kept.crowds.len() {
+            if !casts(picture, kept.crowds[crowd]) { continue }
+            let things = kept.crowds[crowd].things.view_of()
+            for i in 0..things.len() / NUMBERS_OF_THING {
+                let thing = things[i * NUMBERS_OF_THING..(i + 1) * NUMBERS_OF_THING]
+                // What is held throws no shadow, as nobody sees who holds it. A ball of this size is in no
+                // place that is looked at.
+                if is_held(thing) {
+                    balls.push(math.Vec4.new(0.0, 0.0, 0.0, std.f32.NEG_INFINITY))
+                    continue
+                }
+                let (middle, radius) = ball_of(thing, ball_in(kept, crowd, i))
+                balls.push(middle.extend(radius))
+            }
+        }
+    }
+}
+
+/// Puts those things into a batch whose shadows `is_wanted` says are seen. `balls` is from `find_casters`.
+priv fn lay_out_casters(
+    mut batch: Batch,
+    picture: Picture,
+    balls: [math.Vec4],
+    is_wanted: (math.Vec3, f32) -> bool,
+) {
+    clear_batch(mut batch)
+    let next: u64 = 0
+    for mesh in 0..picture.meshes.len() {
+        let kept: view KeptMesh = picture.meshes[mesh]
+        if kept.triangles.is_empty() { continue }
+        for crowd in 0..kept.crowds.len() {
+            if !casts(picture, kept.crowds[crowd]) { continue }
+            let things = kept.crowds[crowd].things.view_of()
+            let count = things.len() / NUMBERS_OF_THING
+            let first = batch.things.len() / NUMBERS_OF_THING
+            for i in 0..count {
+                let ball = balls[next + i]
+                if !is_wanted(ball.truncate(), ball.w) { continue }
+                push_all(mut batch.things, things[i * NUMBERS_OF_THING..(i + 1) * NUMBERS_OF_THING])
+                batch.poses.push(pose_in(kept, crowd, i))
+            }
+            next += count
+            let laid = batch.things.len() / NUMBERS_OF_THING - first
+            if laid == 0 { continue }
+            let (material, level) = (kept.crowds[crowd].material.to_u64(), kept.crowds[crowd].level)
+            batch.orders.push(Order { mesh: .Some(mesh), material, level, first, count: laid })
+        }
+    }
 }
 
 /// Sorts what is seen through, the furthest first, and puts things together that follow each other and are
