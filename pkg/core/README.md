@@ -371,6 +371,20 @@ if level.square_of(thing) is .Some(square) {
 }
 ```
 
+In a large world the squares come one by one. `open` reads what is always there, and `read_square` one square with it. What points into a
+square that was not read is told in `level.notes`, and `level.away` has the numbers of the things that hang on it.
+
+```blood
+priv fn first_square(
+    reader: rubra.core.LevelReader,
+) -> rubra.core.Level needs { rubra.core.Files } fails { rubra.core.BadLevel } {
+    let opened = reader.open("levels/island")?
+    reader.read_square("levels/island", opened.squares[0])?
+}
+```
+
+`Square.at(place, metres)` says in which square a place lies. Which squares are wanted, and when, is what `Region` of [`rubra.scene`](../scene/README.md) knows.
+
 The files of the squares of a flat level are called `x0_y0.toml`. A thing that lies in another square than its file is in `level.notes`.
 
 ### Paint a map with Tiled

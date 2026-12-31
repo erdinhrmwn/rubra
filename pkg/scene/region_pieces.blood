@@ -1,0 +1,225 @@
+/// Taking in and letting go, in pieces that fit into a frame.
+namespace rubra.scene
+
+/// So many things come or go in one piece.
+priv const THINGS_OF_PIECE: u64 = 24
+
+/// A square that is being taken in.
+priv struct Coming {
+    made: SquareMade
+    step: u64 = 0
+    /// How many of its things are there.
+    done: u64 = 0
+}
+
+/// Takes pieces in until the time of this frame is over, one at least.
+priv fn take_pieces<S: SquareSource>(
+    mut squares: Region<S>,
+    mut stage: Stage,
+    began: u64,
+    clock: () -> u64,
+) {
+    let most = (squares.set.budget * 1.0e9).to_u64()
+    loop {
+        if !let_go_piece(mut squares, mut stage) && !take_piece(mut squares, mut stage) { return }
+        if clock() - began >= most { return }
+    }
+}
+
+/// Takes in the next piece of the oldest square that is coming. False when there is none.
+priv fn take_piece<S>(mut squares: Region<S>, mut stage: Stage) -> bool {
+    let .Some(coming) = squares.coming.pop_front() else { return false }
+    let .Some(at) = slot_of(squares.slots, coming.made.square) else { return true }
+    if !coming.made.is_near {
+        take_far(mut squares.slots[at], move coming.made)
+        return true
+    }
+    match coming.step {
+        0 => begin_near(mut squares, mut stage, at, mut coming)
+        1 => build_level(mut squares, mut stage, at, mut coming)
+        _ => add_things(mut squares, mut stage, at, mut coming)
+    }
+    if coming.step < 3 { squares.coming.push_front(move coming) }
+    true
+}
+
+priv fn take_far(mut slot: Slot, move made: SquareMade) {
+    slot.asks_far = false
+    let SquareMade { land, group, bytes, .. } = move made
+    let far = FarSquare {
+        land: land ?? rubra.draw.Terrain.nothing()
+        group: move group
+        bytes
+    }
+    slot.far = .Some(move far)
+}
+
+/// The land comes first, as all else stands on it.
+priv fn begin_near<S>(mut squares: Region<S>, mut stage: Stage, at: u64, mut coming: Coming) {
+    let near = NearSquare { bytes: coming.made.bytes }
+    let land = std.mem.replace(mut coming.made.land, .None)
+    let ground = std.mem.replace(mut coming.made.ground, .None)
+    if land is .Some(terrain) && ground is .Some(made) {
+        let body = rubra.physics.Body.ground(made.clone(), terrain.middle)
+        let entity = stage.add(body, squares.land.clone())
+        let _ = stage.terrains.insert(entity, move terrain)
+        near.land = .Some(entity)
+    }
+    squares.slots[at].near = .Some(move near)
+    coming.step = 1
+}
+
+/// Builds the things of the level of a square.
+priv fn build_level<S>(mut squares: Region<S>, mut stage: Stage, at: u64, mut coming: Coming) {
+    coming.step = 2
+    let .Some(files) = std.mem.replace(mut coming.made.things.level, .None) else { return }
+    let square = squares.slots[at].square
+    let level = read_files_of(squares.reader, files, square) catch {
+        bad => {
+            note_mistake(mut squares, bad.text())
+            return
+        }
+    }
+    let models = squares.models.clone()
+    let built = stage.build(level, { name => models.lookup(name) }) catch {
+        bad => {
+            note_mistake(mut squares, bad.text())
+            return
+        }
+    }
+    let arrivals: Vec<Arrival> = []
+    for i in 0..level.things.len() {
+        let entity = built.entities[i]
+        let thing: view rubra.core.Thing = level.things[i]
+        if level.square_of(thing) != .Some(square) || level.away.contains(i) {
+            let _ = stage.take_away(entity)
+            continue
+        }
+        arrivals.push(Arrival { entity, square, id: thing.id.clone(), kind: 0, number: .Some(i) })
+    }
+    stage.came.append_cloned(arrivals)
+    if squares.slots[at].near.take() is .Some(near) {
+        near.things.append_cloned(arrivals)
+        near.level = .Some(move level)
+        squares.slots[at].near = .Some(move near)
+    }
+}
+
+priv fn note_mistake<S>(mut squares: Region<S>, move why: str) {
+    if !squares.mistakes.contains(why) { squares.mistakes.push(why) }
+}
+
+/// The next few things, and after the last of them the square is whole.
+priv fn add_things<S>(mut squares: Region<S>, mut stage: Stage, at: u64, mut coming: Coming) {
+    let .Some(near) = squares.slots[at].near.take() else {
+        coming.step = 3
+        return
+    }
+    let count = coming.made.things.things.len()
+    let end = std.num.min(coming.done + THINGS_OF_PIECE, count)
+    for i in coming.done..end {
+        let thing: view SquareThing = coming.made.things.things[i]
+        let entity = put_thing(mut stage, thing)
+        let square = squares.slots[at].square
+        let arrival = Arrival { entity, square, id: thing.id.clone(), kind: thing.kind, number: .None }
+        stage.came.push(arrival.clone())
+        near.things.push(move arrival)
+    }
+    coming.done = end
+    if end == count {
+        near.is_ready = true
+        squares.slots[at].asks_near = false
+        coming.step = 3
+    }
+    squares.slots[at].near = .Some(move near)
+}
+
+priv fn put_thing(mut stage: Stage, thing: SquareThing) -> rubra.core.Entity {
+    if thing.body is .Some(shape) {
+        let body = shape.clone()
+        body.position = thing.at
+        body.rotation = thing.turn
+        return stage.add(body.clone(), thing.look.clone())
+    }
+    let entity = stage.add_place(thing.at, thing.turn)
+    let _ = stage.looks.insert(entity, thing.look.clone())
+    entity
+}
+
+/// Announces what is about to go, and drops what is only seen.
+priv fn let_go<S>(mut squares: Region<S>, mut stage: Stage) {
+    for i in 0..squares.slots.len() {
+        if squares.slots[i].want == AWAY && squares.slots[i].far.is_some() {
+            if squares.slots[i].far.take() is .Some(far) { squares.left_over.push(move far) }
+        }
+        if squares.slots[i].want == NEAR { continue }
+        // What is far has to be there before what is near goes, or there would be a hole.
+        if squares.slots[i].want == FAR && squares.slots[i].far.is_none() { continue }
+        let .Some(near) = squares.slots[i].near.take() else { continue }
+        if near.is_ready && !near.is_going {
+            near.is_going = true
+            stage.going.append_cloned(near.things)
+        }
+        squares.slots[i].near = .Some(move near)
+    }
+}
+
+/// Takes away the next piece of a square that was announced. False when there is none.
+priv fn let_go_piece<S>(mut squares: Region<S>, mut stage: Stage) -> bool {
+    let .Some(at) = squares.slots.find_index({ slot =>
+        if slot.near is .Some(near) { near.is_going } else { false }
+    }) else { return false }
+    let .Some(near) = squares.slots[at].near.take() else { return false }
+    // Those that were announced in this frame stay until the next one.
+    if stage.going.len() > 0 && stage.going.any({ one => one.square == squares.slots[at].square }) {
+        squares.slots[at].near = .Some(move near)
+        return false
+    }
+    for _ in 0..THINGS_OF_PIECE {
+        let thing = near.things.pop() catch { std.NotFound {} => break }
+        let _ = stage.take_away(thing.entity)
+    }
+    if !near.things.is_empty() {
+        squares.slots[at].near = .Some(move near)
+        return true
+    }
+    if near.land is .Some(entity) { let _ = stage.take_away(entity) }
+    true
+}
+
+/// Tells the stage which squares can be walked on.
+priv fn note_edges<S>(squares: Region<S>, mut stage: Stage) {
+    let edges = std.mem.replace(mut stage.edges, .None) ?? Edges { size: squares.set.size }
+    edges.ready.clear()
+    for slot in squares.slots {
+        if slot.near is .Some(near) && near.is_ready && !near.is_going { edges.ready.push(slot.square) }
+    }
+    stage.edges = .Some(move edges)
+}
+
+/// Draws the squares that are far off, and lets go of what the picture keeps of those that are gone. The near
+/// ones are on the stage, and are drawn with it.
+pub fn Region.draw<S>(mut squares: Region<S>, mut picture: rubra.draw.Picture) {
+    for i in 0..squares.left_over.len() {
+        squares.left_over[i].land.leave(mut picture)
+        if squares.left_over[i].id is .Some(id) { let _ = picture.drop_far_group(id) }
+    }
+    squares.left_over.clear()
+    let material = squares.land.material
+    let colour = squares.land.colour
+    // One group is handed to the card in a frame, as that is the costliest part.
+    let may_keep = true
+    for i in 0..squares.slots.len() {
+        let is_near = if squares.slots[i].near is .Some(near) { near.is_ready } else { false }
+        let .Some(far) = squares.slots[i].far.take() else { continue }
+        if may_keep && far.group.is_some() {
+            if far.group.take() is .Some(group) { far.id = .Some(picture.keep_far_group(move group)) }
+            may_keep = false
+        }
+        if !is_near {
+            far.land.draw(mut picture, material, colour)
+            if far.id is .Some(id) { picture.group(id, rubra.core.Placing {}) }
+        }
+        squares.slots[i].far = .Some(move far)
+    }
+}

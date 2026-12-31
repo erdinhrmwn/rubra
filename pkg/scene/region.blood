@@ -1,0 +1,315 @@
+/// A large world in squares that come before somebody gets there and go behind them.
+///
+///     let squares = rubra.scene.Region.new(source)
+///     rubra.core.with_helper<rubra.scene.SquareJob<Island>, rubra.scene.SquareMade>({ mut helper =>
+///         while window.next_frame() {
+///             squares.update(mut stage, mut helper, [(hero_at, velocity)], clock)
+///             stage.advance(window.seconds)
+///             stage.draw(camera, mut window.picture)
+///             squares.draw(mut window.picture)
+///             window.show()
+///         }
+///     })
+namespace rubra.scene
+
+/// How large the squares of a world are, and how much of it is held.
+@derive(Copy)
+pub struct RegionSet {
+    /// The side of a square, in metres.
+    pub size: f32 = 128.0
+    /// Steps of heights along the side of a near square, and of a far one.
+    pub across: u64 = 64
+    pub coarse: u64 = 8
+    /// Up to where squares are whole, and up to where they are seen at all, in metres from who is watched.
+    pub near: f32 = 96.0
+    pub far: f32 = 700.0
+    /// So much further a square goes out than it came in, so that nothing flickers at the limit.
+    pub margin: f32 = 32.0
+    /// Squares come for where somebody will be in so many seconds.
+    pub ahead: f32 = 4.0
+    /// About so many bytes the squares may take. When that is not enough, the furthest ones stay away.
+    pub most_bytes: u64 = 268_435_456
+    /// So many squares are asked of the helper at once.
+    pub at_once: u64 = 2
+    /// Seconds that `update` may spend in a frame on taking in and letting go.
+    pub budget: f32 = 0.002
+    /// How far the far groups may be off, in metres.
+    pub error: f32 = 0.6
+}
+
+/// A thing of a square that has come or is about to go.
+pub struct Arrival {
+    pub entity: rubra.core.Entity
+    pub square: rubra.core.Square
+    pub id: str
+    pub kind: u32
+    /// The number in `things` of the level of the square, when it is from one.
+    pub number: Option<u64>
+}
+
+/// What a square is wanted as, the more the higher.
+priv const AWAY: u64 = 0
+priv const FAR: u64 = 1
+priv const NEAR: u64 = 2
+
+/// A square that is whole, or on its way there or away.
+priv struct NearSquare {
+    things: Vec<Arrival> = []
+    land: Option<rubra.core.Entity> = .None
+    level: Option<rubra.core.Level> = .None
+    is_ready: bool = false
+    is_going: bool = false
+    bytes: u64 = 0
+}
+
+/// A square as it is seen from far off.
+priv struct FarSquare {
+    land: rubra.draw.Terrain
+    group: Option<rubra.draw.FarGroup>
+    id: Option<rubra.draw.FarGroupId> = .None
+    bytes: u64 = 0
+}
+
+priv struct Slot {
+    square: rubra.core.Square
+    want: u64 = 0
+    distance: f32 = 0.0
+    near: Option<NearSquare> = .None
+    far: Option<FarSquare> = .None
+    asks_near: bool = false
+    asks_far: bool = false
+}
+
+/// The squares of a world around those who are watched. It makes and takes away what is on a stage.
+pub struct Region<S> {
+    pub set: RegionSet
+    pub source: S
+    /// Reads the levels of squares. Name the components of the game on it.
+    pub reader: rubra.core.LevelReader
+    /// What models of the levels of squares are called in the picture.
+    pub models: Map<str, rubra.draw.ModelId> = Map.new()
+    /// How the land looks.
+    pub land: Look = Look { colour: rubra.core.Colour.GREEN }
+    /// Whether `most_bytes` does not hold all that is wanted.
+    pub is_short: bool = false
+    /// What could not be built from a level, once each.
+    pub mistakes: Vec<str> = []
+    priv slots: Vec<Slot> = []
+    priv coming: std.VecDeque<Coming>
+    /// Far squares that are gone, with what they still have in the picture.
+    priv left_over: Vec<FarSquare> = []
+    priv out: u64 = 0
+    /// The most bytes that a square of each kind took.
+    priv near_bytes: u64 = 0
+    priv far_bytes: u64 = 0
+}
+
+/// Nothing is there yet, until `update` is called.
+pub fn Region.new<S: SquareSource>(move source: S, set: RegionSet = RegionSet {}) -> Region<S>
+    requires set.size > 0.0 && set.across > 0 && set.coarse > 0 && set.at_once > 0 {
+    Region { set, source, reader: level_reader(), coming: std.VecDeque.new() }
+}
+
+/// Lets the squares around `places` come and go. Each place has the velocity with which it moves. Call it
+/// once a frame before the stage goes on. `clock` says the time in nanoseconds, by which the frame is left in
+/// time.
+///
+/// What came and what is about to go is in `stage.came` and `stage.going`.
+pub fn Region.update<S: SquareSource + std.Portable + std.Storable>(
+    mut squares: Region<S>,
+    mut stage: Stage,
+    mut helper: rubra.core.Helper<SquareJob<S>, SquareMade>,
+    places: [(math.Vec3, math.Vec3)],
+    clock: () -> u64,
+) needs { rubra.core.Files } {
+    let began = clock()
+    stage.came.clear()
+    stage.going.clear()
+    want(mut squares, places)
+    if helper.take() is .Some(made) { receive(mut squares, move made) }
+    ask(mut squares, mut helper)
+    take_pieces(mut squares, mut stage, began, clock)
+    let_go(mut squares, mut stage)
+    note_edges(squares, mut stage)
+}
+
+/// The level of a square that is whole, when it is one of a level, such as to read the components of what is
+/// in `stage.came` by its number.
+pub fn Region.level_of<S>(squares: Region<S>, square: rubra.core.Square) -> Option<view rubra.core.Level> {
+    let .Some(at) = slot_of(squares.slots, square) else { return .None }
+    let .Some(near) = squares.slots[at].near else { return .None }
+    let .Some(level) = near.level else { return .None }
+    .Some(level)
+}
+
+/// Whether the square of this place is whole, so that one can walk and drive there.
+pub fn Region.is_ready<S>(squares: Region<S>, place: math.Vec3) -> bool {
+    let square = rubra.core.Square.at(place, squares.set.size)
+    let .Some(at) = slot_of(squares.slots, square) else { return false }
+    if squares.slots[at].near is .Some(near) { near.is_ready && !near.is_going } else { false }
+}
+
+/// How many bytes the squares that are held take, about.
+pub fn Region.bytes<S>(squares: Region<S>) -> u64 {
+    let sum: u64 = 0
+    for slot in squares.slots {
+        if slot.near is .Some(near) { sum += near.bytes }
+        if slot.far is .Some(far) { sum += far.bytes }
+    }
+    sum
+}
+
+/// Whether all that is wanted is there, and nothing is on its way.
+pub fn Region.is_settled<S>(squares: Region<S>) -> bool {
+    if squares.out > 0 || !squares.coming.is_empty() { return false }
+    for slot in squares.slots {
+        let is_whole = if slot.near is .Some(near) { near.is_ready } else { false }
+        if slot.want == NEAR && !is_whole { return false }
+        if slot.want == FAR && slot.far.is_none() { return false }
+        if slot.want != NEAR && slot.near.is_some() { return false }
+        if slot.want == AWAY && slot.far.is_some() { return false }
+    }
+    true
+}
+
+/// How many squares are whole, and how many are seen from far.
+pub fn Region.counts<S>(squares: Region<S>) -> (u64, u64) {
+    let (near, far) = (0u64, 0u64)
+    for slot in squares.slots {
+        if slot.near is .Some(one) && one.is_ready { near += 1 } else if slot.far.is_some() { far += 1 }
+    }
+    (near, far)
+}
+
+priv fn slot_of(slots: Vec<Slot>, square: rubra.core.Square) -> Option<u64> {
+    slots.find_index({ slot => slot.square == square })
+}
+
+/// How far a square is from a stretch on the ground, seen from above.
+priv fn distance_to(square: rubra.core.Square, size: f32, from: math.Vec3, to: math.Vec3) -> f32 {
+    let low_x = square.x.to_f32() * size
+    let low_z = square.z.to_f32() * size
+    let least = std.f32.INFINITY
+    // The two ends and three places between are close enough, as a stretch is shorter than a few squares.
+    for i in 0..5u64 {
+        let at = from.lerp(to, i.to_f32() / 4.0)
+        let x = std.f32.max(std.f32.max(low_x - at.x, at.x - low_x - size), 0.0)
+        let z = std.f32.max(std.f32.max(low_z - at.z, at.z - low_z - size), 0.0)
+        least = std.f32.min(least, std.f32.hypot(x, z))
+    }
+    least
+}
+
+/// Says of each square what it is wanted as, by distance and within the bytes that are allowed.
+priv fn want<S: SquareSource>(mut squares: Region<S>, places: [(math.Vec3, math.Vec3)]) {
+    let set = squares.set
+    for i in 0..squares.slots.len() { squares.slots[i].distance = std.f32.INFINITY }
+    for (place, velocity) in places {
+        if !place.is_finite() || !velocity.is_finite() { continue }
+        let to = place.add(velocity.scale(set.ahead))
+        let reach = set.far + set.margin
+        let low = rubra.core.Square.at(place.min(to).sub(math.Vec3.splat(reach)), set.size)
+        let high = rubra.core.Square.at(place.max(to).add(math.Vec3.splat(reach)), set.size)
+        for z in low.z..=high.z {
+            for x in low.x..=high.x {
+                let square = rubra.core.Square { x, z }
+                let far = distance_to(square, set.size, place, to)
+                if far > reach { continue }
+                let found = slot_of(squares.slots, square)
+                if found.is_none() && (far > set.far || !squares.source.has(square)) { continue }
+                let at = found ?? squares.slots.len()
+                if found.is_none() { squares.slots.push(Slot { square, distance: std.f32.INFINITY }) }
+                squares.slots[at].distance = std.f32.min(squares.slots[at].distance, far)
+            }
+        }
+    }
+    for i in 0..squares.slots.len() {
+        let slot: view Slot = squares.slots[i]
+        let far = slot.distance
+        let was = slot.want
+        let extra = if was == NEAR { set.margin } else { 0.0 }
+        let wanted = if far <= set.near + extra {
+            NEAR
+        } else if far <= set.far + (if was == AWAY { 0.0 } else { set.margin }) {
+            FAR
+        } else {
+            AWAY
+        }
+        squares.slots[i].want = wanted
+    }
+    keep_within(mut squares)
+    squares.slots.retain({ slot =>
+        slot.want != AWAY || slot.near.is_some() || slot.far.is_some() || slot.asks_near || slot.asks_far
+    })
+}
+
+/// Gives up the furthest squares when all that is wanted would take too many bytes.
+priv fn keep_within<S>(mut squares: Region<S>) {
+    let order: Vec<(u64, u64)> = []
+    for i in 0..squares.slots.len() {
+        if squares.slots[i].want != AWAY { order.push(((squares.slots[i].distance * 16.0).to_u64(), i)) }
+    }
+    order.sort()
+    squares.is_short = false
+    let sum: u64 = 0
+    for (_, at) in order {
+        let is_near = squares.slots[at].want == NEAR
+        let usual = if is_near { squares.near_bytes } else { squares.far_bytes }
+        let bytes: u64 = usual
+        if is_near && squares.slots[at].near is .Some(near) { bytes = near.bytes }
+        if !is_near && squares.slots[at].far is .Some(far) { bytes = far.bytes }
+        // Once one does not fit, none further off does, or they would come and go in turns.
+        if squares.is_short || sum + bytes > squares.set.most_bytes {
+            squares.is_short = true
+            squares.slots[at].want = AWAY
+            continue
+        }
+        sum += bytes
+    }
+}
+
+/// Asks the helper for the closest squares that are missing.
+priv fn ask<S: SquareSource + std.Portable + std.Storable>(
+    mut squares: Region<S>,
+    mut helper: rubra.core.Helper<SquareJob<S>, SquareMade>,
+) {
+    while squares.out < squares.set.at_once {
+        let best: Option<u64> = .None
+        for i in 0..squares.slots.len() {
+            let slot: view Slot = squares.slots[i]
+            let is_missing = (slot.want == NEAR && slot.near.is_none() && !slot.asks_near)
+                || (slot.want == FAR && slot.far.is_none() && !slot.asks_far)
+            if !is_missing { continue }
+            let is_closer = if best is .Some(other) { slot.distance < squares.slots[other].distance } else {
+                true
+            }
+            if is_closer { best = .Some(i) }
+        }
+        let .Some(at) = best else { return }
+        let is_near = squares.slots[at].want == NEAR
+        if is_near { squares.slots[at].asks_near = true } else { squares.slots[at].asks_far = true }
+        squares.out += 1
+        let square = squares.slots[at].square
+        helper.begin(SquareJob { source: squares.source.duplicate(), square, is_near, set: squares.set })
+    }
+}
+
+/// Sorts in what the helper made. What nobody wants any more is dropped.
+priv fn receive<S>(mut squares: Region<S>, move made: SquareMade) {
+    squares.out -= 1
+    let .Some(at) = slot_of(squares.slots, made.square) else { return }
+    if made.is_near {
+        squares.near_bytes = std.num.max(squares.near_bytes, made.bytes)
+        if squares.slots[at].want != NEAR {
+            squares.slots[at].asks_near = false
+            return
+        }
+    } else {
+        squares.far_bytes = std.num.max(squares.far_bytes, made.bytes)
+        if squares.slots[at].want == AWAY {
+            squares.slots[at].asks_far = false
+            return
+        }
+    }
+    squares.coming.push_back(Coming { made: move made })
+}

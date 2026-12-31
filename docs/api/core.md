@@ -966,6 +966,9 @@ pub struct Level {
     /// along each side.
     pub squares: Vec<Square>
     pub square_size: Option<f32>
+    /// The numbers of the things that hang on something in a square that was not read, see
+    /// `LevelReader.read_square`. They are not where they belong.
+    pub away: Vec<u64>
 }
 ```
 
@@ -1462,6 +1465,48 @@ Reads a level of the game: a file, or a folder with `level.toml` and a file for 
 other. Whatever the level needs is read as well: the prefabs in all files of the folder `prefabs`, and
 its maps from Tiled.
 
+## OpenedLevel
+
+```blood
+pub struct OpenedLevel {
+    /// What is always there: that of `level.toml`, and the prefabs.
+    pub level: Level
+    /// All squares that have a file.
+    pub squares: Vec<Square>
+    /// The files that reading a square needs beside that of the square.
+    pub files: Vec<str>
+}
+```
+
+A level of several files that was opened without its squares, which `read_square` reads one by one.
+
+## LevelReader.open
+
+```blood
+pub fn LevelReader.open(reader: LevelReader, file: str) -> OpenedLevel needs { Files } fails { BadLevel }
+```
+
+Reads a level in a folder without its squares. A level of one file is read whole, and has none. What
+points into a square is told in `Level.notes`, and is no mistake.
+
+```blood
+let opened = reader.open("levels/island")?
+```
+
+## LevelReader.read_square
+
+```blood
+pub fn LevelReader.read_square(
+    reader: LevelReader,
+    file: str,
+    square: Square,
+) -> Level needs { Files } fails { BadLevel }
+```
+
+Reads what is always there with the file of one square, so that the things of that square can be built.
+When the square has no file, there is only what is always there. Ask `Level.square_of` which things are
+those of the square.
+
 ## LevelReader.read_text
 
 ```blood
@@ -1509,6 +1554,22 @@ pub struct Square {
 
 A square of the land. The one that begins in the middle of the level is 0 and 0. A thing lies in the one
 of its place, divided by `Level.square_size` and rounded down.
+
+## Square.at
+
+```blood
+pub fn Square.at(place: math.Vec3, size: f32) -> Square requires size > 0.0
+```
+
+The square that a place lies in, when squares are `size` metres wide.
+
+## Square.name
+
+```blood
+pub fn Square.name(square: Square) -> str
+```
+
+Its name, as that of its file without the end, such as `x1_z-2`.
 
 ## Level.mistake_in
 

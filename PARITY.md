@@ -251,7 +251,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [ ] `game.rules` 15: rules that are chosen and not written, kept in the files of levels: when something happens, such as a touch, a key, a time that is over or a number that is reached, something is
       done, such as taking away, counting, a sound, opening a door or going to the next level. The list is short, a game can add to it in Blood, and a mistake names its line
 - [x] `game.feet` 8b: feet that stand on slopes and stairs, with hips that follow
-- [ ] `game.streaming` 18: the squares of a large world come before somebody gets there and go behind them, within the memory that the game allows
+- [x] `game.streaming` 18: the squares of a large world come before somebody gets there and go behind them, within the memory that the game allows
 - [ ] `game.far-people` 18: people who are far away go on with their day in few and simple steps, and are where they should be when somebody comes near
 - [ ] `game.saves-parts` 18: a saved game keeps only what was changed, for each square
 

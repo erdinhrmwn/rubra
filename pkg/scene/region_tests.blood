@@ -1,0 +1,289 @@
+namespace rubra.scene
+
+/// A long strip of hills with a few boxes in each square.
+@derive(Copy)
+priv struct Strip { long: i32 = 48, spins: u64 = 0 }
+
+priv fn hill(x: f32, z: f32) -> f32 { std.f32.sin(x * 0.11) * 2.0 + std.f32.sin(z * 0.07) }
+
+impl SquareSource for Strip {
+    fn duplicate(source: Strip) -> Strip { source }
+    fn has(source: Strip, square: rubra.core.Square) -> bool {
+        square.x >= -2 && square.x < source.long && square.z >= -1 && square.z <= 1
+    }
+    fn next_file(source: Strip, square: rubra.core.Square, files: [rubra.core.Gathered]) -> Option<str> {
+        .None
+    }
+    fn heights(source: Strip, square: rubra.core.Square, across: u64) -> Vec<f32> {
+        // Work that a slow helper takes a while for.
+        let turned: u64 = 1
+        for i in 0..source.spins { turned = turned.wrapping_mul(6364136223846793005).wrapping_add(i) }
+        let step = 16.0 / across.to_f32()
+        let lift: f32 = if turned == 0 { 1.0 } else { 0.0 }
+        let out: Vec<f32> = []
+        for z in 0..across + 3 {
+            for x in 0..across + 3 {
+                let along = square.x.to_f32() * 16.0 + (x.to_f32() - 1.0) * step
+                let aside = square.z.to_f32() * 16.0 + (z.to_f32() - 1.0) * step
+                out.push(hill(along, aside) + lift)
+            }
+        }
+        out
+    }
+    fn things(source: Strip, square: rubra.core.Square, files: [rubra.core.Gathered]) -> SquareThings {
+        let things: Vec<SquareThing> = []
+        for i in 0..3u64 {
+            let x = square.x.to_f32() * 16.0 + 3.0 + i.to_f32() * 4.0
+            let z = square.z.to_f32() * 16.0 + 13.0
+            let at = math.Vec3 { x, y: hill(x, z) + 0.5, z }
+            let body = rubra.physics.Body.fixed(.Box(math.Vec3.splat(0.5)), at)
+            things.push(SquareThing { id: "box$i", kind: i.to_u32(), at, body: .Some(body) })
+        }
+        SquareThings { things }
+    }
+    fn view(source: Strip, square: rubra.core.Square, files: [rubra.core.Gathered]) -> SquareView {
+        let at = math.Vec3 { x: square.x.to_f32() * 16.0 + 8.0, y: 2.0, z: square.z.to_f32() * 16.0 + 8.0 }
+        let thing = rubra.draw.FarThing { mesh: 0, placing: rubra.core.Placing.at(at) }
+        SquareView { meshes: [rubra.draw.cube_mesh()], things: [thing] }
+    }
+}
+
+priv fn strip_set() -> RegionSet {
+    RegionSet { size: 16.0, across: 8, coarse: 2, near: 12.0, far: 40.0, margin: 4.0, ahead: 0.5 }
+}
+
+priv fn still_clock() -> u64 { 0 }
+
+priv fn feet_at(x: f32) -> math.Vec3 { math.Vec3 { x, y: hill(x, 8.0) + 0.1, z: 8.0 } }
+
+/// Updates until nothing is on its way.
+priv fn settle_around(
+    mut squares: Region<Strip>,
+    mut stage: Stage,
+    mut helper: rubra.core.Helper<SquareJob<Strip>, SquareMade>,
+    place: math.Vec3,
+) needs { rubra.core.Files } {
+    for _ in 0..2_000_000u64 {
+        squares.update(mut stage, mut helper, [(place, math.Vec3.ZERO)], { => still_clock() })
+        if squares.is_settled() { return }
+    }
+    assert squares.is_settled()
+}
+
+/// Walks to the end of the strip, and returns how far it got, the lowest the feet were below the land, and in
+/// how many steps the one who walks could not go on.
+priv fn cross(
+    mut squares: Region<Strip>,
+    mut helper: rubra.core.Helper<SquareJob<Strip>, SquareMade>,
+    pace: f32,
+) -> (f32, f32) needs { rubra.core.Files } {
+    let stage = Stage.new()
+    settle_around(mut squares, mut stage, mut helper, feet_at(2.0))
+    let build = rubra.character.Build { run_speed: pace }
+    let hero = stage.add_walker(feet_at(2.0), build)
+    let below: f32 = 0.0
+    let reached: f32 = 2.0
+    for _ in 0..3000u64 {
+        let at = stage.position(hero) ?? math.Vec3.ZERO
+        let velocity = math.Vec3 { x: pace, y: 0.0, z: 0.0 }
+        squares.update(mut stage, mut helper, [(at, velocity)], { => still_clock() })
+        let _ = stage.steer(hero, velocity)
+        stage.step()
+        let now = stage.position(hero) ?? math.Vec3.ZERO
+        below = std.f32.max(below, hill(now.x, now.z) - now.y)
+        reached = now.x
+        if now.x > 650.0 { break }
+    }
+    (reached, below)
+}
+
+priv fn crosses_slowly(
+    mut helper: rubra.core.Helper<SquareJob<Strip>, SquareMade>,
+) needs { rubra.core.Files } {
+    let set = strip_set()
+    set.budget = 0.0
+    let squares = Region.new(Strip { spins: 20_000 }, set)
+    let (reached, below) = cross(mut squares, mut helper, 25.0)
+    assert reached > 650.0 && below < 0.3
+    assert squares.counts().0 > 0
+}
+
+test "game.streaming: crossing 40 squares never falls, also with a helper that is slow, or without one" {
+    let files = rubra.core.MemoryFiles.new()
+    assert hill(0.0, 0.0) == 0.0
+    for has_thread in [false, true] {
+        if has_thread {
+            provide { rubra.core.Files.Memory(files), std.tasks.PoolTasks } {
+                assert std.tasks.Tasks.width() > 1
+                rubra.core.with_helper<SquareJob<Strip>, SquareMade>(
+                    { mut helper => crosses_slowly(mut helper) },
+                )
+            }
+        } else {
+            provide { rubra.core.Files.Memory(files), std.tasks.Tasks.Deterministic } {
+                assert std.tasks.Tasks.width() == 1
+                rubra.core.with_helper<SquareJob<Strip>, SquareMade>(
+                    { mut helper => crosses_slowly(mut helper) },
+                )
+            }
+        }
+    }
+    files.close()
+}
+
+test "game.streaming: a walker is held where the world ends, and goes on when it is there" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files), std.tasks.Tasks.Deterministic } {
+        // As in a browser, with one thread.
+        assert std.tasks.Tasks.width() == 1
+        rubra.core.with_helper<SquareJob<Strip>, SquareMade>({ mut helper =>
+            let squares = Region.new(Strip {}, strip_set())
+            let stage = Stage.new()
+            settle_around(mut squares, mut stage, mut helper, feet_at(2.0))
+            let hero = stage.add_walker(feet_at(2.0), rubra.character.Build { run_speed: 8.0 })
+            // Nobody asks for more squares meanwhile.
+            for _ in 0..900 {
+                let _ = stage.steer(hero, math.Vec3 { x: 8.0, y: 0.0, z: 0.0 })
+                stage.step()
+            }
+            let held = stage.position(hero) ?? math.Vec3.ZERO
+            assert held.x > 11.0 && held.x < 16.0
+            assert std.f32.abs(held.y - hill(held.x, held.z)) < 0.3
+            assert !squares.is_ready(math.Vec3 { x: held.x + 8.0, y: 0.0, z: 8.0 })
+            for _ in 0..900 {
+                let at = stage.position(hero) ?? math.Vec3.ZERO
+                squares.update(mut stage, mut helper, [(at, math.Vec3.ZERO)], { => still_clock() })
+                let _ = stage.steer(hero, math.Vec3 { x: 8.0, y: 0.0, z: 0.0 })
+                stage.step()
+            }
+            assert (stage.position(hero) ?? math.Vec3.ZERO).x > held.x + 40.0
+        })
+    }
+    files.close()
+}
+
+/// Ids and places of what is on the stage from a square.
+priv fn boxes_of(stage: Stage, arrivals: Vec<Arrival>, square: rubra.core.Square) -> Vec<(str, f32, f32)> {
+    let out: Vec<(str, f32, f32)> = []
+    for one in arrivals {
+        if one.square != square { continue }
+        let at = stage.position(one.entity) ?? math.Vec3.ZERO
+        out.push((one.id.clone(), at.x, at.y))
+    }
+    out
+}
+
+test "game.streaming: a car is held where the world ends" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files), std.tasks.Tasks.Deterministic } {
+        // As in a browser, with one thread.
+        assert std.tasks.Tasks.width() == 1
+        rubra.core.with_helper<SquareJob<Strip>, SquareMade>({ mut helper =>
+            let squares = Region.new(Strip {}, strip_set())
+            let stage = Stage.new()
+            settle_around(mut squares, mut stage, mut helper, feet_at(2.0))
+            let half = math.Vec3 { x: 0.9, y: 0.4, z: 0.6 }
+            let at = math.Vec3 { x: 2.0, y: hill(2.0, 8.0) + 1.5, z: 8.0 }
+            let turned = math.Quat.from_rotation_y(std.f32.PI / 2.0)
+            let body = rubra.physics.Body.loose(.Box(half), at, 200.0)
+            body.rotation = turned
+            let car = stage.add(body.clone())
+            assert stage.give_wheels(car, rubra.physics.Vehicle.car(half))
+            for _ in 0..900 {
+                let _ = stage.vehicles.edit(car, { mut driven => driven.gas = 1.0 })
+                stage.step()
+            }
+            let held = stage.position(car) ?? math.Vec3.ZERO
+            assert held.x > 4.0 && held.x < 16.0 && held.y > hill(held.x, held.z) - 0.2
+        })
+    }
+    files.close()
+}
+
+test "game.streaming: there and back again takes the same memory, and a square comes back the same" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files), std.tasks.Tasks.Deterministic } {
+        // As in a browser, with one thread.
+        assert std.tasks.Tasks.width() == 1
+        rubra.core.with_helper<SquareJob<Strip>, SquareMade>({ mut helper =>
+            let squares = Region.new(Strip {}, strip_set())
+            let stage = Stage.new()
+            let home = rubra.core.Square { x: 0, z: 0 }
+            let seen: Vec<(u64, u64, u64)> = []
+            let came: Vec<Vec<(str, f32, f32)>> = []
+            for place in [8.0f32, 400.0, 8.0, 400.0, 8.0] {
+                let all: Vec<Arrival> = []
+                for _ in 0..3000u64 {
+                    squares.update(mut stage, mut helper, [(feet_at(place), math.Vec3.ZERO)], { =>
+                        still_clock()
+                    })
+                    all.append_cloned(stage.came)
+                    if squares.is_settled() { break }
+                }
+                if place == 8.0 {
+                    seen.push((squares.bytes(), stage.world.len(), stage.entities.len()))
+                    came.push(boxes_of(stage, all, home))
+                }
+            }
+            assert seen[1] == seen[2] && seen[0] == seen[1]
+            assert came[1].len() == 3 && came[1] == came[0] && came[2] == came[0]
+        })
+    }
+    files.close()
+}
+
+test "game.streaming: no more is held than is allowed, the furthest squares stay away" {
+    let files = rubra.core.MemoryFiles.new()
+    provide { rubra.core.Files.Memory(files), std.tasks.Tasks.Deterministic } {
+        // As in a browser, with one thread.
+        assert std.tasks.Tasks.width() == 1
+        rubra.core.with_helper<SquareJob<Strip>, SquareMade>({ mut helper =>
+            let stage = Stage.new()
+            let squares = Region.new(Strip {}, strip_set())
+            settle_around(mut squares, mut stage, mut helper, feet_at(200.0))
+            let all = squares.bytes()
+            assert !squares.is_short
+            squares.set.most_bytes = all / 2
+            settle_around(mut squares, mut stage, mut helper, feet_at(200.0))
+            assert squares.is_short && squares.bytes() <= all / 2 && squares.bytes() > all / 5
+            assert squares.is_ready(feet_at(200.0))
+        })
+    }
+    files.close()
+}
+
+test "game.streaming: the squares of a level come from its files" {
+    let files = rubra.core.MemoryFiles.new()
+    let main = "rubra = 1\n[land]\nsquare = 16\n[prefab.crate]\nbody = { box = [1, 1, 1] }\n"
+    files.put("levels/town/level.toml", std.bytes.of_str(main))
+    let near = "rubra = 1\n[thing.one]\nis = 'crate'\nat = [3, 0, 3]\n"
+    files.put("levels/town/x0_z0.toml", std.bytes.of_str(near))
+    let away = "rubra = 1\n[thing.two]\nis = 'crate'\nat = [163, 0, 3]\n"
+    files.put("levels/town/x10_z0.toml", std.bytes.of_str(away))
+    provide { rubra.core.Files.Memory(files), std.tasks.Tasks.Deterministic } {
+        let reader = level_reader()
+        let opened = reader.open("levels/town") catch { bad => fail std.NotFound {} }
+        let source = LevelSquares.new("levels/town", opened)
+        assert opened.squares.len() == 2
+        rubra.core.with_helper<SquareJob<LevelSquares>, SquareMade>({ mut helper =>
+            let squares = Region.new(source.duplicate(), strip_set())
+            let stage = Stage.new()
+            let ids: Vec<Vec<str>> = []
+            for place in [3.0f32, 163.0] {
+                for _ in 0..200 {
+                    let at = math.Vec3 { x: place, y: 1.0, z: 3.0 }
+                    squares.update(mut stage, mut helper, [(at, math.Vec3.ZERO)], { => still_clock() })
+                }
+                assert squares.is_settled() && squares.mistakes.is_empty()
+                let here: Vec<str> = []
+                let square = rubra.core.Square.at(math.Vec3 { x: place, y: 0.0, z: 3.0 }, 16.0)
+                let .Some(level) = squares.level_of(square) else { assert false; return }
+                for thing in level.things { here.push(thing.id.clone()) }
+                ids.push(here)
+            }
+            assert ids == [["one"].to_vec(), ["two"].to_vec()]
+            assert stage.world.len() == 1 && stage.entities.len() == 1
+        })
+    }
+    files.close()
+}

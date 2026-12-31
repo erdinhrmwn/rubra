@@ -559,6 +559,31 @@ tilted like that. Whom it follows after that it goes to softly. Without a `view`
 let camera = rubra.scene.level_camera(level)
 ```
 
+## LevelSquares
+
+```blood
+pub struct LevelSquares {
+}
+```
+
+The squares of a level. It has no land but what stands in its files.
+
+## LevelSquares.new
+
+```blood
+pub fn LevelSquares.new(folder: str, opened: rubra.core.OpenedLevel) -> LevelSquares
+```
+
+The squares of a level that was opened with `rubra.core.LevelReader.open`. `folder` is the name that it
+was opened with. Components of the game are named on `Region.reader`, and far off only the boxes are seen
+of a level that has none of them.
+
+```blood
+let reader = rubra.scene.level_reader()
+let opened = reader.open("levels/town")?
+let squares = rubra.scene.Region.new(rubra.scene.LevelSquares.new("levels/town", opened))
+```
+
 ## Built
 
 ```blood
@@ -770,6 +795,252 @@ meanwhile. Its body is driven from then on, until it gets a `spin` of 0.
 
 Returns whether that was possible, which it is not for somebody who walks.
 
+## RegionSet
+
+```blood
+@derive(Copy)
+pub struct RegionSet {
+    /// The side of a square, in metres.
+    pub size: f32 = 128.0
+    /// Steps of heights along the side of a near square, and of a far one.
+    pub across: u64 = 64
+    pub coarse: u64 = 8
+    /// Up to where squares are whole, and up to where they are seen at all, in metres from who is watched.
+    pub near: f32 = 96.0
+    pub far: f32 = 700.0
+    /// So much further a square goes out than it came in, so that nothing flickers at the limit.
+    pub margin: f32 = 32.0
+    /// Squares come for where somebody will be in so many seconds.
+    pub ahead: f32 = 4.0
+    /// About so many bytes the squares may take. When that is not enough, the furthest ones stay away.
+    pub most_bytes: u64 = 268_435_456
+    /// So many squares are asked of the helper at once.
+    pub at_once: u64 = 2
+    /// Seconds that `update` may spend in a frame on taking in and letting go.
+    pub budget: f32 = 0.002
+    /// How far the far groups may be off, in metres.
+    pub error: f32 = 0.6
+}
+```
+
+How large the squares of a world are, and how much of it is held.
+
+## Arrival
+
+```blood
+pub struct Arrival {
+    pub entity: rubra.core.Entity
+    pub square: rubra.core.Square
+    pub id: str
+    pub kind: u32
+    /// The number in `things` of the level of the square, when it is from one.
+    pub number: Option<u64>
+}
+```
+
+A thing of a square that has come or is about to go.
+
+## Region
+
+```blood
+pub struct Region<S> {
+    pub set: RegionSet
+    pub source: S
+    /// Reads the levels of squares. Name the components of the game on it.
+    pub reader: rubra.core.LevelReader
+    /// What models of the levels of squares are called in the picture.
+    pub models: Map<str, rubra.draw.ModelId> = Map.new()
+    /// How the land looks.
+    pub land: Look = Look { colour: rubra.core.Colour.GREEN }
+    /// Whether `most_bytes` does not hold all that is wanted.
+    pub is_short: bool = false
+    /// What could not be built from a level, once each.
+    pub mistakes: Vec<str> = []
+}
+```
+
+The squares of a world around those who are watched. It makes and takes away what is on a stage.
+
+## Region.new
+
+```blood
+pub fn Region.new<S: SquareSource>(move source: S, set: RegionSet = RegionSet {}) -> Region<S>
+requires set.size > 0.0 && set.across > 0 && set.coarse > 0 && set.at_once > 0
+```
+
+Nothing is there yet, until `update` is called.
+
+## Region.update
+
+```blood
+pub fn Region.update<S: SquareSource + std.Portable + std.Storable>(
+    mut squares: Region<S>,
+    mut stage: Stage,
+    mut helper: rubra.core.Helper<SquareJob<S>, SquareMade>,
+    places: [(math.Vec3, math.Vec3)],
+    clock: () -> u64,
+) needs { rubra.core.Files }
+```
+
+Lets the squares around `places` come and go. Each place has the velocity with which it moves. Call it
+once a frame before the stage goes on. `clock` says the time in nanoseconds, by which the frame is left in
+time.
+
+What came and what is about to go is in `stage.came` and `stage.going`.
+
+## Region.level_of
+
+```blood
+pub fn Region.level_of<S>(squares: Region<S>, square: rubra.core.Square) -> Option<view rubra.core.Level>
+```
+
+The level of a square that is whole, when it is one of a level, such as to read the components of what is
+in `stage.came` by its number.
+
+## Region.is_ready
+
+```blood
+pub fn Region.is_ready<S>(squares: Region<S>, place: math.Vec3) -> bool
+```
+
+Whether the square of this place is whole, so that one can walk and drive there.
+
+## Region.bytes
+
+```blood
+pub fn Region.bytes<S>(squares: Region<S>) -> u64
+```
+
+How many bytes the squares that are held take, about.
+
+## Region.is_settled
+
+```blood
+pub fn Region.is_settled<S>(squares: Region<S>) -> bool
+```
+
+Whether all that is wanted is there, and nothing is on its way.
+
+## Region.counts
+
+```blood
+pub fn Region.counts<S>(squares: Region<S>) -> (u64, u64)
+```
+
+How many squares are whole, and how many are seen from far.
+
+## SquareJob
+
+```blood
+pub struct SquareJob<S> {
+}
+```
+
+A square that a `Region` asks its helper for. A game only names it for `rubra.core.with_helper`.
+
+## SquareMade
+
+```blood
+pub struct SquareMade {
+}
+```
+
+What the helper made of a square. A game only names it for `rubra.core.with_helper`.
+
+## Region.draw
+
+```blood
+pub fn Region.draw<S>(mut squares: Region<S>, mut picture: rubra.draw.Picture)
+```
+
+Draws the squares that are far off, and lets go of what the picture keeps of those that are gone. The near
+ones are on the stage, and are drawn with it.
+
+## SquareThing
+
+```blood
+pub struct SquareThing {
+    /// By this a saved game knows it. It is there once in its square.
+    pub id: str
+    /// Whatever the game wants to tell apart, such as trees from coins.
+    pub kind: u32 = 0
+    pub at: math.Vec3
+    pub turn: math.Quat = math.Quat.IDENTITY
+    /// Without one it is only seen.
+    pub body: Option<rubra.physics.Body> = .None
+    pub look: Look = Look {}
+}
+```
+
+One thing of a square.
+
+## SquareThings
+
+```blood
+pub struct SquareThings {
+    pub things: Vec<SquareThing> = []
+    /// The files of a level of which this is a square. Only the things of the square are built, with
+    /// `Region.reader`.
+    pub level: Option<LevelFiles> = .None
+}
+```
+
+What is in a square that is near: single things, and a part of a level.
+
+## LevelFiles
+
+```blood
+pub struct LevelFiles {
+    pub folder: str
+    pub files: Vec<(str, Vec<u8>)>
+}
+```
+
+The files that reading one square of a level takes.
+
+## SquareView
+
+```blood
+pub struct SquareView {
+    pub meshes: Vec<rubra.model.Mesh> = []
+    pub things: Vec<rubra.draw.FarThing> = []
+}
+```
+
+What the far group of a square is made of, see `rubra.draw.far_group`.
+
+## SquareSource
+
+```blood
+pub trait SquareSource {
+    /// The same source again, for the helper.
+    fn duplicate(source: Self) -> Self
+
+    /// Whether the world has this square.
+    fn has(source: Self, square: rubra.core.Square) -> bool
+
+    /// The files that it needs for this square, one by one, until it wants no more.
+    fn next_file(source: Self, square: rubra.core.Square, files: [rubra.core.Gathered]) -> Option<str>
+
+    /// Heights in metres for `across` steps along each side of the square, and one row more on every side, so
+    /// that there is no seam: `(across + 3)` by `(across + 3)` of them, along `x` first. None for no land.
+    fn heights(source: Self, square: rubra.core.Square, across: u64) -> Vec<f32>
+
+    /// What stands in the square.
+    fn things(
+        source: Self,
+        square: rubra.core.Square,
+        files: [rubra.core.Gathered],
+    ) -> SquareThings
+
+    /// What is seen of it from far off.
+    fn view(source: Self, square: rubra.core.Square, files: [rubra.core.Gathered]) -> SquareView
+}
+```
+
+Where squares come from. All of it may run beside the game, so it needs nothing of the stage, of a
+picture or of the card, and the same square has to come out the same each time.
+
 ## STEPS_PER_SECOND
 
 ```blood
@@ -813,6 +1084,9 @@ pub struct Stage {
     pub left: Vec<rubra.physics.Visit>
     /// Who was taken off the stage since the `advance` or `step` before that one, for the stores of the game.
     pub gone: Vec<rubra.core.Entity>
+    /// The things of squares that came in the last `Region.update`, and those that the next one takes away.
+    pub came: Vec<Arrival>
+    pub going: Vec<Arrival>
 
 }
 ```

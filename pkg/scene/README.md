@@ -313,6 +313,34 @@ if rubra.draw.Terrain.of_heights(heights, 257) is .Some(land) {
 
 `stage.terrains` has it by its entity, for `height_at` and all else.
 
+### Come and go with a large world
+
+A `Region` holds the squares around whoever is watched: whole ones near, and coarse land with one light mesh far off. A helper makes everything that takes long, and a frame only takes it in, for 2 milliseconds at most. Squares come from a `SquareSource` of the game, which makes
+them from numbers, or from the files of a level with `LevelSquares`.
+
+```blood
+priv fn frame(
+    mut stage: rubra.scene.Stage,
+    mut squares: rubra.scene.Region<rubra.scene.LevelSquares>,
+    mut helper: rubra.core.Helper<rubra.scene.SquareJob<rubra.scene.LevelSquares>, rubra.scene.SquareMade>,
+    mut picture: rubra.draw.Picture,
+    at: math.Vec3,
+    velocity: math.Vec3,
+) needs { rubra.core.Files, std.sys.Clock } {
+    squares.update(mut stage, mut helper, [(at, velocity)], { => std.sys.Clock.now() })
+    for thing in stage.came { let new = thing.entity }
+    for thing in stage.going { let old = thing.entity }
+    stage.advance(1.0 / 60.0)
+    squares.draw(mut picture)
+}
+```
+
+- Squares come for where somebody will be in `set.ahead` seconds, and go out `set.margin` metres later than they came in.
+- `set.most_bytes` is what they may take. When that is not enough, the furthest stay away, and `is_short` says so.
+- `is_ready(place)` says whether one can be there. Somebody who walks or drives to where the world is not there yet is held, and never falls.
+- What is in `stage.going` is still there until the next `update`, so that the game can keep what was changed.
+- Where there is no second thread, as in a browser, `update` makes one square itself, and that frame takes as long as that.
+
 ### Drive a car
 
 <!-- at hand: mut stage: rubra.scene.Stage, window: rubra.headless.Window -->
@@ -430,4 +458,4 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 | Stage | |
 |---:|---|
 | 15 | `game.rules` |
-| 18 | `game.streaming`, `game.far-people` |
+| 18 | `game.far-people` |
