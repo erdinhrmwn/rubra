@@ -28,6 +28,9 @@ const field = document.getElementById("letters");
 
 export const files = new Map();
 
+/** How many files the player has brought, so that no two get the same name. */
+let brought = 0;
+
 let news = [];
 let texts = [];
 /** What the game was given for this frame. */
@@ -120,7 +123,8 @@ async function holdPointer() {
     } catch (why) {
         // Not every system tells the raw way of a mouse. Without a click before it a browser refuses as well, and
         // the next click asks again.
-        if (why.name !== "NotSupportedError") return;
+        // Without the raw way there is nothing left to try, so a second refusal stays one.
+        if (why.name !== "NotSupportedError" || !pointer.isRaw) return;
         pointer.isRaw = false;
         holdPointer();
     }
@@ -142,7 +146,7 @@ function takeLetters() {
 /** Keeps what the player brought, under a name that no file of the game can have. */
 async function bring(kind, list) {
     for (const file of list) {
-        const path = `:${files.size}/${file.name.replaceAll("/", "_")}`;
+        const path = `:${brought++}/${file.name.replaceAll("/", "_")}`;
         if (file.size > LARGEST_FILE) console.warn(`${file.name} is larger than 512 MB, so it is left out.`);
         else {
             try {
@@ -259,11 +263,12 @@ export function calls(memory, bytes, text) {
         rubra_text: (number, at, count) => bytes(at, count).set(letters.encode(givenTexts[number])),
         rubra_pads(at, count) {
             const into = new Float64Array(memory().buffer, at >>> 0, count);
-            for (const pad of pads()) {
+            // A browser may give other objects each time it is asked, so it is asked once.
+            pads().forEach((pad, i) => {
                 const down = pad.buttons.reduce((sum, one, i) => sum + (one.pressed ? 2 ** i : 0), 0);
                 const [left, right] = [pad.buttons[6]?.value ?? 0, pad.buttons[7]?.value ?? 0];
-                into.set([1, down, ...pad.axes.slice(0, 4), left, right], pads().indexOf(pad) * 8);
-            }
+                into.set([1, down, ...pad.axes.slice(0, 4), left, right], i * 8);
+            });
         },
         rubra_pad_name: (number) => give(pads()[number]?.id ?? "Gamepad"),
         rubra_rumble(number, strongMagnitude, weakMagnitude, seconds) {

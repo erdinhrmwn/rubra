@@ -197,12 +197,17 @@ function join(layout, at, count) {
     return keep(all);
 }
 
-function drop(number) {
+/** A framebuffer holds on to what is in it, so it goes before that does. */
+function forget(thing) {
     for (const [name, frame] of frames) {
-        if (!frame.uses.includes(things[number])) continue;
+        if (!frame.uses.includes(thing)) continue;
         gl.deleteFramebuffer(frame.buffer);
         frames.delete(name);
     }
+}
+
+function drop(number) {
+    forget(things[number]);
     things[number]?.letGo?.();
     letGo(number);
 }
@@ -250,7 +255,10 @@ function onto(number) {
     if (number !== 0) return things[number];
     const [wide, high] = [gl.canvas.width, gl.canvas.height];
     if (screen?.wide !== wide || screen.high !== high) {
-        screen?.letGo();
+        if (screen) {
+            forget(screen);
+            screen.letGo();
+        }
         screen = makers.texture({ size: [wide, high], format: "screen" });
         things[0] = screen;
     }
