@@ -191,6 +191,23 @@ for problem in assets.problems { std.sys.Stdio.eprintln("${problem.file}: ${prob
 What is missing or damaged does not end the game. A grey crate of one metre stands in for a model, checks for a picture, silence for a sound, and the font of `rubra.draw2d` for a font. A model may be a GLB, an OBJ, or a glTF
 with its numbers and pictures in files beside it.
 
+### Have the files made ready
+
+`rubra share` and `rubra serve` make the files of a game ready and take those: WAV and FLAC become QOA, the pictures inside of a model are packed for the card, and `.blend`, `.fbx` and `.stl` go through Blender and become `.glb`, which is the name that the game asks for. Sources are never changed. The ready files lie in `dist/ready/NAME`, and only what differs from the last time is made again. `rubra play` reads the sources, so that saving one is seen at once.
+
+A file beside another, such as `wall.png.toml` for `wall.png`, says what else to do. Every word in it may be left out, and it is not shared.
+
+| Word | For | What it says |
+|---|---|---|
+| `use = "surface"` | pictures | `"flat"`, `"surface"`, `"bumps"` or `"numbers"`. Without it a picture is flat, and one that a model names gets its use from the material. |
+| `largest = 1024` | pictures and models | The most dots along the longer side. |
+| `pack = false` | all | The file stays as it is. |
+| `atlas = false` | pictures | It is not packed together with others. |
+| `rate = 32000` | WAV and FLAC | Fewer samples in a second. |
+| `only = "Collection"` | `.blend` | Only what is in that collection. |
+
+Pictures for the card are BC7, which desktop computers and their browsers read; where a card does not, they are unpacked. ASTC comes with the telephones. Sharing Collect the Balls, `examples/balls`, makes 5 files ready, 0.4 MB before and after, as its models have no pictures; `examples/breakout` has only levels.
+
 ### Small pictures are packed when the game is shared
 
 `rubra share` and `rubra serve` pack flat pictures of at most 256 by 256 dots into large ones, and `assets.picture` takes them from there, with no change to the game. A picture that repeats or mirrors, one that a tile map or a model names, and one with `atlas = false` in the file beside it (`hero.png.toml`) is read from its own file.

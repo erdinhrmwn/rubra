@@ -59,10 +59,12 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
   holds up a frame while it unpacks what was asked for
 - [x] 9. Ways: 31 December 2026, the commit after `2d3bec7`. Not tested: crowds by eye in a game that runs, maps of large terrains and of figures made in a modelling program, crowds on stairs
   and bridges, and anything beside a rival. Known to be slow or weak: all who are sent at once search in one step, a changed map is merged anew as a whole, and two large streams that meet in a narrow gate get stuck
+- [x] 14. Assets: 31 December 2026, the commit after `358cdc1`. Not tested: `.fbx` and `.stl` through Blender, `.dae`, which Blender 5 cannot read any more, a model that a program other than the tests made with pictures inside, ready pictures
+  by eye on a card, and a game with many megabytes of pictures. Known to be slow or weak: packing BC7 takes one core for each picture, every run reads all sources to see what changed, a packed flat picture drawn at less than half its size may
+  show its neighbour at the edge, and the files of small pictures go along beside the large ones
 
 Next, in this order:
 
-- [ ] 14. Assets
 - [ ] 16. Flat figures and light
 - [ ] 18. Large worlds
 - [ ] 19. Review and speed
