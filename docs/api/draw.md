@@ -289,6 +289,93 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
 
 Lays a picture out that has so many dots.
 
+## GrassKind
+
+```blood
+@derive(Copy)
+pub struct GrassKind {
+    /// How high its blades are on average, and how wide at the ground, in metres.
+    pub height: f32 = 0.4
+    pub width: f32 = 0.035
+    /// How many blades stand on a square metre near the eye.
+    pub blades: u64 = 24
+    /// Its colour at the ground and at the tips.
+    pub below: rubra.core.Colour = rubra.core.Colour { r: 46, g: 82, b: 30 }
+    pub above: rubra.core.Colour = rubra.core.Colour { r: 138, g: 176, b: 66 }
+    pub wind: Wind = Wind {}
+    /// How far from the eye there is grass, in metres.
+    pub reach: f32 = 40.0
+}
+```
+
+What grass looks like.
+
+## Grass
+
+```blood
+pub struct Grass {
+}
+```
+
+Grass that was given to a picture with `keep_grass`.
+
+## Picture.keep_grass
+
+```blood
+pub fn Picture.keep_grass(
+    mut picture: Picture,
+    kind: GrassKind = GrassKind {},
+) -> Grass requires kind.height > 0.0 && kind.width > 0.0 && kind.reach > 0.0
+```
+
+Keeps grass of a kind. Each frame, draw it with `Grass.draw`.
+
+```blood
+let meadow = picture.keep_grass(rubra.draw.GrassKind {})
+meadow.draw(mut picture, { x, z => land.height_at(x, z) ?? 0.0 }, { x, z => 1.0 })
+```
+
+## Grass.leave
+
+```blood
+pub fn Grass.leave(move grass: Grass, mut picture: Picture)
+```
+
+Lets go of what the picture keeps of the grass.
+
+## Grass.forget
+
+```blood
+pub fn Grass.forget(mut grass: Grass)
+```
+
+Forgets what was asked about the land, such as after it has changed.
+
+## Grass.draw
+
+```blood
+pub fn Grass.draw(
+    mut grass: Grass,
+    mut picture: Picture,
+    height_at: (f32, f32) -> f32,
+    where_it_grows: (f32, f32) -> f32,
+)
+```
+
+Draws the grass around the eye in this frame.
+
+`height_at` says how high the land is, and `where_it_grows` from 0 to 1 how thickly grass stands there.
+Both are asked once when a patch comes near and then kept, see `forget`.
+
+## Picture.press_grass
+
+```blood
+pub fn Picture.press_grass(mut picture: Picture, place: math.Vec3, radius: f32) requires radius > 0.0
+```
+
+Presses the grass down around a place, for this frame and about a second after it, such as where somebody
+walks or stands. Call it each frame for each of them. It rises again by `Picture.seconds`.
+
 ## Picture.begin_hand
 
 ```blood
