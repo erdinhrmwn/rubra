@@ -1,0 +1,196 @@
+/// Small flat pictures, packed into a few large ones. A game asks for each by its name as before, see
+/// `rubra.game.Assets.picture`. The files of their own stay, for whatever reads them in another way.
+namespace tools
+
+/// The list of places, beside the large pictures.
+priv const ATLAS_LIST: str = "atlas.toml"
+/// The most dots that a side of a picture may have to be put into a large one, and that of a large one.
+priv const SMALL_SIDE: u32 = 256
+priv const SHEET_SIDE: u32 = 2048
+/// The dots around each picture that repeat its edge, so that its neighbours are not seen there.
+priv const AROUND: u32 = 2
+/// Files that name the pictures which they look into themselves, such as tile maps. What they name stays
+/// out of the large pictures.
+priv const NAMING_FILES: [str; 7] = [".json", ".tmj", ".tsj", ".tmx", ".tsx", ".mtl", ".gltf"]
+
+priv struct Small { name: str, wide: u32, high: u32, dots: Vec<u8> }
+
+priv struct Spot { sheet: u32, x: u32, y: u32 }
+
+/// The sources that may go into a large picture, by what they are and what is said about them.
+priv fn atlas_candidates(
+    place: str,
+    all: [str],
+    settings: Map<str, Settings>,
+    meanings: Map<str, rubra.model.PictureMeaning>,
+) -> Vec<str> needs { std.sys.Fs } {
+    let naming = ""
+    for name in all {
+        if NAMING_FILES.any({ end => name.ends_with(end) }) {
+            naming.push(std.sys.Fs.read_text("$place/$name") ?? "")
+        }
+    }
+    let found: Vec<str> = []
+    for name in all {
+        let small = std.text.ascii_lower_str(name)
+        let is_flat_file = [".png", ".jpg", ".jpeg", ".webp"].any({ end => small.ends_with(end) })
+        if !is_flat_file || meanings.contains(name) { continue }
+        let own = settings.lookup(name) ?? Settings {}
+        let meaning = own.meaning ?? .Flat
+        if !own.pack || !own.atlas || meaning != .Flat { continue }
+        let parts = name.split("/")
+        if naming.contains(parts[parts.len() - 1]) { continue }
+        found.push(name.clone())
+    }
+    found.sort()
+    found
+}
+
+/// Packs those candidates that are small enough into large pictures in `out`, unless nothing of them has
+/// changed since the last time. Returns the names of the files that the atlas is made of.
+priv fn make_atlas(
+    out: str,
+    candidates: [str],
+    old: Map<str, str>,
+    mut noted: Map<str, str>,
+) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let said = "$MAKER"
+    for name in candidates {
+        if noted.lookup(name) is .Some(key) { said.push("|$name=$key") }
+    }
+    let key = std.enc.hex_str(std.hash.blake3(std.bytes.of_str(said)))
+    if old.lookup(ATLAS_LIST) == .Some(key.clone()) {
+        let there = atlas_files(out)?
+        // Without a list there was nothing worth packing.
+        let is_whole = there.is_empty() || sheets_named(out).all({ name => exists("$out/$name") })
+        if is_whole {
+            noted.insert(ATLAS_LIST.clone(), key)
+            return there
+        }
+    }
+    noted.insert(ATLAS_LIST.clone(), key)
+
+    let small = small_pictures(out, candidates, noted)?
+    // One alone gains nothing.
+    if small.len() < 2 { return [] }
+    write_sheets(out, small)?
+}
+
+/// The large pictures and the list that are in `out` now.
+priv fn atlas_files(out: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    if !exists("$out/$ATLAS_LIST") { return [] }
+    let names = sheets_named(out)
+    names.push(ATLAS_LIST.clone())
+    names
+}
+
+/// The names of the large pictures that the list in `out` speaks of.
+priv fn sheets_named(out: str) -> Vec<str> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text("$out/$ATLAS_LIST") ?? ""
+    let names: Vec<str> = []
+    let .Ok(.Table(entries)) = try toml.parse(text) else { return names }
+    for entry in entries {
+        let .Array(items) = entry.value else { continue }
+        if items.is_empty() { continue }
+        let .Int(number) = items[0].clone() else { continue }
+        let name = "atlas_$number.png"
+        if !names.contains(name) { names.push(name) }
+    }
+    names
+}
+
+priv fn small_pictures(
+    out: str,
+    candidates: [str],
+    noted: Map<str, str>,
+) -> Vec<Small> needs { std.sys.Fs } fails { Stop } {
+    let small: Vec<Small> = []
+    for name in candidates {
+        // One that could not be read was told already.
+        if !noted.contains(name) { continue }
+        let bytes = std.sys.Fs.read("$out/$name") catch { _ => fail Stop { why: "cannot read $out/$name" } }
+        let .Ok(read) = try image.decode(rubra.core.without_rest(bytes), image.Caps {}) else { continue }
+        if read.w == 0 || read.h == 0 || read.w > SMALL_SIDE || read.h > SMALL_SIDE { continue }
+        small.push(Small { name: name.clone(), wide: read.w, high: read.h, dots: read.pixels.clone() })
+    }
+    small.sort_by({ a, b =>
+        if a.high != b.high { b.high.cmp(a.high) } else { a.name.cmp(b.name) }
+    })
+    small
+}
+
+/// Where each picture goes: in rows from the top, the tallest first.
+priv fn spots_of(small: [Small]) -> Vec<Spot> {
+    let spots: Vec<Spot> = []
+    let (sheet, x, y, row) = (0u32, 0u32, 0u32, 0u32)
+    for one in small {
+        let (wide, high) = (one.wide + 2 * AROUND, one.high + 2 * AROUND)
+        if x + wide > SHEET_SIDE {
+            y += row
+            x = 0
+            row = 0
+        }
+        if y + high > SHEET_SIDE {
+            sheet += 1
+            x = 0
+            y = 0
+            row = 0
+        }
+        spots.push(Spot { sheet, x: x + AROUND, y: y + AROUND })
+        x += wide
+        row = std.num.max(row, high)
+    }
+    spots
+}
+
+priv fn write_sheets(out: str, small: [Small]) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
+    let spots = spots_of(small)
+    let count = spots[spots.len() - 1].sheet + 1
+    let names: Vec<str> = []
+    for number in 0..count {
+        let (wide, high) = (0u32, 0u32)
+        for i in 0..small.len() {
+            if spots[i].sheet != number { continue }
+            wide = std.num.max(wide, spots[i].x + small[i].wide + AROUND)
+            high = std.num.max(high, spots[i].y + small[i].high + AROUND)
+        }
+        let dots: Vec<u8> = Vec.filled(wide.to_u64() * high.to_u64() * 4, 0)
+        for i in 0..small.len() {
+            if spots[i].sheet == number { put_on(mut dots, wide.to_u64(), small[i], spots[i]) }
+        }
+        let name = "atlas_$number.png"
+        let png = image.png_encode(image.Image { w: wide, h: high, pixels: dots }) catch {
+            why => fail Stop { why: "cannot write $name: $why" }
+        }
+        std.sys.Fs.write("$out/$name", png) catch { _ => fail Stop { why: "cannot write $out/$name" } }
+        names.push(name)
+    }
+
+    let text = std.bytes.Bytes.new()
+    text.push_str("# Where each small picture lies: which large one, left, top, wide and high.\n")
+    for i in 0..small.len() {
+        toml.write_toml_basic_str(mut text, small[i].name)
+        let spot = spots[i]
+        text.push_str(" = [${spot.sheet}, ${spot.x}, ${spot.y}, ${small[i].wide}, ${small[i].high}]\n")
+    }
+    std.sys.Fs.write("$out/$ATLAS_LIST", std.bytes.Bytes.into_vec(move text)) catch {
+        _ => fail Stop { why: "cannot write $out/$ATLAS_LIST" }
+    }
+    names.push(ATLAS_LIST.clone())
+    names
+}
+
+/// Copies a picture into the large one, with its edge repeated around it.
+priv fn put_on(mut dots: Vec<u8>, across: u64, one: Small, spot: Spot) {
+    let (wide, high) = (one.wide.to_u64(), one.high.to_u64())
+    let around = AROUND.to_u64()
+    for row in 0..high + 2 * around {
+        let y = std.num.min(row.saturating_sub(around), high - 1)
+        for column in 0..wide + 2 * around {
+            let x = std.num.min(column.saturating_sub(around), wide - 1)
+            let from = (y * wide + x) * 4
+            let to = ((spot.y.to_u64() - around + row) * across + spot.x.to_u64() - around + column) * 4
+            for k in 0..4u64 { dots[to + k] = one.dots[from + k] }
+        }
+    }
+}

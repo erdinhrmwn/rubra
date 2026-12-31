@@ -9,6 +9,19 @@ priv const MOST_DOTS_OF_IMAGE: u64 = 16384
 @derive(Copy, Eq, Hash)
 pub struct ImageId { index: u32 }
 
+/// Set in the number of a picture that is a part of another one.
+priv const PART_BIT: u32 = 1 << 31
+
+/// A part of a picture, which works as a picture of its own.
+priv struct PartOf {
+    /// The place of the whole picture among those that are kept.
+    base: u32
+    x: u64
+    y: u64
+    wide: u64
+    high: u64
+}
+
 /// What is beside a picture when something is larger than it.
 @derive(Copy, Eq, Hash)
 pub enum Beside {
@@ -103,6 +116,64 @@ pub fn Sheet.keep_file(
     sheet.keep_dots(read.pixels.clone(), wide, high, look)
 }
 
+/// Keeps a part of a picture as a picture of its own, such as one of many that lie in one large picture.
+/// `area` is in dots of `image`. Everything that takes a picture takes such a part: it has the size of the
+/// area, and drawing many parts of one picture is one order for the card. The whole picture must not repeat
+/// or mirror, as a part cannot do that.
+///
+///     let coin = sheet.keep_part(all, rubra.draw2d.Area.new(2.0, 2.0, 16.0, 16.0))
+pub fn Sheet.keep_part(
+    mut sheet: Sheet,
+    image: ImageId,
+    area: Area,
+) -> ImageId requires holds(sheet, image) {
+    // A wrong area is a mistake of the game, and stops it at once.
+    assert can_be_part(sheet, image, area)
+    let outer = placed(sheet, image)
+    sheet.parts.push(PartOf {
+        base: outer.base
+        x: outer.x + area.x.to_u64()
+        y: outer.y + area.y.to_u64()
+        wide: area.wide.to_u64()
+        high: area.high.to_u64()
+    })
+    ImageId { index: (sheet.parts.len() - 1).to_u32() | PART_BIT }
+}
+
+priv fn can_be_part(sheet: Sheet, image: ImageId, area: Area) -> bool {
+    let outer = placed(sheet, image)
+    let look = sheet.images[outer.base.to_u64()].look
+    if look.right != .Edge || look.below != .Edge { return false }
+    area.x >= 0.0 && area.y >= 0.0 && area.wide >= 1.0 && area.high >= 1.0
+        && area.x + area.wide <= outer.wide.to_f32() && area.y + area.high <= outer.high.to_f32()
+}
+
+/// Whether the sheet has a picture or a part with this number.
+priv fn holds(sheet: Sheet, id: ImageId) -> bool {
+    if id.index < PART_BIT { return id.index.to_u64() < sheet.images.len() }
+    (id.index ^ PART_BIT).to_u64() < sheet.parts.len()
+}
+
+/// Where a picture lies: a whole one is all of itself.
+priv fn placed(sheet: Sheet, id: ImageId) -> PartOf requires holds(sheet, id) {
+    if id.index >= PART_BIT { return sheet.parts[(id.index ^ PART_BIT).to_u64()] }
+    let number = id.index.to_u64()
+    let (wide, high) = (sheet.images[number].wide, sheet.images[number].high)
+    PartOf { base: id.index, x: 0, y: 0, wide, high }
+}
+
+/// The picture that the card looks into for this one, and how places in it have to be moved: they are
+/// multiplied by the second and then the first is added. Both go from 0 to 1.
+priv fn within_whole(sheet: Sheet, image: ImageId) -> (ImageId, math.Vec2, math.Vec2) {
+    if image.index < PART_BIT { return (image, math.Vec2.ZERO, math.Vec2.ONE) }
+    let part = placed(sheet, image)
+    let number = part.base.to_u64()
+    let (wide, high) = (sheet.images[number].wide.to_f32(), sheet.images[number].high.to_f32())
+    let offset = math.Vec2.new(part.x.to_f32() / wide, part.y.to_f32() / high)
+    let scale = math.Vec2.new(part.wide.to_f32() / wide, part.high.to_f32() / high)
+    (ImageId { index: part.base }, offset, scale)
+}
+
 /// Puts new dots into a part of a picture, whose upper left corner is at `left` and `top`.
 pub fn Sheet.change_dots(
     mut sheet: Sheet,
@@ -113,12 +184,11 @@ pub fn Sheet.change_dots(
     high: u64,
     dots: [u8],
     is_multiplied: bool = false,
-) requires id.index.to_u64() < sheet.images.len() && dots.len() == wide * high * BYTES_OF_DOT
-    && sheet.images[id.index.to_u64()].target.is_none()
-    && left + wide <= sheet.images[id.index.to_u64()].wide
-    && top + high <= sheet.images[id.index.to_u64()].high {
+) requires dots.len() == wide * high * BYTES_OF_DOT && takes_dots(sheet, id, left, top, wide, high) {
     if wide == 0 || high == 0 { return }
-    let number = id.index.to_u64()
+    let place = placed(sheet, id)
+    let number = place.base.to_u64()
+    let (left, top) = (place.x + left, place.y + top)
     let across = sheet.images[number].wide
     let is_ready = is_multiplied || sheet.images[number].look.is_numbers
     let part = [0u8; 4]
@@ -145,19 +215,27 @@ pub fn Sheet.change_dots(
     }
 }
 
+priv fn takes_dots(sheet: Sheet, id: ImageId, left: u64, top: u64, wide: u64, high: u64) -> bool {
+    if !holds(sheet, id) { return false }
+    let place = placed(sheet, id)
+    sheet.images[place.base.to_u64()].target.is_none() && left + wide <= place.wide
+        && top + high <= place.high
+}
+
 /// Promises that a picture only gets new dots where nothing was drawn from before, as a page of letters does.
 /// Then a change hands over just these, and not the whole picture.
-pub fn Sheet.only_grows(mut sheet: Sheet, id: ImageId) requires id.index.to_u64() < sheet.images.len() {
-    sheet.images[id.index.to_u64()].only_grows = true
+pub fn Sheet.only_grows(mut sheet: Sheet, id: ImageId) requires holds(sheet, id) {
+    let number = placed(sheet, id).base.to_u64()
+    sheet.images[number].only_grows = true
 }
 
 /// How many dots a picture has along both sides.
 pub fn Sheet.size_of(
     sheet: Sheet,
     id: ImageId,
-) -> (u64, u64) requires id.index.to_u64() < sheet.images.len() {
-    let kept: view KeptImage = sheet.images[id.index.to_u64()]
-    (kept.wide, kept.high)
+) -> (u64, u64) requires holds(sheet, id) {
+    let place = placed(sheet, id)
+    (place.wide, place.high)
 }
 
 /// All pictures that are kept, for the package that draws.

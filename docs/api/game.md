@@ -171,7 +171,8 @@ pub fn Assets.picture(
 ) -> rubra.draw2d.ImageId needs { rubra.core.Files }
 ```
 
-A flat picture, from PNG, JPEG or WebP. Checks stand in for one that is missing.
+A flat picture, from PNG, JPEG or WebP. Checks stand in for one that is missing. A small one of a game
+that was made ready is a part of a large picture, and works like any other.
 
 ## Assets.sound
 

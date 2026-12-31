@@ -281,7 +281,7 @@ What neither of the two engines had. It lies in `tools/`.
       nobody but the player, who is shown where it lies
 - [x] `tool.import` 14: pictures, models and sounds in the folder of a game are made ready by themselves, only those that changed, with settings that are kept beside them. Models come as glTF or OBJ; whatever
       else there is goes through Blender first
-- [ ] `tool.atlas` 14: many small pictures packed into a few large ones, without a change to the game
+- [x] `tool.atlas` 14: many small pictures packed into a few large ones, without a change to the game
 - [x] `tool.packing` 14: pictures and sounds packed in the way that suits each system
 - [ ] `tool.editor-view` 15: the level in a window: looking around, choosing, moving, turning and sizing things, with a grid to snap to
 - [ ] `tool.editor-things` 15: a tree of all things, and what can be set on the chosen one, from `game.properties`

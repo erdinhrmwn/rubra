@@ -1326,6 +1326,25 @@ Keeps a picture from a PNG, JPEG or WebP file, by how it begins.
 let hero = sheet.keep_file(std.sys.Fs.read("hero.png")?, Look { is_blocky: true })?
 ```
 
+## Sheet.keep_part
+
+```blood
+pub fn Sheet.keep_part(
+    mut sheet: Sheet,
+    image: ImageId,
+    area: Area,
+) -> ImageId requires holds(sheet, image)
+```
+
+Keeps a part of a picture as a picture of its own, such as one of many that lie in one large picture.
+`area` is in dots of `image`. Everything that takes a picture takes such a part: it has the size of the
+area, and drawing many parts of one picture is one order for the card. The whole picture must not repeat
+or mirror, as a part cannot do that.
+
+```blood
+let coin = sheet.keep_part(all, rubra.draw2d.Area.new(2.0, 2.0, 16.0, 16.0))
+```
+
 ## Sheet.change_dots
 
 ```blood
@@ -1338,10 +1357,7 @@ pub fn Sheet.change_dots(
     high: u64,
     dots: [u8],
     is_multiplied: bool = false,
-) requires id.index.to_u64() < sheet.images.len() && dots.len() == wide * high * BYTES_OF_DOT
-    && sheet.images[id.index.to_u64()].target.is_none()
-    && left + wide <= sheet.images[id.index.to_u64()].wide
-&& top + high <= sheet.images[id.index.to_u64()].high
+) requires dots.len() == wide * high * BYTES_OF_DOT && takes_dots(sheet, id, left, top, wide, high)
 ```
 
 Puts new dots into a part of a picture, whose upper left corner is at `left` and `top`.
@@ -1349,7 +1365,7 @@ Puts new dots into a part of a picture, whose upper left corner is at `left` and
 ## Sheet.only_grows
 
 ```blood
-pub fn Sheet.only_grows(mut sheet: Sheet, id: ImageId) requires id.index.to_u64() < sheet.images.len()
+pub fn Sheet.only_grows(mut sheet: Sheet, id: ImageId) requires holds(sheet, id)
 ```
 
 Promises that a picture only gets new dots where nothing was drawn from before, as a page of letters does.
@@ -1361,7 +1377,7 @@ Then a change hands over just these, and not the whole picture.
 pub fn Sheet.size_of(
     sheet: Sheet,
     id: ImageId,
-) -> (u64, u64) requires id.index.to_u64() < sheet.images.len()
+) -> (u64, u64) requires holds(sheet, id)
 ```
 
 How many dots a picture has along both sides.
@@ -1992,7 +2008,7 @@ pub fn Sheet.nine_patch(
     patch: NinePatch,
     area: Area,
     colour: rubra.core.Colour = rubra.core.Colour.WHITE,
-) requires patch.image.index.to_u64() < sheet.images.len() && patch.size > 0.0
+) requires holds(sheet, patch.image) && patch.size > 0.0
 ```
 
 Draws a patch into an area. When that is smaller than two corners, these become smaller and keep their
@@ -3367,7 +3383,7 @@ pub fn Sheet.picture(
     colour: rubra.core.Colour = rubra.core.Colour.WHITE,
     part: Option<Area> = .None,
     round: f32 = 0.0,
-) requires id.index.to_u64() < sheet.images.len()
+) requires holds(sheet, id)
 ```
 
 Draws a picture into an area, or only a part of it, which is given in dots of the picture. `colour` is

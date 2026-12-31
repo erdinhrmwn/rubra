@@ -158,6 +158,19 @@ sheet.shader = .None
 
 `sheet.values` are numbers for the shader, and `sheet.numbers` some for each thing. A shader can look at the picture behind it and at the depth of the 3D picture. A mistake is told with its line.
 
+### Use many small pictures that lie in one
+
+`Sheet.keep_part` makes a picture out of a part of another one. It has the size of that part, and sprites, tiles and nine patches work with it like with any other. Parts of one picture are drawn in one order.
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, all: rubra.draw2d.ImageId -->
+```blood
+let coin = sheet.keep_part(all, rubra.draw2d.Area.new(2.0, 2.0, 16.0, 16.0))
+sheet.picture(coin, rubra.draw2d.Area.new(10.0, 10.0, 16.0, 16.0))
+```
+
+- The whole picture must not repeat or mirror, as a part cannot.
+- A shader of the game that looks into a part gets places in the whole picture.
+
 ## Limits
 
 - Text: no Indic, Khmer, Myanmar or Tibetan scripts, no emoji in colour, no variable fonts but their usual cut, and no tables that only Apple uses. Lines wrap at spaces, hyphens and between East Asian letters.

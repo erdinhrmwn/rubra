@@ -1,0 +1,127 @@
+namespace tools
+
+/// A picture of a figure with soft edges and see-through corners, in its own colours.
+priv fn figure(seed: u64, wide: u32, high: u32) -> Vec<u8> fails { image.Error } {
+    let chance = rubra.core.Random.new(seed)
+    let pixels: Vec<u8> = []
+    for y in 0..high {
+        for x in 0..wide {
+            for _ in 0..3u64 { pixels.push(chance.below(256).to_u8()) }
+            let is_corner = x < 3 && y < 3
+            pixels.push(if is_corner { 0 } else if x % 5 == 0 { 128 } else { 255 })
+        }
+    }
+    image.png_encode(image.Image { w: wide, h: high, pixels })?
+}
+
+priv const FIGURES: [(str, u32, u32); 4] = [
+    ("hero.png", 16, 24), ("coin.png", 9, 9), ("art/tree.png", 30, 40), ("art/big one.png", 200, 120)
+]
+
+/// The same game each time: every picture at its own size and larger, and a part of one.
+priv fn draw_game(
+    files: rubra.core.MemoryFiles,
+) -> (rubra.draw.Shot, u64) needs { std.sys.Stdio } fails { rubra.headless.Problem } {
+    let sheet = rubra.draw2d.Sheet.new(640.0, 400.0)
+    let assets = rubra.game.Assets.new()
+    provide { rubra.core.Files.Memory(files) } {
+        let x = 4.0f32
+        for (name, wide, high) in FIGURES {
+            let id = assets.picture(mut sheet, name)
+            let (w, h) = (wide.to_f32(), high.to_f32())
+            sheet.picture(id, rubra.draw2d.Area.new(x, 4.0, w, h))
+            sheet.picture(id, rubra.draw2d.Area.new(x, 140.0, w * 1.0, h * 2.0))
+            x += w + 8.0
+        }
+        let hero = assets.picture(mut sheet, "hero.png")
+        let part = rubra.draw2d.Area.new(4.0, 4.0, 8.0, 8.0)
+        sheet.picture(
+            hero,
+            rubra.draw2d.Area.new(500.0, 300.0, 32.0, 32.0),
+            rubra.core.Colour.WHITE,
+            .Some(part),
+        )
+        for problem in assets.problems { say("${problem.file}: ${problem.why}") }
+        assert assets.is_whole()
+    }
+    let painter = rubra.headless.Painter.new()?
+    let shot = painter.shoot_sheet(sheet, 640, 400)?
+    (shot, sheet.kept_orders().len())
+}
+
+priv fn files_of(folder: str, names: [str]) -> rubra.core.MemoryFiles needs { std.sys.Fs } {
+    let files = rubra.core.MemoryFiles.new()
+    for name in names { files.put(name, holds("$folder/$name")) }
+    files
+}
+
+/// The same but for rounding: a place in a part of a large picture is worked out with numbers that have
+/// other last bits, which moves a mixed colour by one step here and there.
+priv fn assert_same_dots(a: rubra.draw.Shot, b: rubra.draw.Shot) {
+    assert a.dots.len() == b.dots.len()
+    let off = 0u64
+    for i in 0..a.dots.len() {
+        let (one, other) = (a.dots[i], b.dots[i])
+        let far = if one > other { one - other } else { other - one }
+        assert far <= 1
+        off += far.to_u64()
+    }
+    assert off < a.dots.len() / 10_000
+}
+
+test "tool.atlas: a game looks the same with its small pictures packed, and takes fewer orders" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("rubra-atlas")?
+        let (game, out) = ("${temp.path()}/game", "${temp.path()}/ready")
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let names: Vec<str> = []
+        for i in 0..FIGURES.len() {
+            let (name, wide, high) = FIGURES[i]
+            put(game, name, figure(i, wide, high)?)?
+            names.push(name.clone())
+        }
+        // Too large for it, asked to stay out, and named by a tile map.
+        put(game, "sky.png", figure(9, 300, 20)?)?
+        put(game, "own.png", figure(10, 8, 8)?)?
+        text_of(game, "own.png.toml", "atlas = false\n")?
+        put(game, "ground.png", figure(11, 8, 8)?)?
+        text_of(game, "levels/one.tmj", "{\"image\": \"../ground.png\"}")?
+
+        provide { std.tasks.PoolTasks } {
+            let all = ready_files(game, out)?
+            assert all.contains("atlas.toml") && all.contains("atlas_0.png")
+            let list = std.sys.Fs.read_text("$out/atlas.toml")?
+            for name in names { assert list.contains("\"$name\"") }
+            for name in ["sky.png", "own.png", "ground.png"] { assert !list.contains(name) }
+
+            let (loose, loose_orders) = draw_game(files_of(game, names))?
+            let listed = [ name.clone() for name in names ]
+            listed.push("atlas.toml")
+            listed.push("atlas_0.png")
+            let (packed, packed_orders) = draw_game(files_of(out, listed))?
+            assert_same_dots(loose, packed)
+            assert packed_orders == 1 && loose_orders > 4
+
+            // Nothing changed, and nothing is made. Then one picture, and the large one with it.
+            let before = holds("$out/atlas_0.png")
+            assert make_ready(game, out)?.made.is_empty() && holds("$out/atlas_0.png") == before
+            put(game, "coin.png", figure(20, 9, 9)?)?
+            assert make_ready(game, out)?.made == ["coin.png"] && holds("$out/atlas_0.png") != before
+            // One alone is not packed, and the large one goes.
+            for name in ["hero.png", "art/tree.png", "art/big one.png"] {
+                std.sys.Fs.remove("$game/$name")?
+            }
+            let few = ready_files(game, out)?
+            assert !few.contains("atlas.toml") && !few.contains("atlas_0.png")
+        }
+    }
+}
+
+test "tool.atlas: small pictures fill rows from the top, and a new large one when the first is full" {
+    let small: Vec<Small> = []
+    for i in 0..100u64 { small.push(Small { name: "$i", wide: 256, high: 256, dots: [] }) }
+    let spots = spots_of(small)
+    // 7 fit beside each other with their room, and 7 rows above each other.
+    assert spots[6].y == 2 && spots[7].y == 262 && spots[7].x == 2
+    assert spots[48].sheet == 0 && spots[49].sheet == 1 && spots[99].sheet == 2
+}

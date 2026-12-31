@@ -1,0 +1,85 @@
+/// Small pictures that were packed into large ones while the game was made ready. `rubra share` writes where
+/// each lies into `atlas.toml`, and `Assets.picture` takes them from there.
+namespace rubra.game
+
+priv const ATLAS: str = "atlas.toml"
+
+/// Where a picture lies: in which of the large ones, and where in it.
+@derive(Copy)
+priv struct Place { sheet: u64, x: u64, y: u64, wide: u64, high: u64 }
+
+/// What `atlas.toml` says, and the large pictures that are on the sheet already.
+priv struct Atlas {
+    places: Map<str, Place>
+    kept: Vec<(u64, rubra.draw2d.Look, rubra.draw2d.ImageId)>
+}
+
+/// Reads the list of places. A game without one has an empty list, and that is no problem.
+priv fn read_atlas(mut assets: Assets) -> Atlas needs { rubra.core.Files } {
+    let atlas = Atlas { places: Map.new(), kept: [] }
+    let .Ok(bytes) = try rubra.core.Files.read(ATLAS) else { return atlas }
+    let text: str = std.text.from_utf8(bytes) ?? ""
+    let .Ok(.Table(entries)) = try toml.parse(text) else {
+        note_problem(mut assets, ATLAS, "this is no list of places")
+        return atlas
+    }
+    for entry in entries {
+        match place_in(entry.value) {
+            .Some(place) => atlas.places.insert(entry.key.clone(), place)
+            .None => note_problem(mut assets, ATLAS, "the place of ${entry.key} is not five whole numbers")
+        }
+    }
+    atlas
+}
+
+priv fn place_in(value: toml.Value) -> Option<Place> {
+    let .Array(items) = value else { return .None }
+    if items.len() != 5 { return .None }
+    let numbers: [u64; 5] = [0; 5]
+    for i in 0..5u64 {
+        let .Int(number) = items[i].clone() else { return .None }
+        if number < 0 || number > std.u32.MAX.to_i64() { return .None }
+        numbers[i] = number.cast_unsigned()
+    }
+    let (sheet, x, y) = (numbers[0], numbers[1], numbers[2])
+    .Some(Place { sheet, x, y, wide: numbers[3], high: numbers[4] })
+}
+
+/// The picture with this name as a part of a large one, when it lies in one and can have this look there.
+priv fn from_atlas(
+    mut assets: Assets,
+    mut sheet: rubra.draw2d.Sheet,
+    name: str,
+    look: rubra.draw2d.Look,
+) -> Option<rubra.draw2d.ImageId> needs { rubra.core.Files } {
+    // A part cannot repeat or mirror. The file of its own is read then.
+    if look.right != .Edge || look.below != .Edge { return .None }
+    if assets.atlas.is_none() { assets.atlas = .Some(read_atlas(mut assets)) }
+    let .Some(atlas) = assets.atlas.clone() else { return .None }
+    let .Some(place) = atlas.places.lookup(name) else { return .None }
+
+    let whole: Option<rubra.draw2d.ImageId> = .None
+    for (number, its_look, id) in atlas.kept {
+        if number == place.sheet && its_look == look { whole = .Some(id) }
+    }
+    if whole.is_none() {
+        let made = rubra.core.done<Wanted, Made>(Wanted.picture("atlas_${place.sheet}.png", look))
+        for one in made.problems { note_problem(mut assets, one.file, one.why) }
+        let .Picture(dots) = made.what else { return .None }
+        let id = sheet.keep_dots(dots.bytes, dots.wide, dots.high, look)
+        atlas.kept.push((place.sheet, look, id))
+        assets.atlas = .Some(atlas)
+        whole = .Some(id)
+    }
+    let .Some(all) = whole else { return .None }
+    let (wide, high) = sheet.size_of(all)
+    let is_within = place.wide > 0 && place.high > 0 && place.x + place.wide <= wide
+        && place.y + place.high <= high
+    if !is_within {
+        note_problem(mut assets, ATLAS, "the place of $name is outside of its picture")
+        return .None
+    }
+    let (x, y) = (place.x.to_f32(), place.y.to_f32())
+    let area = rubra.draw2d.Area.new(x, y, place.wide.to_f32(), place.high.to_f32())
+    .Some(sheet.keep_part(all, area))
+}

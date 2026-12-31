@@ -191,6 +191,13 @@ for problem in assets.problems { std.sys.Stdio.eprintln("${problem.file}: ${prob
 What is missing or damaged does not end the game. A grey crate of one metre stands in for a model, checks for a picture, silence for a sound, and the font of `rubra.draw2d` for a font. A model may be a GLB, an OBJ, or a glTF
 with its numbers and pictures in files beside it.
 
+### Small pictures are packed when the game is shared
+
+`rubra share` and `rubra serve` pack flat pictures of at most 256 by 256 dots into large ones, and `assets.picture` takes them from there, with no change to the game. A picture that repeats or mirrors, one that a tile map or a model names, and one with `atlas = false` in the file beside it (`hero.png.toml`) is read from its own file.
+
+- Ask for the pictures with `assets.picture`. A file that a game reads itself is still there.
+- Drawn at less than half of its size, a packed picture may show a little of its neighbour at the very edge. `atlas = false` keeps it apart.
+
 ### Load while the game goes on
 
 The same by a helper on another thread, for a level that is entered without waiting. Each `Wanted` is one file, and `receive` takes in what came of it.
