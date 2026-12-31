@@ -2482,8 +2482,9 @@ pub fn World.step_on_threads(
 ```
 
 The same as `step`, on up to `most` threads of `std.tasks`. It sets `for_threads`, and every step after
-that ends with the same numbers, on one thread or on many. In a browser there is only one, and with less
-than some hundred things that touch it does not use more either.
+that ends with the same numbers, on one thread or on many. In a browser there is only one. A world with
+fewer than 2,500 patches of touch, a joint counting as one and a half, is stepped as by `step`, as threads
+would not help it.
 
 ```blood
 world.step_on_threads(1.0 / 60.0)
@@ -2654,9 +2655,10 @@ pub struct World {
     /// things should drift on for ever.
     pub may_sleep: bool
     /// Whether contacts are worked on in an order in which several threads can do that, see
-    /// `step_on_threads`. A world goes the same way on any number of threads then, but not quite as one
-    /// without this, and a large pyramid settles by some centimetres more. Set it for all players of a game
-    /// or for none.
+    /// `step_on_threads`, once the world is large: from 2,500 patches of touch, a joint counting as one and
+    /// a half. A world goes the same way on any number of threads then. From that size on it is not quite
+    /// as one without this, and a large pyramid settles by some centimetres more; a smaller one is not
+    /// changed at all. Set it for all players of a game or for none.
     pub for_threads: bool
     /// Who began to touch whom in the last step, who no longer does, and who was hit hard. Read them after
     /// each step and not once a frame, as a frame may have several steps or none.
