@@ -21,7 +21,7 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **Ways:** over grids and over maps made from any triangles, for one or for a crowd whose members keep clear of each other, and flocks.
 - **Flat figures and light:** figures with bones that bend, change clothes, reach and turn, and lamps in a flat world with shadows behind walls, tiles and bodies, and bumpy pictures.
 - **Large worlds:** squares of land that come and go without a loading screen, far things as one light mesh, grass, day and weather, people who go on with their day far away, and saved games in parts, shown by [the island](examples/island/README.md).
-- **Next:** stage 19, review and speed. Then 12. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
+- **Next:** stage 19, review and speed. Then 12, and then 20, which puts the whole code in order. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
@@ -35,6 +35,7 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 | 8. Flat games for phones | 16, 17 | A flat game with figures that bend, on a real phone, with something to buy in it | not begun |
 | 9. A large world | 18 | An island of 2 by 2 km that is crossed without a loading screen | done |
 | 10. Faster than its rivals | 19 | Every scene that `bench` prints, after a review of the whole code | not begun |
+| 11. Easy to read | 20 | Somebody who has just begun to program finds where a thing is done, from the names of folders and files. It comes after milestone 5 | not begun |
 
 A release comes after milestone 4 at the earliest, and only if Rubra is faster than its rivals in the table that `bench` prints.
 
@@ -78,6 +79,7 @@ Next, in this order:
 
 - [ ] 19. Review and speed
 - [ ] 12. Website
+- [ ] 20. Tidy and easy to read
 
 When Erdin says so:
 

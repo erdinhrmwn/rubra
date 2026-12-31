@@ -125,12 +125,16 @@ Hours are of work by Claude, without the time for trying things by hand. They ar
 | 17. Services of phones | buying, adverts and notices in `ios` and `android` | each of the three works on a real iPhone and a real Android phone, with the test accounts of the stores | open |
 | 18. Large worlds | squares of land that come and go, in `scene`, `draw`, `nav` and `saves`: far things in groups, what is hidden left out, far shadows, grass, weather, people far away | an island of 2 by 2 km is crossed without a loading screen, no frame takes longer than 16 milliseconds, and memory comes to rest | done |
 | 19. Review and speed | the whole code read again for mistakes, for what is there twice and for what nobody needs. Then every part measured beside its rivals and made faster, the slowest first | every finding of the review is mended or written down with its reason, `measure` passes, and Rubra is faster than its rivals in every scene of `bench` on one thread, with new scenes for joints, meshes and shapes, and for flat figures under lamps. How fast all are on four threads is shown beside it | open |
+| 20. Tidy and easy to read | the whole code put in order, so that somebody who has just begun to program finds their way in it. First a list of what is hard to find or to follow, with the folders and names that are meant instead, which Erdin agrees to before anything is moved. Then one package after the other: folders by subject, long files and functions in parts, names that say what is inside, and what is there twice kept once, in the lowest package that both use. What only looks alike stays apart | no file is over 400 lines and no function over 60 without its reason in the list, the page of each package says where to begin reading, all tests pass, no scene of `bench` is slower by more than its noise, and the games in `examples/` run as before. A name that games use changes only when Erdin agrees | open |
 
 In all about 65 to 105 hours for stages 0 to 12, without phones and without what was added on 29 December 2026. After stage 6a whole games can be made on a Mac, and after stage 7 also for a
 browser.
 
-The numbers are names, and not the order. **From 31 December 2026 on it is 9, 14, 16, 18, 19 and then 12**, as settled with Erdin. These can be built on this Mac with what is there. The others come when Erdin says so: 10, 11, 13 and 17 need other
+The numbers are names, and not the order. **From 31 December 2026 on it is 9, 14, 16, 18, 19, 12 and then 20**, as settled with Erdin. These can be built on this Mac with what is there. The others come when Erdin says so: 10, 11, 13 and 17 need other
 machines, phones or paid accounts, 17 needs 11 as well, and 15 needs 6b, and for its program also 7 and 13.
+
+Stage 20 is the last of the stages that need no other machine, phone or paid account, so that it puts in order all that is there by then. If Erdin asks for stage 15 before it, the editor comes first. Stages that
+come later keep to the order that it leaves.
 
 Stage 18 needs 8, 9 and 14. It does not wait for the editor, so the brushes for land are in stage 15. Stage 19 reviews and measures all that is there by then. What comes after it, such as the website and the editor, is reviewed in its own stage, and
 measured beside its rivals where it has any. Ids that stay, prefabs and `game.properties` are in
