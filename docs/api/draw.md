@@ -264,6 +264,9 @@ pub struct Frame {
     pub shadow_layers: u64
     /// Whether the sky has to be drawn, and is not only one colour.
     pub has_sky: bool
+    /// No lamp throws a shadow, nothing is wet or white, and the sky is one colour. A shader without all of
+    /// that gives the same picture, sooner.
+    pub is_plain: bool
     /// The picture of the sky, if it is one.
     pub sky: Option<ImageId>
     /// How many things are not drawn for the eye, as they are behind what hides.
@@ -828,6 +831,7 @@ pub fn solid_shader(
     piece: str = "",
     is_rich: bool = false,
     is_solid: bool = false,
+    is_plain: bool = false,
 ) -> str
 ```
 

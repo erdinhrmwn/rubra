@@ -141,47 +141,6 @@ fn lit_by_sun(place: vec3f, normal: vec3f, depth: f32) -> f32 {
     return 1.0 - (1.0 - sum) * globals.to_sun.w * (1.0 - fades);
 }
 
-// How much of the light of a lamp gets to a place, by the tile that shows what is there first.
-fn lit_past_things(lamp: Lamp, place: vec3f, normal: vec3f) -> f32 {
-    var way = lamp.way;
-    var tile = i32(lamp.shadow.x);
-    let there = place - lamp.place;
-    if lamp.shadow.z > 0.5 {
-        // The side of the cube around the lamp that the place is seen through.
-        let far = abs(there);
-        if far.x >= far.y && far.x >= far.z {
-            way = vec3f(sign(there.x), 0.0, 0.0);
-            tile += select(1, 0, there.x > 0.0);
-        } else if far.y >= far.z {
-            way = vec3f(0.0, sign(there.y), 0.0);
-            tile += select(3, 2, there.y > 0.0);
-        } else {
-            way = vec3f(0.0, 0.0, sign(there.z));
-            tile += select(5, 4, there.z > 0.0);
-        }
-    }
-    let helper = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(way.y) > 0.99);
-    let right = normalize(cross(way, helper));
-    let up = cross(right, way);
-    // Looked up above the surface: so high that all dots around it that count are below that.
-    let dot_size = 2.0 * lamp.shadow.y * dot(there, way) / globals.tiles.y;
-    let leans = abs(dot(normal, right)) + abs(dot(normal, up));
-    let above = there + normal * (dot_size * (0.5 + 2.5 * leans));
-    let deep = dot(above, way);
-    let near = min(globals.tiles.z, lamp.reach * 0.1);
-    if deep <= near { return 1.0; }
-    let across = vec2f(dot(above, right), -dot(above, up)) / (deep * lamp.shadow.y) * 0.5 + 0.5;
-    let in_row = i32(globals.tiles.x);
-    let in_layer = in_row * in_row;
-    let of_layer = tile % in_layer;
-    let corner = vec2f(f32(of_layer % in_row), f32(of_layer / in_row)) * globals.tiles.y;
-    let size = vec2f(textureDimensions(shadow_layers));
-    let depth = lamp.reach / (lamp.reach - near) * (1.0 - near / deep);
-    let dots = corner + clamp(across, vec2f(0.0), vec2f(1.0)) * globals.tiles.y;
-    let behind = i32(globals.sunlight.w) + tile / in_layer;
-    return 1.0 - (1.0 - softly_lit(dots, size, behind, depth)) * globals.tiles.w;
-}
-
 // The cell that a dot of the screen is in, by how far away it is.
 fn cell_of(dot: vec2f, depth: f32) -> i32 {
     let x = min(i32(dot.x * globals.cells.x), 15);
@@ -233,17 +192,7 @@ fn paint(seen: Seen, @builtin(front_facing) is_front: bool) -> @location(0) vec4
     if !is_front { normal = -normal; }
     var own = painted(seen, surface_of(seen, normal));
     if own.colour.a < material.glow.w { discard; }
-    if globals.sheen.x + globals.sheen.y > 0.0 && material.mirror.w > -0.5 {
-        // What looks up gets wet, and darker and shinier, or covered with snow.
-        let wet = globals.sheen.x * smoothstep(0.1, 0.8, normal.y);
-        own.colour = vec4f(own.colour.rgb * (1.0 - 0.4 * wet), own.colour.a);
-        own.rough = mix(own.rough, 0.08, wet * 0.85);
-        own.mirror = mix(own.mirror, max(own.mirror, vec3f(0.06)), wet);
-        let snow = globals.sheen.y * smoothstep(0.4, 0.75, normal.y);
-        own.colour = vec4f(mix(own.colour.rgb, vec3f(0.85, 0.87, 0.9), snow), own.colour.a);
-        own.rough = mix(own.rough, 0.85, snow);
-        own.metal = own.metal * (1.0 - snow);
-    }
+    own = weathered(own, normal.y);
     if material.mirror.w > 0.5 {
         return vec4f(with_fog(own.colour.rgb + own.glow, seen.place), own.colour.a);
     }
@@ -288,4 +237,75 @@ fn paint(seen: Seen, @builtin(front_facing) is_front: bool) -> @location(0) vec4
     }
     return vec4f(with_fog(light, seen.place), own.colour.a);
 }
+"""
+
+/// What lamps that throw shadows need, and what stands in for it in a frame without them.
+priv const PAST_THINGS: str = """
+// How much of the light of a lamp gets to a place, by the tile that shows what is there first.
+fn lit_past_things(lamp: Lamp, place: vec3f, normal: vec3f) -> f32 {
+    var way = lamp.way;
+    var tile = i32(lamp.shadow.x);
+    let there = place - lamp.place;
+    if lamp.shadow.z > 0.5 {
+        // The side of the cube around the lamp that the place is seen through.
+        let far = abs(there);
+        if far.x >= far.y && far.x >= far.z {
+            way = vec3f(sign(there.x), 0.0, 0.0);
+            tile += select(1, 0, there.x > 0.0);
+        } else if far.y >= far.z {
+            way = vec3f(0.0, sign(there.y), 0.0);
+            tile += select(3, 2, there.y > 0.0);
+        } else {
+            way = vec3f(0.0, 0.0, sign(there.z));
+            tile += select(5, 4, there.z > 0.0);
+        }
+    }
+    let helper = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(way.y) > 0.99);
+    let right = normalize(cross(way, helper));
+    let up = cross(right, way);
+    // Looked up above the surface: so high that all dots around it that count are below that.
+    let dot_size = 2.0 * lamp.shadow.y * dot(there, way) / globals.tiles.y;
+    let leans = abs(dot(normal, right)) + abs(dot(normal, up));
+    let above = there + normal * (dot_size * (0.5 + 2.5 * leans));
+    let deep = dot(above, way);
+    let near = min(globals.tiles.z, lamp.reach * 0.1);
+    if deep <= near { return 1.0; }
+    let across = vec2f(dot(above, right), -dot(above, up)) / (deep * lamp.shadow.y) * 0.5 + 0.5;
+    let in_row = i32(globals.tiles.x);
+    let in_layer = in_row * in_row;
+    let of_layer = tile % in_layer;
+    let corner = vec2f(f32(of_layer % in_row), f32(of_layer / in_row)) * globals.tiles.y;
+    let size = vec2f(textureDimensions(shadow_layers));
+    let depth = lamp.reach / (lamp.reach - near) * (1.0 - near / deep);
+    let dots = corner + clamp(across, vec2f(0.0), vec2f(1.0)) * globals.tiles.y;
+    let behind = i32(globals.sunlight.w) + tile / in_layer;
+    return 1.0 - (1.0 - softly_lit(dots, size, behind, depth)) * globals.tiles.w;
+}
+"""
+
+priv const PAST_NOTHING: str = """
+fn lit_past_things(lamp: Lamp, place: vec3f, normal: vec3f) -> f32 { return 1.0; }
+"""
+
+/// What rain and snow do to a surface that looks up this much, and what stands in for that in dry weather.
+priv const WEATHERED: str = """
+fn weathered(seen_as: Surface, up: f32) -> Surface {
+    var own = seen_as;
+    if globals.sheen.x + globals.sheen.y > 0.0 && material.mirror.w > -0.5 {
+        // What looks up gets wet, and darker and shinier, or covered with snow.
+        let wet = globals.sheen.x * smoothstep(0.1, 0.8, up);
+        own.colour = vec4f(own.colour.rgb * (1.0 - 0.4 * wet), own.colour.a);
+        own.rough = mix(own.rough, 0.08, wet * 0.85);
+        own.mirror = mix(own.mirror, max(own.mirror, vec3f(0.06)), wet);
+        let snow = globals.sheen.y * smoothstep(0.4, 0.75, up);
+        own.colour = vec4f(mix(own.colour.rgb, vec3f(0.85, 0.87, 0.9), snow), own.colour.a);
+        own.rough = mix(own.rough, 0.85, snow);
+        own.metal = own.metal * (1.0 - snow);
+    }
+    return own;
+}
+"""
+
+priv const NOT_WEATHERED: str = """
+fn weathered(own: Surface, up: f32) -> Surface { return own; }
 """
