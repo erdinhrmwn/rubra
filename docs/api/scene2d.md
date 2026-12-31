@@ -660,7 +660,9 @@ pub fn Stage.read_map(
 
 A map from rows as they look, such as `"#..#\n####"`, with the marks of `add_tile`. A dot and a space are
 nothing. Every other mark is told to `other` with the middle of its place as seen from the map, for coins
-and the like. Rows that are shorter than the longest end with nothing.
+and the like. Rows that are shorter than the longest end with nothing. A map has at most 4,194,304 tiles
+this way: rows that would make it larger are read only from their left and from the top, as far as they
+fit.
 
 ```blood
 let map = stage.read_map(rows) { mark, at =>
