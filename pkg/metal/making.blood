@@ -1,0 +1,158 @@
+/// Pipelines made from shaders, one at a time or several at once. Metal takes a tenth of a second and more
+/// for a shader of a program that has just been built, so what is needed together is made on all cores.
+namespace rubra.metal
+
+/// What it takes to make a pipeline, which any thread can do: the shader in Metal's language, what is said
+/// about the pipeline besides its functions, and their names. All of it is held until it is released.
+@derive(Copy)
+priv struct Recipe {
+    text: Obj
+    how: Obj
+    corners: Obj
+    /// None for shadows, which have no dots.
+    dots: Option<Obj> = .None
+}
+
+/// A recipe as it lies in memory for a thread of the system, and what that thread made of it, or 0.
+@repr(C)
+@derive(Copy)
+priv struct Job {
+    device: u64 = 0
+    text: u64 = 0
+    how: u64 = 0
+    corners: u64 = 0
+    dots: u64 = 0
+    made: u64 = 0
+}
+
+priv const BYTES_OF_JOB: u64 = 48
+
+/// A shader in Metal's language, as Metal gets it. For measuring the first start of a program, a number in
+/// the environment is put behind it as a comment: Metal has not seen that text before, and has to compile it
+/// as after a new build, without anybody touching what it keeps on the disk.
+priv fn metal_text(shader: rubra.shader.Shader) -> Obj needs { Metal } fails { Problem } {
+    let text = shader.to_metal()
+    if Metal.variable(COLD_SHADERS) is .Some(number) {
+        let words = number.to_str() catch {
+            std.Malformed { .. } => fail Problem { why: "RUBRA_COLD_SHADERS is not text" }
+        }
+        text = salted(move text, words)
+    }
+    string(text)?
+}
+
+priv fn salted(move text: str, number: str) -> str { "$text\n// $number\n" }
+
+/// A recipe for a shader in WGSL. `how` gets the functions with these names, and belongs to the recipe.
+priv fn recipe_of(
+    move source: str,
+    how: Obj,
+    corners: str,
+    dots: str,
+) -> Recipe needs { Metal } fails { Problem } {
+    let shader = rubra.shader.read(source) catch {
+        wrong => fail Problem { why: "line ${wrong.line} of a shader: ${wrong.why}" }
+    }
+    let text = metal_text(shader)?
+    let see = string(rubra.shader.metal_name(corners))?
+    let paint: Option<Obj> = if dots.is_empty() {
+        .None
+    } else {
+        .Some(string(rubra.shader.metal_name(dots))?)
+    }
+    Recipe { text, how, corners: see, dots: paint }
+}
+
+priv fn release_recipe(recipe: Recipe) needs { Metal } {
+    for one in [recipe.text, recipe.how, recipe.corners] { Metal.release(one) }
+    if recipe.dots is .Some(dots) { Metal.release(dots) }
+}
+
+/// The pipeline of a recipe.
+priv fn make_one(device: Obj, recipe: Recipe) -> Obj needs { Metal } fails { Problem } {
+    let error: u64 = 0
+    let made = Metal.library(device, recipe.text, .None, mut error)
+    let .Some(library) = made else { fail Problem { why: "Metal refused a shader: ${said(error)}" } }
+    defer Metal.release(library)
+    let see = function_at(library, recipe.corners)?
+    defer Metal.release(see)
+    Metal.set_corners(recipe.how, see)
+    if recipe.dots is .Some(name) {
+        let paint = function_at(library, name)?
+        defer Metal.release(paint)
+        Metal.set_dots(recipe.how, paint)
+    }
+    let pipeline = Metal.pipeline(device, recipe.how, mut error)
+    let .Some(one) = pipeline else { fail Problem { why: "the card refused a shader: ${said(error)}" } }
+    one
+}
+
+priv fn function_at(library: Obj, name: Obj) -> Obj needs { Metal } fails { Problem } {
+    let .Some(function) = Metal.function(library, name) else {
+        fail Problem { why: "a shader lacks a function that a picture needs" }
+    }
+    function
+}
+
+/// The pipelines of several recipes, in their order, and all of them made when this returns. No thread goes
+/// on working after it, so nothing is left to do when the card is closed.
+priv fn make_all(device: Obj, recipes: [Recipe]) -> Vec<Obj> needs { Metal } fails { Problem } {
+    let count = recipes.len()
+    let all: Vec<Obj> = Vec.with_capacity(count)
+    if count < 2 {
+        for recipe in recipes { all.push(make_one(device, recipe)?) }
+        return all
+    }
+    let .Some(jobs) = Metal.room(count, BYTES_OF_JOB) else { fail Problem { why: "no room for shaders" } }
+    defer Metal.free(jobs)
+    for i in 0..count {
+        let recipe = recipes[i]
+        let job = Job {
+            device: device.raw
+            text: recipe.text.raw
+            how: recipe.how.raw
+            corners: recipe.corners.raw
+            dots: if recipe.dots is .Some(name) { name.raw } else { 0 }
+        }
+        let _ = Metal.write_job(job_at(jobs, i), job, BYTES_OF_JOB)
+    }
+    // As many at once as the computer has cores. The thread that calls takes its share, and waits.
+    Metal.on_all_cores(count, 0, jobs, Metal.making())
+    for i in 0..count {
+        let job = Job {}
+        let _ = Metal.read_job(mut job, job_at(jobs, i), BYTES_OF_JOB)
+        // One that failed is made again here, which says why.
+        let made = if job.made != 0 { Obj { raw: job.made } } else { make_one(device, recipes[i])? }
+        all.push(made)
+    }
+    all
+}
+
+priv fn job_at(jobs: Obj, i: u64) -> Obj { Obj { raw: jobs.raw + i * BYTES_OF_JOB } }
+
+/// A thread of the system calls this for one job of `make_all`.
+@c_fn("rubra_make_pipeline")
+priv fn on_make(jobs: Obj, i: u64) {
+    provide { Metal } {
+        let pool = Metal.begin_pool()
+        defer Metal.end_pool(pool)
+        let job = Job {}
+        let _ = Metal.read_job(mut job, job_at(jobs, i), BYTES_OF_JOB)
+        let dots: Option<Obj> = if job.dots == 0 { .None } else { .Some(Obj { raw: job.dots }) }
+        let recipe = Recipe {
+            text: Obj { raw: job.text }
+            how: Obj { raw: job.how }
+            corners: Obj { raw: job.corners }
+            dots
+        }
+        // One that fails leaves 0 behind.
+        let done = try make_one(Obj { raw: job.device }, recipe)
+        match done {
+            .Ok(finished) => {
+                job.made = finished.raw
+                let _ = Metal.write_job(job_at(jobs, i), job, BYTES_OF_JOB)
+            }
+            .Err(_) => ()
+        }
+    }
+}

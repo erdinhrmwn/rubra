@@ -2253,6 +2253,15 @@ pub fn Picture.kept(picture: Picture) -> [KeptMesh] from { picture }
 
 All meshes, for the package that draws.
 
+## Picture.kept_change
+
+```blood
+pub fn Picture.kept_change(picture: Picture) -> u64
+```
+
+A number that grows whenever a mesh, a material or a shader is kept, so that the package that draws can
+tell whether there is something new to make ready.
+
 ## Water
 
 ```blood

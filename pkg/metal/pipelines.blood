@@ -29,81 +29,156 @@ priv fn pipeline_for(
     form: Form = Form {},
     is_plain: bool = false,
 ) -> Obj needs { Metal } fails { Problem } {
+    let key = key_of(mut card, picture, material, purpose, is_rich, form, is_plain)
+    if card.pipelines.lookup(key) is .Some(known) { return known }
+    let wanted: Vec<Wanted> = []
+    wanted.push(Wanted { key, piece: piece_of(picture, material) })
+    make_wanted(mut card, wanted)?
+    let .Some(made) = card.pipelines.lookup(key) else { fail Problem { why: "a shader is missing" } }
+    made
+}
+
+/// Which pipeline a material takes. A shader of the game is noted as one that is in use.
+priv fn key_of(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    material: rubra.draw.KeptMaterial,
+    purpose: Purpose,
+    is_rich: bool,
+    form: Form,
+    is_plain: bool,
+) -> PipelineKey {
     let shader: u64 = 0
-    let piece = ""
     if material.shader is .Some(id) {
-        let kept: view rubra.draw.KeptShader = picture.kept_shaders()[id.number()]
-        shader = kept.mark
-        piece = kept.source.clone()
+        shader = picture.kept_shaders()[id.number()].mark
         card.shaders.insert(shader, card.shots)
     }
-    let mixing = material.states.mixing
-    // Shadows are the same with and without pictures.
-    let is_shadow = purpose == .Shadows
-    let pictures: rubra.draw.PicturesUsed = if is_shadow { .Nothing } else { material.pictures_used }
-    let is_plain = is_plain && !is_shadow
-    let key = PipelineKey { shader, pictures, mixing, purpose, is_rich, is_plain, form }
-    if card.pipelines.lookup(key) is .Some(known) { return known }
-    let made = if purpose == .Shadows {
-        pipeline_of(card.device, rubra.draw.shadow_shader(piece, is_rich), "see_from_sun", "", .Shadows)?
-    } else {
-        let source = rubra.draw.solid_shader(pictures, piece, is_rich, false, is_plain)
-        pipeline_of(card.device, source, "see", "paint", purpose, material.states.mixing, form)?
-    }
-    card.pipelines.insert(key, made)
-    made
+    // Shadows are the same with and without pictures, and however they are mixed.
+    if purpose == .Shadows { return shadow_key(shader, is_rich) }
+    let (mixing, pictures) = (material.states.mixing, material.pictures_used)
+    PipelineKey { shader, pictures, mixing, purpose, is_rich, is_plain, form }
+}
+
+priv fn shadow_key(shader: u64, is_rich: bool) -> PipelineKey {
+    PipelineKey { shader, pictures: .Nothing, mixing: .Solid, purpose: .Shadows, is_rich }
+}
+
+priv fn piece_of(picture: rubra.draw.Picture, material: rubra.draw.KeptMaterial) -> str {
+    let .Some(id) = material.shader else { return "" }
+    let kept: view rubra.draw.KeptShader = picture.kept_shaders()[id.number()]
+    kept.source.clone()
 }
 
 /// The pipeline for the sky. The usual one is there from the beginning.
 priv fn sky_pipeline(mut card: Card, form: Form) -> Obj needs { Metal } fails { Problem } {
     if form == (Form {}) { return card.sky }
-    let (pictures, mixing) = (rubra.draw.PicturesUsed.Nothing, rubra.draw.Mixing.Solid)
-    let key = PipelineKey { shader: 0, pictures, mixing, purpose: .Sky, is_rich: false, form }
+    let key = sky_key(form)
     if card.pipelines.lookup(key) is .Some(known) { return known }
-    let made = pipeline_of(card.device, rubra.draw.sky_shader(), "see_sky", "paint_sky", .Sky, .Solid, form)?
+    let made = make_one_of(card.device, key, "")?
     card.pipelines.insert(key, made)
     made
 }
 
-/// Makes a pipeline of a shader in WGSL. For shadows there are no dots, only depths.
-priv fn pipeline_of(
-    device: Obj,
-    source: str,
-    corners: str,
-    dots: str,
-    purpose: Purpose = .Things,
-    mixing: rubra.draw.Mixing = .Solid,
-    form: Form = Form {},
-) -> Obj needs { Metal } fails { Problem } {
-    let shader = rubra.shader.read(source) catch {
-        wrong => fail Problem { why: "line ${wrong.line} of a shader: ${wrong.why}" }
+priv fn sky_key(form: Form) -> PipelineKey {
+    let (pictures, mixing) = (rubra.draw.PicturesUsed.Nothing, rubra.draw.Mixing.Solid)
+    PipelineKey { shader: 0, pictures, mixing, purpose: .Sky, is_rich: false, form }
+}
+
+/// A pipeline that is wanted, and the shader of the game that goes into it, or nothing.
+priv struct Wanted { key: PipelineKey, piece: str }
+
+/// Makes what is wanted and not there yet, several at once, and keeps it.
+priv fn make_wanted(mut card: Card, wanted: Vec<Wanted>) needs { Metal } fails { Problem } {
+    let keys: Vec<PipelineKey> = []
+    let recipes: Vec<Recipe> = []
+    for one in wanted {
+        if card.pipelines.lookup(one.key).is_some() || keys.contains(one.key) { continue }
+        recipes.push(recipe_for(one.key, one.piece)?)
+        keys.push(one.key)
     }
-    let library = library_of(device, shader)?
-    defer Metal.release(library)
+    let done = try make_all(card.device, recipes.view_of())
+    for recipe in recipes { release_recipe(recipe) }
+    let made = done?
+    for i in 0..made.len() { card.pipelines.insert(keys[i], made[i]) }
+}
+
+priv fn make_one_of(device: Obj, key: PipelineKey, piece: str) -> Obj needs { Metal } fails { Problem } {
+    let recipe = recipe_for(key, piece)?
+    defer release_recipe(recipe)
+    make_one(device, recipe)?
+}
+
+/// The shader of a kind of pipeline, and what is said about it. For shadows there are no dots, only depths.
+priv fn recipe_for(key: PipelineKey, piece: str) -> Recipe needs { Metal } fails { Problem } {
     let how = Metal.new(Metal.pipeline_class())
-    defer Metal.release(how)
-    let see = function_of(library, corners)?
-    defer Metal.release(see)
-    Metal.set_corners(how, see)
     Metal.set_depth_format(how, DEPTH_FLOAT)
-    if purpose != .Sky {
-        let layout = if purpose == .Loose { layout_of_loose_corners() } else { layout_of_corners() }
+    if key.purpose != .Sky {
+        let layout = if key.purpose == .Loose { layout_of_loose_corners() } else { layout_of_corners() }
         defer Metal.release(layout)
         Metal.set_layout(how, layout)
     }
-    if purpose != .Shadows {
-        let paint = function_of(library, dots)?
-        defer Metal.release(paint)
-        Metal.set_dots(how, paint)
-        Metal.set_samples_drawn(how, SAMPLES)
-        set_mixing(Metal.at(Metal.colours(how), 0), mixing, form)
-        // What is solid is so everywhere, whatever its shader says besides its colour.
-        if form.has_holes && mixing == .Solid { Metal.set_solid(how, true) }
+    if key.purpose == .Shadows {
+        return recipe_of(rubra.draw.shadow_shader(piece, key.is_rich), how, "see_from_sun", "")?
     }
-    let error: u64 = 0
-    let made = Metal.pipeline(device, how, mut error)
-    let .Some(pipeline) = made else { fail Problem { why: "the card refused a shader: ${said(error)}" } }
-    pipeline
+    Metal.set_samples_drawn(how, SAMPLES)
+    set_mixing(Metal.at(Metal.colours(how), 0), key.mixing, key.form)
+    // What is solid is so everywhere, whatever its shader says besides its colour.
+    if key.form.has_holes && key.mixing == .Solid { Metal.set_solid(how, true) }
+    if key.purpose == .Sky { return recipe_of(rubra.draw.sky_shader(), how, "see_sky", "paint_sky")? }
+    let source = rubra.draw.solid_shader(key.pictures, piece, key.is_rich, false, key.is_plain)
+    recipe_of(source, how, "see", "paint")?
+}
+
+/// Makes what a picture holds ready at once, before any of it is seen: the shaders of the game and Rubra's
+/// own water, leaves and rock, and what bends by bones. Nothing of this is made for a picture without them.
+priv fn get_ready(
+    mut card: Card,
+    picture: rubra.draw.Picture,
+    is_plain: bool,
+    form: Form,
+) needs { Metal } fails { Problem } {
+    let seen = (picture.kept_change(), is_plain, form)
+    if card.readied == .Some(seen) { return () }
+    let has_rich = picture.kept().any({ mesh => !mesh.rich.corners.is_empty() })
+    let wanted: Vec<Wanted> = []
+    // Onto what is bright, as with effects, all things take shaders of their own.
+    let is_usual = form == (Form {})
+    if !is_usual { wanted.push(Wanted { key: sky_key(form), piece: "" }) }
+    for i in 0..picture.kept_materials().len() {
+        let material: view rubra.draw.KeptMaterial = picture.kept_materials()[i]
+        let is_own = material.shader.is_some()
+        let is_solid = material.states.mixing == .Solid
+        // Figures are seldom made of `UNLIT` and `SHINING`, which every picture has as its second and third.
+        let is_built_in = i == 1 || i == 2
+        let bends = !is_own && has_rich && !is_built_in
+        // Usual rigid things without a shader of their own are there from the beginning.
+        let is_rigid_wanted = is_own || (!is_usual && is_solid)
+        for is_rich in [false, true] {
+            if (is_rich && !bends) || (!is_rich && !is_rigid_wanted) { continue }
+            want(mut card, mut wanted, picture, material, .Things, is_rich, form, false)
+            if is_plain { want(mut card, mut wanted, picture, material, .Things, is_rich, form, true) }
+            if material.throws_shadow && is_solid {
+                want(mut card, mut wanted, picture, material, .Shadows, is_rich, Form {}, false)
+            }
+        }
+    }
+    make_wanted(mut card, wanted)?
+    card.readied = .Some(seen)
+}
+
+priv fn want(
+    mut card: Card,
+    mut wanted: Vec<Wanted>,
+    picture: rubra.draw.Picture,
+    material: rubra.draw.KeptMaterial,
+    purpose: Purpose,
+    is_rich: bool,
+    form: Form,
+    is_plain: bool,
+) {
+    let key = key_of(mut card, picture, material, purpose, is_rich, form, is_plain)
+    if card.pipelines.lookup(key).is_some() { return }
+    wanted.push(Wanted { key, piece: piece_of(picture, material) })
 }
 
 priv fn set_mixing(colours: Obj, mixing: rubra.draw.Mixing, form: Form) needs { Metal } {
@@ -119,8 +194,9 @@ priv fn set_mixing(colours: Obj, mixing: rubra.draw.Mixing, form: Form) needs { 
     Metal.set_old_solid(colours, if mixing == .Added { ALL_OF_IT } else { REST })
 }
 
+/// The library of a shader, for those that make their pipelines one at a time.
 priv fn library_of(device: Obj, shader: rubra.shader.Shader) -> Obj needs { Metal } fails { Problem } {
-    let text = string(shader.to_metal())?
+    let text = metal_text(shader)?
     defer Metal.release(text)
     let error: u64 = 0
     let made = Metal.library(device, text, .None, mut error)

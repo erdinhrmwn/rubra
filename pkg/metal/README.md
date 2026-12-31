@@ -39,6 +39,13 @@ canvas.close()
 
 `screen` makes a layer for a window, and `show` draws on it. The package for a system does that, and gives the colours a name, so that they look the same on every screen.
 
+### When shaders are made
+
+The card makes what nearly every game needs as it is opened, and what a picture holds, such as water, grass, shaders of the game and figures with bones, with the first picture that
+it draws after that was kept, all of it at once on all cores. So a game that keeps what it needs while it loads waits for no shader later. What a game keeps in the middle of its
+play, and effects and kinds of flat things that are drawn for the first time, are still made in that frame, which can then take some hundred milliseconds in a program that was just
+built. Metal keeps what it has made, so later starts take a few milliseconds.
+
 ## Limits
 
 A picture and a texture have at most 16,384 dots along each side. Edges are smooth by 4 samples for each dot. Meshes that were not drawn for 60 pictures are taken off the card, and
