@@ -1,0 +1,116 @@
+/// Day and weather, as far as no card is needed.
+namespace rubra.draw
+
+priv fn parts_of(colour: rubra.core.Colour) -> (f32, f32, f32) {
+    (colour.r.to_f32() / 255.0, colour.g.to_f32() / 255.0, colour.b.to_f32() / 255.0)
+}
+
+/// All that a day and its weather put into a picture, as numbers from about -1 to 1.
+priv fn numbers_of_day(day: Day, weather: Weather) -> Vec<f32> {
+    let picture = Picture.new()
+    day.light(mut picture, weather)
+    let sun = picture.sunlight
+    let way = sun.way.normalize_or_zero().scale(sun.strength)
+    let numbers: Vec<f32> = [way.x, way.y, way.z, sun.strength, picture.wet, picture.white]
+    let shown = if picture.sky is .Coloured(sky) { sky } else { ColouredSky {} }
+    for colour in [shown.zenith, shown.horizon, shown.ground, picture.fog.colour] {
+        let (r, g, b) = parts_of(colour)
+        for part in [r, g, b] { numbers.push(part) }
+    }
+    let (r, g, b) = parts_of(sun.colour)
+    for part in [r, g, b] { numbers.push(part * sun.strength) }
+    for part in [shown.stars, shown.sun_glow, shown.clouds, shown.cloud_light] { numbers.push(part) }
+    numbers
+}
+
+/// How bright it is at an hour: the light of the sun or moon and of the sky.
+priv fn brightness(hour: f32) -> f32 {
+    let numbers = numbers_of_day(Day { hour }, Weather.CLEAR)
+    let sky = numbers[6] + numbers[7] + numbers[8] + numbers[9] + numbers[10] + numbers[11]
+    numbers[3] + sky / 6.0
+}
+
+test "draw.weather: over 24 hours in steps of a minute nothing jumps" {
+    for weather in [Weather.CLEAR, Weather.RAINING] {
+        for latitude in [0.0f32, 0.8] {
+            let before = numbers_of_day(Day { hour: 0.0, latitude }, weather)
+            for minute in 1..=1440u64 {
+                let now = numbers_of_day(Day { hour: minute.to_f32() / 60.0, latitude }, weather)
+                for i in 0..now.len() { assert std.f32.abs(now[i] - before[i]) < 0.04 }
+                before = move now
+            }
+        }
+    }
+}
+
+test "draw.weather: noon is brighter than evening, and evening than night, and the moon throws the light" {
+    assert brightness(12.0) > brightness(19.0) + 0.1 && brightness(19.0) > brightness(0.0) + 0.1
+    let picture = Picture.new()
+    Day { hour: 0.0 }.light(mut picture, Weather.CLEAR)
+    // Still from above, so that there are shadows.
+    assert picture.sunlight.strength > 0.05 && picture.sunlight.way.y < 0.0
+    assert picture.sky is .Coloured(sky) && sky.stars > 0.9
+}
+
+test "draw.weather: mixing half way lies between, and it changes and wets and whitens slowly" {
+    let half = Weather.mix(Weather.CLEAR, Weather.RAINING, 0.5)
+    assert half.rain > 0.39 && half.rain < 0.41 && half.clouds > 0.4 && half.clouds < 0.5
+    let weather = Weathering { goal: Weather.RAINING }
+    weather.advance(1.0)
+    assert weather.now.rain > 0.0 && weather.now.rain < 0.2 && weather.now.wet < 0.1
+    for _ in 0..60u64 { weather.advance(1.0) }
+    assert weather.now.rain == Weather.RAINING.rain && weather.now.wet == 1.0 && weather.now.drift.x > 0.0
+    weather.goal = Weather.SNOWING
+    for _ in 0..200u64 { weather.advance(1.0) }
+    assert weather.now.white == 1.0 && weather.now.wet == 0.0
+    weather.goal = Weather.CLEAR
+    for _ in 0..30u64 { weather.advance(1.0) }
+    assert weather.now.white > 0.3 && weather.now.white < 1.0
+}
+
+/// The places of everything that is drawn with the square, which rain and snow are.
+priv fn drops_of(picture: Picture) -> Vec<math.Vec3> {
+    let places: Vec<math.Vec3> = []
+    let at = picture.square.index.to_u64()
+    for crowd in picture.meshes[at].crowds {
+        for i in 0..crowd.things.len() / NUMBERS_OF_THING {
+            let n = i * NUMBERS_OF_THING
+            places.push(vec(crowd.things[n + 3], crowd.things[n + 7], crowd.things[n + 11]))
+        }
+    }
+    places
+}
+
+priv fn is_in_house(place: math.Vec3) -> bool {
+    std.f32.abs(place.x) < 4.0 && std.f32.abs(place.z) < 4.0 && place.y < 3.0
+}
+
+test "draw.weather: rain and snow stay out of a house, thin out far off, and do not go with the eye" {
+    for weather in [Weather.RAINING, Weather.SNOWING] {
+        let picture = Picture.new()
+        picture.look(vec(0.0, 1.7, 0.0), vec(0.0, 1.7, -5.0))
+        weather.fall(mut picture, { place => !is_in_house(place) })
+        let drops = drops_of(picture)
+        assert drops.len() > 200
+        let near: u64 = 0
+        let far: u64 = 0
+        for place in drops {
+            assert !is_in_house(place)
+            let away = math.Vec2 { x: place.x, y: place.z }.length()
+            if away > 4.0 && away < 8.0 { near += 1 }
+            if away > 10.0 && away < 14.0 { far += 1 }
+        }
+        // The second ring is twice as large, and still has fewer of them for its size.
+        assert far < near * 2
+        // A step of the eye leaves the drops where they are.
+        picture.clear()
+        picture.look(vec(0.3, 1.7, 0.0), vec(0.3, 1.7, -5.0))
+        weather.fall(mut picture, { place => !is_in_house(place) })
+        let after = drops_of(picture)
+        let stayed: u64 = 0
+        for place in drops {
+            if after.any({ other => other.distance(place) < 0.02 }) { stayed += 1 }
+        }
+        assert stayed * 10 > drops.len() * 7
+    }
+}

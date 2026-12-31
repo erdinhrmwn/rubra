@@ -2023,6 +2023,10 @@ pub struct Picture {
     /// The light from everywhere while the sky is plain: from above, and thrown back by the ground.
     pub light_above: rubra.core.Colour
     pub light_below: rubra.core.Colour
+    /// How wet and how white what looks up is, from 0 to 1: darker and shinier, or covered with snow.
+    /// Materials with `keeps_dry` stay as they are, such as what stands indoors.
+    pub wet: f32
+    pub white: f32
     /// How closely a mirror shows what stands around it: so many dots from the zenith to the ground. When it
     /// changes, all surroundings have to be caught again.
     pub mirror_dots: u64
@@ -2598,6 +2602,10 @@ pub struct ColouredSky {
     pub lights_above: rubra.core.Colour = rubra.core.Colour { r: 150, g: 70, b: 220 }
     /// How brightly the whole sky shines on things.
     pub strength: f32 = 1.0
+    /// How much of it clouds cover, from 0 to 1, how bright they are, and how far they have drifted.
+    pub clouds: f32 = 0.0
+    pub cloud_light: f32 = 0.7
+    pub cloud_drift: math.Vec2 = math.Vec2.ZERO
 }
 ```
 
@@ -2800,6 +2808,8 @@ pub struct Extras {
     /// How it is put into the picture, or what fits it.
     pub states: Option<States> = .None
     pub shader: Option<ShaderId> = .None
+    /// Whether rain and snow do not reach it, see `Picture.wet`.
+    pub keeps_dry: bool = false
     /// `material.values` in the shader of the game. `set_values` changes them.
     pub values: [math.Vec4; 4] = [math.Vec4.ZERO, math.Vec4.ZERO, math.Vec4.ZERO, math.Vec4.ZERO]
 }
@@ -3315,3 +3325,137 @@ pub fn Picture.trail(
 Draws a trail in this frame, as a ribbon that turns its flat side to the eye. `uv.x` goes from 0 at the
 thing to 1 at the end of its life, and `uv.y` from one edge to the other. The material has to be seen from
 both sides, as `UNLIT` and `SHINING` are.
+
+## Day
+
+```blood
+@derive(Copy)
+pub struct Day {
+    pub hour: f32 = 12.0
+    pub latitude: f32 = 0.8
+}
+```
+
+The time of day: `hour` from 0 to 24, and `latitude` in radians from the equator towards the north.
+
+## Weather
+
+```blood
+@derive(Copy)
+pub struct Weather {
+    pub clouds: f32 = 0.0
+    pub rain: f32 = 0.0
+    pub snow: f32 = 0.0
+    pub mist: f32 = 0.0
+    /// How hard it blows.
+    pub wind: f32 = 0.2
+    /// How wet and how white the ground is, see `Weathering`.
+    pub wet: f32 = 0.0
+    pub white: f32 = 0.0
+    /// How far the clouds have drifted.
+    pub drift: math.Vec2 = math.Vec2.ZERO
+}
+```
+
+The weather. All numbers go from 0 to 1.
+
+## Weather.CLEAR
+
+```blood
+pub const Weather.CLEAR: Weather = Weather {}
+```
+
+A fine day with a light wind.
+
+## Weather.CLOUDY
+
+```blood
+pub const Weather.CLOUDY: Weather = Weather { clouds: 0.65, wind: 0.4 }
+```
+
+Most of the sky covered.
+
+## Weather.RAINING
+
+```blood
+pub const Weather.RAINING: Weather = Weather { clouds: 0.9, rain: 0.8, mist: 0.2, wind: 0.5 }
+```
+
+Rain under a full sky.
+
+## Weather.SNOWING
+
+```blood
+pub const Weather.SNOWING: Weather = Weather { clouds: 0.85, snow: 0.8, mist: 0.3, wind: 0.2 }
+```
+
+Snow that falls quietly.
+
+## Weather.MISTY
+
+```blood
+pub const Weather.MISTY: Weather = Weather { clouds: 0.3, mist: 0.9, wind: 0.05 }
+```
+
+Thick mist and hardly any wind.
+
+## Weather.mix
+
+```blood
+pub fn Weather.mix(a: Weather, b: Weather, part: f32) -> Weather
+```
+
+The weather that lies `part` of the way from one to another.
+
+## Weathering
+
+```blood
+@derive(Copy)
+pub struct Weathering {
+    pub now: Weather = Weather {}
+    pub goal: Weather = Weather {}
+}
+```
+
+The weather as it changes: `now` goes towards `goal`, and the ground gets wet and white by it.
+
+```blood
+let sky = rubra.draw.Weathering { goal: rubra.draw.Weather.RAINING }
+// In every frame:
+sky.advance(seconds)
+day.light(mut picture, sky.now)
+sky.now.fall(mut picture, { place => true })
+```
+
+## Weathering.advance
+
+```blood
+pub fn Weathering.advance(mut weathering: Weathering, seconds: f32) requires seconds >= 0.0
+```
+
+Goes on by so many seconds.
+
+## Day.to_sun
+
+```blood
+pub fn Day.to_sun(day: Day) -> math.Vec3
+```
+
+The way to the sun at an hour, and how high it is there.
+
+## Day.light
+
+```blood
+pub fn Day.light(day: Day, mut picture: Picture, weather: Weather)
+```
+
+Sets the sun or the moon, the sky with its clouds and stars, the fog, and how wet and white the ground is.
+
+## Weather.fall
+
+```blood
+pub fn Weather.fall(weather: Weather, mut picture: Picture, is_open: (math.Vec3) -> bool)
+```
+
+Draws the rain or the snow of this frame around the eye, thinner further off, on fixed places in the
+world. `is_open` says whether a place is under the sky, so that nothing falls inside of a house.
