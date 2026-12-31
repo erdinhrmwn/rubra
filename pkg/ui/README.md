@@ -253,6 +253,7 @@ for text in ui.texts.missing { std.sys.Stdio.eprintln("not translated: $text") }
 
 - The language can change at any time. Widgets stay the same ones, with whatever is chosen in them.
 - **What is missing is shown in English,** and stands in `missing` once.
+- `fill` and `count` put each value in as it is: a `{name}` within a value is never filled.
 - **Plural forms** are those of each language: Russian has `one`, `few` and `many`, and Japanese only `other`. English ones stand in `languages/en.txt`, which is only needed for them.
 - `number` writes 1234.5 as `1,234.5` or `1.234,5`. `languages()` lists what the game has files for.
 - What comes from a player or a file is shown with `is_as_written`, or it might be taken for a text of the game.

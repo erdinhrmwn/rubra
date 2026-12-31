@@ -223,7 +223,8 @@ The same with tables that a program has already, such as from a file of its own.
 pub fn Texts.fill(mut texts: Texts, text: str, values: [(str, str)] = []) -> str
 ```
 
-A text in the language of the player, with what stands in braces filled in.
+A text in the language of the player, with what stands in braces filled in. A `{name}` within a value
+stays as it is, as a name that a player typed may have braces.
 
 ```blood
 ui.label(ui.texts.fill("{who} is waiting", [("who", name.clone())]))
