@@ -26,6 +26,8 @@ Play it with `rubra play tour`, or as a page with `rubra serve tour`. It is the 
 | Mirrors | A wet street at night, and a ball of chrome | `draw.reflections` |
 | Materials | Paint, metal, clear coat and glow, from smooth to rough | `draw.materials` |
 | Skies | A day, an evening, a night with northern lights, and a morning with fog | `draw.sky`, `draw.fog` |
+| A wide land | Hills, woods that become one mesh far off, grass that gives way to who walks there, and shadows to a kilometre | `draw.far-groups`, `draw.grass`, `draw.far-shadows`, `draw.hidden` |
+| Weather | A day in a minute, with sun, moon and stars. Space changes the weather | `draw.weather` |
 | Water and glass | Waves with foam, coloured glass, reeds in the wind | `draw.ready-shaders`, `draw.states` |
 | Sparks, smoke and marks | Sparks that bounce, smoke, a ribbon, and marks where a shot hits | `draw.particles`, `draw.trails`, `draw.decals` |
 | Shaders of your own | A ball of lava, moved and painted by one text | `draw.shaders` |
@@ -45,6 +47,7 @@ What a scene needs is let go of when the next one begins. A test goes through al
 | `tour.blood` | Which scene is shown, what all of them share, and what they are called |
 | `falling_things.blood` | What falls, swings, drives and walks |
 | `light.blood` | Light, and what it falls on |
+| `land.blood` | The wide land, and the village under its weather |
 | `flat_things.blood` | Flat pictures, menus, sound and loading |
 | `paper_people.blood` | The street with the paper people |
 | `main.blood` | The window, and the helper |

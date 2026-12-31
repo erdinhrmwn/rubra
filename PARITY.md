@@ -114,11 +114,11 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `draw.release` 8c: pictures, materials and shaders that are let go of as meshes are, so that memory comes to rest
 - [x] `draw.lamp-shadows` 8c: lamps and spot lights that throw shadows, as many as a game allows, those that matter most first
 - [x] `draw.reflections` 8c: mirrors and wet ground show what stands around them, caught from places that the game chooses, and not only the sky
-- [ ] `draw.far-groups` 18: many things that are far away, such as a wood or a village, as one light mesh, made beforehand, without a jump that is seen
-- [ ] `draw.hidden` 18: what is behind hills and houses is left out
-- [ ] `draw.far-shadows` 18: shadows of the sun up to a kilometre away, in more layers
-- [ ] `draw.grass` 18: grass over wide land that bends in the wind and gives way to who walks there
-- [ ] `draw.weather` 18: day, night, rain, snow and mist that go over into one another, with sky, light and wet ground
+- [x] `draw.far-groups` 18: many things that are far away, such as a wood or a village, as one light mesh, made beforehand, without a jump that is seen
+- [x] `draw.hidden` 18: what is behind hills and houses is left out
+- [x] `draw.far-shadows` 18: shadows of the sun up to a kilometre away, in more layers
+- [x] `draw.grass` 18: grass over wide land that bends in the wind and gives way to who walks there
+- [x] `draw.weather` 18: day, night, rain, snow and mist that go over into one another, with sky, light and wet ground
 - [x] `draw.picking` 2: rays against balls, boxes, triangles and whole meshes through a tree; boxes and balls against each other
 - [x] `draw.in-hand` 6c: what the player holds in first person, with a lens of its own, in the light of the world and never through a wall
 - [x] `draw.software` 2: the same picture worked out on the CPU, for tests

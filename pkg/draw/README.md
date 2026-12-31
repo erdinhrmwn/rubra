@@ -142,6 +142,67 @@ if land.ray(from, along, 500.0) is .Some(hit) {
 
 Making large land takes a while, and changes nothing outside of it, so a helper can do it beside the game, see `rubra.core.with_helper`.
 
+## Large worlds
+
+Many things that are far away become one light mesh, made beforehand by plain functions, so a helper can do it. `far_mesh` writes the colour of a material and its pictures into the corners,
+`far_group` puts many things together and simplifies them by an error in metres, and the picture takes the group once that error is under a dot.
+
+<!-- at hand: mut picture: rubra.draw.Picture, trunk: rubra.model.Mesh, crown: rubra.model.Mesh, places: Vec<rubra.core.Placing>, oak: rubra.draw.MeshId, mut was_group: bool -->
+```blood
+// Once.
+let things = [ rubra.draw.FarThing { mesh: i % 2, placing: places[i] } for i in 0..places.len() ]
+let wood = picture.keep_far_group(rubra.draw.far_group([trunk.clone(), crown.clone()], things, 0.6))
+// In every frame.
+was_group = picture.is_far_enough(wood, rubra.core.Placing {}, was_group)
+if was_group {
+    picture.group(wood, rubra.core.Placing {})
+} else {
+    for place in places { let _ = picture.mesh(oak, place) }
+}
+```
+
+What is behind hills and houses is left out once a game names what hides, in each frame. It is worked out on the CPU, so it is the same everywhere. What is hidden still throws its shadow.
+
+<!-- at hand: mut picture: rubra.draw.Picture, house: rubra.core.Placing, land: rubra.draw.Terrain -->
+```blood
+picture.hides_box(rubra.draw.cube_mesh().extent(), house)
+// After the eye has been set.
+picture.hides_terrain(land)
+```
+
+A box has to lie within what is drawn there, such as the walls of a house: `hiding_box` gives that of a mesh that is closed and fills its box.
+
+## Grass
+
+Grass grows in patches around the eye, on fixed places in the world, on the slope of the land. It bends in the wind and gives way to who walks there, and it rises again within about a second.
+
+<!-- at hand: mut picture: rubra.draw.Picture, land: rubra.draw.Terrain, hero: math.Vec3 -->
+```blood
+// Once.
+let meadow = picture.keep_grass(rubra.draw.GrassKind { height: 0.4, reach: 40.0 })
+// In every frame. Both functions are asked once for each patch that comes near.
+picture.press_grass(hero, 0.7)
+meadow.draw(mut picture, { _, _ => 0.0 }, { _, _ => 1.0 })
+```
+
+`forget` asks again after the land has changed, and `leave` lets go of it. It throws no shadows, and receives them.
+
+## Day and weather
+
+`Day` says where the sun stands at an hour, or the moon at night, and sets sun, sky, stars, fog and the ground. `Weather` has clouds, rain, snow, mist, wind, and how wet and white the ground is, and `Weathering` takes one into the next.
+
+<!-- at hand: mut picture: rubra.draw.Picture, mut weather: rubra.draw.Weathering, seconds: f32 -->
+```blood
+weather.goal = rubra.draw.Weather.RAINING
+// In every frame.
+weather.advance(seconds)
+rubra.draw.Day { hour: 17.5 }.light(mut picture, weather.now)
+// Nothing falls where the game says that a roof is.
+weather.now.fall(mut picture, { place => place.y > 3.0 })
+```
+
+`Picture.wet` and `white` make what looks up darker and shinier, or white. A material with `keeps_dry` in its `Extras` stays as it is, such as what stands indoors.
+
 ## What is let go of
 
 Everything that is kept stays until it is dropped: `drop` for a mesh, `drop_image`, `drop_material`, `drop_shader`, and `drop_model` for a model with all that came with it. The memory of the game is free at once, and that
@@ -365,7 +426,11 @@ Three are ready: `keep_water` with waves, foam and a depth that is seen, `keep_l
 - Land has at most 4,096 by 4,096 heights, and no caves or overhanging rocks. Put those on it as meshes.
 - 128 lamps shine in one picture. Each that throws a shadow has everything around it drawn once more, or six times for one that shines everywhere, so ask only those that need it. What is closer to a lamp than 5 centimetres throws none, so that its own bulb does not hide it.
 - What a mirror shows stands still until it is caught again, and what stands in the middle of a room and not along its walls is shown a little beside its place. A figure is not in it unless it was there when it was caught.
-- A shadow of the sun reaches 60 metres from the eye unless `Picture.shadows` says otherwise. What is seen through throws none.
+- A shadow of the sun reaches 60 metres from the eye unless `Picture.shadows` says otherwise, at most 1,000. What is seen through throws none. With more than two layers each takes over softly from the one before.
+- What hides is drawn into a picture of 256 by 128, so only what is clearly behind is left out. A gap or a notch narrower than such a dot may be closed by it.
+- A far group is one material: plain and a little rough, with the colours of its things. What shines or glows in them looks flat there.
+- Grass gives way at up to 48 places at once, and the height of whoever presses it does not count.
+- Rain and snow are flat squares, which do not splash or lie on walls.
 - A material has up to ten pictures. Those for reflection and coat are looked into the way the colour picture is, as cards have few samplers.
 - A KTX2 picture in blocks that has a single size gets no smaller ones, so it flickers far away: write such files with all sizes. One in BC7 or ASTC that begins with its lowest row is unpacked, and needs four
   times the memory.
@@ -389,11 +454,3 @@ memory. Water, trails, picking and pictures for reflection and coat were not mea
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.shader`](../shader/README.md), and [`rubra.model`](../model/README.md) for meshes and materials. Of Blood's own packages: `image` and `math`.
-
-## What is missing
-
-Each name is a line of [PARITY.md](../../PARITY.md), and is ticked at the end of its stage.
-
-| Stage | |
-|---:|---|
-| 18 | `draw.far-groups`, `draw.hidden`, `draw.far-shadows`, `draw.grass`, `draw.weather` |
