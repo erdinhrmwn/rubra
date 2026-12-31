@@ -107,7 +107,7 @@ square = 32
 Then cut `north` and `far` out of it and put them into `x0_z-1.toml` beside it, and `west` into `x-1_z-1.toml`. Each file begins with `rubra = 1`. The name says which square it is: `x` and `z` of a thing divided by 32, and rounded down. Play it, and nothing has changed. Yet two people can now work on two parts of the land without getting in each other's way. What else these files can say is in [the files of levels](../levels.md).
 
 - **In `level.toml` stays what is always there**: the ground, the hero, and whatever goes from square to square.
-- **All squares are read at once.** This makes a level easier to work on, and not yet faster. Land that comes and goes while one walks is stage 18.
+- **All squares are read at once.** This makes a level easier to work on, and not faster. When it gets too large for that, let its squares [come and go](wide-world.md).
 
 | The window or the terminal says | |
 |---|---|

@@ -110,7 +110,7 @@ The first line is for colours and skies. **The second is for bumps and `arm`**, 
 Nobody sees a difference. The files are larger, so for a browser JPG or WebP may be the better choice. ASTC is for Macs and phones. Cards in Windows computers want BC7, which takes two steps: `ktx create --format R8G8B8_SRGB --encode uastc`, and
 then `ktx transcode --target bc7 --zstd 18`. **The file of the first step alone is refused**, and so is any other that says "Basis" or "UASTC". Where a card does not take a form, Rubra unpacks it, and nothing is saved.
 
-Keep the JPG, as a packed picture cannot be changed any more. In stage 14 `tool.packing` does all of this by itself.
+Keep the JPG, as a packed picture cannot be changed any more. **Pictures inside of a model need none of this**: `rubra share` and `rubra serve` pack them by themselves, see [`rubra.game`](../../pkg/game/README.md#have-the-files-made-ready).
 
 ## Try this
 

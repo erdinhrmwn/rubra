@@ -90,7 +90,7 @@ let picture = rubra.scene2d.Picture { image, size: math.Vec2.new(1.2, 1.8) }
 stage.looks.insert(hero, rubra.scene2d.Look { shows: .Picture(picture) })
 ```
 
-`is_blocky` keeps the dots of small pictures as squares. The size is in metres, and somebody who runs to the left is mirrored by themselves. One that moves its legs needs a row of pictures: [`rubra.scene2d`](../../pkg/scene2d/README.md#let-somebody-run) has that, and tiles with pictures as well.
+`is_blocky` keeps the dots of small pictures as squares. The size is in metres, and somebody who runs to the left is mirrored by themselves. One that moves its legs needs a row of pictures: [`rubra.scene2d`](../../pkg/scene2d/README.md#let-somebody-run) has that, and tiles with pictures as well. Instead of a row of pictures a figure can have [bones](../../pkg/draw2d/README.md#move-a-figure-with-bones), and [lamps](../../pkg/draw2d/README.md#light-it-with-lamps) throw shadows behind walls: `rubra play tour` shows both in "Paper people".
 
 ## Try this
 

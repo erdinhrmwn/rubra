@@ -106,9 +106,9 @@ for tree in trees {
 Without the lines that change `colour` the trees are pale. The files of this kit have the numbers of a screen where glTF wants amounts of light. The power of 2.2 sets that right. Do it for this kit alone: whatever else you load has the
 right numbers, and would get too dark.
 
-## What comes later
+## What moves
 
-Leaves that move in the wind are there already, as a shader in [`rubra.draw`](../../pkg/draw/README.md). Grass over wide land comes in stage 18.
+Leaves that move in the wind are there already, as a shader in [`rubra.draw`](../../pkg/draw/README.md). Grass that bends where somebody runs is on the page about [grass and weather](weather.md), and land of several kilometres in [a wide world](wide-world.md).
 
 ## Try this
 

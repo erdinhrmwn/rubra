@@ -83,7 +83,7 @@ Run into it: it can be pushed. `[0.4, 0.1]` makes two simpler versions for far a
 
 Models as GLB, glTF, also with files beside it, and OBJ. Pictures as PNG, JPEG, WebP and KTX2. Sounds as WAV, FLAC, QOA, Ogg Vorbis and MP3. Fonts as TrueType, collections and CFF.
 
-`rubra.game.Assets` loads each of them by its name, as above: `model`, `picture`, `texture`, `sound`, `music` and `font`. More on [its page](../../pkg/game/README.md#load-what-the-game-brings-along). They may come from anywhere, as whatever is damaged or too large is refused. FBX is not read.
+`rubra.game.Assets` loads each of them by its name, as above: `model`, `picture`, `texture`, `sound`, `music` and `font`. More on [its page](../../pkg/game/README.md#load-what-the-game-brings-along). They may come from anywhere, as whatever is damaged or too large is refused. A `.blend`, `.fbx` or `.stl` goes through Blender by itself, which has to be there, and the game asks for it as `.glb`. **`rubra share` and `rubra serve` also make files smaller**, and never touch yours: sounds as QOA, and the pictures of a model packed for the card. A file beside another says what else to do, such as `largest = 1024` in `crate.glb.toml`: [all of its words](../../pkg/game/README.md#have-the-files-made-ready).
 
 **When a model is a large file**, it is mostly its pictures. [glTF Transform](https://gltf-transform.dev) packs them anew as WebP. A tree of 5.3 MB had 1.7 MB after that. Look at it once more in the game, as WebP leaves out a little:
 
