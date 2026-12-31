@@ -1,6 +1,6 @@
 # rubra.draw2d
 
-Draws everything flat: sprites, tiles, shapes, sharp text, bars over a 3D game, and effects over the whole picture. A game fills a `Sheet` in each frame, and the package for its system
+Draws everything flat: sprites, figures with bones, tiles, shapes, sharp text, lamps with shadows, bars over a 3D game, and effects over the whole picture. A game fills a `Sheet` in each frame, and the package for its system
 puts that on the screen.
 
 **When to leave it out:** In a 3D game without any text or bars.

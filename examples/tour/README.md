@@ -30,6 +30,7 @@ Play it with `rubra play tour`, or as a page with `rubra serve tour`. It is the 
 | Sparks, smoke and marks | Sparks that bounce, smoke, a ribbon, and marks where a shot hits | `draw.particles`, `draw.trails`, `draw.decals` |
 | Shaders of your own | A ball of lava, moved and painted by one text | `draw.shaders` |
 | Flat pictures | Shapes, lines and text that stay sharp, with bloom | `draw2d.shapes`, `draw2d.effects` |
+| Paper people | Three flat figures who walk, run, turn around, wave at the mouse and change clothes, on a street with lamps, boards and shadows | `draw2d.bones`, `draw2d.lights` |
 | Flat physics | A heap in two dimensions, with a bar on a hinge | `physics2d.solver` |
 | Menus | Tabs, a slider, a list, a colour, and buttons | `ui.basics` |
 | Sound | A sound that flies around, and others made from waves | `audio.places`, `audio.made` |
@@ -45,6 +46,7 @@ What a scene needs is let go of when the next one begins. A test goes through al
 | `falling_things.blood` | What falls, swings, drives and walks |
 | `light.blood` | Light, and what it falls on |
 | `flat_things.blood` | Flat pictures, menus, sound and loading |
+| `paper_people.blood` | The street with the paper people |
 | `main.blood` | The window, and the helper |
 | `models/hero.glb` | The figure from [Collect the Balls](../balls/README.md) |
 

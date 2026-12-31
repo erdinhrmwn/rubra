@@ -2,7 +2,7 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stages 0 to 9 are built. Whole games can be made for a Mac and for browsers, played, and given to others.
+**Now:** stages 0 to 9, 14 and 16 are built. Whole games can be made for a Mac and for browsers, played, and given to others.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; pictures with `rubra.shader`, `rubra.draw` and
   `rubra.metal`, and the same ones on the CPU with `rubra.headless`; models with `rubra.model`, whose figures bend on the card and walk without sliding feet; flat pictures, text and effects with `rubra.draw2d`, and flat physics with joints and runners
@@ -19,7 +19,8 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **Land and light:** land from heights or a picture with trees and stones on it, lamps that throw shadows, and mirrors that show what stands around them.
 - **Beside the game** a helper loads models, pictures and sounds, and what is dropped is gone from memory and from the card.
 - **Ways:** over grids and over maps made from any triangles, for one or for a crowd whose members keep clear of each other, and flocks.
-- **Next:** stage 14, assets. Then 16, 18, 19 and 12, in this order. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
+- **Flat figures and light:** figures with bones that bend, change clothes, reach and turn, and lamps in a flat world with shadows behind walls, tiles and bodies, and bumpy pictures.
+- **Next:** stage 18, large worlds. Then 19 and 12, in this order. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
@@ -63,9 +64,12 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
   by eye on a card, and a game with many megabytes of pictures. Known to be slow or weak: packing BC7 takes one core for each picture, every run reads all sources to see what changed, a packed flat picture drawn at less than half its size may
   show its neighbour at the edge, and the files of small pictures go along beside the large ones
 
+- [x] 16. Flat figures and light: 31 December 2026, the commits after `3b88896`. Not tested: the scene by hand in a window that runs, as only still pictures of it were looked at, a figure that a modelling program saved, a movement
+  of a figure by eye, figures on stairs or lifts of a stage, lamps over a 3D picture, Safari and Firefox, and any card but that of an M5. Known to be slow or weak: figures bend on the processor, every lamp is worked out for every dot that it could
+  reach, so many large lamps cost much, the shadows of each lamp are written anew in each frame, bumpy pictures cost one pass more, and a wall shorter than an 80th of its distance from a lamp may let light through
+
 Next, in this order:
 
-- [ ] 16. Flat figures and light
 - [ ] 18. Large worlds
 - [ ] 19. Review and speed
 - [ ] 12. Website
