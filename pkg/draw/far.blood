@@ -1,0 +1,406 @@
+/// Many things that are far away, such as a wood or a village, as one light mesh. It is made beforehand by
+/// plain functions, so a helper can do it, see `rubra.core.with_helper`.
+namespace rubra.draw
+
+/// So many corners a piece of a far group has at most.
+priv const CORNERS_OF_CHUNK: u64 = 65000
+/// How wide the squares are that things are sorted into, so that each piece lies together.
+priv const SQUARE_OF_CHUNK: f32 = 64.0
+/// Places inside a triangle where its picture is looked at, as shares of its three corners.
+priv const LOOKED_AT: [(f32, f32); 7] = [
+    (0.333, 0.333), (0.6, 0.2), (0.2, 0.6), (0.2, 0.2), (0.45, 0.45), (0.1, 0.45), (0.45, 0.1)
+]
+
+/// A thing of a far group: which of the meshes, where, and its tint.
+@derive(Copy)
+pub struct FarThing {
+    pub mesh: u64
+    pub placing: rubra.core.Placing
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+}
+
+/// A group that only has to be handed to a `Picture`.
+pub struct FarGroup {
+    priv chunks: Vec<KeptMesh>
+    /// How far the surface has moved at most, in metres.
+    pub error: f32
+    /// How many triangles the things had, and how many the group has.
+    pub triangles_of_things: u64
+    pub triangles: u64
+    /// Whether some material is seen from both sides, so that the group is.
+    pub is_two_sided: bool
+    /// A ball around all of it.
+    pub middle: math.Vec3
+    pub radius: f32
+}
+
+/// A mesh with the colour of its material and of the picture on it written into its corners, as a far group
+/// wants it. `pictures` are those that the material names by their numbers.
+pub fn far_mesh(
+    mesh: rubra.model.Mesh,
+    material: rubra.model.Material,
+    pictures: [rubra.model.Picture] = [],
+) -> rubra.model.Mesh fails { Broken } {
+    let made = if mesh.normals.len() == mesh.positions.len() { mesh.clone() } else { mesh.with_flat_normals(
+    ) }
+    let colours = [ tint_of(made, i).mul(material.colour) for i in 0..made.positions.len() ]
+    if material.colour_picture is .Some(use) && use.picture < pictures.len() {
+        let dots = plain_dots(pictures[use.picture].bytes)?
+        let seen = colours_seen(made, use, dots)
+        for i in 0..colours.len() { colours[i] = colours[i].mul(seen[i]) }
+    }
+    made.colours = move colours
+    // Nothing but shape and colour is left of it.
+    made.uvs = []
+    made.second_uvs = []
+    made.tangents = []
+    made.bones = []
+    made.weights = []
+    made.morphs = []
+    made
+}
+
+/// The meshes of all parts of a model at rest, as `far_mesh` makes them, in the space of the model.
+pub fn far_meshes(
+    model: rubra.model.Model,
+    files: [(str, Vec<u8>)] = [],
+) -> Vec<rubra.model.Mesh> fails { Broken } {
+    let pictures: Vec<rubra.model.Picture> = []
+    for one in model.pictures {
+        let picture = one.clone()
+        if one.kind is .Elsewhere {
+            let .Some(at) = files.find_index({ file => file.0 == one.name }) else {
+                fail Broken { why: "the model wants the picture `${one.name}`, which is not in its file" }
+            }
+            picture.bytes = files[at].1.clone()
+        }
+        pictures.push(picture)
+    }
+    let rest = model.figure.rest()
+    let made: Vec<rubra.model.Mesh> = []
+    for i in 0..model.parts.len() {
+        let shaped = model.shaped(rest, i)
+        let material = if shaped.material < model.materials.len() {
+            model.materials[shaped.material].clone()
+        } else {
+            plain_material()
+        }
+        let mesh = far_mesh(shaped, material, pictures)?
+        let place = model.place_of(rest, i)
+        moved_to(mut mesh, place)
+        made.push(mesh)
+    }
+    made
+}
+
+/// Puts many things into one mesh, simpler than all of them by `error` metres at most. It is a plain
+/// function, which takes a while for thousands of things.
+///
+/// `meshes` are what the things are made of, with their colours in the corners, see `far_mesh`.
+pub fn far_group(
+    meshes: [rubra.model.Mesh],
+    things: [FarThing],
+    error: f32,
+    is_two_sided: bool = false,
+) -> FarGroup requires error >= 0.0 {
+    let order: Vec<u64> = []
+    for i in 0..things.len() { order.push((square_of(things[i].placing.position) << 32) | i) }
+    order.sort_unstable()
+
+    let group = FarGroup {
+        chunks: []
+        error: 0.0
+        triangles_of_things: 0
+        triangles: 0
+        is_two_sided
+        middle: math.Vec3.ZERO
+        radius: 0.0
+    }
+    let extent: Option<rubra.model.Extent> = .None
+    let waiting: Vec<rubra.model.Mesh> = []
+    let corners: u64 = 0
+    for key in order {
+        let thing = things[key & 0xffff_ffff]
+        if thing.mesh >= meshes.len() { continue }
+        let mesh = placed_mesh(meshes[thing.mesh], thing)
+        if mesh.positions.is_empty() { continue }
+        group.triangles_of_things += mesh.triangle_count()
+        if corners > 0 && corners + mesh.positions.len() > CORNERS_OF_CHUNK {
+            add_chunk(mut group, mut extent, std.mem.take(mut waiting), error)
+            corners = 0
+        }
+        corners += mesh.positions.len()
+        waiting.push(mesh)
+    }
+    add_chunk(mut group, mut extent, move waiting, error)
+    if extent is .Some(all) {
+        group.middle = all.middle()
+        group.radius = all.radius()
+    }
+    group
+}
+
+/// Whether the group looks the same as its things from here: its error is smaller than a dot. Give as
+/// `is_shown` whether it was shown last, so that nothing flickers at the limit.
+pub fn FarGroup.is_enough(group: FarGroup, look: rubra.model.Look, is_shown: bool = false) -> bool {
+    is_unseen(group.error, look, is_shown)
+}
+
+priv fn is_unseen(error: f32, look: rubra.model.Look, is_shown: bool) -> bool {
+    let calm = if is_shown { 0.0 } else { rubra.model.CALM }
+    look.dots(error) <= rubra.model.HIDDEN_ERROR * (1.0 - calm)
+}
+
+/// Simplifies the meshes that wait and puts them together into one piece, or into more when it is too large.
+priv fn add_chunk(
+    mut group: FarGroup,
+    mut extent: Option<rubra.model.Extent>,
+    move waiting: Vec<rubra.model.Mesh>,
+    error: f32,
+) {
+    if waiting.is_empty() { return }
+    let simpler = rubra.model.simplify(waiting, 0, error)
+    group.error = std.f32.max(group.error, simpler.error)
+    let chunk = no_mesh()
+    for i in 0..waiting.len() {
+        let new_number = Vec.filled(waiting[i].positions.len(), std.u32.MAX)
+        for corner in simpler.triangles[i] {
+            let old = corner.to_u64()
+            if new_number[old] == std.u32.MAX {
+                if chunk.positions.len() >= CORNERS_OF_CHUNK && chunk.triangles.len() % 3 == 0 {
+                    finish_chunk(mut group, mut extent, mut chunk)
+                    for k in 0..new_number.len() { new_number[k] = std.u32.MAX }
+                }
+                new_number[old] = chunk.positions.len().to_u32()
+                chunk.positions.push(waiting[i].positions[old])
+                chunk.normals.push(waiting[i].normals[old])
+                chunk.colours.push(waiting[i].colours[old])
+            }
+            chunk.triangles.push(new_number[old])
+        }
+    }
+    finish_chunk(mut group, mut extent, mut chunk)
+}
+
+priv fn finish_chunk(
+    mut group: FarGroup,
+    mut extent: Option<rubra.model.Extent>,
+    mut chunk: rubra.model.Mesh,
+) {
+    if chunk.triangles.is_empty() { return }
+    let own = chunk.extent()
+    extent = .Some(
+        if extent is .Some(all) { all.with(own.low).with(own.high) } else { own },
+    )
+    group.triangles += chunk.triangle_count()
+    group.chunks.push(kept_mesh(chunk, []))
+    chunk = no_mesh()
+}
+
+/// Which square of the ground a place is in, as a number that keeps neighbours close.
+priv fn square_of(place: math.Vec3) -> u64 {
+    let x = far_square_along(place.x)
+    let z = far_square_along(place.z)
+    let key: u64 = 0
+    for bit in 0..15u64 {
+        key = key | (((x >> bit) & 1) << (bit * 2)) | (((z >> bit) & 1) << (bit * 2 + 1))
+    }
+    key
+}
+
+priv fn far_square_along(at: f32) -> u64 {
+    let square = std.f32.floor(at / SQUARE_OF_CHUNK) + 16384.0
+    std.num.clamp(square, 0.0, 32767.0).to_u64()
+}
+
+/// A mesh as it lies when it is placed, tinted.
+priv fn placed_mesh(mesh: rubra.model.Mesh, thing: FarThing) -> rubra.model.Mesh {
+    let tint = thing.colour.to_light()
+    let made = rubra.model.Mesh {
+        positions: mesh.positions.clone()
+        normals: mesh.normals.clone()
+        colours: [ tint_of(mesh, i).mul(tint) for i in 0..mesh.positions.len() ]
+        triangles: mesh.triangles.clone()
+    }
+    moved_to(mut made, thing.placing.to_mat4())
+    made
+}
+
+priv fn tint_of(mesh: rubra.model.Mesh, i: u64) -> math.Vec4 {
+    if i < mesh.colours.len() { mesh.colours[i] } else { math.Vec4.ONE }
+}
+
+/// Moves the corners of a mesh, and turns its normals along.
+priv fn moved_to(mut mesh: rubra.model.Mesh, to: math.Mat4) {
+    // Normals go by the cross products of the sides, so that they stay straight on what is stretched, and are
+    // turned back on what is mirrored.
+    let (x, y, z) = (to.x_axis.truncate(), to.y_axis.truncate(), to.z_axis.truncate())
+    let sign: f32 = if x.dot(y.cross(z)) < 0.0 { -1.0 } else { 1.0 }
+    let (across, up, out) = (y.cross(z).scale(sign), z.cross(x).scale(sign), x.cross(y).scale(sign))
+    for i in 0..mesh.positions.len() { mesh.positions[i] = to.transform_point3(mesh.positions[i]) }
+    for i in 0..mesh.normals.len() {
+        let normal = mesh.normals[i]
+        let turned = across.scale(normal.x).add(up.scale(normal.y)).add(out.scale(normal.z))
+        mesh.normals[i] = turned.normalize_or_zero()
+    }
+}
+
+/// The dots of a picture file, unpacked.
+priv fn plain_dots(file: [u8]) -> rubra.model.PictureLevel fails { Broken } {
+    let ready = ready_file(file)?
+    let packed = ready.kept.packed.clone()
+    let plain = if packed.form is .Plain { packed } else { unpacked(packed, packed.is_for_eyes) }
+    plain.levels[0].clone()
+}
+
+/// For each corner the colour of the picture around it, in the mean over the triangles that touch it, the
+/// larger ones counting more. What is hardly there, such as the air between leaves, does not count.
+priv fn colours_seen(
+    mesh: rubra.model.Mesh,
+    use: rubra.model.PictureUse,
+    dots: rubra.model.PictureLevel,
+) -> Vec<math.Vec4> {
+    let sums = Vec.filled(mesh.positions.len(), math.Vec4.ZERO)
+    let weights = Vec.filled(mesh.positions.len(), 0.0f32)
+    let uvs = if use.is_second { mesh.second_uvs.view_of() } else { mesh.uvs.view_of() }
+    let (sine, cosine) = std.f32.sin_cos(use.turn)
+    for t in 0..mesh.triangles.len() / 3 {
+        let corners = [mesh.triangles[t * 3], mesh.triangles[t * 3 + 1], mesh.triangles[t * 3 + 2]]
+        let (a, b, c) = (corners[0].to_u64(), corners[1].to_u64(), corners[2].to_u64())
+        let side = mesh.positions[b].sub(mesh.positions[a])
+        let area = side.cross(mesh.positions[c].sub(mesh.positions[a])).length()
+        let sum = math.Vec4.ZERO
+        let seen: f32 = 0.0
+        for (s, t) in LOOKED_AT {
+            let rest = 1.0 - s - t
+            let at = if uvs.len() == mesh.positions.len() {
+                uvs[a].scale(rest).add(uvs[b].scale(s)).add(uvs[c].scale(t))
+            } else {
+                math.Vec2.ZERO
+            }
+            let across = cosine * use.scale.x * at.x + sine * use.scale.y * at.y + use.shift.x
+            let down = -sine * use.scale.x * at.x + cosine * use.scale.y * at.y + use.shift.y
+            let colour = dot_at(dots, across, down)
+            if colour.a < 128 { continue }
+            sum = sum.add(colour.to_light())
+            seen += 1.0
+        }
+        if seen == 0.0 || area <= 0.0 { continue }
+        let mean = sum.scale(1.0 / seen)
+        for corner in [a, b, c] {
+            sums[corner] = sums[corner].add(mean.scale(area))
+            weights[corner] += area
+        }
+    }
+    [
+        if weights[i] > 0.0 { sums[i].scale(1.0 / weights[i]).truncate().extend(1.0) } else { math.Vec4.ONE }
+        for i in 0..mesh.positions.len()
+    ]
+}
+
+/// The dot of a picture at a place that repeats.
+priv fn dot_at(dots: rubra.model.PictureLevel, across: f32, down: f32) -> rubra.core.Colour {
+    let wide = dots.width.to_u64()
+    let high = dots.height.to_u64()
+    let x = std.num.min(((across - std.f32.floor(across)) * wide.to_f32()).to_u64(), wide - 1)
+    let y = std.num.min(((down - std.f32.floor(down)) * high.to_f32()).to_u64(), high - 1)
+    let i = (y * wide + x) * 4
+    rubra.core.Colour.new(dots.bytes[i], dots.bytes[i + 1], dots.bytes[i + 2], dots.bytes[i + 3])
+}
+
+/// A far group that was given to a picture with `keep_far_group`, and stays there until `drop_far_group`.
+@derive(Copy, Eq)
+pub struct FarGroupId { index: u32, generation: u32 }
+
+priv struct KeptFarGroup {
+    meshes: Vec<MeshId>
+    material: MaterialId
+    error: f32
+    middle: math.Vec3
+    radius: f32
+    generation: u32 = 0
+    is_there: bool = true
+}
+
+/// Keeps a far group, so that it can be drawn in every frame.
+///
+///     let wood = picture.keep_far_group(rubra.draw.far_group([tree], places, 0.3))
+///     if picture.is_far_enough(wood, rubra.core.Placing {}, was_shown) {
+///         picture.group(wood, rubra.core.Placing {})
+///     }
+pub fn Picture.keep_far_group(mut picture: Picture, move group: FarGroup) -> FarGroupId {
+    let FarGroup { chunks, error, is_two_sided, middle, radius, .. } = move group
+    let meshes: Vec<MeshId> = []
+    for one in move chunks { meshes.push(keep_mesh(mut picture, move one)) }
+    let material = if is_two_sided {
+        picture.keep_material(rubra.model.Material { is_two_sided: true, ..plain_material() })
+    } else {
+        PLAIN
+    }
+    let kept = KeptFarGroup { meshes, material, error, middle, radius }
+    if picture.free_far_groups.try_pop() is .Some(index) {
+        kept.generation = picture.far_groups[index.to_u64()].generation
+        let generation = kept.generation
+        picture.far_groups[index.to_u64()] = move kept
+        return FarGroupId { index, generation }
+    }
+    picture.far_groups.push(move kept)
+    FarGroupId { index: (picture.far_groups.len() - 1).to_u32(), generation: 0 }
+}
+
+/// Whether a far group is still kept.
+pub fn Picture.has_far_group(picture: Picture, id: FarGroupId) -> bool {
+    let .Some(kept) = picture.far_groups.get_view(id.index.to_u64()) else { return false }
+    kept.is_there && kept.generation == id.generation
+}
+
+/// Forgets a far group with its meshes. Returns whether it was there.
+pub fn Picture.drop_far_group(mut picture: Picture, id: FarGroupId) -> bool {
+    if !picture.has_far_group(id) { return false }
+    let at = id.index.to_u64()
+    let gone = KeptFarGroup {
+        meshes: []
+        material: PLAIN
+        error: 0.0
+        middle: math.Vec3.ZERO
+        radius: 0.0
+        generation: id.generation.wrapping_add(1)
+        is_there: false
+    }
+    let old = std.mem.replace(mut picture.far_groups[at], move gone)
+    for one in old.meshes { let _ = picture.drop(one) }
+    if old.material != PLAIN { let _ = picture.drop_material(old.material) }
+    picture.free_far_groups.push(id.index)
+    true
+}
+
+/// Draws a far group in this frame.
+pub fn Picture.group(mut picture: Picture, id: FarGroupId, placing: rubra.core.Placing) {
+    if !picture.has_far_group(id) { return }
+    let at = id.index.to_u64()
+    let material = picture.far_groups[at].material
+    for i in 0..picture.far_groups[at].meshes.len() {
+        let mesh = picture.far_groups[at].meshes[i]
+        let _ = picture.mesh(mesh, placing, rubra.core.Colour.WHITE, material)
+    }
+}
+
+/// Whether a far group looks the same as its things from where the eye is now, see `FarGroup.is_enough`.
+/// Until then draw the things, and after it the group. Give as `is_shown` what was drawn last.
+/// `dots_high` is how high the picture is in dots.
+pub fn Picture.is_far_enough(
+    picture: Picture,
+    id: FarGroupId,
+    placing: rubra.core.Placing,
+    is_shown: bool = false,
+    dots_high: f32 = 1080.0,
+) -> bool {
+    if !picture.has_far_group(id) { return false }
+    let kept: view KeptFarGroup = picture.far_groups[id.index.to_u64()]
+    let size = placing.scale.abs()
+    let largest = std.f32.max(size.x, std.f32.max(size.y, size.z))
+    let middle = placing.to_mat4().transform_point3(kept.middle)
+    let away = picture.eye.place.distance(middle) - kept.radius * largest
+    let look = look_from(picture.eye, away, largest, dots_high)
+    is_unseen(kept.error, look, is_shown)
+}

@@ -1,0 +1,163 @@
+/// Far groups on the real card: at the distance of the change they look as their things do.
+namespace rubra.metal
+
+priv const WIDE_OF_FAR: u64 = 640
+priv const HIGH_OF_FAR: u64 = 360
+
+/// A flat wall from `corner`, `across` and `up` from there, in so many parts each way, with its front where
+/// both point around against the clock.
+priv fn add_wall(
+    mut mesh: rubra.model.Mesh,
+    corner: math.Vec3,
+    across: math.Vec3,
+    up: math.Vec3,
+    parts: u64,
+) {
+    let first = mesh.positions.len()
+    let normal = across.cross(up).normalize_or_zero()
+    for j in 0..=parts {
+        for i in 0..=parts {
+            let (s, t) = (i.to_f32() / parts.to_f32(), j.to_f32() / parts.to_f32())
+            mesh.positions.push(corner.add(across.scale(s)).add(up.scale(t)))
+            mesh.normals.push(normal)
+        }
+    }
+    let row = parts + 1
+    for j in 0..parts {
+        for i in 0..parts {
+            let a = (first + j * row + i).to_u32()
+            let b = a + 1
+            let c = b + row.to_u32()
+            let d = a + row.to_u32()
+            for corner in [a, b, c, a, c, d] { mesh.triangles.push(corner) }
+        }
+    }
+}
+
+/// A house of 4 metres with flat walls and a roof with two sides, all of them in many parts.
+priv fn house() -> rubra.model.Mesh {
+    let mesh = rubra.model.Mesh { positions: [], normals: [], triangles: [] }
+    let (x, z, h) = (2.5f32, 2.0f32, 3.0f32)
+    add_wall(mut mesh, vec(-x, 0.0, z), vec(2.0 * x, 0.0, 0.0), vec(0.0, h, 0.0), 6)
+    add_wall(mut mesh, vec(x, 0.0, -z), vec(-2.0 * x, 0.0, 0.0), vec(0.0, h, 0.0), 6)
+    add_wall(mut mesh, vec(x, 0.0, z), vec(0.0, 0.0, -2.0 * z), vec(0.0, h, 0.0), 6)
+    add_wall(mut mesh, vec(-x, 0.0, -z), vec(0.0, 0.0, 2.0 * z), vec(0.0, h, 0.0), 6)
+    add_wall(mut mesh, vec(-x, h, z), vec(2.0 * x, 0.0, 0.0), vec(0.0, 1.5, -z), 6)
+    add_wall(mut mesh, vec(x, h, -z), vec(-2.0 * x, 0.0, 0.0), vec(0.0, 1.5, z), 6)
+    mesh
+}
+
+/// The dots of a picture, one number for each of red, green and blue.
+priv fn differences(one: rubra.draw.Shot, other: rubra.draw.Shot) -> (u64, u64) {
+    let all: u64 = 0
+    let worst: u64 = 0
+    for top in 0..one.high / 8 {
+        for left in 0..one.wide / 8 {
+            let sums: [i64; 3] = [0, 0, 0]
+            for y in top * 8..top * 8 + 8 {
+                for x in left * 8..left * 8 + 8 {
+                    let (a, b) = (one.at(x, y), other.at(x, y))
+                    for (i, p, q) in [(0u64, a.r, b.r), (1, a.g, b.g), (2, a.b, b.b)] {
+                        sums[i] += p.to_i64() - q.to_i64()
+                        all += apart(p, q).to_u64()
+                    }
+                }
+            }
+            for sum in sums { worst = std.num.max(worst, sum.unsigned_abs() / 64) }
+        }
+    }
+    // The mean in hundredths.
+    (all * 100 / (one.wide * one.high * 3), worst)
+}
+
+/// Draws the things one by one and as a group from the distance at which the group takes over, and compares.
+priv fn compare_far(
+    mut card: Card,
+    meshes: [rubra.model.Mesh],
+    things: [rubra.draw.FarThing],
+    error: f32,
+) -> (u64, u64, u64) needs { Metal } fails { Problem } {
+    let picture = rubra.draw.Picture.new()
+    picture.sun(vec(0.5, -1.0, -0.4), rubra.core.Colour.WHITE, 1.0)
+    let ground = picture.keep_material(rubra.model.Material { metal: 0.0, reflection: 0.0 })
+    let kept = [ picture.keep(mesh.clone()) for mesh in meshes ]
+    let group = rubra.draw.far_group(meshes, things, error)
+    let percent = group.triangles * 100 / group.triangles_of_things
+    let middle = group.middle
+    let radius = group.radius
+    let id = picture.keep_far_group(move group)
+    // Just far enough that the group is taken.
+    let fov: f32 = 1.047_197_6
+    let near = error * HIGH_OF_FAR.to_f32() / (2.0 * std.f32.tan(fov / 2.0) * 0.849)
+    let way = vec(0.0, 0.5, 1.0).normalize_or_zero()
+    picture.look(middle.add(way.scale(near + radius)), middle)
+    let as_group = rubra.core.Placing {}
+    assert picture.is_far_enough(id, as_group, false, HIGH_OF_FAR.to_f32())
+    picture.plane(vec(middle.x, 0.0, middle.z), 600.0, rubra.core.Colour.new(90, 110, 60), ground)
+    for thing in things {
+        let _ = picture.mesh(kept[thing.mesh], thing.placing, thing.colour)
+    }
+    let singly = card.shoot(picture, WIDE_OF_FAR, HIGH_OF_FAR)?
+    picture.clear()
+    picture.plane(vec(middle.x, 0.0, middle.z), 600.0, rubra.core.Colour.new(90, 110, 60), ground)
+    picture.group(id, as_group)
+    let grouped = card.shoot(picture, WIDE_OF_FAR, HIGH_OF_FAR)?
+    let (mean, worst) = differences(singly, grouped)
+    (mean, worst, percent)
+}
+
+/// Places by chance, the same in every run.
+priv fn scattered(mut state: u64, across: f32) -> f32 {
+    state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1)
+    ((state >> 40).to_f32() / 16_777_216.0 - 0.5) * across
+}
+
+test "draw.far-groups: a wood of 300 trees changes to its group without a jump that is seen" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let trunk = rubra.draw.cylinder_mesh(0.25, 2.0, 12)
+        let crown = rubra.draw.ball_mesh(1.5, 14)
+        let things: Vec<rubra.draw.FarThing> = []
+        let state: u64 = 7
+        for _ in 0..300 {
+            let at = vec(scattered(mut state, 90.0), 0.0, scattered(mut state, 90.0))
+            let brown = rubra.core.Colour.new(110, 80, 50)
+            things.push(rubra.draw.FarThing {
+                mesh: 0
+                placing: rubra.core.Placing.at(at.add(vec(0.0, 1.0, 0.0)))
+                colour: brown
+            })
+            let green = rubra.core.Colour.new(60, 130, 50)
+            let top = rubra.core.Placing.at(at.add(vec(0.0, 3.2, 0.0)))
+            things.push(rubra.draw.FarThing { mesh: 1, placing: top, colour: green })
+        }
+        let (mean, worst, percent) = compare_far(mut card, [trunk, crown], things, 0.8)?
+        assert mean < 200
+        assert worst <= 12
+        assert percent < 10
+        card.close()
+    }
+}
+
+test "draw.far-groups: a village of 40 houses changes to its group without a jump that is seen" {
+    provide { std.sys.Host, Metal } {
+        let card = open()?
+        let things: Vec<rubra.draw.FarThing> = []
+        let state: u64 = 3
+        for i in 0..40u64 {
+            let at = vec((i % 8).to_f32() * 10.0 - 35.0, 0.0, (i / 8).to_f32() * 11.0 - 22.0)
+            let turn = math.Quat.from_rotation_y(scattered(mut state, 6.0))
+            let wall = rubra.core.Colour.new(200, 170, 130)
+            things.push(rubra.draw.FarThing {
+                mesh: 0
+                placing: rubra.core.Placing { position: at, rotation: turn }
+                colour: wall
+            })
+        }
+        let (mean, worst, percent) = compare_far(mut card, [house()], things, 0.3)?
+        assert mean < 200
+        assert worst <= 12
+        assert percent < 10
+        card.close()
+    }
+}

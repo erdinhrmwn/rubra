@@ -62,6 +62,151 @@ pub fn Eye.ray_through(eye: Eye, dot: math.Vec2, wide: u64, high: u64) -> (math.
 The other way round: from which place and in which direction a dot of the picture is seen, for picking
 what the mouse points at.
 
+## FarThing
+
+```blood
+@derive(Copy)
+pub struct FarThing {
+    pub mesh: u64
+    pub placing: rubra.core.Placing
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+}
+```
+
+A thing of a far group: which of the meshes, where, and its tint.
+
+## FarGroup
+
+```blood
+pub struct FarGroup {
+    /// How far the surface has moved at most, in metres.
+    pub error: f32
+    /// How many triangles the things had, and how many the group has.
+    pub triangles_of_things: u64
+    pub triangles: u64
+    /// Whether some material is seen from both sides, so that the group is.
+    pub is_two_sided: bool
+    /// A ball around all of it.
+    pub middle: math.Vec3
+    pub radius: f32
+}
+```
+
+A group that only has to be handed to a `Picture`.
+
+## far_mesh
+
+```blood
+pub fn far_mesh(
+    mesh: rubra.model.Mesh,
+    material: rubra.model.Material,
+    pictures: [rubra.model.Picture] = [],
+) -> rubra.model.Mesh fails { Broken }
+```
+
+A mesh with the colour of its material and of the picture on it written into its corners, as a far group
+wants it. `pictures` are those that the material names by their numbers.
+
+## far_meshes
+
+```blood
+pub fn far_meshes(
+    model: rubra.model.Model,
+    files: [(str, Vec<u8>)] = [],
+) -> Vec<rubra.model.Mesh> fails { Broken }
+```
+
+The meshes of all parts of a model at rest, as `far_mesh` makes them, in the space of the model.
+
+## far_group
+
+```blood
+pub fn far_group(
+    meshes: [rubra.model.Mesh],
+    things: [FarThing],
+    error: f32,
+    is_two_sided: bool = false,
+) -> FarGroup requires error >= 0.0
+```
+
+Puts many things into one mesh, simpler than all of them by `error` metres at most. It is a plain
+function, which takes a while for thousands of things.
+
+`meshes` are what the things are made of, with their colours in the corners, see `far_mesh`.
+
+## FarGroup.is_enough
+
+```blood
+pub fn FarGroup.is_enough(group: FarGroup, look: rubra.model.Look, is_shown: bool = false) -> bool
+```
+
+Whether the group looks the same as its things from here: its error is smaller than a dot. Give as
+`is_shown` whether it was shown last, so that nothing flickers at the limit.
+
+## FarGroupId
+
+```blood
+@derive(Copy, Eq)
+pub struct FarGroupId { index: u32, generation: u32 }
+```
+
+A far group that was given to a picture with `keep_far_group`, and stays there until `drop_far_group`.
+
+## Picture.keep_far_group
+
+```blood
+pub fn Picture.keep_far_group(mut picture: Picture, move group: FarGroup) -> FarGroupId
+```
+
+Keeps a far group, so that it can be drawn in every frame.
+
+```blood
+let wood = picture.keep_far_group(rubra.draw.far_group([tree], places, 0.3))
+if picture.is_far_enough(wood, rubra.core.Placing {}, was_shown) {
+    picture.group(wood, rubra.core.Placing {})
+}
+```
+
+## Picture.has_far_group
+
+```blood
+pub fn Picture.has_far_group(picture: Picture, id: FarGroupId) -> bool
+```
+
+Whether a far group is still kept.
+
+## Picture.drop_far_group
+
+```blood
+pub fn Picture.drop_far_group(mut picture: Picture, id: FarGroupId) -> bool
+```
+
+Forgets a far group with its meshes. Returns whether it was there.
+
+## Picture.group
+
+```blood
+pub fn Picture.group(mut picture: Picture, id: FarGroupId, placing: rubra.core.Placing)
+```
+
+Draws a far group in this frame.
+
+## Picture.is_far_enough
+
+```blood
+pub fn Picture.is_far_enough(
+    picture: Picture,
+    id: FarGroupId,
+    placing: rubra.core.Placing,
+    is_shown: bool = false,
+    dots_high: f32 = 1080.0,
+) -> bool
+```
+
+Whether a far group looks the same as its things from where the eye is now, see `FarGroup.is_enough`.
+Until then draw the things, and after it the group. Give as `is_shown` what was drawn last.
+`dots_high` is how high the picture is in dots.
+
 ## Order
 
 ```blood
