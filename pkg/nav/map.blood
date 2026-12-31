@@ -5,11 +5,32 @@ namespace rubra.nav
 pub struct BadMap { pub why: str }
 
 
-/// Everywhere that somebody of one size can walk, on any number of storeys.
+/// Everywhere that somebody of one size can walk, on any number of storeys. A whole one is made by
+/// `Map.of_triangles`, one that comes in parts by `Map.empty`.
 pub struct Map {
     priv ground: Ground
     priv who: Who
     /// How much the ground can rise for each metre.
+    priv steep: f32
+    /// How wide the squares of a map in parts are, or 0 for a whole one, which is one tile.
+    priv size: f32
+    priv tiles: Vec<Tile>
+    /// For each tile, how many portals the ones before it have.
+    priv base: Vec<u32>
+    /// Goes up whenever a part comes or goes, with the last few that did.
+    priv revision: u64
+    priv changed: Vec<Change>
+    /// Where one gets from one square to the next, also of squares that are gone.
+    priv gates: std.BTreeMap<rubra.core.Square, Vec<Gate>>
+}
+
+/// The floors of one square, or of all of a whole map, as rectangles.
+priv struct Tile {
+    priv is_there: bool
+    /// Whether it is one square of a map in parts, whose sides are sewn to the ones beside it.
+    priv is_part: bool
+    priv square: rubra.core.Square
+    priv ground: Ground
     priv steep: f32
     /// Column by column, each from low to high, and where each column begins.
     priv floors: Vec<Floor>
@@ -21,7 +42,95 @@ pub struct Map {
     priv rects: Vec<Rect>
     priv portals: Vec<Portal>
     priv walls: Vec<Wall>
+    /// Into the tiles beside it, and the sides where there is none.
+    priv cross: Vec<Portal>
+    priv cross_walls: Vec<Wall>
     priv nodes: Vec<Node>
+}
+
+/// The number of a rectangle has its tile above these bits, and the number within the tile in them.
+priv const LOCAL_BITS: u32 = 20
+priv const LOCAL: u32 = 0xF_FFFF
+
+priv fn rect_id(tile: u64, local: u32) -> u32 { (tile.to_u32() << LOCAL_BITS) | local }
+
+priv fn tile_of(id: u32) -> u64 { (id >> LOCAL_BITS).to_u64() }
+
+priv fn local_of(id: u32) -> u64 { (id & LOCAL).to_u64() }
+
+priv fn rect_at(map: Map, id: u32) -> Rect { map.tiles[tile_of(id)].rects[local_of(id)] }
+
+/// How many openings a rectangle has, into its own tile and into others.
+priv fn openings(map: Map, id: u32) -> u64 {
+    let rect = rect_at(map, id)
+    (rect.ends - rect.opens + rect.cross_ends - rect.cross_opens).to_u64()
+}
+
+/// The `k`th opening of a rectangle: its number among all portals of the map, and where it leads.
+priv fn opening(map: Map, id: u32, k: u64) -> (u32, Portal) {
+    let slot = tile_of(id)
+    let rect = rect_at(map, id)
+    let own = (rect.ends - rect.opens).to_u64()
+    let local = if k < own {
+        rect.opens.to_u64() + k
+    } else {
+        map.tiles[slot].portals.len() + rect.cross_opens.to_u64() + k - own
+    }
+    (map.base[slot] + local.to_u32(), portal_of(map, slot, local))
+}
+
+/// A portal of a tile, with the number of the rectangle that it leads into.
+priv fn portal_of(map: Map, slot: u64, local: u64) -> Portal {
+    let count = map.tiles[slot].portals.len()
+    if local >= count { return map.tiles[slot].cross[local - count] }
+    let portal = map.tiles[slot].portals[local]
+    portal.into = rect_id(slot, portal.into)
+    portal
+}
+
+/// A portal by its number among all of the map.
+priv fn portal_at(map: Map, number: u32) -> Portal {
+    let slot: u64 = 0
+    while slot + 1 < map.base.len() && map.base[slot + 1] <= number { slot += 1 }
+    portal_of(map, slot, (number - map.base[slot]).to_u64())
+}
+
+priv fn portal_count(map: Map) -> u64 {
+    let last = map.tiles.len()
+    if last == 0 { return 0 }
+    map.base[last - 1].to_u64() + map.tiles[last - 1].portals.len() + map.tiles[last - 1].cross.len()
+}
+
+/// Counts anew where the portals of each tile begin.
+priv fn number_portals(mut map: Map) {
+    map.base.clear()
+    let sum: u32 = 0
+    for i in 0..map.tiles.len() {
+        map.base.push(sum)
+        sum += (map.tiles[i].portals.len() + map.tiles[i].cross.len()).to_u32()
+    }
+}
+
+/// An empty tile over this ground.
+priv fn bare_tile(ground: Ground, steep: f32) -> Tile {
+    Tile {
+        is_there: true
+        is_part: false
+        square: rubra.core.Square { x: 0, z: 0 }
+        ground
+        steep
+        floors: []
+        starts: []
+        blocks: []
+        rect_of: []
+        listed: []
+        rects: []
+        portals: []
+        walls: []
+        cross: []
+        cross_walls: []
+        nodes: []
+    }
 }
 
 /// The map of a world of triangles, each three numbers in `triangles` and counter-clockwise as seen from
@@ -35,9 +144,36 @@ pub fn Map.of_triangles(
     cell: f32 = 0.0,
 ) -> Map fails { BadMap } {
     let ground = ground_of(points, triangles, who, kinds, cell)?
-    let steep = std.f32.tan(who.steepest)
-    let steepest_cos = std.f32.cos(who.steepest)
+    let tile = bare_tile(ground, std.f32.tan(who.steepest))
+    tile.floors = floors_of(ground, points, triangles, who, kinds)
+    count_columns(mut tile)
+    merge(mut tile)
 
+    let map = Map {
+        ground
+        who
+        steep: tile.steep
+        size: 0.0
+        tiles: []
+        base: []
+        revision: 0
+        changed: []
+        gates: std.BTreeMap.new()
+    }
+    map.tiles.push(move tile)
+    number_portals(mut map)
+    map
+}
+
+/// The places to stand on of a world of triangles, linked and away from what blocks.
+priv fn floors_of(
+    ground: Ground,
+    points: [math.Vec3],
+    triangles: [u32],
+    who: Who,
+    kinds: [u8],
+) -> Vec<Floor> {
+    let steepest_cos = std.f32.cos(who.steepest)
     let pieces: Vec<Piece> = []
     for i in 0..triangles.len() / 3 {
         let one = points[triangles[i * 3].to_u64()]
@@ -47,29 +183,17 @@ pub fn Map.of_triangles(
         pieces_of(ground, [one, two, three], steepest_cos, kind, mut pieces)
     }
     let tops = tops_of(ground, pieces, who.height)
-    let floors = shrunk(linked(ground, tops, who), who.radius, ground.cell)
+    shrunk(linked(ground, tops, who), who.radius, ground.cell)
+}
 
+/// Notes where the floors of each column begin. The floors are in the order of the columns.
+priv fn count_columns(mut tile: Tile) {
+    let ground = tile.ground
     let starts = Vec.filled(ground.across * ground.down + 1, 0u32)
-    for floor in floors { starts[floor.z.to_u64() * ground.across + floor.x.to_u64() + 1] += 1 }
+    for floor in tile.floors { starts[floor.z.to_u64() * ground.across + floor.x.to_u64() + 1] += 1 }
     for at in 1..starts.len() { starts[at] += starts[at - 1] }
-    let blocks = Vec.filled(floors.len(), 0u16)
-
-    let map = Map {
-        ground
-        who
-        steep
-        floors
-        starts
-        blocks
-        rect_of: []
-        listed: []
-        rects: []
-        portals: []
-        walls: []
-        nodes: []
-    }
-    merge(mut map)
-    map
+    tile.starts = starts
+    tile.blocks = Vec.filled(tile.floors.len(), 0u16)
 }
 
 /// Checks what came from outside, and says how the columns lie.
@@ -126,50 +250,65 @@ priv fn usual_cell(who: Who) -> f32 {
 pub fn Map.who(map: Map) -> Who { map.who }
 
 /// How many rectangles it is made of.
-pub fn Map.len(map: Map) -> u64 { map.rects.len() }
+pub fn Map.len(map: Map) -> u64 {
+    let sum: u64 = 0
+    for i in 0..map.tiles.len() { sum += map.tiles[i].rects.len() }
+    sum
+}
 
 /// Whether there is nowhere to walk.
-pub fn Map.is_empty(map: Map) -> bool { map.rects.is_empty() }
+pub fn Map.is_empty(map: Map) -> bool { map.len() == 0 }
 
 /// Shows every rectangle for drawing: its four corners in order, and its kind.
 pub fn Map.each_rect(map: Map, visit: ([math.Vec3; 4], u8) -> ()) {
-    for rect in map.rects {
-        let (low, high) = bounds_of(map, rect)
-        let corners = [
-            lifted(map, rect, low.x, low.z),
-            lifted(map, rect, low.x, high.z),
-            lifted(map, rect, high.x, high.z),
-            lifted(map, rect, high.x, low.z),
-        ]
-        visit(corners, rect.kind)
+    for slot in 0..map.tiles.len() {
+        for i in 0..map.tiles[slot].rects.len() {
+            let rect = map.tiles[slot].rects[i]
+            let (low, high) = bounds_of(map.tiles[slot], rect)
+            let corners = [
+                lifted(map.tiles[slot], rect, low.x, low.z),
+                lifted(map.tiles[slot], rect, low.x, high.z),
+                lifted(map.tiles[slot], rect, high.x, high.z),
+                lifted(map.tiles[slot], rect, high.x, low.z),
+            ]
+            visit(corners, rect.kind)
+        }
     }
 }
 
-/// The floor in the column of a place that is closest to it in height.
-priv fn floor_at(map: Map, place: math.Vec3) -> Option<u64> {
-    let x = std.f32.floor((place.x - map.ground.low_x) / map.ground.cell)
-    let z = std.f32.floor((place.z - map.ground.low_z) / map.ground.cell)
+/// The floor in the column of a place that is closest to it in height, with the number of its tile.
+priv fn floor_at(map: Map, place: math.Vec3) -> Option<(u64, u64)> {
+    let slot: u64 = 0
+    if map.size > 0.0 {
+        let found = tile_at(map, square_of(map, place))
+        let .Some(there) = found else { return .None }
+        slot = there
+    }
+    let ground = map.tiles[slot].ground
+    let x = std.f32.floor((place.x - ground.low_x) / ground.cell)
+    let z = std.f32.floor((place.z - ground.low_z) / ground.cell)
+    // At the far edge of a square a place belongs to its last cell, as rounding has it.
     if !(x >= 0.0 && z >= 0.0) { return .None }
-    if x >= map.ground.across.to_f32() || z >= map.ground.down.to_f32() { return .None }
+    if x >= ground.across.to_f32() || z >= ground.down.to_f32() { return .None }
 
-    let column = z.to_u64() * map.ground.across + x.to_u64()
-    let found: Option<u64> = .None
+    let column = z.to_u64() * ground.across + x.to_u64()
+    let found: Option<(u64, u64)> = .None
     let closest = std.f32.INFINITY
-    for i in map.starts[column].to_u64()..map.starts[column + 1].to_u64() {
-        let far = std.f32.abs(map.floors[i].y - place.y)
-        if map.blocks[i] > 0 || !(far < closest) { continue }
+    for i in map.tiles[slot].starts[column].to_u64()..map.tiles[slot].starts[column + 1].to_u64() {
+        let far = std.f32.abs(map.tiles[slot].floors[i].y - place.y)
+        if map.tiles[slot].blocks[i] > 0 || !(far < closest) { continue }
         closest = far
-        found = .Some(i)
+        found = .Some((slot, i))
     }
     found
 }
 
 /// How high the floor is under or over a place, the one closest to its height. Nothing where nobody can walk.
 pub fn Map.height_at(map: Map, place: math.Vec3) -> Option<f32> {
-    let .Some(floor) = floor_at(map, place) else { return .None }
-    let rect = map.rects[map.rect_of[floor].to_u64()]
+    let .Some((slot, floor)) = floor_at(map, place) else { return .None }
+    let rect = map.tiles[slot].rects[map.tiles[slot].rect_of[floor].to_u64()]
 
-    .Some(height_in(map, rect, place.x, place.z))
+    .Some(height_in(map.tiles[slot], rect, place.x, place.z))
 }
 
 /// A place on the map and the rectangle that it is in.
@@ -178,38 +317,45 @@ priv struct Spot { rect: u32, point: math.Vec3 }
 
 /// The place itself when there is a floor at about its height, and the closest place on the map when not.
 priv fn spot_of(map: Map, place: math.Vec3) -> Option<Spot> {
-    if !place.is_finite() || map.rects.is_empty() { return .None }
-    if floor_at(map, place) is .Some(floor) {
-        let number = map.rect_of[floor]
-        let point = lifted(map, map.rects[number.to_u64()], place.x, place.z)
-        if std.f32.abs(point.y - place.y) <= map.who.height { return .Some(Spot { rect: number, point }) }
+    if !place.is_finite() || map.is_empty() { return .None }
+    if floor_at(map, place) is .Some((slot, floor)) {
+        let local = map.tiles[slot].rect_of[floor]
+        let rect = map.tiles[slot].rects[local.to_u64()]
+        let point = lifted(map.tiles[slot], rect, place.x, place.z)
+        if std.f32.abs(point.y - place.y) <= map.who.height {
+            return .Some(Spot { rect: rect_id(slot, local), point })
+        }
     }
     let best = Spot { rect: 0, point: math.Vec3.ZERO }
     let closest = std.f32.INFINITY
-    search(map, 0, place, mut best, mut closest)
+    for slot in 0..map.tiles.len() {
+        if !map.tiles[slot].nodes.is_empty() {
+            search(map.tiles[slot], slot, 0, place, mut best, mut closest)
+        }
+    }
 
     .Some(best)
 }
 
 /// Looks below one box of the tree for something closer than what was found.
-priv fn search(map: Map, at: u32, place: math.Vec3, mut best: Spot, mut closest: f32) {
-    let node = map.nodes[at.to_u64()]
+priv fn search(tile: Tile, slot: u64, at: u32, place: math.Vec3, mut best: Spot, mut closest: f32) {
+    let node = tile.nodes[at.to_u64()]
     if place.clamp(node.low, node.high).distance_sq(place) >= closest { return }
     if node.left == NONE {
-        let rect = map.rects[node.rect.to_u64()]
+        let rect = tile.rects[node.rect.to_u64()]
         // A little inside, so that the place is in a cell of this rectangle.
-        let inset = math.Vec3 { x: map.ground.cell * 0.01, y: 0.0, z: map.ground.cell * 0.01 }
+        let inset = math.Vec3 { x: tile.ground.cell * 0.01, y: 0.0, z: tile.ground.cell * 0.01 }
         let near = place.clamp(node.low.add(inset), node.high.sub(inset).max(node.low))
-        let point = lifted(map, rect, near.x, near.z)
+        let point = lifted(tile, rect, near.x, near.z)
         let far = point.distance_sq(place)
         if far < closest {
             closest = far
-            best = Spot { rect: node.rect, point }
+            best = Spot { rect: rect_id(slot, node.rect), point }
         }
         return
     }
-    search(map, node.left, place, mut best, mut closest)
-    search(map, node.right, place, mut best, mut closest)
+    search(tile, slot, node.left, place, mut best, mut closest)
+    search(tile, slot, node.right, place, mut best, mut closest)
 }
 
 /// The closest place on the map. Nothing when there is nowhere to walk.
@@ -219,58 +365,71 @@ pub fn Map.nearest(map: Map, place: math.Vec3) -> Option<math.Vec3> {
     .Some(spot.point)
 }
 
-/// Shows the floors whose cells come closer to an area on the ground than `room`, and that someone on them
-/// would reach into it.
-priv fn each_floor_in(map: Map, area: math.Aabb, room: f32, visit: u64 -> ()) {
+/// Shows the floors of a tile whose cells come closer to an area on the ground than `room`, and that someone
+/// on them would reach into it.
+priv fn each_floor_in(tile: Tile, who: Who, area: math.Aabb, room: f32, visit: u64 -> ()) {
     if !area.min.is_finite() || !area.max.is_finite() { return }
-    let cell = map.ground.cell
-    let low_x = area.min.x - room - map.ground.low_x
-    let low_z = area.min.z - room - map.ground.low_z
-    let high_x = area.max.x + room - map.ground.low_x
-    let high_z = area.max.z + room - map.ground.low_z
-    let wide = map.ground.across.to_f32() * cell
-    let deep = map.ground.down.to_f32() * cell
+    let ground = tile.ground
+    let cell = ground.cell
+    let low_x = area.min.x - room - ground.low_x
+    let low_z = area.min.z - room - ground.low_z
+    let high_x = area.max.x + room - ground.low_x
+    let high_z = area.max.z + room - ground.low_z
+    let wide = ground.across.to_f32() * cell
+    let deep = ground.down.to_f32() * cell
     if high_x < 0.0 || high_z < 0.0 || low_x >= wide || low_z >= deep { return }
 
-    let first_x = cell_of_line(low_x, 0.0, cell, map.ground.across)
-    let last_x = cell_of_line(high_x, 0.0, cell, map.ground.across)
-    let first_z = cell_of_line(low_z, 0.0, cell, map.ground.down)
-    let last_z = cell_of_line(high_z, 0.0, cell, map.ground.down)
+    let first_x = cell_of_line(low_x, 0.0, cell, ground.across)
+    let last_x = cell_of_line(high_x, 0.0, cell, ground.across)
+    let first_z = cell_of_line(low_z, 0.0, cell, ground.down)
+    let last_z = cell_of_line(high_z, 0.0, cell, ground.down)
     for z in first_z..=last_z {
         for x in first_x..=last_x {
-            let column = z * map.ground.across + x
-            for i in map.starts[column].to_u64()..map.starts[column + 1].to_u64() {
-                let y = map.floors[i].y
-                if y > area.max.y || y + map.who.height < area.min.y { continue }
+            let column = z * ground.across + x
+            for i in tile.starts[column].to_u64()..tile.starts[column + 1].to_u64() {
+                let y = tile.floors[i].y
+                if y > area.max.y || y + who.height < area.min.y { continue }
                 visit(i)
             }
         }
     }
 }
 
-/// Says what kind of ground an area is from now on.
-pub fn Map.set_kind(mut map: Map, area: math.Aabb, kind: u8) {
-    let found: Vec<u64> = []
-    each_floor_in(map, area, 0.0, { i => found.push(i) })
-    for i in found { map.floors[i].kind = kind }
-    merge(mut map)
+/// What is done to the floors in an area.
+@derive(Copy)
+priv enum Mark {
+    Kind(u8)
+    Blocked
+    Open
 }
+
+priv fn mark(mut map: Map, area: math.Aabb, how: Mark) {
+    let room = if how is .Kind(_) { 0.0 } else { map.who.radius }
+    for slot in 0..map.tiles.len() {
+        let found: Vec<u64> = []
+        each_floor_in(map.tiles[slot], map.who, area, room, { i => found.push(i) })
+        if found.is_empty() { continue }
+        for i in found {
+            match how {
+                .Kind(kind) => { map.tiles[slot].floors[i].kind = kind }
+                .Blocked => { map.tiles[slot].blocks[i] += 1 }
+                .Open => {
+                    if map.tiles[slot].blocks[i] > 0 { map.tiles[slot].blocks[i] -= 1 }
+                }
+            }
+        }
+        merge(mut map.tiles[slot])
+        if map.size > 0.0 { note_change(mut map, slot) }
+    }
+    number_portals(mut map)
+}
+
+/// Says what kind of ground an area is from now on.
+pub fn Map.set_kind(mut map: Map, area: math.Aabb, kind: u8) { mark(mut map, area, .Kind(kind)) }
 
 /// Closes an area, as a shut door or a fallen tree does: nobody comes closer to it than their radius. Open it
 /// again with `unblock` and the same area.
-pub fn Map.block(mut map: Map, area: math.Aabb) {
-    let found: Vec<u64> = []
-    each_floor_in(map, area, map.who.radius, { i => found.push(i) })
-    for i in found { map.blocks[i] += 1 }
-    merge(mut map)
-}
+pub fn Map.block(mut map: Map, area: math.Aabb) { mark(mut map, area, .Blocked) }
 
 /// Opens what `block` closed.
-pub fn Map.unblock(mut map: Map, area: math.Aabb) {
-    let found: Vec<u64> = []
-    each_floor_in(map, area, map.who.radius, { i => found.push(i) })
-    for i in found {
-        if map.blocks[i] > 0 { map.blocks[i] -= 1 }
-    }
-    merge(mut map)
-}
+pub fn Map.unblock(mut map: Map, area: math.Aabb) { mark(mut map, area, .Open) }

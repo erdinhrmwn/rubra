@@ -142,6 +142,15 @@ pub fn Cells.is_free(cells: Cells, x: u64, y: u64) -> bool
 
 Whether one can be in a cell.
 
+## Map.coarse_way
+
+```blood
+pub fn Map.coarse_way(map: Map, from: math.Vec3, to: math.Vec3) -> Option<Vec<math.Vec3>>
+```
+
+The places through which one comes from `from` to `to` across the squares that were ever in the map,
+the gates on the way, with `to` at the end. Nothing when none are known to lead there.
+
 ## Crowd
 
 ```blood
@@ -377,7 +386,8 @@ pub struct Map {
 }
 ```
 
-Everywhere that somebody of one size can walk, on any number of storeys.
+Everywhere that somebody of one size can walk, on any number of storeys. A whole one is made by
+`Map.of_triangles`, one that comes in parts by `Map.empty`.
 
 ## Map.of_triangles
 
@@ -467,6 +477,67 @@ pub fn Map.unblock(mut map: Map, area: math.Aabb)
 ```
 
 Opens what `block` closed.
+
+## Part
+
+```blood
+pub struct Part {
+}
+```
+
+The map of one square, made by `make_part` and taken in by `Map.add_part`.
+
+## make_part
+
+```blood
+pub fn make_part(
+    square: rubra.core.Square,
+    size: f32,
+    points: [math.Vec3],
+    triangles: [u32],
+    who: Who,
+    cell: f32,
+    kinds: [u8] = [],
+) -> Part fails { BadMap }
+```
+
+The map of one square of `size` metres, from the triangles of the square and of a margin around it, so
+that the radius of who walks is kept at the sides as well. It is a plain function, which a helper can run.
+`cell` is how finely it is looked at, in metres, and every part of a map has to have the same.
+
+## Map.empty
+
+```blood
+pub fn Map.empty(who: Who, cell: f32, size: f32) -> Map requires cell > 0.0 && size >= cell
+```
+
+A map without any part, for squares of `size` metres that are looked at in cells of `cell` metres.
+
+## Map.has_part
+
+```blood
+pub fn Map.has_part(map: Map, square: rubra.core.Square) -> bool
+```
+
+Whether the part of this square is in the map.
+
+## Map.add_part
+
+```blood
+pub fn Map.add_part(mut map: Map, move part: Part) -> bool
+```
+
+Takes in the part of a square, in place of the one that was there, and opens the sides to those beside it.
+A part for another size of squares, or other cells, is refused.
+
+## Map.drop_part
+
+```blood
+pub fn Map.drop_part(mut map: Map, square: rubra.core.Square) -> bool
+```
+
+Lets the part of a square go. Where one got from there to the next stays known, so that ways can still be
+found across it. Returns whether it was there.
 
 ## Reach
 

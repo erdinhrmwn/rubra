@@ -1,0 +1,173 @@
+namespace rubra.nav
+
+priv const SQUARE_SIDE: f32 = 8.0
+priv const FINE: f32 = 0.125
+
+/// The part of one square of 8 metres of a world.
+priv fn part_of(world: World, x: i32, z: i32) -> Part fails { BadMap } {
+    let square = rubra.core.Square { x, z }
+    make_part(square, SQUARE_SIDE, world.points, world.triangles, Who {}, FINE, world.kinds)?
+}
+
+/// Takes in the parts of the squares in this order.
+priv fn parted(world: World, squares: [(i32, i32)]) -> Map fails { BadMap } {
+    let map = Map.empty(Who {}, FINE, SQUARE_SIDE)
+    for (x, z) in squares {
+        let is_taken = map.add_part(part_of(world, x, z)?)
+        assert is_taken
+    }
+    map
+}
+
+priv fn four_by_four() -> Vec<(i32, i32)> {
+    [ ((i % 4).to_i32(), (i / 4).to_i32()) for i in 0..16u64 ]
+}
+
+/// Ground of 32 metres with walls and boxes, many of them across the borders of the squares.
+priv fn strewn() -> World {
+    let world = World {}
+    add_ground(mut world, 0.0, 0.0, 32.0, 32.0)
+    let chance = rubra.core.Random.new(7)
+    for _ in 0..22 {
+        let x = chance.between(2.0, 28.0)
+        let z = chance.between(2.0, 28.0)
+        let low = point(x, 0.0, z)
+        add_box(mut world, low, point(x + chance.between(0.5, 4.0), 2.0, z + chance.between(0.5, 4.0)))
+    }
+    add_wall(mut world, 7.0, 0.5, 7.0, 6.5)
+    add_wall(mut world, 9.0, 16.0, 26.0, 16.0)
+    world
+}
+
+priv fn way_between(map: Map, from: math.Vec3, to: math.Vec3) -> Way {
+    let finder = Finder.new()
+    let way = Way {}
+    let is_found = finder.find(map, from, to, mut way, Costs.new())
+    assert is_found
+    way
+}
+
+test "nav.parts: ways over 4 by 4 parts are as long as those on one map of the whole" {
+    let world = strewn()
+    let whole = Map.of_triangles(world.points, world.triangles, Who {}, world.kinds, FINE)?
+    let parts = parted(world, four_by_four())?
+    let chance = rubra.core.Random.new(11)
+    let tried: u64 = 0
+    for _ in 0..300u64 {
+        let from = point(chance.between(1.0, 31.0), 0.0, chance.between(1.0, 31.0))
+        let to = point(chance.between(1.0, 31.0), 0.0, chance.between(1.0, 31.0))
+        if whole.height_at(from).is_none() || whole.height_at(to).is_none() { continue }
+        let one = way_between(whole, from, to)
+        if !one.reached || one.cost < 4.0 { continue }
+        let other = way_between(parts, from, to)
+        assert other.reached
+        // Shorter is no harm, as a search over rectangles is not the shortest on either; far shorter would
+        // mean a way through a wall.
+        assert other.cost <= one.cost * 1.03 + 0.1 && other.cost >= one.cost * 0.9
+        tried += 1
+    }
+    assert tried > 100
+}
+
+test "nav.parts: a bridge and the ground under it go on into the next square" {
+    let world = World {}
+    add_ground(mut world, 0.0, 0.0, 24.0, 8.0)
+    // Fifteen steps of 20 cm up to a deck at 3 m, which reaches from one square into the next.
+    for step in 0..15 {
+        let x = 1.0 + step.to_f32() * 0.3
+        add_box(mut world, point(x, 0.0, 5.0), point(x + 0.3, 0.2 * (step.to_f32() + 1.0), 7.0))
+    }
+    add_box(mut world, point(5.5, 2.8, 4.0), point(22.0, 3.0, 8.0))
+    let parts = parted(world, [(0, 0), (1, 0), (2, 0)])?
+    let below = point(20.0, 0.0, 6.0)
+    let above = point(20.0, 3.0, 6.0)
+    assert parts.height_at(below) == .Some(0.0) && parts.height_at(above) == .Some(3.0)
+    let up = way_between(parts, point(1.0, 0.0, 2.0), above)
+    let under = way_between(parts, point(1.0, 0.0, 2.0), below)
+    assert up.reached && under.reached
+    assert up.points[up.points.len() - 1].y > 2.9 && under.points[under.points.len() - 1].y < 0.1
+}
+
+/// All rectangles of a map, in an order that does not depend on how they came.
+priv fn shown(map: Map) -> Vec<(i64, i64, i64, i64)> {
+    let out: Vec<(i64, i64, i64, i64)> = []
+    map.each_rect({ corners, _ =>
+        let low = corners[0]
+        let high = corners[2]
+        out.push((
+            (low.x * 100.0).to_i64(), (low.z * 100.0).to_i64(),
+            (high.x * 100.0).to_i64(), (high.z * 100.0).to_i64(),
+        ))
+    })
+    out.sort()
+    out
+}
+
+test "nav.parts: parts that come and go in any order make the same map" {
+    let world = strewn()
+    let squares = four_by_four()
+    let first = parted(world, squares)?
+    let turned: Vec<(i32, i32)> = [ squares[(i * 7 + 3) % 16] for i in 0..16u64 ]
+    let second = parted(world, turned)?
+    for (x, z) in [(1i32, 1i32), (2, 1), (0, 0), (3, 3)] {
+        assert second.drop_part(rubra.core.Square { x, z })
+    }
+    assert shown(second).len() < shown(first).len()
+    for (x, z) in [(3i32, 3i32), (0, 0), (2, 1), (1, 1)] {
+        assert second.add_part(part_of(world, x, z)?)
+    }
+    assert shown(second) == shown(first)
+    let (from, to) = (point(1.5, 0.0, 1.5), point(30.5, 0.0, 30.5))
+    let one = way_between(first, from, to)
+    let other = way_between(second, from, to)
+    assert one.reached && other.reached && std.f32.abs(one.cost - other.cost) < 0.3
+}
+
+test "nav.parts: what was walked through stays known, so that a way leads on to where nothing is now" {
+    let world = strewn()
+    let map = parted(world, four_by_four())?
+    for (x, z) in four_by_four() {
+        if x >= 2 { let _ = map.drop_part(rubra.core.Square { x, z }) }
+    }
+    let (from, to) = (point(1.5, 0.0, 12.0), point(30.5, 0.0, 12.0))
+    let .Some(gates) = map.coarse_way(from, to) else { assert false; return }
+    assert gates.len() >= 4 && gates[gates.len() - 1] == to
+    let way = way_between(map, from, to)
+    // It gets to the border of what is there, and says that it did not get all the way.
+    assert !way.reached
+    let end = way.points[way.points.len() - 1]
+    assert end.x > 14.0 && end.x <= 16.0
+}
+
+test "nav.parts: somebody goes over 6 squares while only 3 by 3 are there" {
+    let world = World {}
+    add_ground(mut world, 0.0, 0.0, 48.0, 24.0)
+    for i in 0..5 {
+        let x = i.to_f32() * 8.0 + 6.0
+        let z: f32 = if i % 2 == 0 { 6.0 } else { 12.0 }
+        add_box(mut world, point(x, 0.0, z), point(x + 1.0, 2.0, z + 6.0))
+    }
+    let made: Vec<(i32, i32)> = [ ((i % 6).to_i32(), (i / 6).to_i32()) for i in 0..18u64 ]
+    let map = Map.empty(Who {}, FINE, SQUARE_SIDE)
+    let crowd = Crowd.new()
+    let who = crowd.add(point(2.0, 0.0, 12.0), 0.3, 4.0)
+    let goal = point(46.0, 0.0, 12.0)
+    crowd.send(who, goal)
+    let most: u64 = 0
+    for _ in 0..2400 {
+        let here = rubra.core.Square.at(crowd.place(who), SQUARE_SIDE)
+        let held: u64 = 0
+        for (x, z) in made {
+            let square = rubra.core.Square { x, z }
+            let is_near = std.num.max(x - here.x, here.x - x) <= 1 && std.num.max(z - here.z, here.z - z) <= 1
+            if is_near && !map.has_part(square) { assert map.add_part(part_of(world, x, z)?) }
+            if !is_near { let _ = map.drop_part(square) }
+            if is_near { held += 1 }
+        }
+        most = std.num.max(most, held)
+        crowd.step(map, 1.0 / 30.0)
+        if crowd.is_there(who) { break }
+    }
+    assert most <= 9 && crowd.is_there(who)
+    assert crowd.place(who).distance(goal) < 0.5
+}

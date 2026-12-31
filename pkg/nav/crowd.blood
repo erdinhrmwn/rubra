@@ -31,6 +31,8 @@ priv struct Person {
     /// The corner of the way that it walks to.
     corner: u64
     arrived: bool
+    /// Of the map when the way was found.
+    seen: u64 = 0
     /// The shortest it has been to the end, and how long ago that got shorter.
     best: f32
     waited: f32
@@ -215,6 +217,13 @@ priv fn collect(grid: rubra.core.Grid, people: Vec<Person>, own: u64, mut near: 
 priv fn wish_of(mut crowd: Crowd, map: Map, own: u64, seconds: f32) -> math.Vec2 {
     let .Some(goal) = crowd.people[own].goal else { return math.Vec2.ZERO }
     if crowd.people[own].arrived { return give_way(crowd, own) }
+    if crowd.people[own].seen != map.revision {
+        // Only who is on the way through what changed, or did not get there, has to look again.
+        let is_touched = !crowd.people[own].way.reached
+            || has_changed_along(map, crowd.people[own].seen, crowd.people[own].way.points)
+        if is_touched { crowd.people[own].way.points.clear() }
+        crowd.people[own].seen = map.revision
+    }
     if crowd.people[own].way.points.is_empty() { plan(mut crowd, map, own, goal) }
     if crowd.people[own].way.points.len() == 0 { return math.Vec2.ZERO }
 
@@ -224,6 +233,8 @@ priv fn wish_of(mut crowd: Crowd, map: Map, own: u64, seconds: f32) -> math.Vec2
     let end = crowd.people[own].way.points[last]
     let left = flat(end).distance(flat(place))
     if left < radius * 0.5 || (left < radius * 5.0 && is_taken(crowd, own, end)) {
+        // At the end of what is there, they wait for more.
+        if is_away(map, goal) && !crowd.people[own].way.reached { return math.Vec2.ZERO }
         crowd.people[own].arrived = true
         return math.Vec2.ZERO
     }
@@ -276,6 +287,7 @@ priv fn plan(mut crowd: Crowd, map: Map, own: u64, goal: math.Vec3) {
     let way = std.mem.replace(mut crowd.people[own].way, Way {})
     let _ = crowd.finder.find(map, crowd.people[own].place, goal, mut way, crowd.costs)
     crowd.people[own].way = way
+    crowd.people[own].seen = map.revision
     crowd.people[own].corner = std.num.min(1u64, crowd.people[own].way.points.len())
     if crowd.people[own].corner >= crowd.people[own].way.points.len() { crowd.people[own].corner = 0 }
     crowd.people[own].waited = 0.0
@@ -324,22 +336,30 @@ priv fn avoid(mut crowd: Crowd, map: Map, own: u64, wish: math.Vec2, seconds: f3
 
 /// Lines for the walls of the rectangle that somebody is in and of those beside it.
 priv fn add_walls(mut crowd: Crowd, map: Map, place: math.Vec3) {
-    let .Some(floor) = floor_at(map, place) else { return }
-    let number = map.rect_of[floor]
-    let rect = map.rects[number.to_u64()]
-    add_walls_of(mut crowd, map, rect, place)
-    for i in rect.opens..rect.ends {
-        add_walls_of(mut crowd, map, map.rects[map.portals[i.to_u64()].into.to_u64()], place)
+    let .Some((slot, floor)) = floor_at(map, place) else { return }
+    let number = rect_id(slot, map.tiles[slot].rect_of[floor])
+    add_walls_of(mut crowd, map, number, place)
+    for k in 0..openings(map, number) {
+        let (_, portal) = opening(map, number, k)
+        add_walls_of(mut crowd, map, portal.into, place)
     }
 }
 
-priv fn add_walls_of(mut crowd: Crowd, map: Map, rect: Rect, place: math.Vec3) {
+priv fn add_walls_of(mut crowd: Crowd, map: Map, number: u32, place: math.Vec3) {
+    let slot = tile_of(number)
+    let rect = rect_at(map, number)
     for i in rect.walls..rect.walled {
-        let wall = map.walls[i.to_u64()]
-        let at = flat(place)
-        let low = wall.a.min(wall.b)
-        let high = wall.a.max(wall.b)
-        if at.clamp(low, high).distance_sq(at) > 1.0 { continue }
-        crowd.lines.push(line_at_wall(at, wall, AHEAD_OF_WALLS))
+        add_wall_line(mut crowd, map.tiles[slot].walls[i.to_u64()], place)
     }
+    for i in rect.cross_walls..rect.cross_walled {
+        add_wall_line(mut crowd, map.tiles[slot].cross_walls[i.to_u64()], place)
+    }
+}
+
+priv fn add_wall_line(mut crowd: Crowd, wall: Wall, place: math.Vec3) {
+    let at = flat(place)
+    let low = wall.a.min(wall.b)
+    let high = wall.a.max(wall.b)
+    if at.clamp(low, high).distance_sq(at) > 1.0 { return }
+    crowd.lines.push(line_at_wall(at, wall, AHEAD_OF_WALLS))
 }

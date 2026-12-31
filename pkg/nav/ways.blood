@@ -92,10 +92,14 @@ pub fn Finder.find(
     way.points.clear()
     way.reached = false
     way.cost = 0.0
+    // To where there is no part the way leads to the border, as far as the gates show, and is found anew
+    // from there.
+    let is_far_off = is_away(map, to)
+    let aimed = if is_far_off { last_gate_here(map, from, to) } else { to }
     let .Some(start) = spot_of(map, from) else { return false }
-    let .Some(goal) = spot_of(map, to) else { return false }
+    let .Some(goal) = spot_of(map, aimed) else { return false }
 
-    start_search(mut finder, map.portals.len() * PLACES)
+    start_search(mut finder, portal_count(map) * PLACES)
     let guess = cheapest(how)
     let aim = Aim {
         goal: goal.point
@@ -114,16 +118,18 @@ pub fn Finder.find(
         let price = finder.prices[at]
         let point = place_of(map, at)
         if hoped > rank(price + point.distance(aim.goal) * guess) { continue }
-        go_on(mut finder, map, how, map.portals[at / PLACES].into, point, price, place, mut aim)
+        let into = portal_at(map, (at / PLACES).to_u32()).into
+        go_on(mut finder, map, how, into, point, price, place, mut aim)
     }
 
-    way.reached = aim.best < std.f32.INFINITY
-    let end_point = if way.reached { goal.point } else if aim.nearest == START {
-        within(map, map.rects[start.rect.to_u64()], goal.point)
+    way.reached = aim.best < std.f32.INFINITY && !is_far_off
+    let is_at_aim = aim.best < std.f32.INFINITY
+    let end_point = if is_at_aim { goal.point } else if aim.nearest == START {
+        within(map.tiles[tile_of(start.rect)], rect_at(map, start.rect), goal.point)
     } else {
         place_of(map, aim.nearest.to_u64())
     }
-    go_back(mut finder, if way.reached { aim.last } else { aim.nearest })
+    go_back(mut finder, if is_at_aim { aim.last } else { aim.nearest })
     straighten(
         map,
         finder.through,
@@ -135,6 +141,19 @@ pub fn Finder.find(
     )
     way.cost = price_of_way(map, how, finder.through, finder.crossings, start, end_point)
     true
+}
+
+/// The last gate of the coarse way that lies where there is a part, or the goal when there is no such way.
+priv fn last_gate_here(map: Map, from: math.Vec3, to: math.Vec3) -> math.Vec3 {
+    let .Some(points) = map.coarse_way(from, to) else { return to }
+    let here = from
+    for point in points {
+        if is_away(map, point) { break }
+        here = point
+    }
+    // A step on, as somebody who stands in a gate has to go past it.
+    if here.distance(from) < 1.0 { return to }
+    here
 }
 
 /// The length of the way, each stretch times the factor of the rectangle that it crosses.
@@ -150,12 +169,12 @@ priv fn price_of_way(
     let at = start.point
     let number = start.rect
     for i in 0..through.len() {
-        let factor = factor_of(how, map.rects[number.to_u64()].kind)
+        let factor = factor_of(how, rect_at(map, number).kind)
         sum += at.distance(crossings[i]) * (if factor > 0.0 { factor } else { 1.0 })
         at = crossings[i]
-        number = map.portals[through[i].to_u64()].into
+        number = portal_at(map, through[i]).into
     }
-    let factor = factor_of(how, map.rects[number.to_u64()].kind)
+    let factor = factor_of(how, rect_at(map, number).kind)
     sum + at.distance(end) * (if factor > 0.0 { factor } else { 1.0 })
 }
 
@@ -181,17 +200,17 @@ priv fn rank(price: f32) -> u64 {
 
 /// A place on a portal, from its left end to its right.
 priv fn place_of(map: Map, place: u64) -> math.Vec3 {
-    let portal = map.portals[place / PLACES]
+    let portal = portal_at(map, (place / PLACES).to_u32())
     let share = (place % PLACES).to_f32() / (PLACES - 1).to_f32()
     portal.left.lerp(portal.right, share)
 }
 
 /// The point of a rectangle that is closest to another, as seen from above.
-priv fn within(map: Map, rect: Rect, point: math.Vec3) -> math.Vec3 {
-    let (low, high) = bounds_of(map, rect)
+priv fn within(tile: Tile, rect: Rect, point: math.Vec3) -> math.Vec3 {
+    let (low, high) = bounds_of(tile, rect)
     let x = std.f32.clamp(point.x, low.x, high.x)
     let z = std.f32.clamp(point.z, low.z, high.z)
-    lifted(map, rect, x, z)
+    lifted(tile, rect, x, z)
 }
 
 /// Looks at all that can be got to in a straight line through one rectangle.
@@ -205,7 +224,7 @@ priv fn go_on(
     place: u32,
     mut aim: Aim,
 ) {
-    let rect = map.rects[number.to_u64()]
+    let rect = rect_at(map, number)
     let factor = factor_of(how, rect.kind)
     // One can always leave a kind that is forbidden, when one is in it from the start.
     let step = if factor > 0.0 { factor } else { 1.0 }
@@ -216,9 +235,9 @@ priv fn go_on(
             aim.last = place
         }
     }
-    for i in rect.opens..rect.ends {
-        let portal = map.portals[i.to_u64()]
-        if factor_of(how, map.rects[portal.into.to_u64()].kind) <= 0.0 { continue }
+    for side in 0..openings(map, number) {
+        let (i, portal) = opening(map, number, side)
+        if factor_of(how, rect_at(map, portal.into).kind) <= 0.0 { continue }
         for k in 0..PLACES {
             let other = i.to_u64() * PLACES + k
             let point = place_of(map, other)

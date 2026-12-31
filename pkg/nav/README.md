@@ -102,6 +102,22 @@ if crowd.is_there(who) { crowd.stop(who) }
 
 With `rubra.scene`, `stage.make_ways` and `stage.send` do all of this for the walkers of a stage.
 
+### Take in a large world part by part
+
+`Map.empty` is a map without anything on it. `make_part` makes the map of one square from its triangles and those of a margin around it, and is a plain function for a helper. `add_part` sews it to the squares beside it, and `drop_part` lets it go. `Finder` and `Crowd` work on it as on any map, and
+whoever is on the way looks again only when something changed where they are going. To a place with no part a way leads to the border of what is there, by the gates between squares that were seen before, and is found anew from there.
+
+```blood
+priv fn take_in(mut map: rubra.nav.Map, points: [math.Vec3], triangles: [u32]) fails { rubra.nav.BadMap } {
+    let square = rubra.core.Square { x: 1, z: 0 }
+    let part = rubra.nav.make_part(square, 128.0, points, triangles, rubra.nav.Who {}, 0.5)?
+    let _ = map.add_part(move part)
+}
+```
+
+- Every part of a map is made for the same size of squares, the same cell and the same walker.
+- `coarse_way` gives the places through which one gets from one square to another, also across squares that are gone.
+
 ## Limits
 
 - A map of cells has at most 16,777,216 of them, and a map of triangles at most 256,000,000 columns. A column is `radius / 2.5` wide when nobody says.
@@ -118,8 +134,5 @@ With `rubra.scene`, `stage.make_ways` and `stage.send` do all of this for the wa
 
 ## What is missing
 
-Each name is a line of [PARITY.md](../../PARITY.md).
+Nothing that is planned.
 
-| Stage | |
-|---:|---|
-| 18 | `nav.parts` |

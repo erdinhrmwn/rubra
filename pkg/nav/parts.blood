@@ -1,0 +1,398 @@
+/// A map that comes in parts, one for each square of a large world, as the land does.
+///
+///     let map = rubra.nav.Map.empty(rubra.nav.Who {}, 0.5, 128.0)
+///     let part = rubra.nav.make_part(square, 128.0, points, triangles, rubra.nav.Who {}, 0.5)?
+///     map.add_part(move part)
+namespace rubra.nav
+
+/// So many changes are remembered. Whoever has missed more looks for a new way.
+priv const REMEMBERED: u64 = 32
+
+/// The map of one square, made by `make_part` and taken in by `Map.add_part`.
+pub struct Part {
+    priv size: f32
+    priv tile: Tile
+    priv gates: Vec<Gate>
+}
+
+/// A part that came or went.
+@derive(Copy)
+priv struct Change { revision: u64, square: rubra.core.Square }
+
+/// A stretch of a side of a square through which one gets into the next, and what it costs from there to the
+/// other stretches of the same square.
+priv struct Gate {
+    side: u64
+    /// Where along the side it begins and ends, in the world.
+    from: f32
+    to: f32
+    /// In the middle of it, on the floor.
+    point: math.Vec3
+    costs: Vec<f32> = []
+}
+
+/// The map of one square of `size` metres, from the triangles of the square and of a margin around it, so
+/// that the radius of who walks is kept at the sides as well. It is a plain function, which a helper can run.
+/// `cell` is how finely it is looked at, in metres, and every part of a map has to have the same.
+pub fn make_part(
+    square: rubra.core.Square,
+    size: f32,
+    points: [math.Vec3],
+    triangles: [u32],
+    who: Who,
+    cell: f32,
+    kinds: [u8] = [],
+) -> Part fails { BadMap } {
+    if !(size > 0.0 && cell > 0.0 && cell <= size) { fail BadMap { why: "a part needs a size and a cell" } }
+    let inner = std.f32.round(size / cell).to_u64()
+    let fine = size / inner.to_f32()
+    let margin = std.f32.ceil(who.radius / fine).to_u64() + 2
+    let low_x = square.x.to_f32() * size
+    let low_z = square.z.to_f32() * size
+
+    let steep = std.f32.tan(who.steepest)
+    let ground = Ground { low_x, low_z, cell: fine, across: inner, down: inner }
+    let tile = bare_tile(ground, steep)
+    tile.is_part = true
+    tile.square = square
+    if !triangles.is_empty() {
+        let wide = Ground {
+            low_x: low_x - margin.to_f32() * fine
+            low_z: low_z - margin.to_f32() * fine
+            cell: fine
+            across: inner + margin * 2
+            down: inner + margin * 2
+        }
+        let _ = ground_of(points, triangles, who, kinds, fine)?
+        tile.floors = cut_out(floors_of(wide, points, triangles, who, kinds), margin, inner)
+    }
+    count_columns(mut tile)
+    merge(mut tile)
+    let gates = gates_of(tile, who)
+    let _ = find_costs(tile, who, size, mut gates)
+    Part { size, tile, gates }
+}
+
+/// The floors within the square, without the margin around it.
+priv fn cut_out(floors: Vec<Floor>, margin: u64, inner: u64) -> Vec<Floor> {
+    let number = Vec.filled(floors.len(), NONE)
+    let count: u32 = 0
+    for i in 0..floors.len() {
+        let x = floors[i].x.to_u64()
+        let z = floors[i].z.to_u64()
+        if x < margin || z < margin || x >= margin + inner || z >= margin + inner { continue }
+        number[i] = count
+        count += 1
+    }
+    let out: Vec<Floor> = []
+    for i in 0..floors.len() {
+        if number[i] == NONE { continue }
+        let floor = floors[i]
+        floor.x -= margin.to_u32()
+        floor.z -= margin.to_u32()
+        for side in 0u64..4 {
+            let other = floor.links[side]
+            if other != NONE { floor.links[side] = number[other.to_u64()] }
+        }
+        out.push(floor)
+    }
+    out
+}
+
+/// The column of the cell number `i` along a side of a tile.
+priv fn column_at(tile: Tile, side: u64, i: u64) -> u64 {
+    let (across, down) = (tile.ground.across, tile.ground.down)
+    match side {
+        0 => i * across + across - 1,
+        1 => i * across,
+        2 => (down - 1) * across + i,
+        _ => i,
+    }
+}
+
+/// The floors along the four sides, chained into gates.
+priv fn gates_of(tile: Tile, who: Who) -> Vec<Gate> {
+    let gates: Vec<Gate> = []
+    let ground = tile.ground
+    for side in 0u64..4 {
+        let length = if side < 2 { ground.down } else { ground.across }
+        let start = if side < 2 { ground.low_z } else { ground.low_x }
+        // The last floor of each chain, and the number of its gate.
+        let open: Vec<(u64, u64)> = []
+        for i in 0..length {
+            let column = column_at(tile, side, i)
+            let now: Vec<(u64, u64)> = []
+            for floor in tile.starts[column].to_u64()..tile.starts[column + 1].to_u64() {
+                let along = if side < 2 { 3u64 } else { 1u64 }
+                let before = tile.floors[floor].links[along]
+                let found: Option<u64> = .None
+                for (last, gate) in open {
+                    if before == last.to_u32() { found = .Some(gate) }
+                }
+                let cell_end = start + (i + 1).to_f32() * ground.cell
+                let at = found ?? gates.len()
+                if found.is_none() {
+                    let from = start + i.to_f32() * ground.cell
+                    let point = point_of(tile, floor)
+                    gates.push(Gate { side, from, to: cell_end, point })
+                }
+                gates[at].to = cell_end
+                now.push((floor, at))
+            }
+            open = now
+        }
+    }
+    // The point of each in its middle.
+    for i in 0..gates.len() {
+        let side = gates[i].side
+        let start = if side < 2 { ground.low_z } else { ground.low_x }
+        let middle = (gates[i].from + gates[i].to) * 0.5
+        let length = if side < 2 { ground.down } else { ground.across }
+        let cell = std.num.min(((middle - start) / ground.cell).to_u64(), length - 1)
+        let column = column_at(tile, side, cell)
+        for floor in tile.starts[column].to_u64()..tile.starts[column + 1].to_u64() {
+            if std.f32.abs(tile.floors[floor].y - gates[i].point.y) <= who.height {
+                gates[i].point = point_of(tile, floor)
+            }
+        }
+    }
+    gates
+}
+
+priv fn point_of(tile: Tile, floor: u64) -> math.Vec3 {
+    let one = tile.floors[floor]
+    math.Vec3 {
+        x: tile.ground.low_x + (one.x.to_f32() + 0.5) * tile.ground.cell
+        y: one.y
+        z: tile.ground.low_z + (one.z.to_f32() + 0.5) * tile.ground.cell
+    }
+}
+
+/// What the ways between the gates of a square cost.
+priv fn find_costs(tile: Tile, who: Who, size: f32, mut gates: Vec<Gate>) -> u64 {
+    let count = gates.len()
+    for i in 0..count { gates[i].costs = Vec.filled(count, std.f32.INFINITY) }
+    if count < 2 { return 0 }
+    let alone = whole_map(duplicate_of(tile), who)
+    let finder = Finder.new()
+    let way = Way {}
+    let found: u64 = 0
+    for i in 0..count {
+        gates[i].costs[i] = 0.0
+        for k in i + 1..count {
+            let _ = finder.find(alone, gates[i].point, gates[k].point, mut way, Costs.new())
+            if !way.reached { continue }
+            gates[i].costs[k] = way.cost
+            gates[k].costs[i] = way.cost
+            found += 1
+        }
+    }
+    found
+}
+
+/// A tile alone, as a whole map of its own.
+priv fn whole_map(move tile: Tile, who: Who) -> Map {
+    tile.is_part = false
+    let ground = tile.ground
+    let steep = tile.steep
+    let map = Map {
+        ground
+        who
+        steep
+        size: 0.0
+        tiles: []
+        base: []
+        revision: 0
+        changed: []
+        gates: std.BTreeMap.new()
+    }
+    map.tiles.push(move tile)
+    number_portals(mut map)
+    map
+}
+
+priv fn duplicate_of(tile: Tile) -> Tile {
+    Tile {
+        is_there: tile.is_there
+        is_part: tile.is_part
+        square: tile.square
+        ground: tile.ground
+        steep: tile.steep
+        floors: tile.floors.clone()
+        starts: tile.starts.clone()
+        blocks: tile.blocks.clone()
+        rect_of: tile.rect_of.clone()
+        listed: tile.listed.clone()
+        rects: tile.rects.clone()
+        portals: tile.portals.clone()
+        walls: tile.walls.clone()
+        cross: []
+        cross_walls: []
+        nodes: tile.nodes.clone()
+    }
+}
+
+/// A map without any part, for squares of `size` metres that are looked at in cells of `cell` metres.
+pub fn Map.empty(who: Who, cell: f32, size: f32) -> Map requires cell > 0.0 && size >= cell {
+    let fine = size / std.f32.round(size / cell)
+    Map {
+        ground: Ground { low_x: 0.0, low_z: 0.0, cell: fine, across: 0, down: 0 }
+        who
+        steep: std.f32.tan(who.steepest)
+        size
+        tiles: []
+        base: []
+        revision: 0
+        changed: []
+        gates: std.BTreeMap.new()
+    }
+}
+
+priv fn tile_at(map: Map, square: rubra.core.Square) -> Option<u64> {
+    map.tiles.find_index({ tile => tile.is_there && tile.square == square })
+}
+
+priv fn square_of(map: Map, place: math.Vec3) -> rubra.core.Square {
+    rubra.core.Square.at(place, map.size)
+}
+
+/// Whether the part of this square is in the map.
+pub fn Map.has_part(map: Map, square: rubra.core.Square) -> bool { tile_at(map, square).is_some() }
+
+/// Takes in the part of a square, in place of the one that was there, and opens the sides to those beside it.
+/// A part for another size of squares, or other cells, is refused.
+pub fn Map.add_part(mut map: Map, move part: Part) -> bool {
+    if part.size != map.size || std.f32.abs(part.tile.ground.cell - map.ground.cell) > 0.0001 { return false }
+    let square = part.tile.square
+    let _ = map.drop_part(square)
+    let Part { tile, gates, .. } = move part
+    let _ = map.gates.insert(square, move gates)
+    let slot = map.tiles.find_index({ tile => !tile.is_there }) ?? map.tiles.len()
+    if slot == map.tiles.len() { map.tiles.push(move tile) } else { map.tiles[slot] = move tile }
+    note_change(mut map, slot)
+    sew_around(mut map, square)
+    true
+}
+
+/// Lets the part of a square go. Where one got from there to the next stays known, so that ways can still be
+/// found across it. Returns whether it was there.
+pub fn Map.drop_part(mut map: Map, square: rubra.core.Square) -> bool {
+    let .Some(slot) = tile_at(map, square) else { return false }
+    note_change(mut map, slot)
+    let empty = bare_tile(map.ground, map.steep)
+    empty.is_there = false
+    map.tiles[slot] = move empty
+    sew_around(mut map, square)
+    true
+}
+
+priv fn note_change(mut map: Map, slot: u64) {
+    map.revision += 1
+    if map.changed.len() >= REMEMBERED { map.changed.drop_front(1) }
+    map.changed.push(Change { revision: map.revision, square: map.tiles[slot].square })
+}
+
+priv fn next_to(square: rubra.core.Square, side: u64) -> rubra.core.Square {
+    let (x, z) = toward(side)
+    rubra.core.Square { x: square.x + x.to_i32(), z: square.z + z.to_i32() }
+}
+
+priv fn sew_around(mut map: Map, square: rubra.core.Square) {
+    if tile_at(map, square) is .Some(slot) { sew(mut map, slot) }
+    for side in 0u64..4 {
+        if tile_at(map, next_to(square, side)) is .Some(slot) { sew(mut map, slot) }
+    }
+    number_portals(mut map)
+}
+
+/// Makes the portals of a tile into those beside it, and the walls where there is none or no floor.
+priv fn sew(mut map: Map, slot: u64) {
+    let others = [ tile_at(map, next_to(map.tiles[slot].square, side)) for side in 0u64..4 ]
+    map.tiles[slot].cross.clear()
+    map.tiles[slot].cross_walls.clear()
+    for number in 0..map.tiles[slot].rects.len() {
+        let rect = map.tiles[slot].rects[number]
+        let opens = map.tiles[slot].cross.len().to_u32()
+        let walls = map.tiles[slot].cross_walls.len().to_u32()
+        for side in 0u64..4 {
+            if !is_at_side(map.tiles[slot], rect, side) { continue }
+            let length = if side < 2 { rect.deep.to_u64() } else { rect.wide.to_u64() }
+            let into = across_from(map, slot, others[side], rect, side, 0)
+            let from: u64 = 0
+            for i in 1..=length {
+                let beyond = if i < length {
+                    across_from(map, slot, others[side], rect, side, i)
+                } else {
+                    NONE
+                }
+                if i < length && beyond == into { continue }
+                add_stretch(mut map.tiles[slot], rect, side, from, i, into, true)
+                into = beyond
+                from = i
+            }
+        }
+        map.tiles[slot].rects[number].cross_opens = opens
+        map.tiles[slot].rects[number].cross_ends = map.tiles[slot].cross.len().to_u32()
+        map.tiles[slot].rects[number].cross_walls = walls
+        map.tiles[slot].rects[number].cross_walled = map.tiles[slot].cross_walls.len().to_u32()
+    }
+}
+
+/// Which rectangle of the tile beside lies beyond the `i`th cell of a side of a rectangle.
+priv fn across_from(
+    map: Map,
+    slot: u64,
+    other: Option<u64>,
+    rect: Rect,
+    side: u64,
+    i: u64,
+) -> u32 {
+    let .Some(beside) = other else { return NONE }
+    let (wide, deep) = (rect.wide.to_u64(), rect.deep.to_u64())
+    let at = match side {
+        0 => i * wide + wide - 1,
+        1 => i * wide,
+        2 => (deep - 1) * wide + i,
+        _ => i,
+    }
+    let floor = map.tiles[slot].floors[map.tiles[slot].listed[rect.first.to_u64() + at].to_u64()]
+    let ground = map.tiles[slot].ground
+    let along = if side < 2 { floor.z.to_u64() } else { floor.x.to_u64() }
+    let column = column_at(map.tiles[beside], side ^ 1, along)
+    let found: u32 = NONE
+    let closest = map.who.stair
+    let tile: view Tile = map.tiles[beside]
+    for k in tile.starts[column].to_u64()..tile.starts[column + 1].to_u64() {
+        let there = tile.floors[k]
+        let step = std.f32.abs(there.y - floor.y)
+        let room = std.num.min(floor.room, there.room) - std.num.max(floor.y, there.y)
+        if step > closest || room < map.who.height || tile.blocks[k] > 0 || ground.cell <= 0.0 { continue }
+        closest = step
+        found = rect_id(beside, tile.rect_of[k])
+    }
+    found
+}
+
+/// Whether a way through these points may be another one after what changed since `revision`.
+priv fn has_changed_along(map: Map, revision: u64, points: Vec<math.Vec3>) -> bool {
+    if map.changed.is_empty() || map.revision == revision { return false }
+    if map.changed[0].revision > revision + 1 { return true }
+    for change in map.changed {
+        if change.revision <= revision { continue }
+        let low_x = change.square.x.to_f32() * map.size
+        let low_z = change.square.z.to_f32() * map.size
+        for i in 1..points.len() {
+            let low = points[i - 1].min(points[i])
+            let high = points[i - 1].max(points[i])
+            let misses = high.x < low_x || low.x > low_x + map.size || high.z < low_z
+                || low.z > low_z + map.size
+            if !misses { return true }
+        }
+    }
+    false
+}
+
+/// Whether a place lies where no part is at the moment.
+priv fn is_away(map: Map, place: math.Vec3) -> bool {
+    map.size > 0.0 && tile_at(map, square_of(map, place)).is_none()
+}
