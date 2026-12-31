@@ -657,7 +657,8 @@ pub fn Mixer.set_loop(mut mixer: Mixer, music: Music, part: Repeat) -> bool requ
 ```
 
 Says which part of a piece is repeated, also while it plays. Returns false, and changes nothing, when
-there is no such part. The crossfade is read right away. A long one had better be set before, with
+there is no such part. The crossfade is read right away, beside the mixer, so that the sound goes on. A
+long one takes longer than a frame of a game all the same, and had better be set before, with
 `Stream.set_loop`.
 
 ## Mixer.time_of

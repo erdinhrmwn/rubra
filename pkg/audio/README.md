@@ -172,7 +172,7 @@ let is_heard = outlet.mix(mut out)
 mixer.unshare()
 ```
 
-Each call has the mixer for itself, for some millionths of a second. What takes longer is best done before: `Clip.open`, `Stream.open`, `Stream.set_loop` and `Effects.new` need no mixer.
+Each call has the mixer for itself, for some millionths of a second. What takes longer is best done before: `Clip.open`, `Stream.open`, `Stream.set_loop` and `Effects.new` need no mixer. `Mixer.set_loop` reads its crossfade beside the mixer, so the sound goes on, but the game waits for it: up to 26 ms for 10 seconds of MP3.
 When another loudspeaker comes, `set_rate` goes on with its rate. A `Ring` is for systems whose loudspeaker may not even wait for that long: one thread fills it with `Mixer.feed`, and the
 other takes from it.
 

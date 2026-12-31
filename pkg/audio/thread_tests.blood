@@ -206,3 +206,33 @@ test "audio.thread: a loudspeaker that takes from a shared mixer asks for no mem
     assert power(out, 0) > 0.01
     mixer.unshare()
 }
+
+test "audio.thread: a loudspeaker goes on while the crossfade of a piece that plays is read" {
+    provide { std.tasks.PoolTasks } {
+        let file = Clip.tone(440.0, 440.0, 8.0).to_qoa()
+        let mixer = Mixer.new()
+        let song = mixer.add_music(Stream.open(move file)?)
+        mixer.play_music(song)
+        let outlet = mixer.share()
+        let is_done = std.sync.Atomic.new(false)
+        let blocks = std.sync.Atomic.new(0u64)
+        scope {
+            let speaker = fork {
+                let out: Vec<f32> = Vec.filled(512, 0.0)
+                while !is_done.load(.Acquire) {
+                    if outlet.mix(mut out) { let _ = blocks.fetch_add(1, .Release) }
+                }
+            }
+            while blocks.load(.Acquire) < 10 {}
+            let before = blocks.load(.Acquire)
+            assert mixer.set_loop(song, Repeat { start: 0.5, crossfade: 3.0 })
+            // With the mixer held for all of the reading there would be one or two, not many.
+            assert blocks.load(.Acquire) - before > 50
+            is_done.store(true, .Release)
+            std.tasks.Task.join_ok(move speaker)
+        }
+        assert !mixer.set_loop(song, Repeat { start: 20.0, crossfade: 1.0 })
+        mixer.unshare()
+        assert mixer.remove_music(song).is_some() && !mixer.set_loop(song, Repeat { crossfade: 1.0 })
+    }
+}
