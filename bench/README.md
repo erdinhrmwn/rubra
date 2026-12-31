@@ -16,7 +16,8 @@ Let nothing else run beside it.
 after a minute, and plays four hours of a small game: figures, a lift, water, stairs, and crates that come and go. Five more
 games begin in another way each, as a single one may just be lucky. It fails when a box is more than 5 cm higher
 or lower than in the rival, when one went aside more than 1 cm further than the furthest there or more than 5 cm in a minute, when somebody falls out of the world, or when the memory still
-grows in the second half. How far apart a box is in both is shown and does not count, as a stack may lean either way.
+grows in the second half. How far apart a box is in both is shown and does not count, as a stack may lean either way. On 1 January 2027 it fails on one line, the pyramid of 210 cylinders:
+it is 9.1 cm aside after a minute, and in Rapier 19.8.
 
 | Rival | What is measured | Where |
 |---|---|---|
@@ -48,16 +49,16 @@ began, as nothing pushes.
 
 | Scene | Engine | ms for a step | Delta | Apart, mm | Afterwards |
 |---|---|---:|---:|---:|---|
-| Net of 900 balls on 1,740 joints | Rubra | 0.382 | | 372.5 | holds |
-| | Rapier 0.36.1 | 0.400 | +5% | 548.9 | **broke and flew** |
-| | Jolt 5.7.0 | 0.507 | +33% | 642.8 | **broke** |
-| | Jolt 5.7.0, 2 parts | 0.997 | +161% | 199.4 | holds |
-| 20 chains with weights | Rubra | 0.132 | | 35.8 | holds |
-| | Rapier 0.36.1 | 0.196 | +48% | 37.0 | holds |
-| | Jolt 5.7.0 | 0.244 | +85% | 46.4 | holds |
-| | Jolt 5.7.0, 2 parts | 0.488 | +270% | 17.4 | holds |
+| Net of 900 balls on 1,740 joints | Rubra | 0.384 | | 372.5 | holds |
+| | Rapier 0.36.1 | 0.404 | +5% | 548.9 | **broke and flew** |
+| | Jolt 5.7.0 | 0.521 | +36% | 642.8 | **broke** |
+| | Jolt 5.7.0, 2 parts | 1.019 | +165% | 199.4 | holds |
+| 20 chains with weights | Rubra | 0.133 | | 35.8 | holds |
+| | Rapier 0.36.1 | 0.198 | +49% | 37.0 | holds |
+| | Jolt 5.7.0 | 0.249 | +87% | 46.4 | holds |
+| | Jolt 5.7.0, 2 parts | 0.499 | +275% | 17.4 | holds |
 
-Each time is the middle of three runs on 31 December 2026 on a MacBook with an M5. The net is close to a draw with Rapier, which there lets joints come half a metre apart. Jolt with two parts
+Each time is the middle of three runs on 1 January 2027 on a MacBook with an M5. The net is close to a draw with Rapier, which there lets joints come half a metre apart. Jolt with two parts
 takes much longer and keeps both scenes tighter: the net to 199 mm and the chains to 17 mm. Rapier has a second kind of joint, which cannot come apart and cannot make a loop, so that it could
 take the chains and not the net. It was not measured. In Rubra balls and plain hinges push four at a time, those that share no body and in an order that ends where one by one does.
 
@@ -68,21 +69,21 @@ as that order costs more there than threads give back. Of these three only the n
 
 | Scene | Engine | 1 thread | 4 threads | Times as fast |
 |---|---|---:|---:|---:|
-| Heap of 1,000 boxes | Rubra | 0.232 | 0.232 | 1.0 |
-| | Rapier 0.36.1 | 0.352 | 0.224 | 1.6 |
-| | Jolt 5.7.0 | 0.776 | 0.322 | 2.4 |
-| | Jolt 5.7.0, 2 parts | 1.178 | 0.561 | 2.1 |
-| 1,000 boxes, balls and capsules in a pit | Rubra | 0.624 | 0.625 | 1.0 |
-| | Rapier 0.36.1 | 0.767 | 0.426 | 1.8 |
-| | Jolt 5.7.0 | 1.308 | 0.799 | 1.6 |
-| | Jolt 5.7.0, 2 parts | 2.248 | 1.488 | 1.5 |
-| Net of 900 balls on 1,740 joints | Rubra | 0.384 | 0.369 | 1.0 |
-| | Rapier 0.36.1 | 0.404 | 0.236 | 1.7 |
-| | Jolt 5.7.0 | 0.521 | 0.303 | 1.7 |
-| | Jolt 5.7.0, 2 parts | 1.025 | 0.604 | 1.7 |
+| Heap of 1,000 boxes | Rubra | 0.228 | 0.228 | 1.0 |
+| | Rapier 0.36.1 | 0.352 | 0.223 | 1.6 |
+| | Jolt 5.7.0 | 0.776 | 0.321 | 2.4 |
+| | Jolt 5.7.0, 2 parts | 1.174 | 0.561 | 2.1 |
+| 1,000 boxes, balls and capsules in a pit | Rubra | 0.628 | 0.627 | 1.0 |
+| | Rapier 0.36.1 | 0.767 | 0.432 | 1.8 |
+| | Jolt 5.7.0 | 1.307 | 0.798 | 1.6 |
+| | Jolt 5.7.0, 2 parts | 2.244 | 1.455 | 1.5 |
+| Net of 900 balls on 1,740 joints | Rubra | 0.384 | 0.370 | 1.0 |
+| | Rapier 0.36.1 | 0.403 | 0.247 | 1.6 |
+| | Jolt 5.7.0 | 0.522 | 0.302 | 1.7 |
+| | Jolt 5.7.0, 2 parts | 1.031 | 0.603 | 1.7 |
 
-Milliseconds for a step, each the middle of three runs on 31 December 2026. **On four threads Rubra loses all three to Rapier.** It gains from threads only in larger worlds: a heap of 4,000
-boxes takes it 3.90 ms on one thread and 2.55 ms on four. How far the joints of the net came apart is as in the table of joints, but in Rubra on four threads, where it is 390.2 mm.
+Milliseconds for a step, each the middle of three runs on 1 January 2027. **On four threads Rubra loses all three to Rapier.** It gains from threads only in larger worlds: a heap of 4,000
+boxes takes it 3.93 ms on one thread and 2.52 ms on four. How far the joints of the net came apart is as in the table of joints, but in Rubra on four threads, where it is 390.2 mm.
 
 **Flat figures** are of `flat_figures.blood`: 100 paper people of 10 pieces on bones that walk, 16 lamps that go around of which 4 throw shadows, and 50 walls, in 2560 by 1440 dots. The pieces
 are stiff, so nothing bends. **Rubra is alone here:** the sprites of Bevy 0.20.1 have neither bones nor lamps, and no other rival here draws flat pictures. A frame takes 1.56 ms, the middle of

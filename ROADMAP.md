@@ -6,26 +6,26 @@ A complete game engine of modular packages in pure Blood. A game takes only the 
 
 ## What it has to beat
 
-Measured on 30 December 2026 on a MacBook with an M5, with Blood 0.0.28, one thread and nothing asleep. Milliseconds for a step:
+Measured on 1 January 2027 on a MacBook with an M5, with Blood 0.0.28, one thread and nothing asleep. Milliseconds for a step, each the middle of three runs:
 
 | Scene | Rubra | Rapier 0.36.1 | Jolt 5.7.0 | Jolt, 2 parts |
 |---|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.078 | 0.116 | 0.175 | 0.331 |
-| Pyramid of 465 boxes | 0.177 | 0.269 | 0.474, falls | 0.832 |
-| Block of 512 boxes | 0.110 | 0.214 | 0.271 | 0.529 |
+| Pyramid of 210 boxes | 0.077 | 0.115 | 0.173 | 0.325 |
+| Pyramid of 465 boxes | 0.188 | 0.268 | 0.467, falls | 0.823 |
+| Block of 512 boxes | 0.105 | 0.213 | 0.264 | 0.517 |
 | Tower of 20 boxes | 0.004 | 0.008 | 0.011, falls | 0.017 |
 | Tower of 40 boxes | 0.008 | 0.014 | 0.022, falls | 0.034, falls |
-| Heap of 1,000 boxes | 0.229 | 0.354 | 0.776 | 1.169 |
-| 4,000 boxes that fall over | 3.893 | 1.843 | 7.422 | 8.942 |
-| 1,000 balls in a pit | 0.476 | 0.533 | 1.040 | 1.960 |
-| 1,000 capsules in a pit | 0.599 | 0.672 | 1.376 | 2.385 |
-| 1,000 of all three in a pit | 0.619 | 0.768 | 1.313 | 2.244 |
-| Pyramid of 210 cylinders | 0.079 | 0.119 | 0.173 | 0.338 |
-| 1,000 cylinders in a pit | 1.221 | 1.405 | 2.092 | 3.896 |
-| 1,000 hulls of 16 corners in a pit | 1.004 | 1.076 | 1.824 | 3.446 |
-| 1,000 compounds of two boxes in a pit | 1.111 | 1.166 | 1.742 | 3.172 |
+| Heap of 1,000 boxes | 0.227 | 0.351 | 0.758 | 1.150 |
+| 4,000 boxes that fall over | 3.927 | 1.852 | 7.417 | 8.918 |
+| 1,000 balls in a pit | 0.477 | 0.531 | 1.033 | 1.962 |
+| 1,000 capsules in a pit | 0.593 | 0.671 | 1.357 | 2.367 |
+| 1,000 of all three in a pit | 0.628 | 0.769 | 1.310 | 2.265 |
+| Pyramid of 210 cylinders | 0.079 | 0.119 | 0.176 | 0.340 |
+| 1,000 cylinders in a pit | 1.239 | 1.392 | 2.072 | 3.895 |
+| 1,000 hulls of 16 corners in a pit | 0.985 | 0.990 | 1.830 | 3.476 |
+| 1,000 compounds of two boxes in a pit | 1.139 | 1.158 | 1.758 | 3.229 |
 
-The 4,000 boxes were added and measured on 31 December 2026, and there Rubra is behind Rapier.
+The 4,000 boxes were added on 31 December 2026, and there Rubra is behind Rapier.
 
 "Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
 about large scenes on all cores.
