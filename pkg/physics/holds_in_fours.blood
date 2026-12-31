@@ -1,0 +1,477 @@
+/// The two plain joints, a ball and a hinge with nothing else to it, four at a time.
+///
+/// Four that share no loose body do not feel each other, so working on them at once ends where one by one
+/// does. All that is worked out is what `solve_holding` does for them, in `Wide`.
+namespace rubra.physics
+
+/// Marks an entry of `World.rounds` as four joints. The others are one joint each.
+priv const IS_FOUR: u32 = 0x8000_0000
+/// With one joint alone in it a four would take longer than that joint by itself.
+priv const LEAST_IN_FOUR: u64 = 2
+/// Which fours a joint may sit in. Those of `NOT_PLAIN` are worked on one by one.
+priv const PLAIN_BALL: u64 = 0
+priv const PLAIN_HINGE: u64 = 1
+priv const NOT_PLAIN: u64 = 2
+priv const PLAIN_KINDS: u64 = 3
+
+/// How four bodies have turned since the step began.
+@derive(Copy)
+priv struct Turned { q: Wide, w: simd<f32, 4> }
+
+/// Four plain joints of one kind, with all that stays the same during a step.
+@derive(Copy)
+priv struct Four {
+    a: [u32; 4]
+    b: [u32; 4]
+    /// Which of `World.holdings` they are.
+    holds: [u32; 4]
+    count: u64
+    is_hinge: bool
+    ease_a: Ease
+    ease_b: Ease
+    /// As in `Holding`: the arms and the way between the middles when the step began.
+    arm_a: Wide
+    arm_b: Wide
+    between: Wide
+    /// Of hinges: the two ways of the first body across the line, and the line of the second one.
+    y: Wide
+    z: Wide
+    line: Wide
+    push: Wide
+    push_y: simd<f32, 4>
+    push_z: simd<f32, 4>
+    given_push: Wide
+    given_a: Wide
+    given_b: Wide
+    force: Wide
+    twisted: Wide
+}
+
+/// Where four joints are right now.
+@derive(Copy)
+priv struct Reaches { arm_a: Wide, arm_b: Wide, way: Wide, y: Wide, z: Wide, line: Wide }
+
+/// How fast four pairs of bodies move and turn.
+@derive(Copy)
+priv struct Twos { a: Speeds, b: Speeds }
+
+/// Which fours a joint may sit in.
+priv fn plain_kind(hold: Holding) -> u64 {
+    let joint: view Joint = hold.joint
+    if joint.kind is .Ball { return PLAIN_BALL }
+    if !(joint.kind is .Hinge) || hold.has_spring || joint.motor_strength > 0.0 { return NOT_PLAIN }
+    if joint.least != std.f32.NEG_INFINITY || joint.most != std.f32.INFINITY { return NOT_PLAIN }
+    // What a limit or a motor that it had before still pushes with is let go by the joint alone.
+    for i in TURNS + 2..PUSHES {
+        if hold.pushes[i] != 0.0 { return NOT_PLAIN }
+    }
+    PLAIN_HINGE
+}
+
+/// Gives each joint one level more than the highest of an earlier one that shares a loose body with it. Those
+/// of one level share none, so level by level ends where one by one in the order of the joints does.
+priv fn level_joints(mut world: World) {
+    world.taken.clear()
+    for _ in 0..world.bodies.len() { world.taken.push(0) }
+    world.coloured.clear()
+    for i in 0..world.holdings.len() {
+        let (a, b) = (world.holdings[i].a.to_u64(), world.holdings[i].b.to_u64())
+        let (a_goes, b_goes) = (world.states[a].is_loose, world.states[b].is_loose)
+        let level = std.num.max(
+            if a_goes { world.taken[a] } else { 0 },
+            if b_goes { world.taken[b] } else { 0 },
+        )
+        if a_goes { world.taken[a] = level + 1 }
+        if b_goes { world.taken[b] = level + 1 }
+        world.coloured.push(level << 32)
+    }
+}
+
+/// Puts the joints in the order of their levels, or of their colours which `colour_holdings` left, those of
+/// one level by their kind, and the plain ones into fours.
+priv fn seat_joints(mut world: World) {
+    world.rounds.clear()
+    world.fours.clear()
+    world.joint_colours.clear()
+    if world.one_by_one {
+        for i in 0..world.holdings.len() { world.rounds.push(i.to_u32()) }
+        return
+    }
+    if !world.for_threads { level_joints(mut world) }
+    let keys: u64 = 0
+    for i in 0..world.holdings.len() {
+        let level = world.coloured[i] >> 32
+        // Those without a colour may share a body, and keep their order.
+        let is_alone = world.for_threads && level == MOST_COLOURS
+        let kind = if is_alone { NOT_PLAIN } else { plain_kind(world.holdings[i]) }
+        let key = level * PLAIN_KINDS + kind
+        world.coloured[i] = key
+        keys = std.num.max(keys, key + 1)
+    }
+    sort_by_key(mut world, keys)
+    let from: u64 = 0
+    while from < world.sorted.len() {
+        let key = world.coloured[world.sorted[from].to_u64()]
+        let most = if key % PLAIN_KINDS == NOT_PLAIN { 1u64 } else { 4 }
+        let count: u64 = 1
+        while count < most && from + count < world.sorted.len()
+            && world.coloured[world.sorted[from + count].to_u64()] == key {
+            count += 1
+        }
+        if count >= LEAST_IN_FOUR {
+            let four = seated_four(world, from, count, key % PLAIN_KINDS == PLAIN_HINGE)
+            world.rounds.push(IS_FOUR | world.fours.len().to_u32())
+            world.fours.push(four)
+        } else {
+            world.rounds.push(world.sorted[from])
+        }
+        from += count
+        if world.for_threads { end_colour(mut world, key / PLAIN_KINDS, from) }
+    }
+}
+
+/// Notes where the entries of a colour end, after the joint at `from - 1` of the sorted ones was seated.
+priv fn end_colour(mut world: World, colour: u64, from: u64) {
+    let is_last = from == world.sorted.len()
+        || world.coloured[world.sorted[from].to_u64()] / PLAIN_KINDS != colour
+    if is_last || colour == MOST_COLOURS { world.joint_colours.push(world.rounds.len().to_u32()) }
+}
+
+/// `sorted` becomes the joints by their keys, those with the same one in their own order.
+priv fn sort_by_key(mut world: World, keys: u64) {
+    world.tally.clear()
+    for _ in 0..keys { world.tally.push(0) }
+    for i in 0..world.holdings.len() { world.tally[world.coloured[i]] += 1 }
+    let so_far: u32 = 0
+    for key in 0..keys {
+        let count = world.tally[key]
+        world.tally[key] = so_far
+        so_far += count
+    }
+    world.sorted.clear()
+    for _ in 0..world.holdings.len() { world.sorted.push(0) }
+    for i in 0..world.holdings.len() {
+        let key = world.coloured[i]
+        world.sorted[world.tally[key].to_u64()] = i.to_u32()
+        world.tally[key] += 1
+    }
+}
+
+/// Puts `count` joints, from `from` on in `sorted`, side by side. A lane without a joint holds nothing that
+/// gives way, so nothing is pushed there.
+priv fn seated_four(world: World, from: u64, count: u64, is_hinge: bool) -> Four {
+    let holds: [u32; 4] = [0; 4]
+    for lane in 0..count { holds[lane] = world.sorted[from + lane] }
+    let zero = math.Vec3.ZERO
+    let nobody = Bearing { give: zero, own: zero, mixed: zero }
+    let (a, b): ([u32; 4], [u32; 4]) = ([0; 4], [0; 4])
+    let bearings_a: [Bearing; 4] = [nobody; 4]
+    let bearings_b: [Bearing; 4] = [nobody; 4]
+    let vectors: [[simd<f32, 4>; 4]; 7] = [[ZEROS; 4]; 7]
+    let pushes: [[f32; 4]; 2] = [[0.0; 4]; 2]
+    for lane in 0..count {
+        let hold: view Holding = world.holdings[holds[lane].to_u64()]
+        a[lane] = hold.a
+        b[lane] = hold.b
+        bearings_a[lane] = hold.bearing_a
+        bearings_b[lane] = hold.bearing_b
+        vectors[0][lane] = four(hold.arm_a)
+        vectors[1][lane] = four(hold.arm_b)
+        vectors[2][lane] = four(hold.between)
+        vectors[3][lane] = four(math.Vec3.new(
+            hold.pushes[HOLDS],
+            hold.pushes[HOLDS + 1],
+            hold.pushes[HOLDS + 2],
+        ))
+        if !is_hinge { continue }
+        let axes = hold.turned_a.to_mat3()
+        vectors[4][lane] = four(axes.y_axis)
+        vectors[5][lane] = four(axes.z_axis)
+        vectors[6][lane] = four(hold.turned_b.mul_vec3(math.Vec3.X))
+        pushes[0][lane] = hold.pushes[TURNS]
+        pushes[1][lane] = hold.pushes[TURNS + 1]
+    }
+    let none = Wide { x: same(0.0), y: same(0.0), z: same(0.0) }
+    Four {
+        a
+        b
+        holds
+        count
+        is_hinge
+        ease_a: eased(bearings_a)
+        ease_b: eased(bearings_b)
+        arm_a: wide_of(vectors[0])
+        arm_b: wide_of(vectors[1])
+        between: wide_of(vectors[2])
+        y: wide_of(vectors[4])
+        z: wide_of(vectors[5])
+        line: wide_of(vectors[6])
+        push: wide_of(vectors[3])
+        push_y: numbers(pushes[0])
+        push_z: numbers(pushes[1])
+        given_push: none
+        given_a: none
+        given_b: none
+        force: none
+        twisted: none
+    }
+}
+
+@inline(always)
+priv fn wide_of(of_four: [simd<f32, 4>; 4]) -> Wide {
+    beside(of_four[0], of_four[1], of_four[2], of_four[3])
+}
+
+priv fn eased(of_four: [Bearing; 4]) -> Ease {
+    let (p, q, r, s) = (of_four[0], of_four[1], of_four[2], of_four[3])
+    Ease {
+        own: beside(four(p.own), four(q.own), four(r.own), four(s.own))
+        mixed: beside(four(p.mixed), four(q.mixed), four(r.mixed), four(s.mixed))
+        give: beside(four(p.give), four(q.give), four(r.give), four(s.give))
+    }
+}
+
+/// Puts what four joints pushed with where `let_go` reads it.
+priv fn keep_four(mut holdings: [Holding], of: Four) {
+    let push = exchanged(of.push.x, of.push.y, of.push.z, same(0.0))
+    let force = exchanged(of.force.x, of.force.y, of.force.z, same(0.0))
+    let twisted = exchanged(of.twisted.x, of.twisted.y, of.twisted.z, same(0.0))
+    let turns = exchanged(of.push_y, of.push_z, same(0.0), same(0.0))
+    let pushes = [push.0, push.1, push.2, push.3]
+    let forces = [force.0, force.1, force.2, force.3]
+    let twists = [twisted.0, twisted.1, twisted.2, twisted.3]
+    let around = [turns.0, turns.1, turns.2, turns.3]
+    for lane in 0..of.count {
+        let at = of.holds[lane].to_u64()
+        let place = three(pushes[lane])
+        holdings[at].pushes[HOLDS] = place.x
+        holdings[at].pushes[HOLDS + 1] = place.y
+        holdings[at].pushes[HOLDS + 2] = place.z
+        holdings[at].force = three(forces[lane])
+        holdings[at].twisted = three(twists[lane])
+        if !of.is_hinge { continue }
+        holdings[at].pushes[TURNS] = std.simd.f32x4.lane(around[lane], 0)
+        holdings[at].pushes[TURNS + 1] = std.simd.f32x4.lane(around[lane], 1)
+    }
+}
+
+@inline(always)
+priv fn turned_of(
+    p: simd<f32, 4>,
+    q: simd<f32, 4>,
+    r: simd<f32, 4>,
+    s: simd<f32, 4>,
+) -> Turned {
+    let (x, y, z, w) = exchanged(p, q, r, s)
+    Turned { q: Wide { x, y, z }, w }
+}
+
+@inline(always)
+priv fn turned_in(turns: [simd<f32, 4>], slots: [u32; 4]) -> Turned {
+    turned_of(
+        turns[slots[0].to_u64()],
+        turns[slots[1].to_u64()],
+        turns[slots[2].to_u64()],
+        turns[slots[3].to_u64()],
+    )
+}
+
+/// `v` turned as the body has: v + w · u + q × u, where u = 2 q × v.
+@inline(always)
+priv fn rotated(by: Turned, v: Wide) -> Wide {
+    let half = cross(by.q, v)
+    let u = plus(half, half)
+    plus_times(plus(v, cross(by.q, u)), u, by.w)
+}
+
+/// The same as `solve_holding` for four plain joints, whose bodies have moved by `moved`.
+@inline(always)
+priv fn solve_four(
+    mut joints: Four,
+    mut two: Twos,
+    qa: Turned,
+    qb: Turned,
+    moved: Wide,
+    firm: Spring,
+    is_calm: bool,
+    is_first: bool,
+) {
+    let (arm_a, arm_b) = (rotated(qa, joints.arm_a), rotated(qb, joints.arm_b))
+    let way = minus(plus(plus(joints.between, moved), arm_b), arm_a)
+    let reach = Reaches {
+        arm_a
+        arm_b
+        way
+        y: joints.y
+        z: joints.z
+        line: joints.line
+    }
+    if joints.is_hinge {
+        reach.y = rotated(qa, joints.y)
+        reach.z = rotated(qa, joints.z)
+        reach.line = rotated(qb, joints.line)
+    }
+    if is_first {
+        let none = Wide { x: same(0.0), y: same(0.0), z: same(0.0) }
+        joints.given_push = none
+        joints.given_a = none
+        joints.given_b = none
+    }
+    if !is_calm { give_again(mut joints, mut two, reach) }
+    if joints.is_hinge {
+        // The line of the second body, as far as it is beside that of the first.
+        let off_y = same(0.0) - dot(reach.z, reach.line)
+        let off_z = dot(reach.y, reach.line)
+        let push_y = joints.push_y
+        let push_z = joints.push_z
+        push_around(mut joints, mut two, mut push_y, reach.y, off_y, firm, is_calm)
+        push_around(mut joints, mut two, mut push_z, reach.z, off_z, firm, is_calm)
+        joints.push_y = push_y
+        joints.push_z = push_z
+    }
+    hold_four_places(mut joints, mut two, reach, firm, is_calm)
+    if is_calm {
+        joints.force = plus(joints.force, joints.given_push)
+        joints.twisted = plus(joints.twisted, minus(joints.given_b, cross(reach.arm_b, joints.given_push)))
+    }
+}
+
+/// The small step began with all that was pushed in the one before, in the directions of that time.
+@inline(always)
+priv fn give_again(mut joints: Four, mut two: Twos, reach: Reaches) {
+    let push = joints.push
+    let turn_a = cross(reach.arm_a, push)
+    let turn_b = cross(reach.arm_b, push)
+    if joints.is_hinge {
+        let around = plus_times(times(reach.y, joints.push_y), reach.z, joints.push_z)
+        turn_a = plus(turn_a, around)
+        turn_b = plus(turn_b, around)
+    }
+    let more = minus(push, joints.given_push)
+    let more_a = minus(turn_a, joints.given_a)
+    let more_b = minus(turn_b, joints.given_b)
+    give_four(mut joints, mut two, more, more_a, more_b)
+}
+
+@inline(always)
+priv fn give_four(mut joints: Four, mut two: Twos, push: Wide, turn_a: Wide, turn_b: Wide) {
+    joints.given_push = plus(joints.given_push, push)
+    joints.given_a = plus(joints.given_a, turn_a)
+    joints.given_b = plus(joints.given_b, turn_b)
+    two.a.velocity = minus(two.a.velocity, each_times(push, joints.ease_a.give))
+    two.b.velocity = plus(two.b.velocity, each_times(push, joints.ease_b.give))
+    two.a.spin = minus(two.a.spin, turned_with(joints.ease_a, turn_a))
+    two.b.spin = plus(two.b.spin, turned_with(joints.ease_b, turn_b))
+}
+
+/// `push_row` around a line, without limits.
+@inline(always)
+priv fn push_around(
+    mut joints: Four,
+    mut two: Twos,
+    mut push: simd<f32, 4>,
+    around: Wide,
+    off: simd<f32, 4>,
+    firm: Spring,
+    is_calm: bool,
+) {
+    let lifts = dot(around, turned_with(joints.ease_a, around))
+        + dot(around, turned_with(joints.ease_b, around))
+    let (bias, share, keep) = if is_calm {
+        (same(0.0), same(1.0), same(0.0))
+    } else {
+        (same(firm.rate) * off, same(firm.share), same(firm.keep))
+    }
+    let speed = dot(around, two.b.spin) - dot(around, two.a.spin)
+    let before = push
+    let wanted = before - share / lifts * (speed + bias) - keep * before
+    push = pick(lifts > same(0.0), wanted, before)
+    let turn = times(around, push - before)
+    let none = Wide { x: same(0.0), y: same(0.0), z: same(0.0) }
+    give_four(mut joints, mut two, none, turn, turn)
+}
+
+/// How much a push along each way at the end of `arm` moves that end by turning the body, as
+/// `turns_by_places`. The matrix is the same across its corners, so only six of its numbers are made.
+@inline(always)
+priv fn turns_by_fours(ease: Ease, arm: Wide) -> (Wide, simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    let (o, m) = (ease.own, ease.mixed)
+    let x = Wide {
+        x: m.x * arm.z - m.y * arm.y
+        y: o.y * arm.z - m.z * arm.y
+        z: m.z * arm.z - o.z * arm.y
+    }
+    let y = Wide {
+        x: m.y * arm.x - o.x * arm.z
+        y: m.z * arm.x - m.x * arm.z
+        z: o.z * arm.x - m.y * arm.z
+    }
+    let z_x = o.x * arm.y - m.x * arm.x
+    let z_y = m.x * arm.y - o.y * arm.x
+    (
+        cross(x, arm),
+        y.z * arm.x - y.x * arm.z,
+        y.x * arm.y - y.y * arm.x,
+        z_x * arm.y - z_y * arm.x,
+    )
+}
+
+/// `hold_places` for four.
+@inline(always)
+priv fn hold_four_places(mut joints: Four, mut two: Twos, reach: Reaches, firm: Spring, is_calm: bool) {
+    let (a, b) = (reach.arm_a, reach.arm_b)
+    let (on_a, on_b) = (turns_by_fours(joints.ease_a, a), turns_by_fours(joints.ease_b, b))
+    let gives = plus(joints.ease_a.give, joints.ease_b.give)
+    let k00 = gives.x + on_a.0.x + on_b.0.x
+    let k01 = on_a.0.y + on_b.0.y
+    let k02 = on_a.0.z + on_b.0.z
+    let k11 = gives.y + on_a.1 + on_b.1
+    let k12 = on_a.2 + on_b.2
+    let k22 = gives.z + on_a.3 + on_b.3
+    // After Cramer, as in `solve_three`.
+    let c00 = k11 * k22 - k12 * k12
+    let c01 = k02 * k12 - k01 * k22
+    let c02 = k01 * k12 - k02 * k11
+    let c11 = k00 * k22 - k02 * k02
+    let c12 = k01 * k02 - k00 * k12
+    let c22 = k00 * k11 - k01 * k01
+    let size = k00 * c00 + k01 * c01 + k02 * c02
+    let is_flat = size == same(0.0)
+    let part = pick(is_flat, same(0.0), same(1.0) / pick(is_flat, same(1.0), size))
+
+    let speed = minus(minus(plus(two.b.velocity, cross(two.b.spin, b)), two.a.velocity), cross(two.a.spin, a))
+    let (bias, share, keep) = if is_calm {
+        (Wide { x: same(0.0), y: same(0.0), z: same(0.0) }, same(1.0), same(0.0))
+    } else {
+        (times(reach.way, same(firm.rate)), same(firm.share), same(firm.keep))
+    }
+    let v = plus(speed, bias)
+    let solved = Wide {
+        x: c00 * v.x + c01 * v.y + c02 * v.z
+        y: c01 * v.x + c11 * v.y + c12 * v.z
+        z: c02 * v.x + c12 * v.y + c22 * v.z
+    }
+    let before = joints.push
+    let push = minus(minus(before, times(solved, part * share)), times(before, keep))
+    joints.push = push
+    let more = minus(push, before)
+    give_four(mut joints, mut two, more, cross(a, more), cross(b, more))
+}
+
+/// Lets four joints push once, whose bodies are moved by this thread alone.
+@inline(never)
+priv fn hold_four(
+    mut joints: Four,
+    mut motions: [Motion],
+    turns: [simd<f32, 4>],
+    firm: Spring,
+    is_calm: bool,
+    is_first: bool,
+) {
+    let two = Twos { a: speeds_in(motions, joints.a), b: speeds_in(motions, joints.b) }
+    let moved = minus(ways_in(motions, joints.b).velocity, ways_in(motions, joints.a).velocity)
+    let (qa, qb) = (turned_in(turns, joints.a), turned_in(turns, joints.b))
+    solve_four(mut joints, mut two, qa, qb, moved, firm, is_calm, is_first)
+    put_speeds(mut motions, joints.a, two.a)
+    put_speeds(mut motions, joints.b, two.b)
+}

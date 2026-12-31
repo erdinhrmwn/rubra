@@ -118,6 +118,7 @@ priv fn hold_all(mut world: World, h: f32) {
     }
     list_held(mut world)
     if world.for_threads { colour_holdings(mut world) }
+    seat_joints(mut world)
 }
 
 /// Which bodies joints hold, each once, and a place for how each has turned.
@@ -126,7 +127,7 @@ priv fn list_held(mut world: World) {
     world.turns.clear()
     for _ in 0..world.bodies.len() {
         world.taken.push(0)
-        world.turns.push(math.Quat.IDENTITY)
+        world.turns.push(turn_four(math.Quat.IDENTITY))
     }
     for i in 0..world.holdings.len() {
         for slot in [world.holdings[i].a, world.holdings[i].b] {
@@ -140,10 +141,23 @@ priv fn list_held(mut world: World) {
 
 /// How each body that a joint holds has turned since the step began. Turns only change when bodies go on, so
 /// this is worked out once then, and not by each joint in each of its passes.
-priv fn turn_held(mut turns: [math.Quat], motions: [Motion], held: [u32]) {
+priv fn turn_held(mut turns: [simd<f32, 4>], motions: [Motion], held: [u32]) {
     for slot in held {
         let at = slot.to_u64()
-        turns[at] = turn_from(three(motions[at].turned))
+        turns[at] = turn_four(turn_from(three(motions[at].turned)))
+    }
+}
+
+priv fn turn_four(turn: math.Quat) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([turn.x, turn.y, turn.z, turn.w])
+}
+
+priv fn turn_of(turn: simd<f32, 4>) -> math.Quat {
+    math.Quat {
+        x: std.simd.f32x4.lane(turn, 0)
+        y: std.simd.f32x4.lane(turn, 1)
+        z: std.simd.f32x4.lane(turn, 2)
+        w: std.simd.f32x4.lane(turn, 3)
     }
 }
 
@@ -249,22 +263,30 @@ priv fn as_axis(turn: math.Quat) -> math.Vec3 {
     axis.scale(2.0 * std.f32.atan2(sine, turn.w) / sine)
 }
 
-/// Lets all joints push once. The calm round goes the other way round, as what is pushed at one end of a
-/// chain is felt at the other one the sooner for it.
+/// Lets all joints push once, in the order of `seat_joints`. The calm round goes the other way round, as
+/// what is pushed at one end of a chain is felt at the other one the sooner for it.
 priv fn solve_joints(
     mut holdings: [Holding],
+    mut fours: [Four],
+    rounds: [u32],
     mut motions: [Motion],
-    turns: [math.Quat],
+    turns: [simd<f32, 4>],
     h: f32,
     is_calm: bool,
     is_first: bool,
 ) {
-    let count = holdings.len()
+    let count = rounds.len()
+    let firm = give_way(JOINT_HERTZ, JOINT_DAMPING, h)
     for i in 0..count {
-        let at = if is_calm { count - 1 - i } else { i }
+        let one = rounds[if is_calm { count - 1 - i } else { i }]
+        if one >= IS_FOUR {
+            hold_four(mut fours[(one - IS_FOUR).to_u64()], mut motions, turns, firm, is_calm, is_first)
+            continue
+        }
+        let at = one.to_u64()
         let (slot_a, slot_b) = (holdings[at].a.to_u64(), holdings[at].b.to_u64())
         let (a, b) = (motions[slot_a], motions[slot_b])
-        let (qa, qb) = (turns[slot_a], turns[slot_b])
+        let (qa, qb) = (turn_of(turns[slot_a]), turn_of(turns[slot_b]))
         solve_holding(mut holdings[at], qa, qb, mut a, mut b, h, is_calm, is_first)
         motions[slot_a] = a
         motions[slot_b] = b
