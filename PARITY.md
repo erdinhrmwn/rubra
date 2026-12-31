@@ -300,9 +300,9 @@ These have no function to point to, so each has its proof. None may be given up 
 |---|---|---|
 | [x] `better.stacks` 1 | Boxes that are stacked stay stacked | Towers of 20 and 40, pyramids of 210 and 465 and a block of 512 stand after a minute, with the settings that a game gets from the start |
 | [x] `better.fast` 1 | Slower than no rival in `bench` in any part, and faster in every scene of physics, in 3D and in 2D, on one thread | `bench`, with scenes chosen beforehand and each engine in the fastest way that it offers; less than 10% apart is a draw; each part when its stage is done. Measured on 30 December 2026 for physics in 3D and 2D, rays, entities, sound and pictures |
-| [x] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards. Beside the steadiest rival in `bench`, in every scene that is not chaos: each box at most 5 cm higher or lower than there, and none gone aside more than 1 cm further than the furthest there. Measured on 29 December 2026 |
+| [x] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards. Beside the steadiest rival in `bench`, in every scene that is not chaos: each box at most 5 cm higher or lower than there, and none gone aside more than 1 cm further than the furthest there. Measured on 1 January 2027 |
 | [x] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and 36 for joints, meshes and shapes since stage 8a |
-| [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest, in six games that begin differently. Measured on 30 December 2026: 7.4 MB from the first hour to the fourth, and nobody fell out |
+| [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest, in six games that begin differently. Measured on 1 January 2027: 8.0 MB from the first hour to the fourth, and nobody fell out |
 | [x] `better.files` 3 | Files from strangers do no harm | Each reader limits each part and the sum; 10,000 broken files for each, with checksums put right |
 | [x] `better.pure` 2 | No C and no Objective-C | `check` refuses a file in another language outside the page and the rivals |
 | [x] `better.small` 2 | Small programs | A small game with physics, sound and a camera stays under 3 MB, and a whole one with menus, levels from files and models under 4.5 MB. Measured on 30 December 2026: Coins 2.0 MB, Collect the Balls 4.3 MB |
@@ -313,7 +313,7 @@ These have no function to point to, so each has its proof. None may be given up 
 | [x] `better.guide` 6a | A guide and pages that are right | Every piece of code in them is compiled; each package has its page; each public function has a comment and an entry in the API |
 | [x] `better.same-game` 7 | The same game on a Mac and in a browser | "Collect the Balls" needs no change, and its entry stays under 20 lines |
 | [x] `better.no-alloc` 1 | No memory is asked for in a step or a frame that goes on as before | Tests with a budget of none |
-| [x] `better.large` 18 | A large world runs as smoothly as a small one | An island of 2 by 2 km is crossed from end to end, walking and driving, without a loading screen. No frame takes longer than 16 milliseconds, and memory comes to rest. Measured on 31 December 2026 with `rubra measure island`: no frame of a crossing over 16 ms in six runs, and 106 to 124 MB. A program that was just built can stutter once as it begins: two frames, the longest 176 ms |
+| [x] `better.large` 18 | A large world runs as smoothly as a small one | An island of 2 by 2 km is crossed from end to end, walking and driving, without a loading screen. No frame takes longer than 16 milliseconds, and memory comes to rest. Measured on 1 January 2027 with `rubra measure island`: no frame of a crossing over 16 ms in four runs, and 107 to 126 MB. A program that was just built can stutter once as it begins: the first picture, 239 ms |
 
 ## Ideas for later
 

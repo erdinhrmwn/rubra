@@ -10,10 +10,12 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
   and a window, sound and files on a Mac with `rubra.macos`. Games come together with `rubra.scene` and `rubra.scene2d`, levels from files, menus and widgets with `rubra.ui`, saves with `rubra.saves`, and
   settings, models by their name and tools for developers with `rubra.game`. `rubra new`, `rubra play` and `rubra share` begin, play and give away a game.
 - **To play:** [Collect the Balls](examples/balls/README.md), [Coins](examples/coins/README.md), [Breakout](examples/breakout/README.md), the [Shooting range](examples/range/README.md), and [a tour](examples/tour/README.md) with a scene for each thing that there is, and [the island](examples/island/README.md).
-- **Measured:** on one thread, faster than every rival in all nine scenes of physics, with rays, and in making, finding and changing entities. Moving many of them is a draw. The hall in
-  `bench/` with 100 figures that bones bend takes 2.46 ms for a picture, and 4.26 ms in the rival at its fastest. Flat physics is faster in all seven scenes, in the pit by little, and 20,000 sprites with 200 texts are a draw with the rival at its fastest,
-  which draws them without smooth edges. The numbers are on the pages of the packages.
-- **In a browser:** the same games with [`rubra.web`](pkg/web/README.md), through WebGPU or WebGL 2. `rubra serve` shows one on this computer, and `rubra share NAME --web` packs it for a host of games. The hall takes 2.83 ms there, and 4.38 ms in the rival.
+- **Measured:** on one thread, faster than every rival in 14 of 16 scenes of physics, a draw on a mesh, and behind with 4,000 boxes that fall over, which the rival steps in
+  half the time. Rays are a draw. On four threads the rival is faster with the pit and the net of joints, and the heap is a draw. Making, finding and changing entities is faster, but for making
+  them in columns, which is a draw, and moving many of them is a draw or slower. The hall in `bench/` with 100 figures that bones bend takes 2.34 ms for a picture, and 4.13 ms in the rival at its fastest. Flat physics is faster in six of
+  seven scenes, and the pit is a draw. 20,000 sprites with 200 texts take 1.61 ms, and 1.85 ms in the rival at its fastest, which draws them without smooth edges. The numbers are on the pages
+  of the packages.
+- **In a browser:** the same games with [`rubra.web`](pkg/web/README.md), through WebGPU or WebGL 2. `rubra serve` shows one on this computer, and `rubra share NAME --web` packs it for a host of games. The hall takes 2.99 ms there, and 4.30 ms in the rival.
 - **Physics in 3D** also has every shape, ground from meshes and heights, joints, going back to an earlier moment, and steps on several threads.
 - **On that stand** ragdolls that fall and get up, shots that know the limb they met, cars, cloth and rope, and feet on slopes and stairs.
 - **Land and light:** land from heights or a picture with trees and stones on it, lamps that throw shadows, and mirrors that show what stands around them.
@@ -77,7 +79,12 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 
 Next, in this order:
 
-- [ ] 19. Review and speed
+- [ ] 19. Review and speed: built and measured on 1 January 2027, the commits from `a2506c0` on. It stays open until the owner has decided about what `better.fast` and the roadmap ask that is not
+  there: `bench` has scenes that are lost or a draw, and `rubra measure` fails on one line, the pyramid of 210 cylinders, which is 9.3 cm aside after a minute (limit 5, the rival 19.8). Not tested: Safari and
+  Firefox, any card but that of an M5, anything by hand or by ear, more than four threads, the comments of `model`, `audio`, `draw`, `metal`, `camera`, `physics2d` and `scene2d` that no commit of
+  this stage touched, and the times of `models.blood`, which were not measured again. Known to be slow or weak: 4,000 boxes that fall over (3.6 ms a step, 1.8 in the rival); four threads, which
+  gain nothing below 2,500 patches of touch and 1.4 times with 4,000 boxes; the hall in a browser, 6% slower than on 30 December with WebGPU, which was not looked into; the first run of a program on a computer (239 ms for the first
+  picture of the island, and 86 to 330 ms once at each change of scene of the tour); up to 26 ms that the game waits for a long crossfade of MP3; a cloth of 5,000 points (4.7 ms a step); and many large flat lamps (64 take the card 7 ms)
 - [ ] 12. Website
 - [ ] 20. Tidy and easy to read
 
