@@ -1,15 +1,15 @@
 # The rivals
 
-The same work in Rubra and its rivals, on one thread, with how much longer or shorter each takes. What Rubra cannot do yet is timed in the rivals alone, and gets its deltas
-as soon as it can. The table in [ROADMAP.md](../ROADMAP.md) comes from here.
+The same work in Rubra and its rivals, on one thread but where a table says otherwise, with how much longer or shorter each takes. What Rubra cannot do yet is timed
+in the rivals alone, and gets its deltas as soon as it can. The table in [ROADMAP.md](../ROADMAP.md) comes from here.
 
 ```bash
 rubra bench build
 rubra bench
 ```
 
-`rubra bench build` builds the rivals in other languages, once. That takes some minutes, most of them for the pictures of Bevy. `rubra bench` takes about two minutes. After it can come
-`physics`, `rays`, `entities`, `sound`, `pictures` or `models` for one part, and `web` for pictures in Chrome.
+`rubra bench build` builds the rivals in other languages, once. That takes some minutes, most of them for the pictures of Bevy. `rubra bench` takes some minutes too. After it can come
+`physics`, `joints`, `threads`, `rays`, `entities`, `sound`, `pictures`, `flat`, `physics2d`, `figures` or `models` for one part, and `web` for pictures in Chrome.
 Let nothing else run beside it.
 
 `rubra measure` does what is too long for a test, and takes about five minutes. It compares where each box ends up with the steadiest rival, looks how far large stacks went aside
@@ -20,14 +20,18 @@ grows in the second half. How far apart a box is in both is shown and does not c
 
 | Rival | What is measured | Where |
 |---|---|---|
-| Rapier 0.36.1 | physics and rays | `rapier/`, a program in Rust |
+| Rapier 0.36.1 | physics, joints and rays | `rapier/`, a program in Rust |
+| Rapier 0.36.1 with `parallel` | several threads | `rapier_threads/`, the same program with that feature |
 | Bevy 0.20.1 | entities, as it has no physics of its own | `bevy/`, a program in Rust |
 | Bevy 0.20.1 | pictures in 3D | `bevy_picture/`, a program in Rust |
 | Kira 0.12.6 | mixing 64 sounds | `kira/`, a program in Rust |
-| Jolt 5.7.0 | physics, as it comes and with two parts to a step, and rays | `jolt/`, a program in C++ |
+| Jolt 5.7.0 | physics and joints, as it comes and with two parts to a step, several threads, and rays | `jolt/`, a program in C++ |
 
 **What is the same for all:** the things in `scenes.blood`, 500 kg for each cubic metre, friction 0.5, no bounce, 60 steps a second, 60 steps before the clock starts and 600 that count, nothing
-asleep, one thread, the best of three runs, and each engine built for this processor.
+asleep, one thread, and the best of three runs. The rivals are built for this processor. Rubra is built as games are, for every Mac with Apple silicon; building it for this
+processor changes its times in physics by less than 1.5%. The tables of joints, threads and flat figures were measured
+like that. In the other tables the programs in Rust were built for every Mac with Apple silicon as well, as Cargo did not see their setting. Rapier steps the net of balls within 0.5% of the same
+time either way.
 
 **What is not:** how often an engine goes over its contacts. Each keeps what it comes with. Jolt is shown a second time with each step in two parts, as its tall towers fall otherwise. They
 also fell with its own damping, with sharp edges and, from 40 boxes on, with four times as many rounds. So the last column counts as much as the
@@ -38,6 +42,47 @@ way, and 20 chains of 20 capsules with a box of 500 kg at the end, on hinges who
 as long as its corners are apart, so it sags only as far as its joints give way. Those who are joined do not meet each other, everything else does. The outcome counts as much as the time: how
 far the two sides of a joint are apart at worst, over all counted steps. A scene "broke" when that is more than half a metre, and "flew" when something came half a metre higher than anything
 began, as nothing pushes.
+
+| Scene | Engine | ms for a step | Delta | Apart, mm | Afterwards |
+|---|---|---:|---:|---:|---|
+| Net of 900 balls on 1,740 joints | Rubra | 1.135 | | 372.5 | holds |
+| | Rapier 0.36.1 | 0.401 | -65% | 548.9 | **broke and flew** |
+| | Jolt 5.7.0 | 0.514 | -55% | 642.8 | **broke** |
+| | Jolt 5.7.0, 2 parts | 1.006 | -11% | 199.4 | holds |
+| 20 chains with weights | Rubra | 0.480 | | 35.8 | holds |
+| | Rapier 0.36.1 | 0.198 | -59% | 37.0 | holds |
+| | Jolt 5.7.0 | 0.244 | -49% | 46.4 | holds |
+| | Jolt 5.7.0, 2 parts | 0.483 | +1% | 17.4 | holds |
+
+Each time is the middle of three runs on 31 December 2026 on a MacBook with an M5. **Rubra loses both.** In the net Jolt with two parts is faster and keeps its joints tighter, and the two that are
+much faster let joints come half a metre apart. In the chains Rapier keeps them as well as Rubra in less than half the time, and Jolt with two parts takes as long and keeps them twice as
+well. Rapier has a second kind of joint, which cannot come apart and cannot make a loop, so that it could take the chains and not the net. It was not measured.
+
+**Threads** are the two largest heaps and the net, on one thread and on four. In Rubra that is `step_on_threads`, which works on contacts in another order (`for_threads`), so that a heap or a net
+ends up a little elsewhere than on one thread. In Rapier it is the feature `parallel` with `RAYON_NUM_THREADS=4`, and in Jolt its `JobSystemThreadPool` with three threads beside the one that
+steps.
+
+| Scene | Engine | 1 thread | 4 threads | Times as fast |
+|---|---|---:|---:|---:|
+| Heap of 1,000 boxes | Rubra | 0.234 | 0.274 | 0.9 |
+| | Rapier 0.36.1 | 0.352 | 0.230 | 1.5 |
+| | Jolt 5.7.0 | 0.774 | 0.321 | 2.4 |
+| | Jolt 5.7.0, 2 parts | 1.171 | 0.562 | 2.1 |
+| 1,000 boxes, balls and capsules in a pit | Rubra | 0.625 | 0.614 | 1.0 |
+| | Rapier 0.36.1 | 0.769 | 0.426 | 1.8 |
+| | Jolt 5.7.0 | 1.309 | 0.797 | 1.6 |
+| | Jolt 5.7.0, 2 parts | 2.246 | 1.451 | 1.5 |
+| Net of 900 balls on 1,740 joints | Rubra | 1.157 | 0.676 | 1.7 |
+| | Rapier 0.36.1 | 0.404 | 0.236 | 1.7 |
+| | Jolt 5.7.0 | 0.525 | 0.303 | 1.7 |
+| | Jolt 5.7.0, 2 parts | 1.014 | 0.603 | 1.7 |
+
+Milliseconds for a step, measured as above. **On four threads Rubra loses all three to Rapier**, and a heap of 1,000 boxes takes it longer than on one thread. How far the joints of the net came
+apart is as in the table of joints, but in Rubra on four threads, where it is 390.2 mm.
+
+**Flat figures** are of `flat_figures.blood`: 100 paper people of 10 pieces on bones that walk, 16 lamps that go around of which 4 throw shadows, and 50 walls, in 2560 by 1440 dots. The pieces
+are stiff, so nothing bends. **Rubra is alone here:** the sprites of Bevy 0.20.1 have neither bones nor lamps, and no other rival here draws flat pictures. A frame takes 1.56 ms, the middle of
+three runs on 31 December 2026 on a MacBook with an M5.
 
 **Rays** are 20,000 from all sides, sixty times over and the best of those, at the heap of 1,000 boxes, right after a step in which all of them moved. Rubra and Rapier also tell which way is out where a ray hits, and Jolt only
 how far it is. That all three hit as often and as far away on average shows that they did the same work.
