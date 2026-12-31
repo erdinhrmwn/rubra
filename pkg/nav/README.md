@@ -89,7 +89,8 @@ A way bends only at corners. `ray` says how far one gets in a straight line, and
 ### Let a crowd walk
 
 A `Crowd` follows ways, and each of it keeps clear of the others and of walls. Who has arrived steps aside for those who still walk. `step` moves them. A game that moves them itself
-calls `steer`, reads `wanted`, and says with `put` where they got to.
+calls `steer`, reads `wanted`, and says with `put` where they got to. At most 40 search for their way in one step: of a crowd that is sent off together, the others set off in the
+steps after it.
 
 <!-- at hand: map: rubra.nav.Map, door: math.Vec3 -->
 ```blood

@@ -208,7 +208,8 @@ Says where somebody is and how fast they are, when something else than the crowd
 pub fn Crowd.send(mut crowd: Crowd, who: u64, goal: math.Vec3)
 ```
 
-Sends somebody to a place. They find their way at the next step.
+Sends somebody to a place. They find their way at the next step, or, when more than 40 search at once,
+one of the steps after it, and stand until then.
 
 ## Crowd.look_again
 
