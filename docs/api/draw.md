@@ -266,6 +266,8 @@ pub struct Frame {
     pub has_sky: bool
     /// The picture of the sky, if it is one.
     pub sky: Option<ImageId>
+    /// How many things are not drawn for the eye, as they are behind what hides.
+    pub left_out: u64
 }
 ```
 
@@ -315,6 +317,37 @@ pub fn Picture.end_hand(mut picture: Picture)
 ```
 
 What comes now lies in the world again.
+
+## hiding_box
+
+```blood
+pub fn hiding_box(mesh: rubra.model.Mesh) -> Option<rubra.model.Extent>
+```
+
+The largest box that hides as much as a mesh does: its own box, when the mesh is closed and fills it, such
+as a wall or a crate. Others have none.
+
+## Picture.hides_box
+
+```blood
+pub fn Picture.hides_box(
+    mut picture: Picture,
+    box: rubra.model.Extent,
+    placing: rubra.core.Placing = rubra.core.Placing {},
+)
+```
+
+Names a box that nothing is seen through, in this frame, such as the walls of a house. It has to lie
+within what is drawn there.
+
+## Picture.hides_terrain
+
+```blood
+pub fn Picture.hides_terrain(mut picture: Picture, terrain: Terrain)
+```
+
+Names land that hides what is behind its hills, in this frame. Call it once the eye looks from where the
+picture is taken: from below the land, or after the eye has moved, it hides nothing.
 
 ## ImageId
 

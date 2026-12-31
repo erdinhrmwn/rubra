@@ -49,6 +49,9 @@ pub struct Frame {
     pub has_sky: bool
     /// The picture of the sky, if it is one.
     pub sky: Option<ImageId>
+    /// How many things are not drawn for the eye, as they are behind what hides.
+    pub left_out: u64
+    priv depths: Depths
     priv chosen: Vec<Lamp>
     /// The first tile of each lamp that throws shadows.
     priv tiles: Vec<Option<u64>>
@@ -78,6 +81,8 @@ pub fn Frame.new() -> Frame {
         shadow_layers: LEAST_LAYERS_OF_SHADOWS
         has_sky: false
         sky: .None
+        left_out: 0
+        depths: Depths {}
         chosen: []
         tiles: []
         by_distance: []
@@ -155,15 +160,24 @@ pub fn Picture.lay_out(picture: Picture, mut frame: Frame, wide: u64, high: u64)
     push_tiles(mut frame.globals, tiles, shadows.strength)
     push_surroundings(mut frame.globals, picture)
 
-    lay_out_things(mut frame.solids, picture, false, { middle, radius => is_within(planes, middle, radius) })
+    let looking = Looking { sight, near: picture.eye.near }
+    draw_hiders(mut frame.depths, picture, looking)
+    frame.left_out = lay_out_things(
+        mut frame.solids, picture, false, frame.depths, looking,
+        { middle, radius => is_within(planes, middle, radius) },
+    )
     for piece in picture.pieces {
         let material = piece.material.to_u64()
         if !is_simple(picture.materials[material].states) { continue }
         if !is_within(planes, piece.middle, piece.radius) { continue }
+        if is_hidden(frame.depths, looking, piece.middle, piece.radius) {
+            frame.left_out += 1
+            continue
+        }
         let order = Order { mesh: .None, material, level: 0, first: piece.first, count: piece.count }
         frame.solids.orders.push(order)
     }
-    lay_out_see_through(mut frame, picture, planes, sight)
+    lay_out_see_through(mut frame, picture, planes, looking)
     lay_out_shadows(mut frame, picture, layers, tiles, has_shadows)
 }
 
@@ -210,9 +224,12 @@ priv fn lay_out_things(
     mut batch: Batch,
     picture: Picture,
     only_shadows: bool,
+    depths: Depths,
+    looking: Looking,
     is_wanted: (math.Vec3, f32) -> bool,
-) {
+) -> u64 {
     clear_batch(mut batch)
+    let hidden: u64 = 0
     for mesh in 0..picture.meshes.len() {
         let kept: view KeptMesh = picture.meshes[mesh]
         if kept.triangles.is_empty() { continue }
@@ -230,6 +247,11 @@ priv fn lay_out_things(
                 } else {
                     let (middle, radius) = ball_of(thing, ball_in(kept, crowd, i))
                     if !is_wanted(middle, radius) { continue }
+                    // What is hidden still throws a shadow.
+                    if !only_shadows && is_hidden(depths, looking, middle, radius) {
+                        hidden += 1
+                        continue
+                    }
                 }
                 push_all(mut batch.things, thing)
                 batch.poses.push(pose_in(kept, crowd, i))
@@ -240,11 +262,13 @@ priv fn lay_out_things(
             batch.orders.push(Order { mesh: .Some(mesh), material, level, first, count })
         }
     }
+    hidden
 }
 
 /// Sorts what is seen through, the furthest first, and puts things together that follow each other and are
 /// alike.
-priv fn lay_out_see_through(mut frame: Frame, picture: Picture, planes: [math.Vec4; 6], sight: Sight) {
+priv fn lay_out_see_through(mut frame: Frame, picture: Picture, planes: [math.Vec4; 6], looking: Looking) {
+    let sight = looking.sight
     clear_batch(mut frame.see_through)
     frame.waiting.clear()
     frame.by_distance.clear()
@@ -258,7 +282,13 @@ priv fn lay_out_see_through(mut frame: Frame, picture: Picture, planes: [math.Ve
             for i in 0..things.len() / NUMBERS_OF_THING {
                 let thing = things[i * NUMBERS_OF_THING..(i + 1) * NUMBERS_OF_THING]
                 let (middle, radius) = ball_of(thing, ball_in(kept, crowd, i))
-                if !is_held(thing) && !is_within(planes, middle, radius) { continue }
+                if !is_held(thing) {
+                    if !is_within(planes, middle, radius) { continue }
+                    if is_hidden(frame.depths, looking, middle, radius) {
+                        frame.left_out += 1
+                        continue
+                    }
+                }
                 let level = kept.crowds[crowd].level
                 let one = Waiting { mesh: .Some(mesh), crowd, material, level, first: i, count: 1 }
                 let is_on_top = !picture.materials[material].states.is_hidden
@@ -270,6 +300,10 @@ priv fn lay_out_see_through(mut frame: Frame, picture: Picture, planes: [math.Ve
         let material = piece.material.to_u64()
         if is_simple(picture.materials[material].states) { continue }
         if !is_within(planes, piece.middle, piece.radius) { continue }
+        if is_hidden(frame.depths, looking, piece.middle, piece.radius) {
+            frame.left_out += 1
+            continue
+        }
         let (first, count) = (piece.first, piece.count)
         let one = Waiting { mesh: .None, crowd: 0, material, level: 0, first, count }
         let is_on_top = !picture.materials[material].states.is_hidden
