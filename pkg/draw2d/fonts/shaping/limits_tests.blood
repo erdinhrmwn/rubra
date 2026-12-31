@@ -1,0 +1,116 @@
+/// Fonts whose rules are made to never end. A font from anywhere may be refused or miss a sign, and may not
+/// stop a game.
+namespace rubra.draw2d
+
+test "draw2d.fonts: PostScript settings that lie far behind the file are refused" {
+    let cff = postscript_table([[14], program([.Sign(14)])], [], [[11]])
+    // The settings say where their routines are: here with a number that is larger than any place.
+    let said: [u8; 6] = [29, 0, 0, 0, 6, 19]
+    let far: [u8; 6] = [30, 0x1B, 0x99, 0x9F, 19, 139]
+    let changed = false
+    for i in 0..cff.len() - 5 {
+        if cff[i..i + 6] != said { continue }
+        for k in 0..6 { cff[i + k] = far[k] }
+        changed = true
+    }
+    assert changed
+    assert (try postscript_font(cff, 2)) is .Err(_)
+}
+
+/// A table of rules for Latin letters with one group, `liga`, that names `count` rules, which are all the
+/// bytes `rule`.
+priv fn many_rules(count: i64, rule: Vec<u8>) -> Vec<u8> {
+    let scripts = shorts([1])
+    scripts.push_bytes("latn")
+    put_shorts(mut scripts, [8, 4, 0, 0, 0xFFFF, 1, 0])
+    let features = shorts([1])
+    features.push_bytes("liga")
+    put_shorts(mut features, [8, 0, count])
+    for i in 0..count { put_short(mut features, i) }
+    let rules = shorts([count])
+    for _ in 0..count { put_short(mut rules, 2 + count * 2) }
+    rules.push_bytes(rule)
+    with_pieces([1, 0], [scripts, features, rules])
+}
+
+priv fn ruled_font(move table: Vec<u8>) -> Fonts fails { FontRefused } {
+    let made = made_with("abfi")
+    made.tables.push(("GSUB", table))
+    Fonts.of(made_font(made)?)
+}
+
+test "draw2d.fonts: rules with 65,535 empty parts do not hold up the reading of a font" {
+    // The places of the parts lie behind the table, where all is 0.
+    let fonts = ruled_font(many_rules(30_000, shorts([1, 0, 0xFFFF])))?
+    assert numbers_of(Layout.of(fonts, "ab")) == [1, 2]
+}
+
+test "draw2d.text-layout: a rule with 65,535 empty choices for each letter ends" {
+    // By the letters around: every `a` has a set of 65,535 rules, none of which is there.
+    let around = laid_out([.N(1), .At(0), .N(1), .At(1)], [letters_listed([1]), shorts([0xFFFF])])
+    let fonts = ruled_font(many_rules(20, with_pieces([5, 0, 1], [around])))?
+    assert numbers_of(Layout.of(fonts, "a".repeat(20_000))).len() == 20_000
+}
+
+test "draw2d.text-layout: 65,535 ligatures without a letter end" {
+    // Each `a` begins a set of 65,535 ligatures, all of which lie behind the table.
+    let joining = laid_out([.N(1), .At(0), .N(1), .At(1)], [letters_listed([1]), shorts([0xFFFF])])
+    let fonts = ruled_font(many_rules(20, with_pieces([4, 0, 1], [joining])))?
+    assert numbers_of(Layout.of(fonts, "a".repeat(20_000))).len() == 20_000
+}
+
+/// A rule that puts `count` of the letter `into` in the place of the letter `from`.
+priv fn splitting_rule(from: i64, into: i64, count: u64) -> Vec<u8> {
+    let pieces = shorts([count.to_i64()])
+    for _ in 0..count { put_short(mut pieces, into) }
+    let part = laid_out([.N(1), .At(0), .N(1), .At(1)], [letters_listed([from]), pieces])
+    with_pieces([2, 0, 1], [part])
+}
+
+/// A rule that makes the letter `into` of 64 times the letter `of`.
+priv fn joining_rule(of: i64, into: i64) -> Vec<u8> {
+    let choice = shorts([into, 64])
+    for _ in 0u64..63 { put_short(mut choice, of) }
+    let set = with_pieces([1], [choice])
+    let part = laid_out([.N(1), .At(0), .N(1), .At(1)], [letters_listed([of]), set])
+    with_pieces([4, 0, 1], [part])
+}
+
+/// A table with these rules in one group, in their order.
+priv fn rules_in_order(rules: Vec<Vec<u8>>) -> Vec<u8> {
+    let count = rules.len().to_i64()
+    let scripts = shorts([1])
+    scripts.push_bytes("latn")
+    put_shorts(mut scripts, [8, 4, 0, 0, 0xFFFF, 1, 0])
+    let features = shorts([1])
+    features.push_bytes("liga")
+    put_shorts(mut features, [8, 0, count])
+    for i in 0..count { put_short(mut features, i) }
+    with_pieces([1, 0], [scripts, features, with_pieces([count], rules)])
+}
+
+test "draw2d.text-layout: a font that makes thousands of letters of one is held to a few" {
+    let fonts = ruled_font(rules_in_order([splitting_rule(1, 2, 2_000), splitting_rule(2, 1, 2_000)]))?
+    let layout = Layout.of(fonts, "a".repeat(10))
+    assert layout.letters.len() >= 10 && layout.letters.len() <= 1_000
+}
+
+test "draw2d.text-layout: letters that are parted and joined over and over do not stop the game" {
+    let rules: Vec<Vec<u8>> = []
+    for _ in 0u64..8 {
+        rules.push(splitting_rule(1, 2, 64))
+        rules.push(joining_rule(2, 1))
+    }
+    let fonts = ruled_font(rules_in_order(rules))?
+    assert numbers_of(Layout.of(fonts, "a")) == [1]
+}
+
+test "draw2d.text-layout: a widest line that is endless or no number is as none" {
+    let fonts = Fonts.of(made_font(made_with("ab "))?)
+    let free = Layout.of(fonts, "ab\na", TextStyle { align: .Right })
+    for widest in [std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.NAN] {
+        let layout = Layout.of(fonts, "ab\na", TextStyle { align: .Right, widest: .Some(widest) })
+        assert layout.lines.len() == 2 && layout.letters.len() == 3
+        for i in 0..3 { assert layout.letters[i].place == free.letters[i].place }
+    }
+}
