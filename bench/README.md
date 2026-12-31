@@ -33,6 +33,9 @@ processor changes its times in physics by less than 1.5%. The tables of joints, 
 like that. In the other tables the programs in Rust were built for every Mac with Apple silicon as well, as Cargo did not see their setting. Rapier steps the net of balls within 0.5% of the same
 time either way.
 
+**Rubble** is the scene `4000 boxes that fall over`: made as the heap of 1,000 is, with 40 layers. It leans and falls while the clock runs, so that most of what touches has gaps
+and keeps changing. It was added because no other scene shows that, and its times are in the table of [ROADMAP.md](../ROADMAP.md).
+
 **What is not:** how often an engine goes over its contacts. Each keeps what it comes with. Jolt is shown a second time with each step in two parts, as its tall towers fall otherwise. They
 also fell with its own damping, with sharp edges and, from 40 boxes on, with four times as many rounds. So the last column counts as much as the
 time: an engine that lets a tower fall has done less work, or other work.

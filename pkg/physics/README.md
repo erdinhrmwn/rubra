@@ -374,6 +374,7 @@ which measures it again. The delta is how much longer the rival takes; below 10%
 | Tower of 20 boxes | 0.004 | 0.008 | +100% | 0.011, falls | +175% |
 | Tower of 40 boxes | 0.008 | 0.014 | +75% | 0.022, falls | +175% |
 | Heap of 1,000 boxes | 0.229 | 0.354 | +55% | 0.776 | +239% |
+| 4,000 boxes that fall over | 3.893 | 1.843 | -53% | 7.422 | +91% |
 | 1,000 balls in a pit | 0.476 | 0.533 | +12% | 1.040 | +118% |
 | 1,000 capsules in a pit | 0.599 | 0.672 | +12% | 1.376 | +130% |
 | 1,000 of all three in a pit | 0.619 | 0.768 | +24% | 1.313 | +112% |
@@ -382,6 +383,8 @@ which measures it again. The delta is how much longer the rival takes; below 10%
 | 1,000 hulls of 16 corners in a pit | 1.004 | 1.076 | +7% | 1.824 | +82% |
 | 1,000 compounds of two boxes in a pit | 1.111 | 1.166 | +5% | 1.742 | +57% |
 | A ray at that heap, in nanoseconds | 185 | 203 | +10% | 286 | +55% |
+
+The 4,000 boxes were added and measured on 31 December 2026. **There Rubra loses to Rapier.**
 
 What was not compared: many threads.
 

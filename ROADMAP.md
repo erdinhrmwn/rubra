@@ -16,6 +16,7 @@ Measured on 30 December 2026 on a MacBook with an M5, with Blood 0.0.28, one thr
 | Tower of 20 boxes | 0.004 | 0.008 | 0.011, falls | 0.017 |
 | Tower of 40 boxes | 0.008 | 0.014 | 0.022, falls | 0.034, falls |
 | Heap of 1,000 boxes | 0.229 | 0.354 | 0.776 | 1.169 |
+| 4,000 boxes that fall over | 3.893 | 1.843 | 7.422 | 8.942 |
 | 1,000 balls in a pit | 0.476 | 0.533 | 1.040 | 1.960 |
 | 1,000 capsules in a pit | 0.599 | 0.672 | 1.376 | 2.385 |
 | 1,000 of all three in a pit | 0.619 | 0.768 | 1.313 | 2.244 |
@@ -23,6 +24,8 @@ Measured on 30 December 2026 on a MacBook with an M5, with Blood 0.0.28, one thr
 | 1,000 cylinders in a pit | 1.221 | 1.405 | 2.092 | 3.896 |
 | 1,000 hulls of 16 corners in a pit | 1.004 | 1.076 | 1.824 | 3.446 |
 | 1,000 compounds of two boxes in a pit | 1.111 | 1.166 | 1.742 | 3.172 |
+
+The 4,000 boxes were added and measured on 31 December 2026, and there Rubra is behind Rapier.
 
 "Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
 about large scenes on all cores.
