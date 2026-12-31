@@ -3565,12 +3565,18 @@ The picture of an order.
 ## sheet_shader
 
 ```blood
-pub fn sheet_shader(piece: str = "", is_masked: bool = false, is_shape: bool = false) -> str
+pub fn sheet_shader(
+    piece: str = "",
+    is_masked: bool = false,
+    is_shape: bool = false,
+    is_plain: bool = false,
+) -> str
 ```
 
 The shader for everything on a sheet: `see` and `paint`. What comes out is light that is made less by how
 solid it is. `piece` is a shader of the game, or nothing. It `is_masked` when it only paints where a mask
-says, and `is_shape` when it paints that mask.
+says, and `is_shape` when it paints that mask. `is_plain` is for a sheet of which `Sheet.is_plain` says
+so.
 
 ## Sheet.path
 
@@ -3849,6 +3855,14 @@ pub fn Sheet.triangles(
 
 Draws triangles with a colour for each corner. `uvs` say where in the picture each corner lies, from 0 to
 1, and may be left out without one.
+
+## Sheet.is_plain
+
+```blood
+pub fn Sheet.is_plain(sheet: Sheet) -> bool
+```
+
+Whether no box on it is round or a frame, for the package that draws: see `sheet_shader`.
 
 ## Sheet.kept_orders
 
