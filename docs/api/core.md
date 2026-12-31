@@ -931,6 +931,38 @@ pub layer Files.Memory(files: MemoryFiles): Files {
 
 The service for files, out of memory.
 
+## Flight
+
+```blood
+@derive(Copy)
+pub struct Flight {
+    /// How much of its speed is left.
+    pub left: f32
+    /// How many seconds of its first speed it went, which is also what a pull such as gravity adds to its
+    /// speed.
+    pub went: f32
+    /// How much of a pull is added to its place.
+    pub fell: f32
+}
+```
+
+What some seconds do to anything that flies.
+
+## flight_for
+
+```blood
+pub fn flight_for(drag: f32, seconds: f32) -> Flight
+```
+
+The exact answer for a drag that grows with the speed, dv/dt = gravity - drag * v. Small steps and large
+ones therefore lead to the same place.
+
+```blood
+let flight = rubra.core.flight_for(drag, seconds)
+place = place.add(speed.scale(flight.went)).add(gravity.scale(flight.fell))
+speed = speed.scale(flight.left).add(gravity.scale(flight.went))
+```
+
 ## derive_properties
 
 ```blood

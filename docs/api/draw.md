@@ -1294,6 +1294,31 @@ pub struct ImageUse {
 
 How a picture lies on a thing, for the card.
 
+## SAMPLERS_THAT_SMOOTH
+
+```blood
+pub const SAMPLERS_THAT_SMOOTH: u64 = 9
+```
+
+So many samplers of a card come before those that leave dots as squares.
+
+## ImageUse.sampler
+
+```blood
+pub fn ImageUse.sampler(use: ImageUse) -> u64
+```
+
+The number of the sampler of a card that looks into a picture in this way: 3 ways to the right times 3
+below, then the same once more with dots that stay squares.
+
+## count_of_sizes
+
+```blood
+pub fn count_of_sizes(wide: u64, high: u64) -> u64
+```
+
+How often a picture can be halved until it is one dot, and the picture itself.
+
 ## PicturesUsed
 
 ```blood
@@ -2656,6 +2681,15 @@ pub fn Picture.colour_behind(picture: Picture) -> rubra.core.Colour
 ```
 
 The colour that is there before anything is drawn: that of a plain sky, and black below any other.
+
+## Picture.light_behind
+
+```blood
+pub fn Picture.light_behind(picture: Picture, has_holes: bool) -> math.Vec4
+```
+
+The light that a picture is cleared with before anything is drawn. Only one with holes, which goes into a
+target, can be seen through where nothing is.
 
 ## Spread
 
