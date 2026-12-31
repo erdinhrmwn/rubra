@@ -159,7 +159,7 @@ A line is ticked when everything in it can be done and a test would fail without
       sharpening, reflections, smoothing
 - [x] `draw2d.software` 4: the same picture worked out on the CPU, for tests
 - [x] `draw2d.bones` 16: flat figures with bones: pictures that hang on them or bend with them, clothes to change, reaching, and movements that fade into one another
-- [ ] `draw2d.lights` 16: lamps in a flat world, with shadows behind walls and tiles, and maps for normals
+- [x] `draw2d.lights` 16: lamps in a flat world, with shadows behind walls and tiles, and maps for normals
 
 ## Sound
 - [x] `audio.wav` 5: WAV with 8 to 32 bits and floats, 1 to 8 channels

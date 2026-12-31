@@ -1,0 +1,127 @@
+/// The shaders of light: the one quad over everything, and the one of bumpy pictures. The card, the CPU and
+/// the browser all run them as they are.
+namespace rubra.draw2d
+
+/// What both have: the light at a place. The numbers begin at `seen.numbers.x`: the count of lamps, the
+/// ambient light, then four times four numbers for each lamp.
+priv const LIGHT_COMMON: str = """
+fn near_of(table: u32, way: u32) -> f32 {
+    let four = numbers_of_corners[table + way / 4u];
+    return four[way % 4u];
+}
+
+// How much of what is `far` away in the direction `turn`, counted in directions, is lit.
+fn lit_way(table: u32, turn: f32, far: f32) -> f32 {
+    let low = floor(turn);
+    let part = turn - low;
+    let way = u32(i32(low) + 1024) % 512u;
+    let one = near_of(table, way);
+    let two = near_of(table, (way + 1u) % 512u);
+    // Within one wall the distance can be read between two directions.
+    if abs(one - two) <= 0.1 * max(one, two) {
+        return select(0.0, 1.0, (far - 0.5) * mix(one, two, part) < 1.0);
+    }
+    let first = select(0.0, 1.0, (far - 0.5) * one < 1.0);
+    let second = select(0.0, 1.0, (far - 0.5) * two < 1.0);
+    return mix(first, second, part);
+}
+
+// Behind walls 0, in front of them 1, and in between at the edge of a shadow. A larger lamp has softer edges,
+// more so the further a dot is behind its wall.
+fn shadow_at(table: u32, way: vec2f, far: f32, soft: f32) -> f32 {
+    let turn = atan2(way.y, way.x) * 81.48733;
+    if soft <= 0.0 { return lit_way(table, turn, far); }
+    let around = soft / max(far, 1.0) * 81.48733;
+    let low = u32(i32(floor(turn - around)) + 1024) % 512u;
+    let high = u32(i32(floor(turn + around)) + 1024) % 512u;
+    let mid = u32(i32(floor(turn)) + 1024) % 512u;
+    let near = max(near_of(table, mid), max(near_of(table, low), near_of(table, high)));
+    if near <= 0.0 { return 1.0; }
+    let wall = 1.0 / near;
+    let spread = min(soft * max(far - wall, 0.0) / (max(wall, 1.0) * max(far, 1.0)), 0.3) * 81.48733;
+    var sum = 0.0;
+    for (var i = -2; i <= 2; i++) {
+        sum += lit_way(table, turn + f32(i) * 0.5 * spread, far);
+    }
+    return sum * 0.2;
+}
+
+// What a lamp gives to a dot that lies flat, without its colour.
+fn reaching(first: u32, at: vec2f) -> f32 {
+    let place = numbers_of_corners[first];
+    let cone = numbers_of_corners[first + 2u];
+    let table = numbers_of_corners[first + 3u].x;
+    let way = at - place.xy;
+    let far = length(way);
+    if far >= place.z { return 0.0; }
+    let part = far / place.z;
+    let fall = (1.0 - part * part) * (1.0 - part * part);
+    let towards = way / max(far, 0.0001);
+    let within = clamp((dot(towards, cone.xy) - cone.z) / max(cone.w - cone.z, 0.0001), 0.0, 1.0);
+    var light = fall * within * within * (3.0 - 2.0 * within);
+    if light <= 0.0 { return 0.0; }
+    if table >= 0.0 {
+        light *= shadow_at(u32(table + 0.5), way, far, numbers_of_corners[first + 1u].w);
+    }
+    return light;
+}
+"""
+
+priv const QUAD_PIECE: str = """
+fn painted(seen: Seen, own: vec4f) -> vec4f {
+    let start = u32(seen.numbers.x + 0.5);
+    let count = u32(numbers_of_corners[start].x + 0.5);
+    var sum = numbers_of_corners[start + 1u].rgb;
+    let at = place_of(seen);
+    for (var i = 0u; i < count; i++) {
+        let first = start + 2u + i * 4u;
+        sum += numbers_of_corners[first + 1u].rgb * reaching(first, at);
+    }
+    return vec4f(behind(seen).rgb * sum, 1.0);
+}
+"""
+
+priv const BUMPS_PIECE: str = """
+// The picture holds the bumps as a colour, so they come out of the card as amounts of light.
+fn as_written(light: f32) -> f32 {
+    if light <= 0.0031308 { return light * 12.92; }
+    return 1.055 * pow(light, 1.0 / 2.4) - 0.055;
+}
+
+// Which way the surface looks on the sheet, as the picture lies there, also turned or mirrored.
+fn normal_at(seen: Seen) -> vec3f {
+    let held = picture_at(seen.uv + vec2f(0.5, 0.0)).rgb;
+    let across = dpdx(seen.uv);
+    let down = dpdy(seen.uv);
+    let turned = across.x * down.y - down.x * across.y;
+    let way = select(-1.0, 1.0, turned >= 0.0);
+    // Where on the sheet the picture's right and its downward side go.
+    let right = normalize(vec2f(down.y, -across.y) * way);
+    let lower = normalize(vec2f(-down.x, across.x) * way);
+    let x = as_written(held.x) * 2.0 - 1.0;
+    let y = as_written(held.y) * 2.0 - 1.0;
+    let z = as_written(held.z) * 2.0 - 1.0;
+    // Green goes up in the picture, so it is against the way down.
+    let flat = right * x - lower * y;
+    return normalize(vec3f(flat, z));
+}
+
+fn painted(seen: Seen, own: vec4f) -> vec4f {
+    let start = u32(seen.numbers.x + 0.5);
+    let count = u32(numbers_of_corners[start].x + 0.5);
+    var flat = numbers_of_corners[start + 1u].rgb;
+    var bumpy = flat;
+    let at = place_of(seen);
+    let normal = normal_at(seen);
+    for (var i = 0u; i < count; i++) {
+        let first = start + 2u + i * 4u;
+        let light = numbers_of_corners[first + 1u].rgb * reaching(first, at);
+        let place = numbers_of_corners[first];
+        let to_lamp = normalize(vec3f(place.xy - at, max(place.w, 0.001)));
+        flat += light;
+        bumpy += light * (max(dot(normal, to_lamp), 0.0) / to_lamp.z);
+    }
+    let ratio = bumpy / max(flat, vec3f(0.0001));
+    return vec4f(own.rgb * min(ratio, vec3f(4.0)), own.a);
+}
+"""

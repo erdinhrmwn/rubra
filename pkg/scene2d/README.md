@@ -138,6 +138,22 @@ let _ = stage.play(hero, "jump", false, true)
 
 Its movements are found by their names: "stand", "walk", "run", "duck", "jump", "fall", "hang", "slide" and "fly". `stage.puppetry` has the pose of each one, to reach for something after a step with `FlatFigure.reach`.
 
+### Light it
+
+Lamps have a place on the stage like anything else. Their shadows fall behind the solid tiles of maps and behind fixed bodies, so there is nothing to tell them about walls.
+
+<!-- at hand: mut stage: rubra.scene2d.Stage, camera: rubra.draw2d.Camera, mut sheet: rubra.draw2d.Sheet, at: math.Vec2 -->
+```blood
+// Reach, height and softness are in metres here.
+let lamp = rubra.draw2d.FlatLamp { reach: 8.0, height: 1.0, softness: 0.15 }
+let _ = stage.add_lamp(at, lamp)
+// In each frame, in place of `draw`:
+stage.draw_lit(camera, mut sheet, rubra.core.Colour.new(50, 50, 80))
+sheet.text("Score 120", math.Vec2.new(12.0, 12.0), 24.0, rubra.core.Colour.WHITE)
+```
+
+A lamp goes along with what it hangs on, see `hang`. Files of levels have no word for lamps: add them in the program.
+
 ### Build the land of tiles
 
 A map is drawn and stood upon from one place. Write it as it looks, and get told where all other marks are:

@@ -1,0 +1,269 @@
+/// Lamps in a flat world, on the card and on the CPU, against rays and formulas that are worked out here.
+namespace rubra.metal
+
+priv const LIT_WIDE: u64 = 160
+priv const LIT_HIGH: u64 = 120
+/// So many dots from a wall or the edge of a shadow are not judged, as edges are soft over about this much.
+priv const EDGE_OF_SHADOW: f32 = 4.0
+
+priv fn dot_at(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+
+/// Whether the straight way between two places crosses a wall that is longer at both ends by `more`.
+priv fn crosses(from: math.Vec2, to: math.Vec2, wall: rubra.draw2d.Wall, more: f32) -> bool {
+    let along = wall.to.sub(wall.from)
+    let long = along.length()
+    if !(long + 2.0 * more > 0.0) { return false }
+    let out = along.scale(more / long)
+    let (a, b) = (wall.from.sub(out), wall.to.add(out))
+    let way = to.sub(from)
+    let edge = b.sub(a)
+    let across = way.x * edge.y - way.y * edge.x
+    if std.f32.abs(across) < 0.000001 { return false }
+    let gap = a.sub(from)
+    let part = (gap.x * edge.y - gap.y * edge.x) / across
+    let along_wall = (gap.x * way.y - gap.y * way.x) / across
+    part >= 0.0 && part <= 1.0 && along_wall >= 0.0 && along_wall <= 1.0
+}
+
+priv fn is_at_wall(place: math.Vec2, walls: Vec<rubra.draw2d.Wall>) -> bool {
+    for wall in walls {
+        let way = wall.to.sub(wall.from)
+        let part = std.f32.clamp(place.sub(wall.from).dot(way) / way.dot(way), 0.0, 1.0)
+        if wall.from.add(way.scale(part)).distance(place) < EDGE_OF_SHADOW { return true }
+    }
+    false
+}
+
+/// What a lamp gives to a flat dot without any wall.
+priv fn falls(lamp: rubra.draw2d.FlatLamp, at: math.Vec2) -> f32 {
+    let part = std.f32.min(lamp.place.distance(at) / lamp.reach, 1.0)
+    (1.0 - part * part) * (1.0 - part * part) * lamp.strength
+}
+
+/// Whether walls cross the ways from a lamp to a dot and to both sides of it: all, some or none.
+priv fn hidden_ways(light: rubra.draw2d.Light, from: math.Vec2, to: math.Vec2) -> u64 {
+    let way = to.sub(from).normalize_or_zero()
+    let aside = dot_at(-way.y, way.x).scale(EDGE_OF_SHADOW)
+    let count: u64 = 0
+    for end in [to.sub(aside), to, to.add(aside)] {
+        if light.walls.any({ wall => crosses(from, end, wall, 0.0) }) { count += 1 }
+    }
+    count
+}
+
+/// The light of the white sheet at a dot, or nothing where the edge of a shadow is too close to tell.
+priv fn by_rays(light: rubra.draw2d.Light, at: math.Vec2) -> Option<f32> {
+    if is_at_wall(at, light.walls) { return .None }
+    let sum: f32 = 0.0
+    for lamp in light.lamps {
+        let ways = hidden_ways(light, lamp.place, at)
+        if ways == 3 { continue }
+        if ways > 0 { return .None }
+        sum += falls(lamp, at)
+    }
+    .Some(std.f32.min(sum, 1.0))
+}
+
+priv fn hard_lamp(x: f32, y: f32, strength: f32) -> rubra.draw2d.FlatLamp {
+    rubra.draw2d.FlatLamp { place: dot_at(x, y), strength, reach: 220.0, softness: 0.0 }
+}
+
+/// A sheet that is all white and lit by this.
+priv fn white_in(light: rubra.draw2d.Light) -> rubra.draw2d.Sheet {
+    let sheet = rubra.draw2d.Sheet.new(LIT_WIDE.to_f32(), LIT_HIGH.to_f32())
+    sheet.begin_light(light)
+    sheet.fill(rubra.core.Colour.WHITE)
+    sheet.end_light()
+    sheet
+}
+
+priv fn dark_light() -> rubra.draw2d.Light { rubra.draw2d.Light { ambient: rubra.core.Colour.BLACK } }
+
+test "draw2d.lights: 5 lamps throw the shadows of 30 slanted walls where rays say, on card and CPU" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let chance = rubra.core.Random.new(5)
+        let light = dark_light()
+        for _ in 0..30 {
+            let middle = dot_at(chance.between(0.0, 160.0), chance.between(0.0, 120.0))
+            let (sine, cosine) = std.f32.sin_cos(chance.between(0.0, std.f32.TAU))
+            let half = dot_at(cosine, sine).scale(chance.between(4.0, 14.0))
+            light.walls.push(rubra.draw2d.Wall { from: middle.sub(half), to: middle.add(half) })
+        }
+        for (x, y) in [(20.0f32, 20.0f32), (140.0, 25.0), (80.0, 60.0), (25.0, 100.0), (135.0, 95.0)] {
+            light.lamps.push(hard_lamp(x, y, 0.3))
+        }
+        let (judged, shaded) = (0u64, 0u64)
+        for shot in shots_of(mut two, white_in(light), LIT_WIDE, LIT_HIGH, 3)? {
+            for y in 0..LIT_HIGH / 5 {
+                for x in 0..LIT_WIDE / 5 {
+                    let at = dot_at((x * 5).to_f32() + 0.5, (y * 5).to_f32() + 0.5)
+                    let .Some(wanted) = by_rays(light, at) else { continue }
+                    let seen = light_at(shot, x * 5, y * 5)
+                    assert is_close(seen, wanted, 0.03)
+                    judged += 1
+                    let open: f32 = 0.0
+                    for lamp in light.lamps { open += falls(lamp, at) }
+                    if wanted < std.f32.min(open, 1.0) - 0.1 { shaded += 1 }
+                }
+            }
+        }
+        // Both pictures are judged, and there is much shadow in them.
+        assert judged > 300 && shaded > 100
+        two.card.close()
+    }
+}
+
+test "draw2d.lights: two lamps add up, each with its colour, and soft shadows have soft edges" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let light = dark_light()
+        light.lamps.push(rubra.draw2d.FlatLamp {
+            colour: rubra.core.Colour.new(255, 0, 0)
+            ..hard_lamp(20.0, 60.0, 0.6)
+        })
+        light.lamps.push(rubra.draw2d.FlatLamp {
+            colour: rubra.core.Colour.new(0, 255, 0)
+            ..hard_lamp(140.0, 60.0, 0.6)
+        })
+        for shot in shots_of(mut two, white_in(light), LIT_WIDE, LIT_HIGH)? {
+            let seen = shot.at(50, 60).to_light()
+            assert is_close(seen.x, falls(light.lamps[0], dot_at(50.5, 60.5)), 0.02)
+            assert is_close(seen.y, falls(light.lamps[1], dot_at(50.5, 60.5)), 0.02) && seen.z < 0.01
+        }
+
+        // A large lamp: between light and shadow behind a wall lie many steps.
+        let soft = dark_light()
+        soft.walls.push(rubra.draw2d.Wall { from: dot_at(60.0, 0.0), to: dot_at(60.0, 60.0) })
+        soft.lamps.push(rubra.draw2d.FlatLamp { softness: 12.0, ..hard_lamp(20.0, 60.0, 1.0) })
+        for shot in shots_of(mut two, white_in(soft), LIT_WIDE, LIT_HIGH, 3)? {
+            let between: u64 = 0
+            for y in 0..LIT_HIGH {
+                let at = dot_at(140.5, y.to_f32() + 0.5)
+                let part = light_at(shot, 140, y) / falls(soft.lamps[0], at)
+                if part > 0.15 && part < 0.85 { between += 1 }
+            }
+            assert between > 8 && light_at(shot, 140, 20) < 0.01
+            assert is_close(light_at(shot, 140, 110), falls(soft.lamps[0], dot_at(140.5, 110.5)), 0.02)
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.lights: a cone only lights what lies within it" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let light = dark_light()
+        // Downwards to the right by an eighth of a turn, and 1 radian wide.
+        let cone = rubra.draw2d.Cone { way: std.f32.PI / 4.0, wide: 1.0, soft: 0.05 }
+        light.lamps.push(rubra.draw2d.FlatLamp { cone: .Some(cone), ..hard_lamp(20.0, 20.0, 1.0) })
+        for shot in shots_of(mut two, white_in(light), LIT_WIDE, LIT_HIGH)? {
+            assert is_close(light_at(shot, 60, 60), falls(light.lamps[0], dot_at(60.5, 60.5)), 0.02)
+            assert light_at(shot, 70, 25) < 0.01 && light_at(shot, 25, 70) < 0.01
+            assert light_at(shot, 5, 5) < 0.01
+        }
+        two.card.close()
+    }
+}
+
+test "draw2d.lights: a lamp in a wall or a box does not go wrong, and nothing drawn stays dark" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let light = dark_light()
+        // A box around the lamp: light within, none outside.
+        let corners = [dot_at(40.0, 30.0), dot_at(100.0, 30.0), dot_at(100.0, 90.0), dot_at(40.0, 90.0)]
+        for i in 0..4u64 {
+            light.walls.push(rubra.draw2d.Wall { from: corners[i], to: corners[(i + 1) % 4] })
+        }
+        light.lamps.push(hard_lamp(70.0, 60.0, 1.0))
+        for shot in shots_of(mut two, white_in(light), LIT_WIDE, LIT_HIGH)? {
+            assert light_at(shot, 90, 80) > 0.5
+            assert light_at(shot, 120, 60) < 0.01 && light_at(shot, 20, 10) < 0.01
+        }
+        // On one of those walls it lights to both sides.
+        light.lamps[0].place = dot_at(100.0, 60.0)
+        for shot in shots_of(mut two, white_in(light), LIT_WIDE, LIT_HIGH, 3)? {
+            assert light_at(shot, 110, 60) > 0.5 && light_at(shot, 90, 60) > 0.5
+        }
+        // Nothing was drawn, so there is nothing to light; and without lamps only the light all around.
+        let sheet = rubra.draw2d.Sheet.new(LIT_WIDE.to_f32(), LIT_HIGH.to_f32())
+        sheet.begin_light(light)
+        sheet.end_light()
+        for shot in shots_of(mut two, sheet, LIT_WIDE, LIT_HIGH)? { assert light_at(shot, 90, 60) == 0.0 }
+        let grey = rubra.core.Colour.new(128, 128, 128)
+        let plain = rubra.draw2d.Light { ambient: grey }
+        for shot in shots_of(mut two, white_in(plain), LIT_WIDE, LIT_HIGH)? {
+            assert is_close(light_at(shot, 90, 60), grey.to_light().x, 0.01)
+        }
+        two.card.close()
+    }
+}
+
+/// The way that every dot of the bumpy picture looks, as to the right, up and to the eye.
+priv const LOOKS_TO: math.Vec3 = math.Vec3 { x: 0.48, y: 0.6, z: 0.64 }
+
+priv fn byte_of_part(part: f32) -> u8 { std.f32.round((part + 1.0) * 127.5).to_u8() }
+
+/// A picture of 20 by 20 dots of one grey that all look the same way.
+priv fn bumpy_square(mut sheet: rubra.draw2d.Sheet) -> rubra.draw2d.ImageId {
+    let grey = rubra.draw2d.Dots.new(20, 20, rubra.core.Colour.new(160, 160, 160))
+    let way = rubra.core.Colour.new(
+        byte_of_part(LOOKS_TO.x),
+        byte_of_part(LOOKS_TO.y),
+        byte_of_part(LOOKS_TO.z),
+    )
+    sheet.keep_bumpy(grey, rubra.draw2d.Dots.new(20, 20, way))
+}
+
+test "draw2d.lights: bumps are lit from where the lamp is, also turned and mirrored" {
+    provide { std.sys.Host, Metal } {
+        let two = two()?
+        let albedo = rubra.core.Colour.new(160, 160, 160).to_light().x
+        let middle = dot_at(80.0, 60.0)
+        // From the right, the left, above and below on the sheet, and the picture as it is, mirrored, and
+        // turned by a quarter with the clock: where its right goes.
+        let placings = [
+            (dot_at(1.0, 0.0), dot_at(0.0, 1.0))
+            (dot_at(-1.0, 0.0), dot_at(0.0, 1.0))
+            (dot_at(0.0, 1.0), dot_at(-1.0, 0.0))
+        ]
+        for (x_way, y_way) in placings {
+            for towards in [dot_at(1.0, 0.0), dot_at(-1.0, 0.0), dot_at(0.0, -1.0), dot_at(0.0, 1.0)] {
+                let light = rubra.draw2d.Light { ambient: rubra.core.Colour.new(60, 60, 60) }
+                let lamp = rubra.draw2d.FlatLamp {
+                    height: 30.0
+                    throws_shadow: false
+                    ..hard_lamp(0.0, 0.0, 0.5)
+                }
+                light.lamps.push(rubra.draw2d.FlatLamp { place: middle.add(towards.scale(40.0)), ..lamp })
+                let sheet = rubra.draw2d.Sheet.new(LIT_WIDE.to_f32(), LIT_HIGH.to_f32())
+                let picture = bumpy_square(mut sheet)
+                sheet.begin_light(light)
+                sheet.placing = rubra.draw2d.Affine { x: x_way, y: y_way, at: middle }
+                sheet.picture(picture, rubra.draw2d.Area.new(-10.0, -10.0, 20.0, 20.0))
+                sheet.placing = rubra.draw2d.Affine.SAME
+                sheet.end_light()
+
+                // The dot in the middle, from the middle of which the lamp is this far.
+                let to_lamp = middle.add(towards.scale(40.0)).sub(dot_at(80.5, 60.5))
+                let way = math.Vec3.new(to_lamp.x, to_lamp.y, 30.0).normalize_or_zero()
+                // Up in the picture is against its way down.
+                let flat = x_way.scale(LOOKS_TO.x).sub(y_way.scale(LOOKS_TO.y))
+                let normal = math.Vec3.new(flat.x, flat.y, LOOKS_TO.z).normalize_or_zero()
+                let reaching = falls(light.lamps[0], dot_at(80.5, 60.5))
+                let all_around = light.ambient.to_light().x
+                let lit = all_around + reaching * std.f32.max(normal.dot(way), 0.0) / way.z
+                let wanted = std.f32.min(albedo * lit, 1.0)
+                for shot in shots_of(mut two, sheet, LIT_WIDE, LIT_HIGH, 3)? {
+                    assert is_close(light_at(shot, 80, 60), wanted, 0.02)
+                }
+            }
+        }
+        // Without light it has its own colour.
+        let sheet = rubra.draw2d.Sheet.new(20.0, 20.0)
+        let picture = bumpy_square(mut sheet)
+        sheet.picture(picture, rubra.draw2d.Area.new(0.0, 0.0, 20.0, 20.0))
+        for shot in shots_of(mut two, sheet, 20, 20)? { assert is_close(light_at(shot, 10, 10), albedo) }
+        two.card.close()
+    }
+}

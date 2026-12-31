@@ -152,6 +152,39 @@ pub fn Stage.hangs_on(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.c
 
 What something hangs on, if it does.
 
+## Stage.add_lamp
+
+```blood
+pub fn Stage.add_lamp(
+    mut stage: Stage,
+    at: math.Vec2,
+    lamp: rubra.draw2d.FlatLamp,
+) -> rubra.core.Entity
+```
+
+Puts a lamp on the stage, at its own place. It moves with its entity, and can hang on others like anything
+else. Its reach, height and softness are in metres here.
+
+```blood
+let torch = stage.add_lamp(at, rubra.draw2d.FlatLamp { reach: 6.0, height: 1.0, softness: 0.1 })
+// In every frame:
+stage.draw_lit(camera, mut sheet)
+```
+
+## Stage.draw_lit
+
+```blood
+pub fn Stage.draw_lit(
+    mut stage: Stage,
+    camera: rubra.draw2d.Camera,
+    mut sheet: rubra.draw2d.Sheet,
+    ambient: rubra.core.Colour = rubra.core.Colour { r: 70, g: 70, b: 100, a: 255 },
+)
+```
+
+Draws the stage as `draw` does, lit by its lamps and by `ambient` from all around. Lamps throw shadows
+behind the solid tiles of the maps and behind fixed bodies. What is drawn afterwards is not lit.
+
 ## Art
 
 ```blood
@@ -828,6 +861,8 @@ pub struct Stage {
     pub players: rubra.core.Store<Playing>
     /// The same for those whose look is `Bones`, with how they stand.
     pub puppetry: rubra.core.Store<Puppetry>
+    /// Lamps, see `Stage.add_lamp` and `Stage.draw_lit`.
+    pub lamps: rubra.core.Store<rubra.draw2d.FlatLamp>
     pub steps: rubra.core.Steps
     /// How long it has been going on. It stands still with everything else.
     pub seconds: f64

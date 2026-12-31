@@ -1,0 +1,178 @@
+/// Lamps in a flat world, with shadows behind walls. Everything between `begin_light` and `end_light` is lit.
+namespace rubra.draw2d
+
+/// So many lamps shine at once at most. Of more, those count that light most of the sheet.
+pub const MOST_FLAT_LAMPS: u64 = 64
+/// In how many directions around a lamp the nearest wall is written down.
+priv const WAYS_OF_SHADOW: u64 = 512
+/// Numbers that a lamp has in the list of the shader, and before all of them.
+priv const NUMBERS_OF_LAMP: u64 = 16
+priv const NUMBERS_BEFORE_LAMPS: u64 = 8
+
+/// A cone of light, such as that of a torch.
+@derive(Copy, Eq)
+pub struct Cone {
+    /// Which way it goes, in radians: 0 is to the right, and above 0 goes with the clock.
+    pub way: f32
+    /// How wide it is from one side to the other, in radians.
+    pub wide: f32
+    /// Over this much of an angle it fades out, at each side.
+    pub soft: f32 = 0.2
+}
+
+/// A lamp. Places and sizes are as those of `Sheet.placing`, so that a camera works for them.
+@derive(Copy, Eq)
+pub struct FlatLamp {
+    pub place: math.Vec2 = math.Vec2.ZERO
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+    /// How bright it is where it is: 1 shows what is under it in its own colour.
+    pub strength: f32 = 1.0
+    /// How far its light goes.
+    pub reach: f32 = 200.0
+    /// How high it is above the sheet, which only shows on bumpy pictures.
+    pub height: f32 = 40.0
+    /// How large it is: the larger, the softer its shadows get away from their walls.
+    pub softness: f32 = 4.0
+    pub cone: Option<Cone> = .None
+    pub throws_shadow: bool = true
+}
+
+/// A wall that no light goes through.
+@derive(Copy, Eq)
+pub struct Wall { pub from: math.Vec2, pub to: math.Vec2 }
+
+/// The light of a picture: what falls on everything, and the lamps and walls.
+pub struct Light {
+    pub ambient: rubra.core.Colour = rubra.core.Colour { r: 70, g: 70, b: 100, a: 255 }
+    pub lamps: Vec<FlatLamp> = []
+    pub walls: Vec<Wall> = []
+}
+
+/// Begins to light: all that is drawn until `end_light` is seen in this light. Places of lamps and walls go
+/// through `placing` as it is now. It can be called once for each `end_light`.
+///
+///     sheet.begin_light(light)
+///     sheet.picture(floor, area)
+///     sheet.end_light()
+///     sheet.text("Score", at, 24.0, rubra.core.Colour.WHITE)
+pub fn Sheet.begin_light(mut sheet: Sheet, light: Light) {
+    assert sheet.workings.light.is_none()
+    prepare_shaders(mut sheet)
+    place_walls(mut sheet, light.walls)
+    choose_lamps(mut sheet, light.lamps)
+
+    let start = sheet.workings.numbers.len() / 4
+    let count = sheet.chosen.len()
+    let ambient = light.ambient.to_light()
+    for number in [count.to_f32(), 0.0, 0.0, 0.0, ambient.x, ambient.y, ambient.z, 0.0] {
+        sheet.workings.numbers.push(number)
+    }
+    let first = sheet.workings.numbers.len()
+    for key in sheet.chosen {
+        push_lamp(mut sheet.workings.numbers, sheet.placing, light.lamps[key & std.u32.MAX_U64])
+    }
+    for i in 0..count {
+        let lamp = light.lamps[sheet.chosen[i] & std.u32.MAX_U64]
+        if !lamp.throws_shadow { continue }
+        let table = sheet.workings.numbers.len()
+        sheet.workings.numbers[first + i * NUMBERS_OF_LAMP + 12] = (table / 4).to_f32()
+        let at = sheet.placing.place(lamp.place)
+        let reach = lamp.reach * sheet.placing.x.length()
+        write_shadows(mut sheet.workings.numbers, sheet.walls, at, reach)
+    }
+    sheet.workings.light = .Some(start)
+}
+
+/// Ends the light: everything since `begin_light` is now seen in it.
+pub fn Sheet.end_light(mut sheet: Sheet) {
+    let .Some(start) = sheet.workings.light else {
+        assert false
+        return
+    }
+    let (shader, values) = (sheet.shader, sheet.numbers)
+    let mixing = sheet.mixing
+    let .Some((quad, _)) = sheet.light_shaders else { return }
+    sheet.shader = .Some(quad)
+    sheet.numbers = math.Vec4.new(start.to_f32(), 0.0, 0.0, 0.0)
+    sheet.mixing = .Over
+    sheet.fill(rubra.core.Colour.WHITE)
+    sheet.shader = shader
+    sheet.numbers = values
+    sheet.mixing = mixing
+    sheet.workings.light = .None
+    if !sheet.workings.has_bumps { return }
+    sheet.workings.has_bumps = false
+    // A bumpy dot that faces a lamp is brighter than it was, also beyond white, until the light is on it.
+    // Only the way that effects take keeps such amounts, so this one, which changes nothing, ends it.
+    sheet.effect(.Grade(Grade { vignette: 0.0 }))
+}
+
+/// The shaders are read once, the first time that there is light.
+priv fn prepare_shaders(mut sheet: Sheet) {
+    if sheet.light_shaders.is_some() { return }
+    sheet.light_shaders = .Some((own_shader(mut sheet, QUAD_PIECE), own_shader(mut sheet, BUMPS_PIECE)))
+}
+
+priv fn own_shader(mut sheet: Sheet, piece: str) -> ShaderId {
+    let made = try sheet.keep_shader("$LIGHT_COMMON$piece")
+    // A mistake here is one of Rubra itself, which its tests would have found.
+    let .Ok(id) = made else {
+        assert false
+        return ShaderId { index: 0 }
+    }
+    id
+}
+
+priv fn place_walls(mut sheet: Sheet, walls: Vec<Wall>) {
+    sheet.walls.clear()
+    for wall in walls {
+        sheet.walls.push(Wall { from: sheet.placing.place(wall.from), to: sheet.placing.place(wall.to) })
+    }
+}
+
+/// Fills `sheet.chosen` with the lamps that light something of the sheet, at most `MOST_FLAT_LAMPS`, those
+/// that light most of it. Lamps that reach none of it cost nothing.
+priv fn choose_lamps(mut sheet: Sheet, lamps: Vec<FlatLamp>) {
+    sheet.chosen.clear()
+    let scale = sheet.placing.x.length()
+    for i in 0..lamps.len() {
+        let lamp = lamps[i]
+        let at = sheet.placing.place(lamp.place)
+        let reach = lamp.reach * scale
+        let wide = std.f32.min(at.x + reach, sheet.wide) - std.f32.max(at.x - reach, 0.0)
+        let high = std.f32.min(at.y + reach, sheet.high) - std.f32.max(at.y - reach, 0.0)
+        if !(wide > 0.0 && high > 0.0 && lamp.strength > 0.0) { continue }
+        let key = sortable(wide * high * lamp.strength) << 32 | i
+        sheet.chosen.push(key)
+        let place = sheet.chosen.len() - 1
+        while place > 0 && sheet.chosen[place - 1] < key {
+            sheet.chosen[place] = sheet.chosen[place - 1]
+            place -= 1
+        }
+        sheet.chosen[place] = key
+        if sheet.chosen.len() > MOST_FLAT_LAMPS { sheet.chosen.truncate(MOST_FLAT_LAMPS) }
+    }
+}
+
+/// The 16 numbers of a lamp: place, reach and height; colour and softness; cone; and where its shadows are.
+priv fn push_lamp(mut numbers: Vec<f32>, placing: Affine, lamp: FlatLamp) {
+    let at = placing.place(lamp.place)
+    let scale = placing.x.length()
+    let light = lamp.colour.to_light().scale(lamp.strength)
+    let cone = lamp.cone ?? Cone { way: 0.0, wide: 4.0 * std.f32.PI, soft: 0.2 }
+    let (sine, cosine) = std.f32.sin_cos(cone.way)
+    let way = placing.way(math.Vec2.new(cosine, sine)).normalize_or_zero()
+    let half = cone.wide / 2.0
+    // Cosines of the angles where the cone ends and where it is whole. Beyond half a turn all is lit.
+    let outer = if half >= std.f32.PI { -3.0 } else { std.f32.cos(half) }
+    let inner = if half >= std.f32.PI { -2.0 } else {
+        std.f32.cos(std.f32.max(half - std.f32.max(cone.soft, 0.001), 0.0))
+    }
+    let all = [
+        at.x, at.y, lamp.reach * scale, lamp.height * scale
+        light.x, light.y, light.z, std.f32.max(lamp.softness, 0.0) * scale
+        way.x, way.y, outer, inner
+        -1.0, 0.0, 0.0, 0.0
+    ]
+    for number in all { numbers.push(number) }
+}

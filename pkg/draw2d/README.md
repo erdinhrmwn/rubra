@@ -193,6 +193,43 @@ Places are as on a sheet: x to the right, y down, turns in degrees with the cloc
 
 A movement for walking and one for running can fade into each other with `player.play(running, 0.2)`, and layers move an arm while the legs walk, see [`rubra.model`](../model/README.md).
 
+### Light it with lamps
+
+Everything that is drawn between `begin_light` and `end_light` is seen in the light of the lamps and of the light all around. Lamps throw shadows behind walls. What comes later, such as the score, is not lit.
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, map: rubra.draw2d.TileMap, set: rubra.draw2d.TileSet, mouse: math.Vec2 -->
+```blood
+let light = rubra.draw2d.Light {
+    ambient: rubra.core.Colour.new(50, 50, 80)
+    walls: rubra.draw2d.walls_of(map, { x, y => map.is_solid(x, y) })
+}
+light.walls.push(rubra.draw2d.Wall { from: math.Vec2.new(300.0, 100.0), to: math.Vec2.new(300.0, 200.0) })
+light.lamps.push(rubra.draw2d.FlatLamp { place: mouse, reach: 260.0, softness: 8.0 })
+let cone = rubra.draw2d.Cone { way: 0.0, wide: 1.2 }
+light.lamps.push(rubra.draw2d.FlatLamp { place: math.Vec2.new(40.0, 40.0), cone: .Some(cone) })
+
+sheet.begin_light(light)
+sheet.tiles(map, set)
+sheet.end_light()
+sheet.text("Score 120", math.Vec2.new(12.0, 12.0), 24.0, rubra.core.Colour.WHITE)
+```
+
+Places and sizes of lamps and walls go through `sheet.placing`, so a camera works. Keep the `Light` from frame to frame and change it, as making one anew asks for memory.
+
+`strength` 1 shows what is at the lamp in its own colour; together lamps may make it brighter, but no brighter than white. A `softness` of 0 gives hard shadows. `throws_shadow: false` is cheaper.
+
+A picture with bumps is lit from where each lamp is, and `height` says how high a lamp is above the sheet:
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, stones: rubra.draw2d.Dots, light: rubra.draw2d.Light, area: rubra.draw2d.Area -->
+```blood
+let wall = sheet.keep_bumpy(stones, stones.normals(6.0))
+sheet.begin_light(light)
+sheet.picture(wall, area)
+sheet.end_light()
+```
+
+Its bumps turn and mirror with it, also on sprites, tiles and figures. Colours near white leave no room for a bump to be brighter.
+
 ### Mix, cut and mask
 
 `sheet.mixing` says how what comes next is mixed: over, added, multiplied, screened, subtracted. `sheet.cut` lets nothing out of a rectangle, and a mask out of any shape:
@@ -260,6 +297,8 @@ sheet.picture(coin, rubra.draw2d.Area.new(10.0, 10.0, 16.0, 16.0))
 - `Reflections` and `Corners` only know what is on the screen.
 - A figure from a text has at most 256 bones, 256 pieces, 4,096 corners of meshes, 64 movements and 8,192 keys, and the text at most 1 MB. A corner has 1 to 4 bones.
 - Figures bend on the processor. Morphs of a model are left out.
+- 64 lamps shine at once, those that light most of the sheet. Shadows are told in 512 directions around each lamp, so a wall shorter than an 80th of its distance may let light through. Platforms of tiles are no walls on a stage.
+- The light is put on the whole picture below the sheet, also on a 3D one. In a target with holes, the holes become solid.
 - Only a card of Apple's was tried.
 
 ## How fast it is
@@ -280,11 +319,3 @@ Half of the time in Rubra goes into filling the sheet, on one thread. Below 10% 
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.model`](../model/README.md) and [`rubra.shader`](../shader/README.md). Of Blood's own packages: `image`, `math`, `noise` and `toml`.
-
-## What is missing
-
-Each name is a line of [PARITY.md](../../PARITY.md).
-
-| Stage | |
-|---:|---|
-| 16 | `draw2d.lights` |

@@ -1,0 +1,148 @@
+/// Lamps on a flat stage, whose light stops at the solid tiles of its maps and at its fixed bodies.
+namespace rubra.scene2d
+
+/// So many straight walls go around a ball.
+priv const SIDES_OF_BALL: u64 = 12
+
+/// Puts a lamp on the stage, at its own place. It moves with its entity, and can hang on others like anything
+/// else. Its reach, height and softness are in metres here.
+///
+///     let torch = stage.add_lamp(at, rubra.draw2d.FlatLamp { reach: 6.0, height: 1.0, softness: 0.1 })
+///     // In every frame:
+///     stage.draw_lit(camera, mut sheet)
+pub fn Stage.add_lamp(
+    mut stage: Stage,
+    at: math.Vec2,
+    lamp: rubra.draw2d.FlatLamp,
+) -> rubra.core.Entity {
+    let entity = stage.add_place(at)
+    let _ = stage.lamps.insert(entity, lamp)
+    entity
+}
+
+/// Draws the stage as `draw` does, lit by its lamps and by `ambient` from all around. Lamps throw shadows
+/// behind the solid tiles of the maps and behind fixed bodies. What is drawn afterwards is not lit.
+pub fn Stage.draw_lit(
+    mut stage: Stage,
+    camera: rubra.draw2d.Camera,
+    mut sheet: rubra.draw2d.Sheet,
+    ambient: rubra.core.Colour = rubra.core.Colour { r: 70, g: 70, b: 100, a: 255 },
+) {
+    stage.lit.ambient = ambient
+    stage.lit.lamps.clear()
+    stage.lit.walls.clear()
+    place_lamps(mut stage)
+    let walls = std.mem.take(mut stage.lit.walls)
+    add_map_walls(stage, mut walls)
+    add_body_walls(stage, mut walls)
+    stage.lit.walls = move walls
+
+    let before = sheet.placing
+    sheet.placing = stage.scaled(camera, sheet).placing(sheet).then(before)
+    sheet.begin_light(stage.lit)
+    sheet.placing = before
+    stage.draw(camera, mut sheet)
+    sheet.end_light()
+}
+
+/// Each lamp where its entity is drawn now.
+priv fn place_lamps(mut stage: Stage) {
+    for i in 0..stage.lamps.len() {
+        let lamp = stage.lamps.rows[i]
+        let .Some(place) = stage.drawn(stage.lamps.owner(i)) else { continue }
+        let here = affine_of(place.at, place.turn)
+        let cone: Option<rubra.draw2d.Cone> = .None
+        if lamp.cone is .Some(own) { cone = .Some(rubra.draw2d.Cone { way: own.way + place.turn, ..own }) }
+        stage.lit.lamps.push(rubra.draw2d.FlatLamp { place: here.place(lamp.place), cone, ..lamp })
+    }
+}
+
+priv fn add_map_walls(stage: Stage, mut walls: Vec<rubra.draw2d.Wall>) {
+    for i in 0..stage.maps.len() {
+        let map: view Map = stage.maps.rows[i]
+        let .Some(place) = stage.drawn(stage.maps.owner(i)) else { continue }
+        if map.is_hidden { continue }
+        let from = walls.len()
+        let tile = math.Vec2.splat(map.size)
+        rubra.draw2d.add_walls(mut walls, map.wide, map.high, tile, math.Vec2.ZERO) { x, y =>
+            is_full(stage, map, y.to_u64() * map.wide + x.to_u64())
+        }
+        move_walls(mut walls, from, affine_of(place.at, place.turn))
+    }
+}
+
+/// Whether nobody gets into the tile with this number in its map.
+priv fn is_full(stage: Stage, map: Map, at: u64) -> bool {
+    let .Some(kind) = stage.tile_kinds.get_view(map.kinds[at].to_u64()) else { return false }
+    kind.solid is .Full
+}
+
+/// Takes the walls from `from` on to where `here` puts them.
+priv fn move_walls(mut walls: Vec<rubra.draw2d.Wall>, from: u64, here: rubra.draw2d.Affine) {
+    for i in from..walls.len() {
+        let wall = walls[i]
+        walls[i] = rubra.draw2d.Wall { from: here.place(wall.from), to: here.place(wall.to) }
+    }
+}
+
+/// The outlines of all fixed bodies that are solid. Those of maps are there already.
+priv fn add_body_walls(stage: Stage, mut walls: Vec<rubra.draw2d.Wall>) {
+    stage.world.each { entity, body =>
+        let is_fixed = body.kind is .Fixed && !body.is_area && !body.is_ghost
+        if is_fixed && !stage.maps.has(entity) {
+            let from = walls.len()
+            add_shape_walls(mut walls, body.shape)
+            move_walls(mut walls, from, affine_of(body.position, body.angle))
+        }
+    }
+}
+
+priv fn add_shape_walls(mut walls: Vec<rubra.draw2d.Wall>, shape: rubra.physics2d.Shape) {
+    match shape {
+        .Ball(radius) => {
+            for i in 0..SIDES_OF_BALL {
+                let (from, to) = (around_ball(radius, i), around_ball(radius, i + 1))
+                walls.push(rubra.draw2d.Wall { from, to })
+            }
+        }
+        .Box(half) => add_box_walls(mut walls, half)
+        .Capsule { half, radius } => add_box_walls(mut walls, math.Vec2.new(radius, half + radius))
+        .Polygon(polygon) => {
+            for i in 0..polygon.len() {
+                let to = polygon.corner((i + 1) % polygon.len())
+                walls.push(rubra.draw2d.Wall { from: polygon.corner(i), to })
+            }
+        }
+        .Compound(parts) => {
+            for part in parts {
+                let from = walls.len()
+                add_shape_walls(mut walls, part.shape)
+                move_walls(mut walls, from, affine_of(part.position, part.angle))
+            }
+        }
+        .Chain(chain) => {
+            let count = chain.points.len()
+            let sides = if chain.is_closed { count } else { count - std.num.min(count, 1) }
+            for i in 0..sides {
+                walls.push(rubra.draw2d.Wall { from: chain.points[i], to: chain.points[(i + 1) % count] })
+            }
+        }
+    }
+}
+
+priv fn around_ball(radius: f32, side: u64) -> math.Vec2 {
+    let (sine, cosine) = std.f32.sin_cos(side.to_f32() / SIDES_OF_BALL.to_f32() * std.f32.TAU)
+    math.Vec2.new(cosine, sine).scale(radius)
+}
+
+priv fn add_box_walls(mut walls: Vec<rubra.draw2d.Wall>, half: math.Vec2) {
+    let corners = [
+        half.neg()
+        math.Vec2.new(half.x, -half.y)
+        half
+        math.Vec2.new(-half.x, half.y)
+    ]
+    for i in 0..4u64 {
+        walls.push(rubra.draw2d.Wall { from: corners[i], to: corners[(i + 1) % 4] })
+    }
+}

@@ -1847,6 +1847,146 @@ pub fn Sheet.layout(
 Writes a text that is laid out already, with its upper left corner at `place`. It has to be laid out with
 the same fonts.
 
+## Sheet.keep_bumpy
+
+```blood
+pub fn Sheet.keep_bumpy(
+    mut sheet: Sheet,
+    colours: Dots,
+    bumps: Dots,
+    look: Look = Look {},
+) -> ImageId requires colours.wide == bumps.wide && colours.high == bumps.high
+&& look.right == .Edge && look.below == .Edge
+```
+
+Keeps a picture with a map of which way it looks at each dot, such as `Dots.normals` makes: red to the
+right, green up and blue towards the eye. The result works like any picture. Between `begin_light` and
+`end_light` its bumps are lit from where the lamps are, and turn with it. Without light it shows its
+colours.
+
+```blood
+let stone = sheet.keep_bumpy(colours, colours.normals(6.0))
+```
+
+## MOST_FLAT_LAMPS
+
+```blood
+pub const MOST_FLAT_LAMPS: u64 = 64
+```
+
+So many lamps shine at once at most. Of more, those count that light most of the sheet.
+
+## Cone
+
+```blood
+@derive(Copy, Eq)
+pub struct Cone {
+    /// Which way it goes, in radians: 0 is to the right, and above 0 goes with the clock.
+    pub way: f32
+    /// How wide it is from one side to the other, in radians.
+    pub wide: f32
+    /// Over this much of an angle it fades out, at each side.
+    pub soft: f32 = 0.2
+}
+```
+
+A cone of light, such as that of a torch.
+
+## FlatLamp
+
+```blood
+@derive(Copy, Eq)
+pub struct FlatLamp {
+    pub place: math.Vec2 = math.Vec2.ZERO
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+    /// How bright it is where it is: 1 shows what is under it in its own colour.
+    pub strength: f32 = 1.0
+    /// How far its light goes.
+    pub reach: f32 = 200.0
+    /// How high it is above the sheet, which only shows on bumpy pictures.
+    pub height: f32 = 40.0
+    /// How large it is: the larger, the softer its shadows get away from their walls.
+    pub softness: f32 = 4.0
+    pub cone: Option<Cone> = .None
+    pub throws_shadow: bool = true
+}
+```
+
+A lamp. Places and sizes are as those of `Sheet.placing`, so that a camera works for them.
+
+## Wall
+
+```blood
+@derive(Copy, Eq)
+pub struct Wall { pub from: math.Vec2, pub to: math.Vec2 }
+```
+
+A wall that no light goes through.
+
+## Light
+
+```blood
+pub struct Light {
+    pub ambient: rubra.core.Colour = rubra.core.Colour { r: 70, g: 70, b: 100, a: 255 }
+    pub lamps: Vec<FlatLamp> = []
+    pub walls: Vec<Wall> = []
+}
+```
+
+The light of a picture: what falls on everything, and the lamps and walls.
+
+## Sheet.begin_light
+
+```blood
+pub fn Sheet.begin_light(mut sheet: Sheet, light: Light)
+```
+
+Begins to light: all that is drawn until `end_light` is seen in this light. Places of lamps and walls go
+through `placing` as it is now. It can be called once for each `end_light`.
+
+```blood
+sheet.begin_light(light)
+sheet.picture(floor, area)
+sheet.end_light()
+sheet.text("Score", at, 24.0, rubra.core.Colour.WHITE)
+```
+
+## Sheet.end_light
+
+```blood
+pub fn Sheet.end_light(mut sheet: Sheet)
+```
+
+Ends the light: everything since `begin_light` is now seen in it.
+
+## walls_of
+
+```blood
+pub fn walls_of(map: TileMap, is_solid: (i64, i64) -> bool) -> Vec<Wall>
+```
+
+The walls of everything solid in a tile map, in the places of the map. Edges that lie in one line are one
+wall.
+
+```blood
+light.walls = rubra.draw2d.walls_of(map, { x, y => map.is_solid(x, y) })
+```
+
+## add_walls
+
+```blood
+pub fn add_walls(
+    mut walls: Vec<Wall>,
+    wide: u64,
+    high: u64,
+    tile: math.Vec2,
+    at: math.Vec2,
+    is_solid: (i64, i64) -> bool,
+)
+```
+
+The same for any grid of squares, added to what is there. Outside of the grid nothing is solid.
+
 ## Softener
 
 ```blood
