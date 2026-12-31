@@ -14,7 +14,7 @@ Play it with `rubra play tour`, or as a page with `rubra serve tour`. It is the 
 
 | Scene | What is seen | Lines of [PARITY.md](../../PARITY.md) |
 |---|---|---|
-| Stacks | A pyramid that stands, falls asleep, and is hit by a heavy ball | `physics.solver`, `physics.sleep` |
+| Stacks | A pyramid that stands, falls asleep, and is hit by a heavy ball. The last eight that were thrown stay | `physics.solver`, `physics.sleep` |
 | Shapes | Balls, boxes, capsules, cylinders, ramps, stones and hammers in a heap | `physics.more-shapes`, `physics.hulls`, `physics.compounds` |
 | Joints | A bridge on hinges, a mill with a motor, a weight on a spring, a pendulum | `physics.joints` |
 | Falling down | Three people who are pushed down the stairs, each with limbs | `physics.ragdolls`, `physics.hit-shapes` |
