@@ -55,21 +55,21 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
 - [x] 8a. More physics: 30 December 2026, the commit after `91cde19`. Not tested: more than four fast cores, two machines that step the same world, and joints beside a rival. Known to be slow, or nearly a draw:
   hulls, compounds and hills beside the fastest rival, and long chains with heavy loads, which give way
 - [x] 8b. What stands on it: 31 December 2026, the commit after `d038d05`. Not tested: cars and ragdolls by hand and by eye in a game that runs, figures with bones that are named in another language, cloth
-  beside a rival. Known to be slow: a cloth of many thousand points, and shots at crowds of figures, each of which is posed for them
+  beside a rival. Known to be slow: a cloth of many thousand points (4.7 ms a step for 5,000)
 - [x] 8c. Land, light, and work beside the game: 31 December 2026, the commit after `1d7237a`. Not tested: the tour by hand and by ear, land of more than 385 by 385 heights in a game that runs, Safari and Firefox, and mirrors, lamps
-  and land beside a rival. Known to be slow: a lamp with shadows draws everything around it once more, and one that shines everywhere six times; changing land hands all of its heights to the physics again; and a browser, which has one thread,
+  and land beside a rival. Known to be slow: a lamp with shadows draws everything around it once more, and one that shines everywhere six times; changing land hands all of its heights to the physics again (1.4 ms for 385 by 385); and a browser, which has one thread,
   holds up a frame while it unpacks what was asked for
 - [x] 9. Ways: 31 December 2026, the commit after `2d3bec7`. Not tested: crowds by eye in a game that runs, maps of large terrains and of figures made in a modelling program, crowds on stairs
-  and bridges, and anything beside a rival. Known to be slow or weak: all who are sent at once search in one step, a changed map is merged anew as a whole, and two large streams that meet in a narrow gate get stuck
+  and bridges, and anything beside a rival. Known to be slow or weak: a changed map is merged anew as a whole, and two large streams that meet in a narrow gate get stuck
 - [x] 14. Assets: 31 December 2026, the commit after `358cdc1`. Not tested: `.fbx` and `.stl` through Blender, `.dae`, which Blender 5 cannot read any more, a model that a program other than the tests made with pictures inside, ready pictures
   by eye on a card, and a game with many megabytes of pictures. Known to be slow or weak: packing BC7 takes one core for each picture, every run reads all sources to see what changed, a packed flat picture drawn at less than half its size may
   show its neighbour at the edge, and the files of small pictures go along beside the large ones
 
 - [x] 16. Flat figures and light: 31 December 2026, the commits after `3b88896`. Not tested: the scene by hand in a window that runs, as only still pictures of it were looked at, a figure that a modelling program saved, a movement
   of a figure by eye, figures on stairs or lifts of a stage, lamps over a 3D picture, Safari and Firefox, and any card but that of an M5. Known to be slow or weak: figures bend on the processor, every lamp is worked out for every dot that it could
-  reach, so many large lamps cost much, the shadows of each lamp are written anew in each frame, bumpy pictures cost one pass more, and a wall shorter than an 80th of its distance from a lamp may let light through
+  reach, so many large lamps cost much (64 of them over a sheet of 1920 by 1200 take the card 7 ms), the shadows of each lamp are written anew in each frame, bumpy pictures cost one pass more, and a wall shorter than an 80th of its distance from a lamp may let light through
 
-- [x] 18. Large worlds: 31 December 2026, the commits after `8b2b8c0`. `rubra measure island`: no frame over 16 ms on the way in six runs of four crossings each, the worst 3.6 ms, and 106 to 124 MB. Beginning takes at most 13.8 ms a frame, but a program that was just built can stutter once: two frames, the longest 176 ms, and why is for stage 19. Not tested: the island
+- [x] 18. Large worlds: 31 December 2026, the commits after `8b2b8c0`. `rubra measure island`: no frame over 16 ms on the way in six runs of four crossings each, the worst 3.6 ms, and 106 to 124 MB. Beginning takes at most 13.8 ms a frame. A program that was just built stuttered once, in a frame that compiled the shaders of the hero; stage 19 makes them with the first picture, which takes 234 ms then, and no later frame is over 16 ms. Not tested: the island
   by hand in a window that runs, a saved game on a disk (only in memory), the far view of a level with components of the game, many people near at once, a car on rough land, WebGL 2 or WebGPU beyond 40 seconds of walking, Safari and Firefox,
   and any card but that of an M5. Known to be slow or weak: in a browser there is no second thread, so a square is made within a frame, and some frames come late (3 of 2,400, the latest after 83 ms); the far group and the map of a square are
   made anew each time it comes back; ways across squares follow one gate to the next and can be longer than on a map of the whole; a map part is sewn to its neighbours over every rectangle
