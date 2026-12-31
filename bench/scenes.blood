@@ -1,13 +1,15 @@
 /// The scenes: where things begin, boxes with sides of a metre for the most part. Every engine gets the same.
 namespace bench
 
-/// What a thing is. Its number is how the programs in other languages are told.
+/// What a thing is. Its number is how the programs in other languages are told. A peg is a ball that never
+/// moves.
 @derive(Copy)
-priv enum Kind { Wall, Box, Ball, Capsule, Can, Stone, Hammer }
+priv enum Kind { Wall, Box, Ball, Capsule, Can, Stone, Hammer, Peg }
 
 /// A thing in a scene. Its size is half of each side of a box, the radius of a ball in `x`, and half of the
 /// line and then the radius of a capsule, and half of the height and the radius of a can. A stone is the hull
-/// around the corners of `stone_corners`, and a hammer two boxes, as `HANDLE` and `HEAD` say.
+/// around the corners of `stone_corners`, and a hammer two boxes, as `HANDLE` and `HEAD` say. A capsule
+/// stands upright, but for the third number of its size: the radians by which it is turned around z.
 priv struct Thing {
     kind: Kind
     at: math.Vec3
@@ -26,7 +28,21 @@ priv struct Scene {
     walls: Vec<Thing>
     land: Land = .Flat
     stacked: bool
+    joints: Vec<Joined> = []
 }
+
+/// How a joint lets the two turn: in every way, or around one line.
+@derive(Copy)
+priv enum Turns {
+    Every
+    AroundZ
+    /// Around the line in the plane of x and y that is turned this far from x.
+    Around(f32)
+}
+
+/// Two things that are joined, by their numbers, and the point that both keep, as it is in the world at the
+/// beginning. In every engine those who are joined do not meet each other.
+priv struct Joined { one: u64, other: u64, at: math.Vec3, turns: Turns }
 
 priv const BALL: math.Vec3 = math.Vec3 { x: 0.5, y: 0.0, z: 0.0 }
 priv const CAPSULE: math.Vec3 = math.Vec3 { x: 0.4, y: 0.3, z: 0.0 }
@@ -124,6 +140,7 @@ priv fn thing(kind: Kind, at: math.Vec3) -> Thing {
         .Ball => BALL
         .Capsule => CAPSULE
         .Can => CAN
+        .Peg => NET_BALL
         .Stone | .Hammer => math.Vec3.ZERO
     }
     Thing { kind, at, size }
@@ -154,6 +171,7 @@ priv fn text_of(s: Scene) -> str {
     }
     for thing in s.things { lines.push(line_of(thing)) }
     for wall in s.walls { lines.push(line_of(wall)) }
+    for joint in s.joints { lines.push(line_of_joint(joint)) }
     std.text.join(lines, "\n")
 }
 
@@ -166,8 +184,98 @@ priv fn line_of(t: Thing) -> str {
         .Can => "4"
         .Stone => "5"
         .Hammer => "6"
+        .Peg => "9"
     }
     "$kind ${t.at.x} ${t.at.y} ${t.at.z} ${t.size.x} ${t.size.y} ${t.size.z}"
+}
+
+/// A ball joint is `13`, a hinge around z `14`, and a hinge around a line across it `15`, followed by the
+/// numbers of the two things, the point, and the angle of that line.
+priv fn line_of_joint(j: Joined) -> str {
+    let (kind, angle) = match j.turns {
+        .Every => ("13", 0.0f32)
+        .AroundZ => ("14", 0.0f32)
+        .Around(angle) => ("15", angle)
+    }
+    "$kind ${j.one} ${j.other} ${j.at.x} ${j.at.y} ${j.at.z} $angle"
+}
+
+/// A joint that came further apart than this, in metres, broke.
+priv const BROKEN: f32 = 0.5
+/// Nothing that is joined here is ever pushed, so nothing may come higher than the highest began. More than
+/// this above it, in metres, has flown.
+priv const FLOWN: f32 = 0.5
+
+/// Scenes of joints. How long a step takes counts only beside what came of them: how far the two sides of a
+/// joint are apart at worst, over all counted steps, and whether one broke or anything flew.
+priv fn joint_scenes() -> Vec<Scene> { [net(), chains()] }
+
+priv const NET_WIDE: u64 = 30
+priv const NET_UP: f32 = 30.0
+priv const NET_BALL: math.Vec3 = math.Vec3 { x: 0.3, y: 0.0, z: 0.0 }
+
+/// Balls a metre apart in one level plane, joined to their neighbours halfway between them, and the four in
+/// the corners held where they are. Its rows are as long as the corners are apart, so it sags only as far as
+/// its joints give way.
+priv fn net() -> Scene {
+    let things: Vec<Thing> = []
+    let joints: Vec<Joined> = []
+    let last = NET_WIDE - 1
+    for i in 0..NET_WIDE * NET_WIDE {
+        let (x, z) = (i % NET_WIDE, i / NET_WIDE)
+        let is_corner = (x == 0 || x == last) && (z == 0 || z == last)
+        let kind: Kind = if is_corner { .Peg } else { .Ball }
+        let half = last.to_f32() / 2.0
+        let at = math.Vec3.new(x.to_f32() - half, NET_UP, z.to_f32() - half)
+        things.push(Thing { kind, at, size: NET_BALL })
+        if x > 0 {
+            let at = at.sub(math.Vec3.X.scale(0.5))
+            joints.push(Joined { one: i - 1, other: i, at, turns: .Every })
+        }
+        if z > 0 {
+            let at = at.sub(math.Vec3.Z.scale(0.5))
+            joints.push(Joined { one: i - NET_WIDE, other: i, at, turns: .Every })
+        }
+    }
+    Scene { name: "net of 900 balls on hinges", things, walls: [], stacked: false, joints }
+}
+
+priv const CHAINS: u64 = 20
+priv const LINKS: u64 = 20
+/// Metres from one joint of a chain to the next, and between one chain and the next.
+priv const LINK: f32 = 1.0
+priv const BETWEEN_CHAINS: f32 = 3.0
+priv const CHAIN_UP: f32 = 25.0
+/// Radians by which a chain is pulled aside at the beginning.
+priv const PULLED: f32 = 1.0
+priv const LINK_HALF: f32 = 0.3
+priv const LINK_RADIUS: f32 = 0.15
+
+/// Chains of capsules that hang from the world with a box of a metre at the end, pulled aside so that they
+/// swing. Their joints are hinges, one around z and the next around the line across it, in turn.
+priv fn chains() -> Scene {
+    let things: Vec<Thing> = []
+    let joints: Vec<Joined> = []
+    let down = math.Vec3.new(std.f32.sin(PULLED), -std.f32.cos(PULLED), 0.0)
+    for chain in 0..CHAINS {
+        let across = (chain.to_f32() - (CHAINS - 1).to_f32() / 2.0) * BETWEEN_CHAINS
+        let top = math.Vec3.new(0.0, CHAIN_UP, across)
+        let held = things.len()
+        things.push(Thing { kind: .Wall, at: top, size: math.Vec3.splat(0.1) })
+        for i in 0..LINKS {
+            let at = top.add(down.scale((i.to_f32() + 0.5) * LINK))
+            let size = math.Vec3.new(LINK_HALF, LINK_RADIUS, PULLED)
+            things.push(Thing { kind: .Capsule, at, size })
+        }
+        let end = top.add(down.scale(LINKS.to_f32() * LINK))
+        things.push(Thing { kind: .Box, at: end.sub(math.Vec3.Y.scale(HALF.y)), size: HALF })
+        for i in 0..LINKS + 1 {
+            let turns: Turns = if i % 2 == 0 { .AroundZ } else { .Around(PULLED) }
+            let at = top.add(down.scale(i.to_f32() * LINK))
+            joints.push(Joined { one: held + i, other: held + i + 1, at, turns })
+        }
+    }
+    Scene { name: "20 chains with weights", things, walls: [], stacked: false, joints }
 }
 
 /// `wide` boxes in the lowest row, and one less in each above.

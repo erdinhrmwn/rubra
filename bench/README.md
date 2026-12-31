@@ -33,6 +33,12 @@ asleep, one thread, the best of three runs, and each engine built for this proce
 also fell with its own damping, with sharp edges and, from 40 boxes on, with four times as many rounds. So the last column counts as much as the
 time: an engine that lets a tower fall has done less work, or other work.
 
+**Joints** are two scenes of `scenes.blood`, written before anything of them was measured: a level net of 900 balls a metre apart, held at its four corners, on 1,740 joints that turn in every
+way, and 20 chains of 20 capsules with a box of 500 kg at the end, on hinges whose lines turn by 90 degrees from one to the next, pulled aside by 1 radian so that they swing. The rows of the net are
+as long as its corners are apart, so it sags only as far as its joints give way. Those who are joined do not meet each other, everything else does. The outcome counts as much as the time: how
+far the two sides of a joint are apart at worst, over all counted steps. A scene "broke" when that is more than half a metre, and "flew" when something came half a metre higher than anything
+began, as nothing pushes.
+
 **Rays** are 20,000 from all sides, sixty times over and the best of those, at the heap of 1,000 boxes, right after a step in which all of them moved. Rubra and Rapier also tell which way is out where a ray hits, and Jolt only
 how far it is. That all three hit as often and as far away on average shows that they did the same work.
 
