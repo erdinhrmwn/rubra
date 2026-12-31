@@ -13,6 +13,8 @@ namespace tools
 
 /// Inside of the workspace, as Blood wants it, and taken away again.
 priv const PIECES: str = "dist/pages/all"
+/// Held while the pieces are in the workspace.
+priv const CHECK_LOCK: str = "dist/check.lock"
 priv const AT_HAND: str = "<!-- at hand: "
 priv const OPENS_WINDOW: str = "<!-- opens a window -->"
 priv const PRINTS: str = "It prints `"
@@ -27,6 +29,26 @@ priv struct Piece {
     opens_window: bool
     /// What the page says that a program prints.
     prints: Option<str>
+}
+
+/// Keeps other checks of this folder out until the lock is let go, and first takes away the pieces of code
+/// that a check which was stopped left in the workspace, where every later one would compile them.
+priv fn begin_alone() -> std.sys.Fs.Lock needs { std.sys.Fs } fails { Stop } {
+    make_folder("dist")?
+    let taken = std.sys.Fs.try_lock_path(CHECK_LOCK) catch {
+        why => fail Stop { why: "cannot lock $CHECK_LOCK: $why" }
+    }
+    let .Some(lock) = taken else {
+        fail Stop { why: "another check runs in this folder. Wait until it is done" }
+    }
+    if exists(STARTERS) {
+        let cleared = try std.sys.Fs.remove_tree(STARTERS)
+        if cleared is .Err(_) {
+            std.sys.Fs.Lock.release(move lock)
+            fail Stop { why: "cannot take $STARTERS away" }
+        }
+    }
+    lock
 }
 
 priv fn check_pages() needs { std.sys.Host } fails { Stop } {
@@ -194,4 +216,31 @@ priv fn has_declarations(code: str) -> bool {
         }
     }
     false
+}
+
+test "tool.check: what a stopped check left is taken away, but not while another check runs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all(PIECES)?
+        std.sys.write_text("$PIECES/pkg_left_1.blood", "namespace pages.pkg_left_1\n")?
+        let first = begin_alone()?
+        let was_cleared = !exists(PIECES)
+
+        // A lock has to be let go on every way out, so nothing here may fail.
+        let made = try std.sys.Fs.make_dir_all(PIECES)
+        let is_turned_away = match (try begin_alone()) {
+            .Ok(second) => {
+                std.sys.Fs.Lock.release(move second)
+                false
+            }
+            .Err(_) => true
+        }
+        let is_still_there = exists(PIECES)
+        std.sys.Fs.Lock.release(move first)
+        assert was_cleared && made is .Ok(_) && is_turned_away && is_still_there
+
+        let third = begin_alone()?
+        let is_gone = !exists(PIECES)
+        std.sys.Fs.Lock.release(move third)
+        assert is_gone
+    }
 }
