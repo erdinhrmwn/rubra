@@ -221,10 +221,56 @@ test "draw.shaders: brackets without an end cannot use up the stack" {
 }
 
 test "draw.shaders: many functions that call each other twice are read at once" {
-    let source = "fn f0(x: f32) -> f32 { return x; }\n"
-    for i in 1..200 { source.push("fn f$i(x: f32) -> f32 { return f${i - 1}(x) + f${i - 1}(x); }\n") }
+    let source = "fn g0(x: f32) -> f32 { return x; }\n"
+    for i in 1..33 { source.push("fn g$i(x: f32) -> f32 { return g${i - 1}(x) + g${i - 1}(x); }\n") }
     assert (try read(source)).is_ok()
     source.push("fn one(x: f32) -> f32 { return two(x); }\n")
     source.push("fn two(x: f32) -> f32 { return one(x); }\n")
-    assert (try read(source)) is .Err(wrong) && wrong.line == 201
+    assert (try read(source)) is .Err(wrong) && wrong.line == 34
+}
+
+test "draw.shaders: no text of a game, however long or deep, uses up the stack or the memory" {
+    let sum = std.text.join(Vec.filled(100000, "1.0"), " + ")
+    assert mistake_in(dots("let x = $sum;")) == (2, "more than 256 values within each other")
+    let chain: Vec<str> = ["fn g0() -> f32 { return 1.0; }"]
+    for i in 1..20000 { chain.push("fn g$i() -> f32 { return g${i - 1}(); }") }
+    let why = "`g33` calls more than 32 functions within each other"
+    assert mistake_in(std.text.join(chain, "\n")) == (34, why)
+    let many = "a value has more than 1048576 numbers"
+    let inner = "a list has more than 1048576 numbers in each of its things"
+    assert mistake_in(dots("var x: array<array<f32, 100000>, 100000>;")) == (2, many.clone())
+    assert mistake_in(dots("let x = array<array<f32, 100000>, 100000>()[0][0];")) == (2, many.clone())
+    assert mistake_in(dots("var x: array<array<f32, 2000000>, 2>;")).1 == inner
+    let big = "@group(0) @binding(0) var<uniform> u: array<vec4f, 4000000000>;"
+    assert mistake_in(big) == (1, many)
+    let twice: Vec<str> = ["struct S0 { a: vec4f }"]
+    for i in 1..40 { twice.push("struct S$i { a: S${i - 1}, b: S${i - 1} }") }
+    assert mistake_in(std.text.join(twice, "\n")) == (20, "`S19` has more than 1048576 numbers")
+}
+
+test "draw.shaders: what a card refuses is refused when it is read" {
+    let only_numbers = "a constant is made of numbers and other constants only"
+    let of_struct = dots("let x = select(S(1.0), S(2.0), true);")
+    let one_place = "@location(0) a: f32, @location(0) b: f32"
+    let cases: Vec<(str, str)> = [
+        (dots("var a = 1.0; var a = 2.0;"), "`a` is declared twice")
+        ("fn f(a: f32) { let a = 1.0; }", "`a` is declared twice")
+        (dots("let x = true ^ false;"), "`^` does not go between bool and bool")
+        (dots("var x: array<f32>;"), "a list without a length cannot be kept in `x`")
+        ("struct S { a: f32 }\n$of_struct", "`select` takes numbers or vectors, and not S")
+        ("fn f() -> f32 { return 1.0; }\nconst a = f();", only_numbers.clone())
+        ("@group(0) @binding(0) var<uniform> u: f32;\nconst a = u;", only_numbers)
+        (dots("let x = 3000000000;"), "the number `3000000000` is too large")
+        (dots("let x = 1.0e39;"), "the number `1.0e39` is too large")
+        (
+            "@fragment fn p($one_place) -> @location(0) vec4f { return vec4f(a); }",
+            "two values have `@location(0)`"
+        )
+    ]
+    for (source, why) in cases {
+        let (_, found) = mistake_in(source)
+        assert found == why
+    }
+    // The same name in a block of its own is another thing, and `-2147483648` is a number.
+    assert mistake_in(dots("let a = 1; { let a = 2.0; } let b = -2147483648;")) == (0, "")
 }

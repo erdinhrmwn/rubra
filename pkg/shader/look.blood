@@ -10,6 +10,10 @@ priv struct Signature { name: str, stage: Stage, takes: Vec<Type>, gives: Type }
 priv struct Scope {
     locals: Vec<Local>
     signatures: Vec<Signature>
+    /// Of each struct, see `measure`.
+    measures: Vec<Measure>
+    /// The first of `locals` that stands in the block that is looked at.
+    block: u64
     /// Which function calls which, to find those that call themselves.
     calls: Vec<(u64, u64)>
     function: u64
@@ -18,6 +22,10 @@ priv struct Scope {
     loops: u64
 }
 
+/// A list without a length may still be longer than this, as only the card knows.
+priv const MOST_NUMBERS: u64 = 1_048_576
+priv const MOST_CALLS_DEEP: u64 = 32
+
 priv fn wrong(line: u64, move why: str) -> Mistake { Mistake { line, why } }
 
 priv fn name_in(shader: Shader, t: Type) -> str { name_of(t, shader.structs, shader.elements) }
@@ -25,6 +33,7 @@ priv fn name_in(shader: Shader, t: Type) -> str { name_of(t, shader.structs, sha
 priv fn look_through(mut shader: Shader) fails { Mistake } {
     look_at_names(shader)?
     for i in 0..shader.structs.len() { look_at_struct(shader, i)? }
+    let measures = look_at_sizes(shader)?
     for resource in shader.resources { look_at_resource(shader, resource)? }
 
     let functions = std.mem.take(mut shader.functions)
@@ -35,6 +44,8 @@ priv fn look_through(mut shader: Shader) fails { Mistake } {
     let scope = Scope {
         locals: []
         signatures
+        measures
+        block: 0
         calls: []
         function: 0
         stage: .Neither
@@ -46,12 +57,9 @@ priv fn look_through(mut shader: Shader) fails { Mistake } {
         scope.function = i
         look_at_function(mut shader, mut scope, functions[i])?
     }
-    for i in 0..functions.len() {
-        if calls_itself(scope.calls, i, functions.len()) {
-            let name = functions[i].name.clone()
-            fail wrong(functions[i].line, "`$name` calls itself, which no graphics card can do")
-        }
-    }
+    // What is made on the way gets no name, and is measured here.
+    for node in shader.nodes { look_at_length(shader, scope.measures, node.type, node.line)? }
+    look_at_calls(functions, scope.calls)?
     shader.functions = move functions
 }
 
@@ -94,6 +102,63 @@ priv fn look_at_struct(shader: Shader, at: u64) fails { Mistake } {
     }
 }
 
+/// Every number of a value gets a place of its own on the CPU, so a value may not have them without end.
+/// Each struct is measured once, as one that holds another twice would else be gone through far too often.
+priv fn look_at_sizes(shader: Shader) -> Vec<Measure> fails { Mistake } {
+    let known: Vec<Measure> = []
+    for one in shader.structs {
+        let (numbers, deep) = (0u64, 1u64)
+        for field in one.fields {
+            let inner = measure(shader, known, field.type)
+            numbers = std.num.min(numbers + inner.numbers, MOST_NUMBERS + 1)
+            deep = std.num.max(deep, inner.deep + 1)
+        }
+        if numbers > MOST_NUMBERS { fail wrong(
+            one.line,
+            "`${one.name}` has more than $MOST_NUMBERS numbers",
+        ) }
+        if deep > MOST_DEPTH {
+            fail wrong(one.line, "`${one.name}` holds more than $MOST_DEPTH structs within each other")
+        }
+        known.push(Measure { numbers, deep })
+    }
+    for element in 0..shader.elements.len() {
+        if measure(shader, known, shader.elements[element]).numbers > MOST_NUMBERS {
+            fail wrong(1, "a list has more than $MOST_NUMBERS numbers in each of its things")
+        }
+    }
+    for resource in shader.resources { look_at_length(shader, known, resource.type, resource.line)? }
+    for one in shader.functions {
+        for given in one.takes { look_at_length(shader, known, given.type, given.line)? }
+        look_at_length(shader, known, one.gives, one.line)?
+    }
+    known
+}
+
+priv fn look_at_length(shader: Shader, known: Vec<Measure>, t: Type, line: u64) fails { Mistake } {
+    if measure(shader, known, t).numbers <= MOST_NUMBERS { return () }
+    fail wrong(line, "a value has more than $MOST_NUMBERS numbers")
+}
+
+/// How many numbers a type has, at most one more than allowed, and how many structs lie in each other.
+@derive(Copy)
+priv struct Measure { numbers: u64, deep: u64 }
+
+priv fn measure(shader: Shader, structs: Vec<Measure>, t: Type) -> Measure {
+    match t {
+        .One(_) => Measure { numbers: 1, deep: 0 }
+        .Vector { count, .. } => Measure { numbers: count, deep: 0 }
+        .Matrix { columns, rows } => Measure { numbers: columns * rows, deep: 0 }
+        .List { element, count } => {
+            let inner = measure(shader, structs, shader.elements[element.to_u64()])
+            let long = std.num.min(count, MOST_NUMBERS + 1)
+            Measure { numbers: std.num.min(long * inner.numbers, MOST_NUMBERS + 1), deep: inner.deep }
+        }
+        .Struct(at) => structs[at.to_u64()]
+        _ => Measure { numbers: 0, deep: 0 }
+    }
+}
+
 priv fn is_on_card(t: Type) -> bool { t is .Texture(_) || t is .Sampler { .. } }
 
 /// The struct that a type is or has in its list.
@@ -125,6 +190,9 @@ priv fn look_at_constant(mut shader: Shader, mut scope: Scope, at: u64) fails { 
     let (value, line) = (shader.constants[at].value, shader.constants[at].line)
     let wanted = shader.constants[at].type
     let type = look_at(mut shader, mut scope, value)?
+    if needs_more_than_numbers(shader, value) {
+        fail wrong(line, "a constant is made of numbers and other constants only")
+    }
     if wanted is .Some(t) {
         expect(mut shader, value, t)?
         type = t
@@ -135,9 +203,19 @@ priv fn look_at_constant(mut shader: Shader, mut scope: Scope, at: u64) fails { 
     shader.constants[at].type = .Some(type)
 }
 
+/// Whether a value asks for something that the shader is given, or calls a function of its own.
+priv fn needs_more_than_numbers(shader: Shader, value: At) -> bool {
+    let used: Set<u64> = Set.new()
+    let called: Vec<str> = []
+    find_in(shader, value, mut used, mut called)
+    // The functions of the shader are not back in it yet, so their names are asked for in the calls.
+    !used.is_empty() || called.any({ name => !is_built_in(name) })
+}
+
 priv fn look_at_function(mut shader: Shader, mut scope: Scope, f: Function) fails { Mistake } {
     if !(f.stage is .Neither) { look_at_stage(shader, f)? }
     scope.locals.clear()
+    scope.block = 0
     scope.stage = f.stage
     scope.gives = f.gives
     scope.loops = 0
@@ -147,7 +225,8 @@ priv fn look_at_function(mut shader: Shader, mut scope: Scope, f: Function) fail
         }
         scope.locals.push(Local { name: given.name.clone(), type: given.type, changes: false })
     }
-    look_at_all(mut shader, mut scope, f.body)?
+    // What a function takes stands in the same block as what it makes first.
+    for one in f.body { look_at_statement(mut shader, mut scope, one)? }
     if !(f.gives is .Nothing) && !always_returns(f.body) {
         fail wrong(f.line, "`${f.name}` does not return a value on every way through it")
     }
@@ -159,12 +238,31 @@ priv fn look_at_stage(shader: Shader, f: Function) fails { Mistake } {
     if f.gives is .Nothing { fail wrong(f.line, "`${f.name}` gives nothing to the picture") }
     let out = Field { name: "what it gives", type: f.gives, role: f.gives_role, line: f.line }
     look_at_way(shader, out)?
+    let ins: Vec<Way> = []
+    for given in f.takes { add_ways(mut ins, shader, given.name, given.type, given.role) }
+    look_at_twice(ins, f.line)?
+    let outs: Vec<Way> = []
+    add_ways(mut outs, shader, "", f.gives, f.gives_role)
+    look_at_twice(outs, f.line)?
     if !(f.stage is .Corners) { return () }
     let has_position = f.gives_role is .Position || match f.gives {
         .Struct(at) => shader.structs[at.to_u64()].fields.any({ field => field.role is .Position })
         _ => false
     }
     if !has_position { fail wrong(f.line, "`${f.name}` has to give a `@builtin(position)`") }
+}
+
+/// Two values at one place would be one on the card.
+priv fn look_at_twice(ways: Vec<Way>, line: u64) fails { Mistake } {
+    for i in 0..ways.len() {
+        for k in 0..i {
+            let (one, other) = (ways[i].role, ways[k].role)
+            if one is .Place { number, .. } && other is .Place { number: taken, .. } && number == taken {
+                fail wrong(line, "two values have `@location($number)`")
+            }
+            if !(one is .Place { .. }) && one == other { fail wrong(line, "a `@builtin` stands twice") }
+        }
+    }
 }
 
 priv fn look_at_way(shader: Shader, field: Field) fails { Mistake } {
@@ -180,9 +278,11 @@ priv fn look_at_way(shader: Shader, field: Field) fails { Mistake } {
 }
 
 priv fn look_at_all(mut shader: Shader, mut scope: Scope, all: Vec<Statement>) fails { Mistake } {
-    let before = scope.locals.len()
+    let (before, around) = (scope.locals.len(), scope.block)
+    scope.block = before
     for one in all { look_at_statement(mut shader, mut scope, one)? }
     scope.locals.truncate(before)
+    scope.block = around
 }
 
 priv fn look_at_statement(mut shader: Shader, mut scope: Scope, one: Statement) fails { Mistake } {
@@ -199,6 +299,13 @@ priv fn look_at_statement(mut shader: Shader, mut scope: Scope, one: Statement) 
             }
             if found is .Nothing { fail wrong(line, "`$name` has neither a type nor a value") }
             if is_on_card(found) { fail wrong(line, "a texture or a sampler cannot be kept in `$name`") }
+            if found is .List { count, .. } && count == 0 {
+                fail wrong(line, "a list without a length cannot be kept in `$name`")
+            }
+            look_at_length(shader, scope.measures, found, line)?
+            if scope.locals[scope.block..].any({ local => local.name == name }) {
+                fail wrong(line, "`$name` is declared twice")
+            }
             scope.locals.push(Local { name: name.clone(), type: found, changes })
         }
         .Set { target, sign, value, line } => look_at_set(mut shader, mut scope, target, sign, value, line)?
@@ -209,7 +316,8 @@ priv fn look_at_statement(mut shader: Shader, mut scope: Scope, one: Statement) 
             look_at_all(mut shader, mut scope, other)?
         }
         .Loop { before, condition, after, body, .. } => {
-            let known = scope.locals.len()
+            let (known, around) = (scope.locals.len(), scope.block)
+            scope.block = known
             for first in before { look_at_statement(mut shader, mut scope, first)? }
             if condition is .Some(c) { look_at_condition(mut shader, mut scope, c)? }
             scope.loops += 1
@@ -217,6 +325,7 @@ priv fn look_at_statement(mut shader: Shader, mut scope: Scope, one: Statement) 
             scope.loops -= 1
             for last in after { look_at_statement(mut shader, mut scope, last)? }
             scope.locals.truncate(known)
+            scope.block = around
         }
         .Block(inner) => look_at_all(mut shader, mut scope, inner)?
         .Return { value, line } => look_at_return(mut shader, mut scope, value, line)?
@@ -300,24 +409,54 @@ priv fn always_returns(all: Vec<Statement>) -> bool {
     })
 }
 
-/// Whether there is a way from a function back to itself. Each is looked at once, as a shader may have a
-/// great many ways through its functions.
-priv fn calls_itself(calls: Vec<(u64, u64)>, start: u64, count: u64) -> bool {
-    let seen: Vec<bool> = Vec.filled(count, false)
-    let waiting: Vec<u64> = [start]
+/// Functions may call others, though never themselves, and not too deep, as the run on the CPU and the cards
+/// write each out where it is called.
+priv fn look_at_calls(functions: Vec<Function>, calls: Vec<(u64, u64)>) fails { Mistake } {
+    let count = functions.len()
+    let callers: Vec<Vec<u64>> = [ [] for _ in 0..count ]
+    let callees: Vec<Vec<u64>> = [ [] for _ in 0..count ]
+    // How many calls of each are not looked at yet.
+    let open: Vec<u64> = Vec.filled(count, 0)
+    for (from, to) in calls {
+        callers[to].push(from)
+        callees[from].push(to)
+        open[from] += 1
+    }
+    let deep: Vec<u64> = Vec.filled(count, 0)
+    let done = [ i for i in 0..count if open[i] == 0 ]
     let next: u64 = 0
-    while next < waiting.len() {
-        let at = waiting[next]
+    while next < done.len() {
+        let at = done[next]
         next += 1
-        for call in calls {
-            if call.0 != at { continue }
-            if call.1 == start { return true }
-            if seen[call.1] { continue }
-            seen[call.1] = true
-            waiting.push(call.1)
+        for from in callers[at] {
+            deep[from] = std.num.max(deep[from], deep[at] + 1)
+            open[from] -= 1
+            if open[from] == 0 { done.push(from) }
         }
     }
-    false
+    if done.len() < count { fail calls_itself(functions, callees, open) }
+    for i in 0..count {
+        if deep[i] == MOST_CALLS_DEEP + 1 {
+            let why = "`${functions[i].name}` calls more than $MOST_CALLS_DEEP functions within each other"
+            fail wrong(functions[i].line, why)
+        }
+    }
+}
+
+/// One of those that are left calls itself. It is found by going from call to call until one comes twice.
+priv fn calls_itself(functions: Vec<Function>, callees: Vec<Vec<u64>>, open: Vec<u64>) -> Mistake {
+    let seen: Vec<bool> = Vec.filled(functions.len(), false)
+    let at = open.find_index({ left => left > 0 }) ?? 0
+    while !seen[at] {
+        seen[at] = true
+        for to in callees[at] {
+            if open[to] > 0 {
+                at = to
+                break
+            }
+        }
+    }
+    wrong(functions[at].line, "`${functions[at].name}` calls itself, which no graphics card can do")
 }
 
 priv fn settled_type(t: Type) -> Type {
@@ -343,6 +482,10 @@ priv fn settle(mut shader: Shader, at: At, to: Number) fails { Mistake } {
     if !is_open_type(was) { return () }
     shader.nodes[i].type = with_number(was, to)
     let line = shader.nodes[i].line
+    if shader.nodes[i].what is .Literal { whole, .. } {
+        let most: u64 = if to is .Int { MOST_INT } else { MOST_UINT }
+        if (to is .Int || to is .Uint) && whole.to_u64() > most { fail too_large(line, "$whole") }
+    }
     let inner: Vec<At> = match shader.nodes[i].what {
         .Before { of, .. } | .Member { of, .. } | .Item { of, .. } => [of]
         .Between { sign, left, right } => {
