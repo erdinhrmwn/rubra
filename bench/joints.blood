@@ -1,0 +1,135 @@
+/// Steps the scenes of joints in Rubra and in its rivals, and looks how far each let the joints come apart.
+namespace bench
+
+/// What came of a scene of joints.
+priv struct Held {
+    /// For one step.
+    ms: f64
+    /// The most that the two sides of a joint were apart after a counted step, in metres.
+    gap: f32
+    /// How much higher anything came than the highest began, in metres.
+    rise: f32
+}
+
+/// One side of each joint and the other: which body, and the joined point as that body sees it.
+priv struct Tie { one: rubra.core.Entity, on_one: math.Vec3, other: rubra.core.Entity, on_other: math.Vec3 }
+
+priv fn compare_joints() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    say("\n## Joints\n")
+    say("Milliseconds for a step with nothing asleep, how much longer than in Rubra, and the most that the")
+    say("two sides of a joint were apart.\n")
+    say("| Scene | Engine | ms | Delta | Apart, mm | Afterwards |\n|---|---|---:|---:|---:|---|")
+    for scene in joint_scenes() {
+        let ours = joints_in_rubra(scene)
+        say_held(scene, "Rubra", ours, ours)
+        if !has_written(SCENE_FILE, text_of(scene)) { return }
+        for rival in physics_rivals() {
+            if held_by_rival(rival) is .Some(theirs) {
+                say_held(scene, rival.name, theirs, ours)
+            } else {
+                say("| ${scene.name} | ${rival.name} | not built | | | |")
+            }
+        }
+    }
+}
+
+priv fn say_held(scene: Scene, who: str, held: Held, ours: Held) needs { std.sys.Stdio } {
+    let apart = fixed(held.gap.to_f64() * 1000.0, 1)
+    let time = "${fixed(held.ms, 3)} | ${delta(held.ms, ours.ms)}"
+    say("| ${scene.name} | $who | $time | $apart | ${how_it_held(held)} |")
+}
+
+priv fn how_it_held(held: Held) -> str {
+    let broke = held.gap > BROKEN
+    let flew = held.rise > FLOWN
+    if broke && flew { return "**broke and flew**" }
+    if broke { return "**broke**" }
+    if flew { return "**flew**" }
+    "holds"
+}
+
+/// The best of a few timed runs, and one more that only looks what comes of it.
+priv fn joints_in_rubra(scene: Scene) -> Held needs { std.sys.Clock } {
+    let best = std.u64.MAX
+    for _ in 0..RUNS {
+        let (world, _) = joined_world(scene)
+        for _ in 0..WARM { world.step(STEP) }
+        let start = std.sys.Clock.now()
+        for _ in 0..STEPS { world.step(STEP) }
+        best = std.num.min(best, std.sys.Clock.now() - start)
+    }
+    let (gap, rise) = looked_at(scene)
+    Held { ms: best.to_f64() / STEPS.to_f64() / 1000000.0, gap, rise }
+}
+
+/// Steps a scene once more and looks after every counted step how far its joints are apart, and how high
+/// anything came.
+priv fn looked_at(scene: Scene) -> (f32, f32) {
+    let (world, ties) = joined_world(scene)
+    let ids: Vec<rubra.core.Entity> = []
+    for tie in ties { ids.push(tie.other) }
+    let top = std.f32.NEG_INFINITY
+    for thing in scene.things { top = std.num.max(top, thing.at.y) }
+    let (gap, rise) = (0.0f32, 0.0f32)
+    for _ in 0..WARM { world.step(STEP) }
+    for _ in 0..STEPS {
+        world.step(STEP)
+        for tie in ties {
+            let one = held_at(world, tie.one, tie.on_one)
+            gap = std.num.max(gap, one.distance(held_at(world, tie.other, tie.on_other)))
+        }
+        for id in ids { rise = std.num.max(rise, place_of(world, id).y - top) }
+    }
+    (gap, rise)
+}
+
+/// Where a point that a body keeps is in the world now.
+priv fn held_at(world: rubra.physics.World, id: rubra.core.Entity, on: math.Vec3) -> math.Vec3 {
+    let .Some(body) = world.body(id) else { return math.Vec3.ZERO }
+    body.position.add(body.rotation.mul_vec3(on))
+}
+
+/// The world of a scene, with its joints in it.
+priv fn joined_world(scene: Scene) -> (rubra.physics.World, Vec<Tie>) {
+    let (world, ids) = world_of(scene)
+    // Each joint has an entity of its own, after those of the ground, the walls and the things.
+    let all = rubra.core.Entities.new()
+    for _ in 0..1 + scene.walls.len() + scene.things.len() { let _ = all.spawn() }
+    let ties: Vec<Tie> = []
+    for joined in scene.joints {
+        let (one, other) = (ids[joined.one], ids[joined.other])
+        let (on_one, on_other) = (seen_by(world, one, joined.at), seen_by(world, other, joined.at))
+        let joint = match joined.turns {
+            .Every => rubra.physics.Joint.ball(one, other, joined.at)
+            .AroundZ => rubra.physics.Joint.hinge(one, other, joined.at, line_for(world, one, math.Vec3.Z))
+            .Around(angle) => {
+                let line = math.Vec3.new(std.f32.cos(angle), std.f32.sin(angle), 0.0)
+                rubra.physics.Joint.hinge(one, other, joined.at, line_for(world, one, line))
+            }
+        }
+        // A joint that the world refused would leave less to do.
+        assert world.join(all.spawn(), joint)
+        ties.push(Tie { one, on_one, other, on_other })
+    }
+    (move world, move ties)
+}
+
+priv fn seen_by(world: rubra.physics.World, id: rubra.core.Entity, at: math.Vec3) -> math.Vec3 {
+    let .Some(body) = world.body(id) else { return math.Vec3.ZERO }
+    body.rotation.conjugate().mul_vec3(at.sub(body.position))
+}
+
+/// A line of the world as a body sees it.
+priv fn line_for(world: rubra.physics.World, id: rubra.core.Entity, line: math.Vec3) -> math.Vec3 {
+    let .Some(body) = world.body(id) else { return line }
+    body.rotation.conjugate().mul_vec3(line)
+}
+
+/// Lets a rival step the scene of joints that lies in `SCENE_FILE`.
+priv fn held_by_rival(rival: Rival) -> Option<Held> needs { std.sys.Process, std.sys.Stdio } {
+    let words: Vec<str> = [rival.program.clone(), SCENE_FILE, "$WARM", "$STEPS", "$RUNS"]
+    for word in rival.also { words.push(word.clone()) }
+    let .Some(text) = said_by(words) else { return .None }
+    let .Some((ms, gap, rise)) = three_numbers(text.trim()) else { return .None }
+    .Some(Held { ms, gap: gap.to_f32(), rise: rise.to_f32() })
+}
