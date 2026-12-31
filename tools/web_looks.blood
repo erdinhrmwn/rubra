@@ -66,7 +66,7 @@ priv fn check_looks() needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
         ("WebGPU", ""), ("WebGL 2", "?webgl&checked"), ("WebGL 2 and nothing more", "?webgl&checked&bare")
     ]
     let logs = [ "$PAGE_WORK/$LOOKS$i.log" for i in 0..ways.len() ]
-    let (listener, address) = open_door()?
+    let (listener, address, signals) = open_door_to_chrome()?
     let chromes: Vec<std.sys.IoChild> = Vec.new_linear<std.sys.IoChild>()
     let started = try {
         for i in 0..ways.len() {
@@ -75,13 +75,14 @@ priv fn check_looks() needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
         }
     }
     let until = std.sys.Clock.now() + MOST_SECONDS * 1_000_000_000
-    let is_served = started.is_ok() && serve_until(page, listener) {
-        logs.all({ log => is_said(log, LOOKS_END) }) || std.sys.Clock.now() > until
+    let served = try serve_to_chrome(page, listener, signals) {
+        started.is_err() || logs.all({ log => is_said(log, LOOKS_END) }) || std.sys.Clock.now() > until
     }
     (move chromes).drain_with({ move chrome => chrome.abort() })
+    let _ = try signals.close()
     std.sys.Net.close_quiet(move listener)
     started?
-    if !is_served { fail Stop { why: "the page that runs the tests of the card cannot be shown" } }
+    served?
     for i in 0..ways.len() { judge_looks(ways[i].0, read(logs[i])?, looks)? }
 }
 
@@ -125,17 +126,22 @@ priv fn check_same_game() needs { std.sys.Host, std.tasks.Tasks } fails { Stop }
 priv fn said_by_page(folder: str, place: str, last: str) -> str needs { std.sys.Host } fails { Stop } {
     let log = "$PAGE_WORK/page.log"
     write(log, "")?
-    let (listener, address) = open_door()?
+    let (listener, address, signals) = open_door_to_chrome()?
     let chrome = start_chrome("$address$place", log) catch {
         Stop { why } => {
+            let _ = try signals.close()
             std.sys.Net.close_quiet(move listener)
             fail Stop { why }
         }
     }
     let until = std.sys.Clock.now() + MOST_SECONDS * 1_000_000_000
-    let _ = serve_until(folder, listener) { is_said(log, last) || std.sys.Clock.now() > until }
+    let served = try serve_to_chrome(folder, listener, signals) {
+        is_said(log, last) || std.sys.Clock.now() > until
+    }
     chrome.abort()
+    let _ = try signals.close()
     std.sys.Net.close_quiet(move listener)
+    served?
     read(log)?
 }
 
@@ -244,6 +250,40 @@ priv fn list_of_looks(looks: [Look]) -> str {
     }
     all.push("        _ => ()\n    }\n    .None\n}\n")
     std.text.join(all, "\n")
+}
+
+/// A port for a page, and an ear for Control and C. Both are there before a Chrome is started, so that there
+/// is no moment at which the command could end without it.
+priv fn open_door_to_chrome() -> (
+    std.os.Fd,
+    str,
+    std.sys.SignalWatcher,
+) needs { std.sys.Host } fails { Stop } {
+    let (listener, address) = open_door()?
+    match move (try std.sys.Signals.open([.Int, .Term, .Hup])) {
+        .Ok(signals) => (move listener, address, move signals)
+        .Err(why) => {
+            std.sys.Net.close_quiet(move listener)
+            fail Stop { why: "cannot hear of Control and C: $why" }
+        }
+    }
+}
+
+/// Hands out a page to a Chrome without a window until it is done with. That Chrome runs in a group of its
+/// own, which Control and C does not reach, so this hears of it and fails, for the caller to end Chrome.
+priv fn serve_to_chrome(
+    page: str,
+    listener: std.os.Fd,
+    signals: std.sys.SignalWatcher,
+    is_done: () -> bool,
+) needs { std.sys.Host } fails { Stop } {
+    let is_stopped = false
+    let is_served = serve_until(page, listener) {
+        if (try std.sys.Signals.try_recv(signals)) is .Ok(.Some(_)) { is_stopped = true }
+        is_stopped || is_done()
+    }
+    if is_stopped { fail Stop { why: "stopped, and Chrome with it" } }
+    if !is_served { fail Stop { why: "a page cannot be shown to Chrome" } }
 }
 
 /// Starts a Chrome that nobody sees or hears, which knows nothing of the one of whoever works here.
