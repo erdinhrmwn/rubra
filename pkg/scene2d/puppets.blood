@@ -1,0 +1,229 @@
+/// Flat figures with bones on the stage. Who runs goes through their movements by the same rules as figures
+/// made of sprites, and also walks and turns around.
+namespace rubra.scene2d
+
+/// How long it takes to go over from one movement to another, and to turn around, in seconds.
+priv const BONES_FADE: f32 = 0.15
+priv const BONES_TURN: f32 = 0.2
+
+/// A kind of flat figure with bones: the figure, its pictures, and how large it is.
+pub struct Puppet {
+    pub figure: rubra.draw2d.FlatFigure
+    pub images: Vec<rubra.draw2d.ImageId>
+    /// How many of the figure's own units a metre is.
+    pub units_in_metre: f32
+    priv stand: Option<u64>
+    priv walk: Option<u64>
+    priv run: Option<u64>
+    priv duck: Option<u64>
+    priv jump: Option<u64>
+    priv fall: Option<u64>
+    priv hang: Option<u64>
+    priv slide: Option<u64>
+    priv fly: Option<u64>
+}
+
+/// A flat figure that was given to a stage with `keep_bones`.
+@derive(Copy, Eq, Hash)
+pub struct PuppetId { priv index: u32 }
+
+/// How one thing with bones stands right now.
+pub struct Puppetry {
+    pub figure: PuppetId
+    /// Its `speed` is set anew in each step for somebody who runs, and may be changed for all others.
+    pub player: rubra.model.Player
+    /// Where the figure stands. A hand may be moved to a place with `FlatFigure.reach` after a step.
+    pub pose: rubra.model.Pose
+    pub turn: rubra.draw2d.FlatTurn
+    /// The sets of clothes that are worn, see `Stage.wear`.
+    pub clothes: Vec<u64>
+    /// Whether the game chose the movement, see `Stage.play`, and whether that one is seen once.
+    pub is_chosen: bool = false
+    priv is_once: bool = false
+}
+
+/// Keeps a kind of flat figure, for any number of things. The point (0, 0) of the figure is where the feet of
+/// somebody who runs are, and the middle of everything else. Who runs goes by themselves through those
+/// movements that have these names: "stand", "walk", "run", "duck", "jump" on the way up, "fall", "hang",
+/// "slide" and "fly". The figure is made to look to the right, and turns when they run to the left.
+///
+///     let (person, images) = rubra.draw2d.FlatFigure.paper_person(mut window.sheet)
+///     let kind = stage.keep_bones(move person, move images, 55.0)
+///     let me = stage.add_runner(feet, rubra.scene2d.Look { shows: .Bones(kind) })
+pub fn Stage.keep_bones(
+    mut stage: Stage,
+    move figure: rubra.draw2d.FlatFigure,
+    move images: Vec<rubra.draw2d.ImageId>,
+    units_in_metre: f32,
+) -> PuppetId requires units_in_metre > 0.0 && images.len() == figure.pictures.len() {
+    stage.puppets.push(Puppet {
+        stand: figure.figure.find_movement("stand")
+        walk: figure.figure.find_movement("walk")
+        run: figure.figure.find_movement("run")
+        duck: figure.figure.find_movement("duck")
+        jump: figure.figure.find_movement("jump")
+        fall: figure.figure.find_movement("fall")
+        hang: figure.figure.find_movement("hang")
+        slide: figure.figure.find_movement("slide")
+        fly: figure.figure.find_movement("fly")
+        units_in_metre
+        images: move images
+        figure: move figure
+    })
+    PuppetId { index: (stage.puppets.len() - 1).to_u32() }
+}
+
+/// Puts clothes on somebody with bones, by the names of their sets; later ones win. Returns whether there was
+/// somebody and each set exists.
+pub fn Stage.wear(mut stage: Stage, entity: rubra.core.Entity, names: [str]) -> bool {
+    let .Some(id) = puppet_of(stage, entity) else { return false }
+    let row = puppetry_row(mut stage, entity, id)
+    stage.puppetry.rows[row].clothes.clear()
+    let has_all = true
+    for i in 0..names.len() {
+        if stage.puppets[id.index.to_u64()].figure.find_clothes(names[i]) is .Some(set) {
+            stage.puppetry.rows[row].clothes.push(set)
+        } else {
+            has_all = false
+        }
+    }
+    has_all
+}
+
+priv fn puppet_of(stage: Stage, entity: rubra.core.Entity) -> Option<PuppetId> {
+    let .Some(look) = stage.looks.get(entity) else { return .None }
+    if look.shows is .Bones(id) { .Some(id) } else { .None }
+}
+
+/// The row of this thing, which is a new one when the look became another one.
+priv fn puppetry_row(mut stage: Stage, entity: rubra.core.Entity, id: PuppetId) -> u64 {
+    if stage.puppetry.row(entity) is .Some(row) && stage.puppetry.rows[row].figure == id { return row }
+    let figure: view rubra.model.Figure = stage.puppets[id.index.to_u64()].figure.figure
+    let new = Puppetry {
+        figure: id
+        player: rubra.model.Player.new(figure)
+        pose: figure.rest()
+        turn: rubra.draw2d.FlatTurn.new()
+        clothes: []
+    }
+    let _ = stage.puppetry.insert(entity, move new)
+    stage.puppetry.row(entity) ?? 0
+}
+
+/// `Stage.play` for somebody with bones.
+priv fn play_puppet(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    id: PuppetId,
+    movement: str,
+    is_anew: bool,
+    is_once: bool,
+) -> bool {
+    let figure: view rubra.model.Figure = stage.puppets[id.index.to_u64()].figure.figure
+    let .Some(number) = figure.find_movement(movement) else { return false }
+    let row = puppetry_row(mut stage, entity, id)
+    stage.puppetry.rows[row].is_chosen = true
+    stage.puppetry.rows[row].is_once = is_once
+    stage.puppetry.rows[row].player.speed = 1.0
+    if is_anew { stage.puppetry.rows[row].player.stop() }
+    stage.puppetry.rows[row].player.play(number, BONES_FADE, !is_once)
+    true
+}
+
+/// Lets all flat figures go on by a step, and puts their bones where they are then.
+priv fn play_puppets(mut stage: Stage, seconds: f32) {
+    if stage.puppets.is_empty() { return }
+    for i in 0..stage.looks.len() {
+        let .Bones(id) = stage.looks.rows[i].shows else { continue }
+        let entity = stage.looks.owner(i)
+        let row = puppetry_row(mut stage, entity, id)
+        choose_puppet_movement(mut stage, entity, id, row)
+        stage.puppetry.rows[row].player.advance(seconds)
+        stage.puppetry.rows[row].turn.advance(seconds)
+        let figure: view rubra.model.Figure = stage.puppets[id.index.to_u64()].figure.figure
+        stage.puppetry.rows[row].player.pose(figure, mut stage.puppetry.rows[row].pose)
+    }
+}
+
+priv fn choose_puppet_movement(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    id: PuppetId,
+    row: u64,
+) {
+    let .Some(runner) = stage.runners.get(entity) else { return }
+    if runner.facing() != 0.0 { stage.puppetry.rows[row].turn.face(runner.facing() < 0.0, BONES_TURN) }
+    let puppet: view Puppet = stage.puppets[id.index.to_u64()]
+    if stage.puppetry.rows[row].is_chosen {
+        let is_over = stage.puppetry.rows[row].player.is_over(puppet.figure.figure)
+        if !stage.puppetry.rows[row].is_once || !is_over { return }
+        stage.puppetry.rows[row].is_chosen = false
+    }
+    let (movement, speed, is_repeated) = puppet_movement(puppet, runner, stage.world.gravity)
+    stage.puppetry.rows[row].player.speed = speed
+    stage.puppetry.rows[row].player.play(movement, BONES_FADE, is_repeated)
+}
+
+/// The number of a movement, how fast it goes, and whether it begins again at its end.
+priv fn puppet_movement(
+    puppet: Puppet,
+    runner: rubra.physics2d.Runner,
+    gravity: math.Vec2,
+) -> (u64, f32, bool) {
+    let stand = puppet.stand ?? 0
+    let fall = puppet.fall ?? puppet.jump ?? stand
+    let way = runner.way()
+    if way is .Flying { return (puppet.fly ?? fall, 1.0, true) }
+    if way is .Hanging { return (puppet.hang ?? fall, 1.0, true) }
+    if way is .Sliding { return (puppet.slide ?? fall, 1.0, true) }
+    if !runner.is_standing() {
+        let goes_up = runner.velocity().dot(gravity) < 0.0
+        return (if goes_up { puppet.jump ?? fall } else { fall }, 1.0, false)
+    }
+    if runner.is_ducking() { return (puppet.duck ?? stand, 1.0, true) }
+
+    let under = if runner.ground() is .Some(ground) { ground.velocity } else { math.Vec2.ZERO }
+    let fast = runner.velocity().sub(under).length()
+    if fast < STANDS_BELOW { return (stand, 1.0, true) }
+    let (walking, running) = (own_speed(puppet, puppet.walk), own_speed(puppet, puppet.run))
+    // Whichever of walking and running is nearer to how fast they are.
+    let is_walk = puppet.walk.is_some() && (puppet.run.is_none() || fast < (walking + running) / 2.0)
+    let movement = if is_walk { puppet.walk ?? stand } else { puppet.run ?? puppet.walk ?? stand }
+    let own = if is_walk { walking } else { running }
+    let usual = if own > 0.0 { own } else { runner.build.run_speed }
+    (movement, std.f32.clamp(fast / usual, SLOWEST_RUN, FASTEST_RUN), true)
+}
+
+/// How many metres in a second a movement goes without its feet sliding, or 0 when it does not say.
+priv fn own_speed(puppet: Puppet, movement: Option<u64>) -> f32 {
+    let .Some(number) = movement else { return 0.0 }
+    let seconds = puppet.figure.figure.movements[number].seconds
+    if !(seconds > 0.0) { return 0.0 }
+    puppet.figure.stride(number) / seconds / puppet.units_in_metre
+}
+
+/// Draws somebody with bones, with their feet at `feet` as seen from where the sheet is placed.
+priv fn draw_puppet(
+    stage: Stage,
+    mut sheet: rubra.draw2d.Sheet,
+    entity: rubra.core.Entity,
+    id: PuppetId,
+    feet: math.Vec2,
+    is_mirrored: bool,
+    colour: rubra.core.Colour,
+) {
+    let puppet: view Puppet = stage.puppets[id.index.to_u64()]
+    let side: f32 = if is_mirrored { -1.0 } else { 1.0 }
+    let each = 1.0 / puppet.units_in_metre
+    let moved = rubra.draw2d.Affine.moved(feet)
+    if stage.puppetry.get(entity) is .Some(own) && own.figure == id {
+        let size = math.Vec2.new(each * side * own.turn.width(), each)
+        let placing = rubra.draw2d.Affine.resized(size).then(moved)
+        sheet.flat_figure(puppet.figure, puppet.images, own.pose, placing, own.clothes, colour)
+        return
+    }
+    // Not a step yet: as the figure was made.
+    let placing = rubra.draw2d.Affine.resized(math.Vec2.new(each * side, each)).then(moved)
+    let pose = puppet.figure.figure.rest()
+    sheet.flat_figure(puppet.figure, puppet.images, pose, placing, [], colour)
+}

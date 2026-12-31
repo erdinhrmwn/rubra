@@ -192,6 +192,310 @@ Draws a bar that is filled as far as `part` says, from 0 to 1: health, a loading
 sheet.bar(sheet.spot(.UpperLeft, 200.0, 16.0), health / 100.0)
 ```
 
+## Sheet.flat_figure
+
+```blood
+pub fn Sheet.flat_figure(
+    mut sheet: Sheet,
+    figure: FlatFigure,
+    images: [ImageId],
+    pose: rubra.model.Pose,
+    placing: Affine = Affine.SAME,
+    clothes: [u64] = [],
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+) requires images.len() == figure.pictures.len() && figure.figure.fits(pose)
+```
+
+Draws a figure as it stands in `pose`, which has to be settled. `images` are the pictures of the figure in
+the order of `FlatFigure.pictures`. `placing` leads from the figure to the sheet's own places, and may
+mirror it. `clothes` are chosen sets, see `FlatFigure.shows`, and `colour` is the light on all of it.
+Pieces of the same picture that follow each other are one order for the card.
+
+## BONES_OF_CORNER
+
+```blood
+pub const BONES_OF_CORNER: u64 = 4
+```
+
+So many bones hold a corner of a mesh at most.
+
+## FlatFigure
+
+```blood
+pub struct FlatFigure {
+    /// The bones, and one node for each piece, which hangs on its bone.
+    pub figure: rubra.model.Figure
+    /// The names of the pictures that the pieces are parts of. `Sheet.flat_figure` wants them in this order.
+    pub pictures: Vec<str>
+    pub pieces: Vec<FlatPiece>
+    pub clothes: Vec<Clothes>
+    /// How far the figure comes in one round of each movement, so that its feet do not slide. 0 where it
+    /// does not move.
+    pub strides: Vec<f32>
+}
+```
+
+A figure in the plane of x and y, whose nodes turn around z. As on a sheet, x goes to the right and y
+down, and a turn above 0 goes with the clock. One figure can be shown by many, each with a `Pose`.
+
+```blood
+let hero = rubra.draw2d.FlatFigure.read(std.sys.Fs.read_to_str("hero.toml")?)?
+let player = rubra.model.Player.new(hero.figure)
+let pose = hero.figure.rest()
+if hero.figure.find_movement("walk") is .Some(walk) { player.play(walk) }
+```
+
+## FlatPiece
+
+```blood
+pub struct FlatPiece {
+    pub name: str
+    /// The node of the piece, which has its place, turn and size, and in its one shape how far to the front
+    /// it is. A movement may change them.
+    pub node: u64
+    /// Clothes take each other's place by their slots.
+    pub slot: str = ""
+    /// The number in `FlatFigure.pictures`, or none for a plain colour.
+    pub picture: Option<u64> = .None
+    pub colour: rubra.core.Colour = rubra.core.Colour.WHITE
+    pub shape: FlatShape
+}
+```
+
+A part of a picture that hangs on a bone, or a mesh that bends with several.
+
+## FlatShape
+
+```blood
+pub enum FlatShape {
+    /// A rectangle of this size around the node, which shows an area of the picture in dots, or all of it.
+    Part { area: Option<Area>, size: math.Vec2 }
+    /// Corners that are held by up to 4 bones each.
+    Mesh {
+        corners: Vec<FlatCorner>
+        /// Three corners for each triangle.
+        triangles: Vec<u32>
+        /// Whether `uv` of the corners counts in dots of the picture, or from 0 to 1.
+        is_in_dots: bool
+    }
+}
+```
+
+What is seen of a piece.
+
+## FlatCorner
+
+```blood
+@derive(Copy)
+pub struct FlatCorner {
+    /// Where it is when the figure is at rest, and where it is in the picture.
+    pub at: math.Vec2
+    pub uv: math.Vec2
+    /// The bones that hold it, and how strongly each does. The strengths add up to 1.
+    pub bones: [u16; 4]
+    pub weights: math.Vec4
+}
+```
+
+A corner of a mesh.
+
+## Clothes
+
+```blood
+pub struct Clothes {
+    pub name: str
+    pub slots: Vec<str> = []
+    /// Numbers in `FlatFigure.pieces`.
+    pub pieces: Vec<u64> = []
+}
+```
+
+A named set of clothes, which takes over its slots: of the pieces in such a slot only its own are seen.
+Without pieces the slot is empty then. A piece that is in no set is seen as long as no chosen set takes
+its slot, and a piece of a set only when its set is chosen.
+
+## FlatFigure.find_clothes
+
+```blood
+pub fn FlatFigure.find_clothes(figure: FlatFigure, name: str) -> Option<u64>
+```
+
+The number of the set of clothes with this name.
+
+## FlatFigure.find_piece
+
+```blood
+pub fn FlatFigure.find_piece(figure: FlatFigure, name: str) -> Option<u64>
+```
+
+The number of the piece with this name.
+
+## FlatFigure.stride
+
+```blood
+pub fn FlatFigure.stride(figure: FlatFigure, movement: u64) -> f32
+```
+
+How far the figure comes in one round of this movement.
+
+## FlatFigure.shows
+
+```blood
+pub fn FlatFigure.shows(figure: FlatFigure, piece: u64, clothes: [u64]) -> bool
+```
+
+Whether a piece is seen with these clothes, which are numbers in `FlatFigure.clothes`. Later ones win
+over earlier ones.
+
+## FlatFigure.of_model
+
+```blood
+pub fn FlatFigure.of_model(model: rubra.model.Model) -> FlatFigure
+```
+
+Makes a flat figure of a model. Each part of the model is a piece, bent by its bones. Parts that lie
+further forward, towards +z, are in front. The movements of the model are its movements; morphs are left
+out. In a model y goes up, so it is turned here, and nowhere else.
+
+The names of the pictures are the numbers of `Model.pictures`: give `Sheet.flat_figure` all of them in
+that order, such as with `Sheet.keep_file`.
+
+## FlatFigure.paper_person
+
+```blood
+pub fn FlatFigure.paper_person(
+    mut sheet: Sheet,
+    skin: rubra.core.Colour = rubra.core.Colour { r: 232, g: 180, b: 140, a: 255 },
+    shirt: rubra.core.Colour = rubra.core.Colour { r: 60, g: 120, b: 190, a: 255 },
+    trousers: rubra.core.Colour = rubra.core.Colour { r: 70, g: 75, b: 95, a: 255 },
+) -> (FlatFigure, Vec<ImageId>)
+```
+
+A person of ten pieces of paper, 100 units high, who looks to the right. Their feet are at (0, 0). Its
+movements are "stand", "walk", "run" and "jump", and its clothes "hat", "cap" and "coat". The picture is
+put on `sheet`, and given back with the figure, as `Sheet.flat_figure` wants it.
+
+```blood
+let (person, images) = rubra.draw2d.FlatFigure.paper_person(mut window.sheet)
+```
+
+## FlatFigure.reach
+
+```blood
+pub fn FlatFigure.reach(
+    figure: FlatFigure,
+    mut pose: rubra.model.Pose,
+    node: u64,
+    goal: math.Vec2,
+    is_left: bool = true,
+) -> bool requires figure.figure.fits(pose)
+```
+
+Turns the two bones above `node` so that the node comes to `goal`, such as a hand to a ball. `node` is the
+end, its parent the elbow or knee, and the one above that the shoulder or hip. With `is_left` the elbow
+bends to the side that is on the left as seen from the shoulder towards the goal. `goal` is in the
+figure's own places. Call it after `Player.pose`, and the pose is settled again afterwards. Returns
+whether the goal was near enough, and otherwise the limb points at it.
+
+## FlatTurn
+
+```blood
+@derive(Copy)
+pub struct FlatTurn {
+}
+```
+
+Which way a figure faces, and how it turns there: it gets narrow and then wide again as the other side of
+it. Draw it with `FlatTurn.width` as the size along x.
+
+```blood
+turn.face(mouse.x < hero.x)
+turn.advance(seconds)
+let placing = rubra.draw2d.Affine.resized(math.Vec2.new(turn.width(), 1.0))
+```
+
+## FlatTurn.new
+
+```blood
+pub fn FlatTurn.new() -> FlatTurn
+```
+
+One that faces to the right, as the figure was made.
+
+## FlatTurn.turn_around
+
+```blood
+pub fn FlatTurn.turn_around(mut turn: FlatTurn, seconds: f32 = 0.2)
+```
+
+Starts to turn to the other side, which takes this many seconds. In the middle of a turn it goes back
+from where it is.
+
+## FlatTurn.face
+
+```blood
+pub fn FlatTurn.face(mut turn: FlatTurn, is_back: bool, seconds: f32 = 0.2)
+```
+
+The same towards one side: to the left with `is_back`.
+
+## FlatTurn.advance
+
+```blood
+pub fn FlatTurn.advance(mut turn: FlatTurn, seconds: f32)
+```
+
+Lets `seconds` go by.
+
+## FlatTurn.is_back
+
+```blood
+pub fn FlatTurn.is_back(turn: FlatTurn) -> bool
+```
+
+Whether it faces the other way, or is turning there.
+
+## FlatTurn.width
+
+```blood
+pub fn FlatTurn.width(turn: FlatTurn) -> f32
+```
+
+How wide the figure is seen: 1 as it was made, -1 mirrored, and in between while it turns.
+
+## BadFigure
+
+```blood
+@derive(Eq)
+pub struct BadFigure {
+    /// Counted from 1, or 0 when it is about the text as a whole.
+    pub line: u64
+    pub why: str
+}
+```
+
+Why a text is not a figure.
+
+## BadFigure.text
+
+```blood
+pub fn BadFigure.text(bad: BadFigure) -> str
+```
+
+All of it in one line.
+
+## FlatFigure.read
+
+```blood
+pub fn FlatFigure.read(text: str) -> FlatFigure fails { BadFigure }
+```
+
+Reads a figure. The text may come from a stranger: what is refused in it is told with its line.
+
+```blood
+let figure = rubra.draw2d.FlatFigure.read(std.sys.Fs.read_to_str("hero.toml")?)?
+```
+
 ## Camera
 
 ```blood

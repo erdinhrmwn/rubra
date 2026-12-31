@@ -158,7 +158,7 @@ A line is ticked when everything in it can be done and a test would fail without
 - [x] `draw2d.effects` 4: all 16: none, bloom in two ways (three passes), screen lines, colour fringes, vignette and grading, ripples, edges, AgX tone, tilt blur, corner and contact shadow, mist,
       sharpening, reflections, smoothing
 - [x] `draw2d.software` 4: the same picture worked out on the CPU, for tests
-- [ ] `draw2d.bones` 16: flat figures with bones: pictures that hang on them or bend with them, clothes to change, reaching, and movements that fade into one another
+- [x] `draw2d.bones` 16: flat figures with bones: pictures that hang on them or bend with them, clothes to change, reaching, and movements that fade into one another
 - [ ] `draw2d.lights` 16: lamps in a flat world, with shadows behind walls and tiles, and maps for normals
 
 ## Sound

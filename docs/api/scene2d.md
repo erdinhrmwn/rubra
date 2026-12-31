@@ -90,6 +90,7 @@ pub fn Stage.play(
     entity: rubra.core.Entity,
     movement: str,
     is_anew: bool = false,
+    is_once: bool = false,
 ) -> bool
 ```
 
@@ -323,6 +324,8 @@ pub enum Shows {
     Picture(Picture)
     /// A figure with movements, which somebody who runs goes through by themselves. See `Figure`.
     Figure(FigureId)
+    /// A flat figure with bones, which who runs goes through by themselves as well. See `Puppet`.
+    Bones(PuppetId)
 }
 ```
 
@@ -731,6 +734,78 @@ pub fn Stage.push(mut stage: Stage, entity: rubra.core.Entity, impulse: math.Vec
 Pushes something loose, or somebody who runs, at the middle with `impulse`, in newton seconds: with 75
 somebody of 75 kilograms gets faster by a metre per second. Returns whether there is something to push.
 
+## Puppet
+
+```blood
+pub struct Puppet {
+    pub figure: rubra.draw2d.FlatFigure
+    pub images: Vec<rubra.draw2d.ImageId>
+    /// How many of the figure's own units a metre is.
+    pub units_in_metre: f32
+}
+```
+
+A kind of flat figure with bones: the figure, its pictures, and how large it is.
+
+## PuppetId
+
+```blood
+@derive(Copy, Eq, Hash)
+pub struct PuppetId { priv index: u32 }
+```
+
+A flat figure that was given to a stage with `keep_bones`.
+
+## Puppetry
+
+```blood
+pub struct Puppetry {
+    pub figure: PuppetId
+    /// Its `speed` is set anew in each step for somebody who runs, and may be changed for all others.
+    pub player: rubra.model.Player
+    /// Where the figure stands. A hand may be moved to a place with `FlatFigure.reach` after a step.
+    pub pose: rubra.model.Pose
+    pub turn: rubra.draw2d.FlatTurn
+    /// The sets of clothes that are worn, see `Stage.wear`.
+    pub clothes: Vec<u64>
+    /// Whether the game chose the movement, see `Stage.play`, and whether that one is seen once.
+    pub is_chosen: bool = false
+}
+```
+
+How one thing with bones stands right now.
+
+## Stage.keep_bones
+
+```blood
+pub fn Stage.keep_bones(
+    mut stage: Stage,
+    move figure: rubra.draw2d.FlatFigure,
+    move images: Vec<rubra.draw2d.ImageId>,
+    units_in_metre: f32,
+) -> PuppetId requires units_in_metre > 0.0 && images.len() == figure.pictures.len()
+```
+
+Keeps a kind of flat figure, for any number of things. The point (0, 0) of the figure is where the feet of
+somebody who runs are, and the middle of everything else. Who runs goes by themselves through those
+movements that have these names: "stand", "walk", "run", "duck", "jump" on the way up, "fall", "hang",
+"slide" and "fly". The figure is made to look to the right, and turns when they run to the left.
+
+```blood
+let (person, images) = rubra.draw2d.FlatFigure.paper_person(mut window.sheet)
+let kind = stage.keep_bones(move person, move images, 55.0)
+let me = stage.add_runner(feet, rubra.scene2d.Look { shows: .Bones(kind) })
+```
+
+## Stage.wear
+
+```blood
+pub fn Stage.wear(mut stage: Stage, entity: rubra.core.Entity, names: [str]) -> bool
+```
+
+Puts clothes on somebody with bones, by the names of their sets; later ones win. Returns whether there was
+somebody and each set exists.
+
 ## STEPS_PER_SECOND
 
 ```blood
@@ -751,6 +826,8 @@ pub struct Stage {
     pub maps: rubra.core.Store<Map>
     /// What everyone plays whose look is a `Figure`.
     pub players: rubra.core.Store<Playing>
+    /// The same for those whose look is `Bones`, with how they stand.
+    pub puppetry: rubra.core.Store<Puppetry>
     pub steps: rubra.core.Steps
     /// How long it has been going on. It stands still with everything else.
     pub seconds: f64

@@ -62,14 +62,14 @@ complete, and "first" the stage that begins it.
 | [`rubra.physics2d`](pkg/physics2d/README.md) | bodies in 2D, joints, tiles, rays, characters | core | 4 |
 | [`rubra.shader`](pkg/shader/README.md) | one language for shaders, for every graphics system and the CPU | nothing | 2 |
 | [`rubra.draw`](pkg/draw/README.md) | the picture in 3D: lights, shadows, materials, sky, fog, particles, trails, decals, terrain | core, shader, model | 2 |
-| [`rubra.draw2d`](pkg/draw2d/README.md) | shapes, paths, sprites, tiles, text and fonts, masks, effects over the picture | core, shader | 4 |
+| [`rubra.draw2d`](pkg/draw2d/README.md) | shapes, paths, sprites, tiles, text and fonts, masks, effects over the picture | core, model, shader | 4 |
 | [`rubra.camera`](pkg/camera/README.md) | cameras that follow, look around, aim and keep out of walls | core, input, draw, physics | 2 |
 | [`rubra.model`](pkg/model/README.md) | glTF and OBJ, bones, movements, faces, levels of detail, compressed meshes and pictures | core | 3 |
 | [`rubra.audio`](pkg/audio/README.md) | mixer, music, 3D sound, buses, effects, five file formats | nothing | 5 |
 | [`rubra.ui`](pkg/ui/README.md) | ready menus, and widgets for tools and editors | core, input, draw2d | 6 |
 | [`rubra.nav`](pkg/nav/README.md) | ways over land and grids, crowds, flocks | core | 9 |
 | [`rubra.scene`](pkg/scene/README.md) | the stage of a game in 3D | core, physics, character, camera, draw, model | 6 |
-| [`rubra.scene2d`](pkg/scene2d/README.md) | the stage of a flat game | core, physics2d, draw2d | 6 |
+| [`rubra.scene2d`](pkg/scene2d/README.md) | the stage of a flat game | core, physics2d, draw2d, model | 6 |
 | [`rubra.headless`](pkg/headless/README.md) | a window that is not there, for tests | core, input, shader, draw, draw2d, audio, model | 2 |
 | [`rubra.metal`](pkg/metal/README.md) | the picture through Metal, shared by macOS and iOS | core, shader, draw, draw2d | 2 |
 | [`rubra.vulkan`](pkg/vulkan/README.md) | the picture through Vulkan, shared by Linux, Windows and Android | core, shader, draw, draw2d | 10 |

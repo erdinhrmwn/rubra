@@ -122,6 +122,22 @@ for shown in stage.shown {
 }
 ```
 
+### Show somebody as a figure with bones
+
+A flat figure of [`rubra.draw2d`](../draw2d/README.md) goes through its movements by itself, as sprites do: standing, walking, running, ducking, jumping and falling. It turns around when they run the other way.
+
+<!-- at hand: mut stage: rubra.scene2d.Stage, mut sheet: rubra.draw2d.Sheet -->
+```blood
+let (person, images) = rubra.draw2d.FlatFigure.paper_person(mut sheet)
+// So many units of the figure are one metre: it is 100 units high.
+let kind = stage.keep_bones(move person, move images, 55.0)
+let hero = stage.add_runner(math.Vec2.ZERO, rubra.scene2d.Look { shows: .Bones(kind) })
+let _ = stage.wear(hero, ["hat", "coat"])
+let _ = stage.play(hero, "jump", false, true)
+```
+
+Its movements are found by their names: "stand", "walk", "run", "duck", "jump", "fall", "hang", "slide" and "fly". `stage.puppetry` has the pose of each one, to reach for something after a step with `FlatFigure.reach`.
+
 ### Build the land of tiles
 
 A map is drawn and stood upon from one place. Write it as it looks, and get told where all other marks are:
@@ -292,4 +308,4 @@ Not measured yet. A frame that goes on as before asks for no memory.
 
 ## What it needs
 
-[`rubra.core`](../core/README.md), [`rubra.physics2d`](../physics2d/README.md) and [`rubra.draw2d`](../draw2d/README.md), and `math` of Blood's own packages. Nothing for 3D comes along.
+[`rubra.core`](../core/README.md), [`rubra.physics2d`](../physics2d/README.md), [`rubra.draw2d`](../draw2d/README.md) and [`rubra.model`](../model/README.md), and `math` of Blood's own packages. Nothing for 3D comes along.

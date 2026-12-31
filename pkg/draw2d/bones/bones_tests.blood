@@ -1,0 +1,367 @@
+/// Flat figures with bones, against places that are worked out here.
+namespace rubra.draw2d
+
+/// An arm of two bones with a mesh that both hold in the middle, and two cards.
+priv const ARM: str = """
+[[bone]]
+name = "upper"
+
+[[bone]]
+name = "lower"
+parent = "upper"
+at = [10, 0]
+
+[[bone]]
+name = "hand"
+parent = "lower"
+at = [10, 0]
+
+[[piece]]
+name = "sleeve"
+order = 1
+corners = [
+    { at = [10, 2], bones = ["upper", "lower"], weights = [1, 1] },
+    { at = [0, 2], bones = ["upper"] },
+    { at = [20, 2], bones = ["lower"] },
+]
+triangles = [[0, 1, 2]]
+
+[[piece]]
+name = "watch"
+bone = "lower"
+at = [5, 0]
+size = [2, 4]
+colour = "#ff0000"
+order = 2
+
+[[piece]]
+name = "shirt"
+bone = "upper"
+size = [6, 6]
+colour = "#0000ff"
+order = 0
+
+[[movement]]
+name = "bend"
+seconds = 1.0
+
+[[movement.key]]
+bone = "lower"
+at = 1.0
+turn = 90
+
+[[movement.key]]
+piece = "watch"
+at = 0.0
+order = 2
+
+[[movement.key]]
+piece = "watch"
+at = 0.5
+order = -1
+"""
+
+priv fn placed_at(sheet: Sheet, corner: u64) -> math.Vec2 {
+    let four = std.simd.f32x4.to_array(sheet.kept_corners()[corner].place_and_uv)
+    math.Vec2.new(four[0], four[1])
+}
+
+priv fn red_of(sheet: Sheet, corner: u64) -> f32 {
+    std.simd.f32x4.to_array(sheet.kept_corners()[corner].light)[0]
+}
+
+priv fn close_to(a: math.Vec2, x: f32, y: f32) -> bool { a.distance(math.Vec2.new(x, y)) < 0.01 }
+
+priv fn posed(figure: FlatFigure, movement: str, seconds: f32) -> rubra.model.Pose {
+    let pose = figure.figure.rest()
+    let .Some(number) = figure.figure.find_movement(movement) else { return pose }
+    figure.figure.sample(number, seconds, mut pose)
+    figure.figure.settle(mut pose)
+    pose
+}
+
+test "draw2d.bones: a mesh bends between its bones, and a piece hangs on one" {
+    let arm = FlatFigure.read(ARM)?
+    let sheet = Sheet.new(100.0, 100.0)
+    let straight = arm.figure.rest()
+    sheet.flat_figure(arm, [], straight, Affine.moved(math.Vec2.new(20.0, 30.0)))
+    // From back to front: the shirt, the sleeve, the watch.
+    assert close_to(placed_at(sheet, 0), 17.0, 27.0) && close_to(placed_at(sheet, 4), 30.0, 32.0)
+    assert close_to(placed_at(sheet, 7), 34.0, 28.0) && red_of(sheet, 7) > 0.9
+
+    // The elbow turns by a quarter with the clock around (10, 0). What both bones hold is half way.
+    sheet.clear()
+    sheet.flat_figure(arm, [], posed(arm, "bend", 1.0))
+    // By now the watch is behind, so the sleeve comes last.
+    assert close_to(placed_at(sheet, 8), 9.0, 1.0)
+    assert close_to(placed_at(sheet, 9), 0.0, 2.0) && close_to(placed_at(sheet, 10), 8.0, 10.0)
+
+    // Mirrored, all x are on the other side.
+    sheet.clear()
+    let mirrored = Affine.resized(math.Vec2.new(-1.0, 1.0))
+    sheet.flat_figure(arm, [], posed(arm, "bend", 1.0), mirrored)
+    assert close_to(placed_at(sheet, 10), -8.0, 10.0)
+}
+
+test "draw2d.bones: a movement brings a piece behind the others for a while" {
+    let arm = FlatFigure.read(ARM)?
+    let sheet = Sheet.new(100.0, 100.0)
+    sheet.flat_figure(arm, [], posed(arm, "bend", 0.0))
+    assert red_of(sheet, 0) < 0.1 && red_of(sheet, 7) > 0.9
+    sheet.clear()
+    sheet.flat_figure(arm, [], posed(arm, "bend", 0.7))
+    // Now the watch comes first.
+    assert red_of(sheet, 0) > 0.9 && red_of(sheet, 4) < 0.1
+}
+
+priv fn names_shown(person: FlatFigure, clothes: [u64]) -> Vec<str> {
+    let names: Vec<str> = []
+    for i in 0..person.pieces.len() {
+        if person.shows(i, clothes) { names.push(person.pieces[i].name.clone()) }
+    }
+    names
+}
+
+priv fn has(names: Vec<str>, name: str) -> bool { names.any({ own => own == name }) }
+
+test "draw2d.bones: clothes take their slots, several at once, and a later one wins" {
+    let sheet = Sheet.new()
+    let (person, _) = FlatFigure.paper_person(mut sheet)
+    let .Some(hat) = person.find_clothes("hat") else { return assert false }
+    let .Some(cap) = person.find_clothes("cap") else { return assert false }
+    let .Some(coat) = person.find_clothes("coat") else { return assert false }
+    let bare = names_shown(person, [])
+    assert bare.len() == 10 && !has(bare, "hat")
+    let both = names_shown(person, [hat, coat])
+    assert both.len() == 16 && has(both, "hat") && has(both, "coat sleeve 1")
+    let later = names_shown(person, [hat, cap])
+    assert has(later, "cap") && !has(later, "hat")
+    let back = names_shown(person, [cap, hat])
+    assert has(back, "hat") && !has(back, "cap")
+}
+
+/// The furthest that any bone goes from one picture to the next, while these movements are played.
+priv fn largest_step(figure: rubra.model.Figure, movements: [(u64, f32)]) -> f32 {
+    let player = rubra.model.Player.new(figure)
+    let pose = figure.rest()
+    let before = figure.rest()
+    let most: f32 = 0.0
+    let frame: u64 = 0
+    for (movement, fade) in movements {
+        player.play(movement, fade)
+        for _ in 0..80u64 {
+            player.advance(1.0 / 60.0)
+            player.pose(figure, mut pose)
+            for i in 0..15u64 {
+                let step = pose.in_model[i].w_axis.sub(before.in_model[i].w_axis)
+                if frame > 0 { most = std.f32.max(most, std.f32.hypot(step.x, step.y)) }
+            }
+            for i in 0..pose.in_model.len() { before.in_model[i] = pose.in_model[i] }
+            frame += 1
+        }
+    }
+    most
+}
+
+test "draw2d.bones: walking fades into running without a jump" {
+    let sheet = Sheet.new()
+    let (person, _) = FlatFigure.paper_person(mut sheet)
+    let figure: view rubra.model.Figure = person.figure
+    let .Some(walk) = figure.find_movement("walk") else { return assert false }
+    let .Some(run) = figure.find_movement("run") else { return assert false }
+    let alone = std.f32.max(largest_step(figure, [(walk, 0.0)]), largest_step(figure, [(run, 0.0)]))
+    assert largest_step(figure, [(walk, 0.0), (run, 0.4)]) < alone * 1.4
+    // Without a fade one sees the jump, so the measure can find one.
+    assert largest_step(figure, [(walk, 0.0), (run, 0.0)]) > alone * 1.4
+}
+
+test "draw2d.bones: the feet of a walk stay where they stand" {
+    let sheet = Sheet.new()
+    let (person, _) = FlatFigure.paper_person(mut sheet)
+    let .Some(walk) = person.figure.find_movement("walk") else { return assert false }
+    let seconds = person.figure.movements[walk].seconds
+    let speed = person.stride(walk) / seconds
+    assert speed > 20.0
+    let pose = person.figure.rest()
+    for (name, from) in [("foot front", 0.0f32), ("foot back", 0.5)] {
+        let .Some(foot) = person.figure.find(name) else { return assert false }
+        // Where it came down, when the person goes along by their stride.
+        let came_down = math.Vec2.ZERO
+        for i in 0..=30u64 {
+            let at = (from + 0.5 * i.to_f32() / 30.0) * seconds
+            let round = std.f32.rem_euclid(at, seconds)
+            person.figure.sample(walk, round, mut pose)
+            person.figure.settle(mut pose)
+            let place = pose.in_model[foot].w_axis
+            let there = math.Vec2.new(place.x + speed * at, place.y)
+            if i == 0 { came_down = there }
+            assert there.distance(came_down) < 1.0
+        }
+    }
+}
+
+test "draw2d.bones: a hand reaches for a place, with the elbow to the chosen side" {
+    let arm = FlatFigure.read(ARM)?
+    let .Some(hand) = arm.figure.find("hand") else { return assert false }
+    let .Some(elbow) = arm.figure.find("lower") else { return assert false }
+    let goal = math.Vec2.new(6.0, 8.0)
+    for is_left in [true, false] {
+        let pose = arm.figure.rest()
+        assert arm.reach(mut pose, hand, goal, is_left)
+        let end = pose.in_model[hand].w_axis
+        let middle = pose.in_model[elbow].w_axis
+        assert close_to(math.Vec2.new(end.x, end.y), 6.0, 8.0)
+        // On the left of the way to the goal the cross product is above 0.
+        assert (goal.x * middle.y - goal.y * middle.x > 0.0) == is_left
+    }
+    let pose = arm.figure.rest()
+    assert !arm.reach(mut pose, hand, math.Vec2.new(0.0, 100.0))
+    assert close_to(math.Vec2.new(pose.in_model[hand].w_axis.x, pose.in_model[hand].w_axis.y), 0.0, 20.0)
+}
+
+test "draw2d.bones: a figure that turns gets narrow and wide again, and is never gone" {
+    let turn = FlatTurn {}
+    assert turn.width() == 1.0
+    turn.turn_around(0.2)
+    let before = turn.width()
+    let narrowest: f32 = 1.0
+    for _ in 0..20 {
+        turn.advance(0.01)
+        let width = turn.width()
+        assert width <= before + 0.001
+        before = width
+        narrowest = std.f32.min(narrowest, std.f32.abs(width))
+    }
+    assert turn.width() < -0.99 && narrowest > 0.1 && narrowest < 0.3
+    // In the middle of the way back it may go on again.
+    turn.turn_around(0.2)
+    turn.advance(0.05)
+    let there = turn.width()
+    turn.turn_around(0.2)
+    turn.advance(0.01)
+    assert turn.width() < there
+}
+
+test "draw2d.bones: a file that is wrong is told with its line" {
+    let good = "[[bone]]\nname = \"a\"\n[[piece]]\nname = \"p\"\nbone = \"a\"\nsize = [1, 1]\n"
+    let figure = FlatFigure.read(good)?
+    assert figure.pieces.len() == 1
+    let wrong = [
+        ("name = \"p\"", "nome = \"p\"", 4u64, "nome")
+        ("bone = \"a\"", "bone = \"b\"", 5, "no bone")
+        ("size = [1, 1]", "size = [1]", 6, "2 numbers")
+        ("size = [1, 1]", "size = [1, 1e30]", 6, "too large")
+        ("size = [1, 1]", "size = [1, ", 6, "")
+        ("[[piece]]", "[[peace]]", 3, "peace")
+        ("name = \"a\"", "name = \"a\"\nparent = \"a\"", 3, "no bone")
+    ]
+    for (from, to, line, why) in wrong {
+        let text = good.replace(from, to)
+        let .Err(bad) = try FlatFigure.read(text) else { return assert false }
+        assert bad.line == line || (why.is_empty() && bad.line >= line)
+        assert bad.why.contains(why)
+    }
+    let .Err(empty) = try FlatFigure.read("") else { return assert false }
+    assert empty.line == 0
+}
+
+test "draw2d.bones: files that are broken by chance are refused and never stop the game" {
+    let chance = rubra.core.Random.new(7)
+    let read: u64 = 0
+    let marks = "[]{}=\",.\n#-+0123456789ae "
+    for _ in 0..1500 {
+        let bytes = [ ARM.byte(i) for i in 0..ARM.len() ]
+        for _ in 0..=chance.below(4) {
+            let at = chance.below(bytes.len())
+            match chance.below(4) {
+                0 => bytes[at] = marks.byte(chance.below(marks.len()))
+                1 => bytes.truncate(at + 1)
+                2 => bytes[at] = ' '
+                _ => {
+                    let other = chance.below(bytes.len())
+                    bytes[at] = bytes[other]
+                }
+            }
+        }
+        let text = std.Vec.into_str_lossy(move bytes)
+        let .Ok(figure) = try FlatFigure.read(text) else { continue }
+        read += 1
+        // What is read can be used.
+        let pose = figure.figure.rest()
+        for movement in 0..figure.figure.movements.len() {
+            figure.figure.sample(movement, 0.7, mut pose)
+            figure.figure.settle(mut pose)
+        }
+        let sheet = Sheet.new(64.0, 64.0)
+        let pictures = [ sheet.keep_dots([255, 255, 255, 255], 1, 1) for _ in 0..figure.pictures.len() ]
+        sheet.flat_figure(figure, pictures, pose)
+    }
+    // Some damage does no harm, or the test would only try the first step.
+    assert read > 20
+}
+
+@budget(max_heap_allocs: 0)
+priv fn draw_person_again(
+    mut sheet: Sheet,
+    person: FlatFigure,
+    images: Vec<ImageId>,
+    pose: rubra.model.Pose,
+) {
+    sheet.clear()
+    sheet.flat_figure(person, images, pose, Affine.moved(math.Vec2.new(50.0, 100.0)), [0, 2])
+}
+
+test "draw2d.bones: a figure that is drawn again asks for no memory" {
+    let sheet = Sheet.new(100.0, 100.0)
+    let (person, images) = FlatFigure.paper_person(mut sheet)
+    let pose = person.figure.rest()
+    // The first frame makes room for everything.
+    sheet.flat_figure(person, images, pose, Affine.SAME, [0, 2])
+    draw_person_again(mut sheet, person, images, pose)
+    // One picture, so one order for the card.
+    assert sheet.kept_orders().len() == 1 && sheet.kept_corners().len() == 16 * 4
+}
+
+priv fn half_square_at(z: f32) -> Vec<math.Vec3> {
+    [math.Vec3.new(0.0, 0.0, z), math.Vec3.new(10.0, 0.0, z), math.Vec3.new(10.0, 10.0, z)]
+}
+
+test "draw2d.bones: a model that was drawn flat is a figure, with its front pieces in front" {
+    let model = rubra.model.Model {
+        meshes: [
+            rubra.model.Mesh { positions: half_square_at(1.0), triangles: [0, 1, 2] }
+            rubra.model.Mesh { positions: half_square_at(0.0), triangles: [0, 1, 2], material: 1 }
+        ]
+        materials: [
+            rubra.model.Material { colour: math.Vec4.new(1.0, 0.0, 0.0, 1.0) }
+            rubra.model.Material { colour: math.Vec4.new(0.0, 1.0, 0.0, 1.0) }
+        ]
+        parts: [rubra.model.Part { mesh: 0, node: 0 }, rubra.model.Part { mesh: 1, node: 0 }]
+        figure: rubra.model.Figure {
+            nodes: [rubra.model.Node {}]
+            movements: [
+                rubra.model.Movement {
+                    name: "turn"
+                    seconds: 1.0
+                    tracks: [
+                        rubra.model.Track {
+                            node: 0
+                            moved: .Rotation
+                            times: [0.0]
+                            values: [0.0, 0.0, 0.70710677, 0.70710677]
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+    let flat = FlatFigure.of_model(model)
+    let sheet = Sheet.new(100.0, 100.0)
+    sheet.flat_figure(flat, [], flat.figure.rest())
+    // What is at z 0 lies behind, and up in a model is up on the sheet.
+    assert red_of(sheet, 0) < 0.1 && red_of(sheet, 3) > 0.9 && close_to(placed_at(sheet, 5), 10.0, -10.0)
+    // A quarter against the clock as seen in the model is seen the same way.
+    sheet.clear()
+    sheet.flat_figure(flat, [], posed(flat, "turn", 0.0))
+    assert close_to(placed_at(sheet, 4), 0.0, -10.0)
+}

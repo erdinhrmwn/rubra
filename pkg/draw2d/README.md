@@ -114,6 +114,85 @@ sheet.placing = rubra.draw2d.Affine.SAME
 | Frames and buttons | `NinePatch`, whose corners stay as they are |
 | Sparks, smoke, ribbons | `Particles` and `Trail`, with the words of [`rubra.draw`](../draw/README.md) |
 
+### Move a figure with bones
+
+A flat figure is pieces of pictures that hang on bones, or bend with them. `paper_person` is one that is ready without any file, and `rubra.model.Player` plays its movements, as those of a model.
+
+<!-- at hand: mut sheet: rubra.draw2d.Sheet, goal: math.Vec2, seconds: f32 -->
+```blood
+let (person, images) = rubra.draw2d.FlatFigure.paper_person(mut sheet)
+let player = rubra.model.Player.new(person.figure)
+let pose = person.figure.rest()
+let turn = rubra.draw2d.FlatTurn.new()
+// In each frame:
+if person.figure.find_movement("walk") is .Some(walk) { player.play(walk, 0.2) }
+player.advance(seconds)
+player.pose(person.figure, mut pose)
+turn.advance(seconds)
+let feet = math.Vec2.new(200.0, 300.0)
+if person.figure.find("hand front") is .Some(hand) {
+    let _ = person.reach(mut pose, hand, goal.sub(feet))
+}
+let size = math.Vec2.new(2.0 * turn.width(), 2.0)
+let placing = rubra.draw2d.Affine.resized(size).then(rubra.draw2d.Affine.moved(feet))
+sheet.flat_figure(person, images, pose, placing)
+```
+
+`turn.turn_around()` makes it narrow and wide again as its mirrored self. Clothes are numbers from `find_clothes`, which `flat_figure` takes as a list: `hat`, `cap` and `coat` here, and a later one wins in the same slot.
+`person.stride(walk)` says how far it comes in one round, so that its feet do not slide.
+
+Your own figures come from a model that was drawn flat, with `FlatFigure.of_model(rubra.model.read(..))`, or from a text in TOML, read with `FlatFigure.read`. A text may come from anybody: what is wrong is told with its line.
+
+### Write a figure as text
+
+The smallest whole figure, an arm that waves:
+
+```text
+[[bone]]
+name = "shoulder"
+at = [0, -20]
+
+[[piece]]
+name = "arm"
+bone = "shoulder"
+at = [0, 10]
+size = [6, 22]
+colour = "#e8b48c"
+
+[[movement]]
+name = "wave"
+seconds = 1.0
+
+[[movement.key]]
+bone = "shoulder"
+at = 0.0
+turn = -120
+
+[[movement.key]]
+bone = "shoulder"
+at = 0.5
+turn = -160
+
+[[movement.key]]
+bone = "shoulder"
+at = 1.0
+turn = -120
+```
+
+Places are as on a sheet: x to the right, y down, turns in degrees with the clock. A bone or piece stands as seen from what it hangs on, and everything a line names has to stand above it.
+
+| Table | Says |
+|---|---|
+| top | `pictures = ["hero"]`, the names that `picture` of a piece takes. `Sheet.flat_figure` wants their `ImageId`s in this order |
+| `[[bone]]` | `name`, and `parent`, `at`, `turn` |
+| `[[piece]]` | `name`, `bone`, `size`, and `picture`, `area = [x, y, wide, high]` in its dots, `colour`, `at`, `turn`, `order` (higher lies in front), `slot` |
+| a mesh | a `[[piece]]` with `corners = [{ at, uv, bones = [..], weights = [..] }]` and `triangles = [[0, 1, 2]]` in place of `bone` and `size`. `at` is where a corner is at rest, `uv` in dots of the picture |
+| `[[clothes]]` | `name`, `pieces`, and `slots`. A chosen set takes over its slots |
+| `[[movement]]` | `name`, `seconds`, and `stride`, how far the figure comes in one round |
+| `[[movement.key]]` | `bone` or `piece`, `at` in seconds, and any of `turn`, `place`, `size`, `order`. A turn goes the shorter way to the next key, `order` jumps |
+
+A movement for walking and one for running can fade into each other with `player.play(running, 0.2)`, and layers move an arm while the legs walk, see [`rubra.model`](../model/README.md).
+
 ### Mix, cut and mask
 
 `sheet.mixing` says how what comes next is mixed: over, added, multiplied, screened, subtracted. `sheet.cut` lets nothing out of a rectangle, and a mask out of any shape:
@@ -179,6 +258,8 @@ sheet.picture(coin, rubra.draw2d.Area.new(10.0, 10.0, 16.0, 16.0))
 - Pictures and targets have at most 16,384 dots along a side, and 4,096 on the CPU. A set has at most 65,534 kinds of tiles.
 - `Glow` and `Blur` look at some places around each dot, which are seen as a pattern around a very bright lamp. `Bloom` has none.
 - `Reflections` and `Corners` only know what is on the screen.
+- A figure from a text has at most 256 bones, 256 pieces, 4,096 corners of meshes, 64 movements and 8,192 keys, and the text at most 1 MB. A corner has 1 to 4 bones.
+- Figures bend on the processor. Morphs of a model are left out.
 - Only a card of Apple's was tried.
 
 ## How fast it is
@@ -198,7 +279,7 @@ Half of the time in Rubra goes into filling the sheet, on one thread. Below 10% 
 
 ## What it needs
 
-[`rubra.core`](../core/README.md) and [`rubra.shader`](../shader/README.md). Of Blood's own packages: `image`, `math` and `noise`.
+[`rubra.core`](../core/README.md), [`rubra.model`](../model/README.md) and [`rubra.shader`](../shader/README.md). Of Blood's own packages: `image`, `math`, `noise` and `toml`.
 
 ## What is missing
 
@@ -206,4 +287,4 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 
 | Stage | |
 |---:|---|
-| 16 | `draw2d.bones`, `draw2d.lights` |
+| 16 | `draw2d.lights` |

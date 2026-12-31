@@ -1,0 +1,132 @@
+/// Bends and places the pieces of a flat figure on the processor, and pushes them onto a sheet.
+namespace rubra.draw2d
+
+/// Draws a figure as it stands in `pose`, which has to be settled. `images` are the pictures of the figure in
+/// the order of `FlatFigure.pictures`. `placing` leads from the figure to the sheet's own places, and may
+/// mirror it. `clothes` are chosen sets, see `FlatFigure.shows`, and `colour` is the light on all of it.
+/// Pieces of the same picture that follow each other are one order for the card.
+pub fn Sheet.flat_figure(
+    mut sheet: Sheet,
+    figure: FlatFigure,
+    images: [ImageId],
+    pose: rubra.model.Pose,
+    placing: Affine = Affine.SAME,
+    clothes: [u64] = [],
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+) requires images.len() == figure.pictures.len() && figure.figure.fits(pose) {
+    sort_pieces(mut sheet, figure, pose, clothes)
+    let whole = placing.then(sheet.placing)
+    let tint = colour.to_light()
+    let room = std.mem.take(mut sheet.sorted)
+    for key in room {
+        let piece: view FlatPiece = figure.pieces[key & std.u32.MAX_U64]
+        push_piece(mut sheet, figure, images, pose, whole, tint, piece)
+    }
+    sheet.sorted = move room
+}
+
+/// Writes the pieces that are seen into `sheet.sorted`, from back to front.
+priv fn sort_pieces(mut sheet: Sheet, figure: FlatFigure, pose: rubra.model.Pose, clothes: [u64]) {
+    sheet.sorted.clear()
+    for i in 0..figure.pieces.len() {
+        if !figure.shows(i, clothes) { continue }
+        let node = figure.pieces[i].node
+        let order = figure.figure.shapes_at(pose, node)
+        let front = if order.is_empty() { 0.0f32 } else { order[0] }
+        // Put where it belongs at once: there are few pieces, and sorting afterwards asks for memory.
+        let key = sortable(front) << 32 | i
+        sheet.sorted.push(key)
+        let at = sheet.sorted.len() - 1
+        while at > 0 && sheet.sorted[at - 1] > key {
+            sheet.sorted[at] = sheet.sorted[at - 1]
+            at -= 1
+        }
+        sheet.sorted[at] = key
+    }
+}
+
+/// A whole number that grows as the number does.
+priv fn sortable(number: f32) -> u64 {
+    let bits = number.to_bits()
+    let turned = if bits >> 31 == 1 { bits ^ std.u32.MAX } else { bits | 1 << 31 }
+    turned.to_u64()
+}
+
+priv fn push_piece(
+    mut sheet: Sheet,
+    figure: FlatFigure,
+    images: [ImageId],
+    pose: rubra.model.Pose,
+    whole: Affine,
+    tint: math.Vec4,
+    piece: FlatPiece,
+) {
+    let image: Option<ImageId> = .None
+    if piece.picture is .Some(number) { image = .Some(images[number]) }
+    let own = piece.colour.to_light()
+    let light = light_shown(own.mul(tint), sheet.mixing)
+    let dots = dots_of(sheet, image)
+    let run = begin_run(sheet, image)
+    match piece.shape {
+        .Part { area, size } => {
+            let from = area ?? Area.new(0.0, 0.0, dots.x, dots.y)
+            let place = flat_matrix(pose.in_model[piece.node]).then(whole)
+            push_part(mut sheet, place, size, from, dots, light)
+        }
+        .Mesh { corners, triangles, is_in_dots } => {
+            let scale = if is_in_dots { math.Vec2.new(1.0 / dots.x, 1.0 / dots.y) } else { math.Vec2.ONE }
+            let base = next_corner(sheet)
+            for corner in corners {
+                let place = whole.place(bent(figure, pose, corner))
+                add_corner(mut sheet, place, corner.uv.mul(scale), light, PLAIN_CORNER)
+            }
+            for corner in triangles { sheet.triangles.push(base + corner) }
+        }
+    }
+    end_run(mut sheet, run)
+}
+
+priv fn push_part(
+    mut sheet: Sheet,
+    place: Affine,
+    size: math.Vec2,
+    from: Area,
+    dots: math.Vec2,
+    light: math.Vec4,
+) {
+    let half = size.scale(0.5)
+    for i in 0..4u64 {
+        let right: f32 = if i == 1 || i == 2 { 1.0 } else { 0.0 }
+        let down: f32 = if i >= 2 { 1.0 } else { 0.0 }
+        let at = math.Vec2.new((right * 2.0 - 1.0) * half.x, (down * 2.0 - 1.0) * half.y)
+        let uv = math.Vec2.new(
+            (from.x + from.wide * right) / dots.x,
+            (from.y + from.high * down) / dots.y,
+        )
+        add_corner(mut sheet, place.place(at), uv, light, PLAIN_CORNER)
+    }
+    close_square(mut sheet)
+}
+
+/// Where the bones of a corner take it.
+priv fn bent(figure: FlatFigure, pose: rubra.model.Pose, corner: FlatCorner) -> math.Vec2 {
+    let rest = math.Vec3.new(corner.at.x, corner.at.y, 0.0)
+    let weights = [corner.weights.x, corner.weights.y, corner.weights.z, corner.weights.w]
+    let sum = math.Vec2.ZERO
+    for i in 0..BONES_OF_CORNER {
+        if weights[i] == 0.0 { continue }
+        let bone = corner.bones[i].to_u64()
+        let there = pose.in_model[bone].transform_point3(figure.back[bone].transform_point3(rest))
+        sum = sum.add(math.Vec2.new(there.x, there.y).scale(weights[i]))
+    }
+    sum
+}
+
+/// What a matrix of a flat figure does in the plane.
+priv fn flat_matrix(matrix: math.Mat4) -> Affine {
+    Affine {
+        x: math.Vec2.new(matrix.x_axis.x, matrix.x_axis.y)
+        y: math.Vec2.new(matrix.y_axis.x, matrix.y_axis.y)
+        at: math.Vec2.new(matrix.w_axis.x, matrix.w_axis.y)
+    }
+}
