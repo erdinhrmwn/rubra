@@ -7,6 +7,10 @@ namespace rubra.physics
 
 /// A body can sit in this many batches that still have room. Patches beyond that get a batch of their own.
 priv const MOST_OPEN: u64 = 63
+/// A spot with a gap counts as slow when it closes no faster than this, in metres a second. In one small step
+/// it then comes less than half a millimetre, so what a spot leaves to the next is too little to be seen, and
+/// once over all spots is enough. What a push speeds up meanwhile is for `stop_fast`.
+priv const SLOW_CLOSING: f32 = 0.1
 
 /// Up to four patches that share no loose body.
 @derive(Copy)
@@ -272,6 +276,15 @@ priv fn by_spot(p: simd<f32, 4>, q: simd<f32, 4>, r: simd<f32, 4>, s: simd<f32, 
     [first, second, third, fourth]
 }
 
+/// Whether a joint holds one of these bodies and can move it.
+priv fn has_jointed(world: World, a: [u32; 4], b: [u32; 4]) -> bool {
+    if world.held.is_empty() { return false }
+    for lane in 0..4 {
+        if world.jointed[a[lane].to_u64()] || world.jointed[b[lane].to_u64()] { return true }
+    }
+    false
+}
+
 /// Turns up to four patches into a batch.
 priv fn lay_out(
     mut batches: Vec<Batch>,
@@ -341,6 +354,7 @@ priv fn lay_out(
     let rub = beside(p.rub, q.rub, r.rub, s.rub)
     let first = grips.len()
     let is_apart = false
+    let is_fast = false
     let all_u = by_spot(p.u, q.u, r.u, s.u)
     let all_v = by_spot(p.v, q.v, r.v, s.v)
     let all_gaps = by_spot(p.gap, q.gap, r.gap, s.gap)
@@ -349,7 +363,10 @@ priv fn lay_out(
     for k in 0..count {
         let (u, v, gap, there) = (all_u[k], all_v[k], all_gaps[k], all_there[k])
         let now = (gap + fma(u, opened_u, fma(v, opened_v, opened))) * there
-        if std.simd.boolx4.any(now > zero) { is_apart = true }
+        let closing = zero - fma(u, start.1, fma(v, start.2, start.0))
+        let is_open = now > zero
+        if std.simd.boolx4.any(is_open) { is_apart = true }
+        if std.simd.boolx4.any(is_open & (closing > same(SLOW_CLOSING))) { is_fast = true }
         let here = fma(u, lift_u, fma(v, lift_v, lifts))
         let tips_u = fma(u, tip_uu, fma(v, tip_uv, lift_u))
         let tips_v = fma(u, tip_uv, fma(v, tip_vv, lift_v))
@@ -363,7 +380,7 @@ priv fn lay_out(
             tips_u
             tips_v
             away: larger(least_away, std.simd.f32x4.sqrt(fma(u, u, v * v)))
-            closing: zero - fma(u, start.1, fma(v, start.2, start.0))
+            closing
             most_push: zero
         })
     }
@@ -403,9 +420,10 @@ priv fn lay_out(
         opened: (zero, zero, zero)
         bounces: std.simd.boolx4.any(bounce > zero)
         is_apart
-        // While a patch is still open it may be fast, and then what one spot leaves to the next is a lot. So
-        // it goes over them once for each.
-        sweeps: if is_apart { count } else { 1 }
+        // Where an open spot closes fast, what one spot leaves to the next is a lot. So the batch goes over
+        // its spots once for each. A joint changes speeds between two passes, so that an open spot of a body
+        // that one holds may be fast later, however slow it is now.
+        sweeps: if is_fast || is_apart && has_jointed(world, a, b) { count } else { 1 }
     })
 }
 
