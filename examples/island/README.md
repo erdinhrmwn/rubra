@@ -24,11 +24,13 @@ On 31 December 2026 on a MacBook with an M5, in all three runs:
 
 | | |
 |---|---|
-| Frames longer than 16 ms | none, out of about 31,500 in each run |
+| Frames of a crossing longer than 16 ms | none, out of about 31,500 in each run |
 | Median of a crossing | 1.4 to 2.0 ms |
 | The worst frame of a crossing | 3.6 ms |
-| The worst frame while beginning | 13.8 ms |
+| The worst frame while beginning | 13.8 ms, but see below |
 | Memory after each crossing | 106 to 123 MB, and it stays there |
+
+A program that was just built can stutter once as it begins, before anybody moves: in one of three later runs, and in one of two fresh copies, two frames were late, the longest after 127 and 176 ms. Why is not known yet.
 
 The frames are not paced to 60 a second, so the helper has less time for each square than in a game. Nobody was held where the world was not there yet.
 
