@@ -14,7 +14,7 @@ Hills and woods, a shore with rocks, a road across and one around, and a village
 | Leave | Escape |
 
 The land, the woods, the roads and the coins are made from numbers, square by square, and the village is a level in [levels/village](levels/village). A day passes in ten minutes. The game is kept every ten seconds and when it is left:
-which coins were taken, and what lies elsewhere.
+which coins were taken, and what lies elsewhere. A part of the save that cannot be read is told on the screen and left as it is: the rest is played and saved.
 
 ## How it is measured
 
