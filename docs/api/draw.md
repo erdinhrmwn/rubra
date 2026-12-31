@@ -51,7 +51,7 @@ pub fn Eye.dot_of(eye: Eye, place: math.Vec3, wide: u64, high: u64) -> Option<ma
 ```
 
 Where a place in the world is in a picture of this size, in dots from the upper left, or nothing when it
-is behind the eye.
+is behind the eye, or the picture has no size.
 
 ## Eye.ray_through
 
@@ -680,7 +680,7 @@ ends at `outer`.
 pub fn Picture.lamp(mut picture: Picture, lamp: Lamp) requires lamp.reach > 0.0 && lamp.strength >= 0.0
 ```
 
-Lights a lamp in this frame.
+Lights a lamp in this frame. One whose place or strength is no number, or endless, is left out.
 
 ## GLOBALS_AT
 
@@ -1075,7 +1075,7 @@ pub fn Picture.loose(
 
 Draws loose triangles in this frame. Each three numbers of `triangles` are corners, against the clock as
 seen from outside. With a material that is seen through, a shape is sorted by its middle and not by its
-triangles.
+triangles. A shape that names a corner which is not there is left out.
 
 ## Picture.kept_loose_corners
 
