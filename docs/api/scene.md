@@ -398,8 +398,9 @@ pub fn Stage.give_figure(mut stage: Stage, entity: rubra.core.Entity, id: Figure
 ```
 
 Lets a thing move whose look is the model that this figure is from. Who walks is shown walking, running or
-falling by itself, and everyone else standing. One from `keep_acting` begins with its first state. Returns
-whether the thing is there.
+falling by itself, and everyone else standing. One from `keep_acting` begins with its first state. With
+another figure than before, `give_limbs` and `give_feet` have to be called again. Returns whether the
+thing is there.
 
 ## Stage.play
 
