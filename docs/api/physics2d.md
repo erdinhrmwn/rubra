@@ -2058,7 +2058,7 @@ pub struct Part {
 }
 ```
 
-One of the shapes of a compound. It may be a compound itself, up to sixteen in each other.
+One of the shapes of a compound. It may be a compound itself, up to fifteen in each other.
 
 ## Shape.is_solid
 

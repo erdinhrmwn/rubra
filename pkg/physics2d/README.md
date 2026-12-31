@@ -393,7 +393,7 @@ These are fields of `World` and may be changed at any time. The usual values sui
 
 ## Limits
 
-- A polygon has at most eight corners, and no dents. Compounds lie at most sixteen deep in each other. Each side is at least half a millimetre long.
+- A polygon has at most eight corners, and no dents. Compounds lie at most fifteen deep in each other. Each side is at least half a millimetre long.
 - Chains and tiles are for ground that does not fall. A line stops things, but it has no inside from which it would push them out: what is put behind it stays there.
 - A pile that a level begins with lies at rest from the first step on: 40 boxes above each other, or 5,050 in a pyramid of 100 rows, keep their height to less than a millimetre.
 - A pile whose boxes fall into place sinks into itself at first, and its contacts lift it back over some seconds: a tower of 40 by half a metre, and one of 20 by 13 cm. The pyramid of

@@ -303,7 +303,7 @@ pub struct GrassKind {
     pub below: rubra.core.Colour = rubra.core.Colour { r: 46, g: 82, b: 30 }
     pub above: rubra.core.Colour = rubra.core.Colour { r: 138, g: 176, b: 66 }
     pub wind: Wind = Wind {}
-    /// How far from the eye there is grass, in metres.
+    /// How far from the eye there is grass, in metres, and at most 1,000.
     pub reach: f32 = 40.0
 }
 ```
