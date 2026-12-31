@@ -337,9 +337,24 @@ priv fn frame(
 
 - Squares come for where somebody will be in `set.ahead` seconds, and go out `set.margin` metres later than they came in.
 - `set.most_bytes` is what they may take. When that is not enough, the furthest stay away, and `is_short` says so.
+- The near squares have a map to walk on, so that `send` works as on any stage. `set.walk` says for whom.
 - `is_ready(place)` says whether one can be there. Somebody who walks or drives to where the world is not there yet is held, and never falls.
 - What is in `stage.going` is still there until the next `update`, so that the game can keep what was changed.
 - Where there is no second thread, as in a browser, `update` makes one square itself, and that frame takes as long as that.
+
+### Let people go on with their day, far away too
+
+`People` know where they are at each hour. Far from everyone they have no body and no map, and are moved about once a second along the gates between squares. Near by they are walkers who are sent, at the very place where the clock had them.
+
+```blood
+priv fn town(mut stage: rubra.scene.Stage, hero_at: math.Vec3) {
+    let people = rubra.scene.People.new()
+    let oven = math.Vec3 { x: 12.0, y: 0.0, z: 3.0 }
+    let _ = people.add(rubra.scene.Person { stops: [rubra.scene.Visit { hour: 7.0, place: oven }] })
+    // Once a frame: the hour of the day, and how many seconds an hour takes.
+    people.advance(mut stage, 7.5, 60.0, 1.0 / 60.0, [hero_at], { _ => true })
+}
+```
 
 ### Drive a car
 
@@ -458,4 +473,3 @@ Each name is a line of [PARITY.md](../../PARITY.md).
 | Stage | |
 |---:|---|
 | 15 | `game.rules` |
-| 18 | `game.far-people` |

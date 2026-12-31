@@ -795,6 +795,110 @@ meanwhile. Its body is driven from then on, until it gets a `spin` of 0.
 
 Returns whether that was possible, which it is not for somebody who walks.
 
+## Visit
+
+```blood
+pub struct Visit {
+    pub hour: f32
+    pub place: math.Vec3
+    /// Whatever the game wants, such as which movement to show there.
+    pub doing: u32 = 0
+}
+```
+
+From this hour on somebody is on their way to a place, and does something there.
+
+## Person
+
+```blood
+pub struct Person {
+    pub stops: Vec<Visit>
+    /// Metres per second.
+    pub speed: f32 = 1.4
+    pub look: Look = Look {}
+    pub build: rubra.character.Build = rubra.character.Build {}
+}
+```
+
+Somebody with a day of their own. The visits are in the order of their hours, from 0 to below 24.
+
+## People
+
+```blood
+pub struct People {
+    /// Within so many metres of who is watched somebody is a walker.
+    pub near: f32 = 60.0
+}
+```
+
+All people of a world.
+
+## People.new
+
+```blood
+pub fn People.new(near: f32 = 60.0) -> People
+```
+
+Nobody is there yet.
+
+## People.add
+
+```blood
+pub fn People.add(mut people: People, move person: Person) -> u64 requires !person.stops.is_empty()
+```
+
+Takes somebody in, who begins at the place of the last visit of the day. Returns their number.
+
+## People.len
+
+```blood
+pub fn People.len(people: People) -> u64
+```
+
+How many there are.
+
+## People.place
+
+```blood
+pub fn People.place(people: People, who: u64) -> math.Vec3 requires who < people.all.len()
+```
+
+Where somebody is, with their feet there.
+
+## People.visit
+
+```blood
+pub fn People.visit(people: People, who: u64) -> u64 requires who < people.all.len()
+```
+
+Which of their visits somebody is on the way to, or at.
+
+## People.walker
+
+```blood
+pub fn People.walker(people: People, who: u64) -> Option<rubra.core.Entity>
+requires who < people.all.len()
+```
+
+The walker on the stage that somebody is, when they are near.
+
+## People.advance
+
+```blood
+pub fn People.advance(
+    mut people: People,
+    mut stage: Stage,
+    hour: f32,
+    seconds_of_hour: f32,
+    seconds: f32,
+    watched: [math.Vec3],
+    is_there: (math.Vec3) -> bool,
+)
+```
+
+Goes on at this hour of the day, of which `seconds_of_hour` pass in an hour. `watched` are the places that
+somebody sees from, and `is_there` says whether the world is there at a place, see `Region.is_ready`.
+
 ## RegionSet
 
 ```blood
@@ -820,6 +924,10 @@ pub struct RegionSet {
     pub budget: f32 = 0.002
     /// How far the far groups may be off, in metres.
     pub error: f32 = 0.6
+    /// Who walks on the map of the near squares, and how finely it is looked at. Without them there is no
+    /// map, and `send` does nothing.
+    pub walk: Option<rubra.nav.Who> = .Some(rubra.nav.Who {})
+    pub cell: f32 = 0.5
 }
 ```
 

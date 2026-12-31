@@ -539,6 +539,22 @@ pub fn Map.drop_part(mut map: Map, square: rubra.core.Square) -> bool
 Lets the part of a square go. Where one got from there to the next stays known, so that ways can still be
 found across it. Returns whether it was there.
 
+## Map.square_size
+
+```blood
+pub fn Map.square_size(map: Map) -> f32
+```
+
+How wide the squares of a map in parts are, or 0 for a whole one.
+
+## Map.revision
+
+```blood
+pub fn Map.revision(map: Map) -> u64
+```
+
+Goes up whenever a part comes or goes.
+
 ## Reach
 
 ```blood

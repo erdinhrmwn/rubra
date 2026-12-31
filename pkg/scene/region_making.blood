@@ -5,6 +5,8 @@ namespace rubra.scene
 priv const BYTES_OF_THING: u64 = 600
 priv const BYTES_OF_TRIANGLE: u64 = 100
 priv const BYTES_OF_HEIGHT: u64 = 48
+/// For each cell of the map of a square.
+priv const BYTES_OF_CELL: u64 = 48
 /// For each byte of the files of a level.
 priv const BYTES_OF_WRITTEN: u64 = 8
 /// How far below the land the rim of coarse land goes, which lies under the squares beside it, in metres.
@@ -26,6 +28,7 @@ pub struct SquareMade {
     priv ground: Option<rubra.physics.Ground>
     priv things: SquareThings
     priv group: Option<rubra.draw.FarGroup>
+    priv part: Option<rubra.nav.Part>
     priv bytes: u64
 }
 
@@ -64,7 +67,13 @@ priv fn near_of<S: SquareSource>(
     }
     let of_things = things.things.len() * BYTES_OF_THING + written * BYTES_OF_WRITTEN
     let bytes = heights.len() * BYTES_OF_HEIGHT + of_things
-    SquareMade { square, is_near: true, land: move land, ground, things, group: .None, bytes }
+    let part: Option<rubra.nav.Part> = .None
+    if set.walk is .Some(who) {
+        part = part_of(square, set, who, heights, things)
+        let cells = (set.size / set.cell).to_u64()
+        bytes += cells * cells * BYTES_OF_CELL
+    }
+    SquareMade { square, is_near: true, land: move land, ground, things, group: .None, part, bytes }
 }
 
 /// A square as it is seen from far off: coarse land and one light mesh.
@@ -86,7 +95,90 @@ priv fn far_of<S: SquareSource>(
     }
     let bytes = heights.len() * BYTES_OF_HEIGHT + triangles * BYTES_OF_TRIANGLE
     let things = SquareThings {}
-    SquareMade { square, is_near: false, land: move land, ground: .None, things, group: move group, bytes }
+    let part: Option<rubra.nav.Part> = .None
+    SquareMade {
+        square
+        is_near: false
+        land: move land
+        ground: .None
+        things
+        group: move group
+        part
+        bytes
+    }
+}
+
+/// The map of a square, from its land with the row around it and from the bodies that do not move. Those of a
+/// level are only known when it has no components of the game.
+priv fn part_of(
+    square: rubra.core.Square,
+    set: RegionSet,
+    who: rubra.nav.Who,
+    heights: Vec<f32>,
+    things: SquareThings,
+) -> Option<rubra.nav.Part> {
+    let points: Vec<math.Vec3> = []
+    let triangles: Vec<u32> = []
+    add_land(square, set, heights, mut points, mut triangles)
+    for thing in things.things {
+        if thing.body is .Some(body) && body.kind is .Fixed && !body.is_area && !body.is_ghost {
+            add_shape(body.shape, thing.at, thing.turn, mut points, mut triangles)
+        }
+    }
+    if things.level is .Some(files) { add_level(square, files, mut points, mut triangles) }
+    (try rubra.nav.make_part(square, set.size, points, triangles, who, set.cell)).ok()
+}
+
+priv fn add_land(
+    square: rubra.core.Square,
+    set: RegionSet,
+    heights: Vec<f32>,
+    mut points: Vec<math.Vec3>,
+    mut triangles: Vec<u32>,
+) {
+    let wide = set.across + 3
+    if heights.len() != wide * wide { return }
+    let step = set.size / set.across.to_f32()
+    let low_x = square.x.to_f32() * set.size - step
+    let low_z = square.z.to_f32() * set.size - step
+    for z in 0..wide {
+        for x in 0..wide {
+            let at = math.Vec3 {
+                x: low_x + x.to_f32() * step
+                y: heights[z * wide + x]
+                z: low_z + z.to_f32() * step
+            }
+            points.push(if at.y.is_finite() { at } else { math.Vec3 { y: 0.0, ..at } })
+        }
+    }
+    for z in 0..wide - 1 {
+        for x in 0..wide - 1 {
+            let corner = z * wide + x
+            let corners = [corner, corner + wide, corner + wide + 1, corner + 1]
+            // A height that is no number leaves a hole.
+            if !corners.all({ i => heights[i].is_finite() }) { continue }
+            for i in [0u64, 1, 2, 0, 2, 3] { triangles.push(corners[i].to_u32()) }
+        }
+    }
+}
+
+/// The fixed bodies of the square of a level, built on a stage of its own that nobody sees.
+priv fn add_level(
+    square: rubra.core.Square,
+    files: LevelFiles,
+    mut points: Vec<math.Vec3>,
+    mut triangles: Vec<u32>,
+) {
+    let .Some(level) = (try read_files_of(level_reader(), files, square)).ok() else { return }
+    let stage = Stage.new()
+    let .Some(built) = (try stage.build(level, { _ => .None })).ok() else { return }
+    for i in 0..level.things.len() {
+        if level.square_of(level.things[i]) != .Some(square) { continue }
+        let .Some(body) = stage.world.body(built.entities[i]) else { continue }
+        if body.kind == .Fixed && !body.is_area && !body.is_ghost {
+            add_shape(body.shape, body.position, body.rotation, mut points, mut triangles)
+        }
+    }
 }
 
 /// The land of a square from heights with one row around it. Near land leaves that row away. Coarse land

@@ -1,0 +1,239 @@
+/// People who go on with their day, also far from everyone. Far off they have no body and no map: they are
+/// only where the clock says, along the gates between squares. Near by they are walkers who are sent.
+///
+///     let people = rubra.scene.People.new()
+///     let baker = people.add(rubra.scene.Person { stops: [rubra.scene.Visit { hour: 7.0, place: oven }] })
+///     // Once a frame, before the stage goes on.
+///     people.advance(mut stage, day.hour, 60.0, window.seconds, [hero_at], { at => squares.is_ready(at) })
+namespace rubra.scene
+
+/// A far person is moved on so many seconds apart, more or less.
+priv const BETWEEN: f32 = 1.0
+/// So much further than they came near they have to be to go far again, in metres.
+priv const LEAVING: f32 = 8.0
+/// Hours of a day.
+priv const DAY: f32 = 24.0
+
+/// From this hour on somebody is on their way to a place, and does something there.
+pub struct Visit {
+    pub hour: f32
+    pub place: math.Vec3
+    /// Whatever the game wants, such as which movement to show there.
+    pub doing: u32 = 0
+}
+
+/// Somebody with a day of their own. The visits are in the order of their hours, from 0 to below 24.
+pub struct Person {
+    pub stops: Vec<Visit>
+    /// Metres per second.
+    pub speed: f32 = 1.4
+    pub look: Look = Look {}
+    pub build: rubra.character.Build = rubra.character.Build {}
+}
+
+/// A person and where they are.
+priv struct Townsperson {
+    person: Person
+    at: math.Vec3
+    /// Which visit they are on the way to, or at.
+    visit: u64 = 0
+    walker: Option<rubra.core.Entity> = .None
+    /// The visit that the walker was sent to.
+    sent: u64 = 0
+}
+
+/// All people of a world.
+pub struct People {
+    /// Within so many metres of who is watched somebody is a walker.
+    pub near: f32 = 60.0
+    priv all: Vec<Townsperson> = []
+    priv next: u64 = 0
+    priv owed: f32 = 0.0
+    /// The gates between two squares that ways lead through, kept until the map changes.
+    priv routes: Map<(rubra.core.Square, rubra.core.Square), Vec<math.Vec3>> = Map.new()
+    priv revision: u64 = 0
+}
+
+/// Nobody is there yet.
+pub fn People.new(near: f32 = 60.0) -> People { People { near, routes: Map.new() } }
+
+/// Takes somebody in, who begins at the place of the last visit of the day. Returns their number.
+pub fn People.add(mut people: People, move person: Person) -> u64 requires !person.stops.is_empty() {
+    let at = person.stops[person.stops.len() - 1].place
+    people.all.push(Townsperson { person, at })
+    people.all.len() - 1
+}
+
+/// How many there are.
+pub fn People.len(people: People) -> u64 { people.all.len() }
+
+/// Where somebody is, with their feet there.
+pub fn People.place(people: People, who: u64) -> math.Vec3 requires who < people.all.len() {
+    people.all[who].at
+}
+
+/// Which of their visits somebody is on the way to, or at.
+pub fn People.visit(people: People, who: u64) -> u64 requires who < people.all.len() {
+    people.all[who].visit
+}
+
+/// The walker on the stage that somebody is, when they are near.
+pub fn People.walker(people: People, who: u64) -> Option<rubra.core.Entity>
+    requires who < people.all.len() {
+    people.all[who].walker
+}
+
+/// Goes on at this hour of the day, of which `seconds_of_hour` pass in an hour. `watched` are the places that
+/// somebody sees from, and `is_there` says whether the world is there at a place, see `Region.is_ready`.
+pub fn People.advance(
+    mut people: People,
+    mut stage: Stage,
+    hour: f32,
+    seconds_of_hour: f32,
+    seconds: f32,
+    watched: [math.Vec3],
+    is_there: (math.Vec3) -> bool,
+) {
+    if people.all.is_empty() { return }
+    let revision = if stage.ways.map is .Some(map) { map.revision() } else { 0 }
+    if revision != people.revision {
+        people.routes.clear()
+        people.revision = revision
+    }
+
+    // Walkers are followed each frame.
+    for who in 0..people.all.len() {
+        if people.all[who].walker.is_some() {
+            follow(mut people, mut stage, who, hour, seconds_of_hour, watched, is_there)
+        }
+    }
+
+    people.owed += people.all.len().to_f32() * std.f32.max(seconds, 0.0) / BETWEEN
+    let turns = std.num.min(people.owed.to_u64(), people.all.len())
+    people.owed -= turns.to_f32()
+    for _ in 0..turns {
+        let who = people.next % people.all.len()
+        people.next = who + 1
+        if people.all[who].walker.is_some() { continue }
+        go_far(mut people, stage, who, hour, seconds_of_hour)
+        if is_watched(people.all[who].at, watched, people.near) && is_there(people.all[who].at) {
+            come_near(mut people, mut stage, who)
+        }
+    }
+}
+
+priv fn is_watched(at: math.Vec3, watched: [math.Vec3], reach: f32) -> bool {
+    for place in watched {
+        if at.distance(place) < reach { return true }
+    }
+    false
+}
+
+/// The visit of an hour: the last one that has begun, or the last of the day before.
+priv fn visit_at(stops: Vec<Visit>, hour: f32) -> u64 {
+    let found = stops.len() - 1
+    for i in 0..stops.len() {
+        if stops[i].hour <= hour { found = i }
+    }
+    found
+}
+
+/// Where the clock says somebody is: from the place of the visit before, along the gates, at their speed.
+priv fn go_far(mut people: People, stage: Stage, who: u64, hour: f32, seconds_of_hour: f32) {
+    let count = people.all[who].person.stops.len()
+    let now = visit_at(people.all[who].person.stops, hour)
+    people.all[who].visit = now
+    let from = people.all[who].person.stops[(now + count - 1) % count].place
+    let to = people.all[who].person.stops[now].place
+    let gone = hour - people.all[who].person.stops[now].hour
+    let hours = if gone < 0.0 { gone + DAY } else { gone }
+    let walked = people.all[who].person.speed * hours * seconds_of_hour
+    let at = along(mut people, stage, from, to, walked)
+    people.all[who].at = at
+}
+
+/// The place so many metres along the way from one place to another.
+priv fn along(
+    mut people: People,
+    stage: Stage,
+    from: math.Vec3,
+    to: math.Vec3,
+    walked: f32,
+) -> math.Vec3 {
+    let left = walked
+    let here = from
+    let gates = gates_between(mut people, stage, from, to)
+    for point in gates {
+        let long = here.distance(point)
+        if left < long { return here.lerp(point, left / long) }
+        left -= long
+        here = point
+    }
+    let long = here.distance(to)
+    if left < long { here.lerp(to, left / long) } else { to }
+}
+
+/// The gates of the squares on the way, none within one square or where no map knows them.
+priv fn gates_between(
+    mut people: People,
+    stage: Stage,
+    from: math.Vec3,
+    to: math.Vec3,
+) -> Vec<math.Vec3> {
+    let .Some(map) = stage.ways.map else { return [] }
+    let size = map.square_size()
+    if !(size > 0.0) { return [] }
+    let key = (rubra.core.Square.at(from, size), rubra.core.Square.at(to, size))
+    if key.0 == key.1 { return [] }
+    if people.routes.lookup(key) is .Some(found) { return found }
+    let out: Vec<math.Vec3> = []
+    if map.coarse_way(from, to) is .Some(points) {
+        for i in 0..points.len() - 1 { out.push(points[i]) }
+    }
+    people.routes.insert(key, out.clone())
+    out
+}
+
+priv fn come_near(mut people: People, mut stage: Stage, who: u64) {
+    let at = people.all[who].at
+    let build = people.all[who].person.build
+    build.walk_speed = people.all[who].person.speed
+    let walker = stage.add_walker(at, build, people.all[who].person.look.clone())
+    people.all[who].walker = .Some(walker)
+    people.all[who].sent = people.all[who].person.stops.len()
+}
+
+/// Sends a walker where they have to go, notes where they are, and lets them go far when nobody is close.
+priv fn follow(
+    mut people: People,
+    mut stage: Stage,
+    who: u64,
+    hour: f32,
+    seconds_of_hour: f32,
+    watched: [math.Vec3],
+    is_there: (math.Vec3) -> bool,
+) {
+    let .Some(walker) = people.all[who].walker else { return }
+    let at = stage.position(walker)
+    if at is .Some(found) { people.all[who].at = found }
+    let here = people.all[who].at
+    if at.is_none() || !is_watched(here, watched, people.near + LEAVING) || !is_there(here) {
+        // Nobody sees it when they are put where the clock says.
+        let _ = stage.take_away(walker)
+        people.all[who].walker = .None
+        go_far(mut people, stage, who, hour, seconds_of_hour)
+        return
+    }
+    let now = visit_at(people.all[who].person.stops, hour)
+    people.all[who].visit = now
+    let goal = people.all[who].person.stops[now].place
+    if people.all[who].sent != now {
+        if stage.send(walker, goal) { people.all[who].sent = now }
+    }
+    if stage.ways.map.is_none() {
+        // Without a map they go straight.
+        let towards = math.Vec3 { x: goal.x - here.x, y: 0.0, z: goal.z - here.z }
+        let pace = std.f32.min(people.all[who].person.speed, towards.length() * 2.0)
+        let _ = stage.steer(walker, towards.normalize_or_zero().scale(pace))
+    }
+}

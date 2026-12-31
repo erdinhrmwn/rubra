@@ -1543,7 +1543,7 @@ What a component is for: the comment above its struct, when it was named with `d
 ## Square
 
 ```blood
-@derive(Copy, Eq, Ord, Show)
+@derive(Copy, Eq, Ord, Show, Hash)
 pub struct Square {
     /// Along `x`.
     pub x: i32
