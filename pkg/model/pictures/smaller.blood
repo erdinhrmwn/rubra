@@ -1,0 +1,135 @@
+/// Making a picture for the card from plain dots, with all of its smaller sizes.
+namespace rubra.model
+
+/// What the numbers of a picture mean, which says how they are made smaller.
+@derive(Copy, Eq, Show)
+pub enum PictureMeaning {
+    /// A picture of a flat game or of the screen. Its colours are spaced for the eye.
+    Flat
+    /// The colour or glow of something in 3D, spaced for the eye as well.
+    Surface
+    /// Which way a surface faces in each dot, as red, green and blue.
+    Bumps
+    /// Amounts, such as how rough something is.
+    Numbers
+}
+
+/// Whether the numbers of a picture of this meaning are spaced for the eye.
+pub fn PictureMeaning.is_for_eyes(meaning: PictureMeaning) -> bool { meaning == .Flat || meaning == .Surface }
+
+/// Packs dots of 4 bytes each, row after row from the upper left, as BC7 with every smaller size down to one
+/// dot. Cards in desktop computers read that as it is.
+pub fn PackedPicture.of_dots(
+    dots: [u8],
+    wide: u32,
+    high: u32,
+    meaning: PictureMeaning,
+) -> PackedPicture requires wide > 0 && high > 0 && dots.len() == wide.to_u64() * high.to_u64() * 4 {
+    let levels: Vec<PictureLevel> = []
+    let (current, w, h) = (dots.to_vec(), wide, high)
+    loop {
+        levels.push(PictureLevel { width: w, height: h, bytes: blocks_of_bc7(current, w, h) })
+        if w == 1 && h == 1 { break }
+        let (next_w, next_h) = (std.num.max(w / 2, 1), std.num.max(h / 2, 1))
+        current = halved(current, w, h, next_w, next_h, meaning)
+        w = next_w
+        h = next_h
+    }
+    PackedPicture { form: .Bc7, is_for_eyes: meaning.is_for_eyes(), levels: move levels }
+}
+
+/// The amount of light of a number that is spaced for the eye.
+priv fn light_of(byte: u8) -> f32 {
+    let x = byte.to_f32() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn byte_of_light(light: f32) -> u8 {
+    let x = if light <= 0.0031308 {
+        light * 12.92
+    } else {
+        1.055 * std.f32.pow(light, 1.0 / 2.4) - 0.055
+    }
+    nearest_byte(x * 255.0)
+}
+
+priv fn nearest_byte(x: f32) -> u8 { std.f32.max(std.f32.min(x + 0.5, 255.0), 0.0).to_u8() }
+
+/// Each dot of the smaller size is the mean of all dots that it covers.
+priv fn halved(dots: [u8], w: u32, h: u32, next_w: u32, next_h: u32, meaning: PictureMeaning) -> Vec<u8> {
+    let light: [f32; 256] = [0.0; 256]
+    if meaning.is_for_eyes() {
+        for i in 0..256u64 { light[i] = light_of(i.to_u8()) }
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(next_w.to_u64() * next_h.to_u64() * 4)
+    for y in 0..next_h.to_u64() {
+        let (top, bottom) = (y * h.to_u64() / next_h.to_u64(), (y + 1) * h.to_u64() / next_h.to_u64())
+        for x in 0..next_w.to_u64() {
+            let (left, right) = (x * w.to_u64() / next_w.to_u64(), (x + 1) * w.to_u64() / next_w.to_u64())
+            let area = Covered { left, right, top, bottom, row: w.to_u64() * 4 }
+            let dot = match meaning {
+                .Flat | .Surface => mean_colour(dots, area, light)
+                .Bumps => mean_bump(dots, area)
+                .Numbers => mean_numbers(dots, area)
+            }
+            for k in 0..4u64 { out.push(dot[k]) }
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Covered { left: u64, right: u64, top: u64, bottom: u64, row: u64 }
+
+priv fn Covered.count(area: Covered) -> f32 {
+    ((area.right - area.left) * (area.bottom - area.top)).to_f32()
+}
+
+priv fn mean_numbers(dots: [u8], area: Covered) -> [u8; 4] {
+    let sum: [f32; 4] = [0.0; 4]
+    for y in area.top..area.bottom {
+        for x in area.left..area.right {
+            for k in 0..4u64 { sum[k] += dots[y * area.row + x * 4 + k].to_f32() }
+        }
+    }
+    let out: [u8; 4] = [0; 4]
+    for k in 0..4u64 { out[k] = nearest_byte(sum[k] / area.count()) }
+    out
+}
+
+/// Colours are mixed as light. A dot that is see-through has little say, so that its colour does not show
+/// at the edges of what is cut out.
+priv fn mean_colour(dots: [u8], area: Covered, light: [f32; 256]) -> [u8; 4] {
+    let sum: [f32; 3] = [0.0; 3]
+    let plain: [f32; 3] = [0.0; 3]
+    let solid = 0.0f32
+    for y in area.top..area.bottom {
+        for x in area.left..area.right {
+            let at = y * area.row + x * 4
+            let weight = dots[at + 3].to_f32()
+            solid += weight
+            for k in 0..3u64 {
+                let value = light[dots[at + k].to_u64()]
+                sum[k] += value * weight
+                plain[k] += value
+            }
+        }
+    }
+    let out: [u8; 4] = [0; 4]
+    for k in 0..3u64 {
+        out[k] = byte_of_light(if solid > 0.0 { sum[k] / solid } else { plain[k] / area.count() })
+    }
+    out[3] = nearest_byte(solid / area.count())
+    out
+}
+
+/// The mean of the ways that the surface faces, made as long as 1 again.
+priv fn mean_bump(dots: [u8], area: Covered) -> [u8; 4] {
+    let out = mean_numbers(dots, area)
+    let way: [f32; 3] = [0.0; 3]
+    for k in 0..3u64 { way[k] = out[k].to_f32() / 127.5 - 1.0 }
+    let long = std.f32.sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2])
+    if long < 0.0001 { return out }
+    for k in 0..3u64 { out[k] = nearest_byte((way[k] / long + 1.0) * 127.5) }
+    out
+}

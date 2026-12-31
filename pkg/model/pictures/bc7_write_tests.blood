@@ -1,0 +1,121 @@
+namespace rubra.model
+
+/// How close two pictures are, in decibels. Above 40 the eye sees hardly any difference.
+priv fn closeness(a: [u8], b: [u8]) -> f64 {
+    let square = 0.0f64
+    for i in 0..a.len() {
+        let far = a[i].to_f64() - b[i].to_f64()
+        square += far * far
+    }
+    if square == 0.0 { return 1000.0 }
+    10.0 * std.f64.log10(255.0 * 255.0 * a.len().to_f64() / square)
+}
+
+priv fn soft_dots(wide: u32, high: u32) -> Vec<u8> {
+    let dots: Vec<u8> = []
+    for y in 0..high {
+        for x in 0..wide {
+            let (u, v) = (x.to_f64() / wide.to_f64(), y.to_f64() / high.to_f64())
+            dots.push((u * 255.0).to_u8())
+            dots.push((v * 255.0).to_u8())
+            dots.push((128.0 + 100.0 * std.f64.sin(u * 5.0 + v * 3.0)).to_u8())
+            dots.push(255)
+        }
+    }
+    dots
+}
+
+/// Waves with grain of 8 steps on top, as a photograph has.
+priv fn noisy_dots(wide: u32, high: u32) -> Vec<u8> {
+    let chance = rubra.core.Random.new(5)
+    let dots = soft_dots(wide, high)
+    for i in 0..dots.len() {
+        if i % 4 == 3 { continue }
+        let grain = chance.between(-8.0, 8.0)
+        dots[i] = std.f32.max(std.f32.min(dots[i].to_f32() + grain, 255.0), 0.0).to_u8()
+    }
+    dots
+}
+
+priv fn corner_of(dots: [u8], wide: u32, high: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..high.to_u64() {
+        let from = y * 64 * 4
+        for i in from..from + wide.to_u64() * 4 { out.push(dots[i]) }
+    }
+    out
+}
+
+priv fn packed_and_back(dots: [u8], wide: u32, high: u32) -> Vec<u8> {
+    PackedPicture.of_dots(dots, wide, high, .Numbers).unpack()
+}
+
+test "tool.packing: a soft picture packed as BC7 cannot be told from the first one" {
+    let dots = soft_dots(64, 64)
+    assert closeness(dots, packed_and_back(dots, 64, 64)) >= 40.0
+}
+
+test "tool.packing: a grainy photograph stays close when it is packed" {
+    let dots = noisy_dots(64, 64)
+    assert closeness(dots, packed_and_back(dots, 64, 64)) >= 34.0
+}
+
+test "tool.packing: one colour is exact, whatever it is" {
+    for i in 0..256u64 {
+        let colour = [i.to_u8(), (255 - i).to_u8(), (i * 7 % 256).to_u8(), (i * 3 % 256).to_u8()]
+        let dots: Vec<u8> = []
+        for _ in 0..16u64 {
+            for k in 0..4u64 { dots.push(colour[k]) }
+        }
+        assert packed_and_back(dots, 4, 4) == dots
+    }
+}
+
+test "tool.packing: sizes that are no multiple of 4, down to a single dot, come back" {
+    for (wide, high) in [(1u32, 1u32), (5u32, 7u32), (17u32, 3u32), (2u32, 9u32)] {
+        // A corner of a soft picture, whose steps from dot to dot stay small.
+        let dots = corner_of(soft_dots(64, 64), wide, high)
+        let picture = PackedPicture.of_dots(dots, wide, high, .Surface)
+        assert (try picture.check()).is_ok() && picture.is_for_eyes
+        let last = picture.levels.len() - 1
+        assert picture.levels[last].width == 1 && picture.levels[last].height == 1
+        let back = picture.unpack()
+        assert back.len() == dots.len() && closeness(dots, back) >= 34.0
+    }
+}
+
+test "tool.packing: a picture keeps what is see-through, also where that has nothing to do with colour" {
+    let dots = soft_dots(64, 64)
+    for y in 0..64u64 {
+        for x in 0..64u64 {
+            dots[(y * 64 + x) * 4 + 3] = if (x / 3 + y / 5) % 2 == 0 { 0 } else { 255 }
+        }
+    }
+    let back = packed_and_back(dots, 64, 64)
+    assert closeness(dots, back) >= 34.0
+    let soft = soft_dots(64, 64)
+    for i in 0..4096u64 { soft[i * 4 + 3] = (i / 16).to_u8() }
+    assert closeness(soft, packed_and_back(soft, 64, 64)) >= 38.0
+}
+
+test "tool.packing: smaller sizes mix light, keep bumps as long as 1 and leave numbers as they are" {
+    // Black beside white, and two ways that lean apart.
+    let dots: Vec<u8> = [0, 0, 0, 255, 255, 255, 255, 255]
+    let seen = PackedPicture.of_dots(dots, 2, 1, .Surface).unpack(1)
+    // Half of the light is 188 in numbers for the eye.
+    assert seen[0] == 188 && seen[3] == 255
+    assert PackedPicture.of_dots(dots, 2, 1, .Numbers).unpack(1)[0] == 128
+    let ways: Vec<u8> = [218, 128, 218, 255, 37, 128, 218, 255]
+    let way = PackedPicture.of_dots(ways, 2, 1, .Bumps).unpack(1)
+    assert way[2] >= 254 && way[0] >= 126 && way[0] <= 129
+    // A dot that cannot be seen does not give its colour.
+    let cut_out: Vec<u8> = [255, 0, 0, 0, 0, 255, 0, 255]
+    let kept = PackedPicture.of_dots(cut_out, 2, 1, .Surface).unpack(1)
+    assert kept[0] <= 1 && kept[1] >= 254 && kept[3] == 128
+}
+
+test "tool.packing: the same dots always give the same bytes" {
+    let dots = noisy_dots(16, 16)
+    let first = PackedPicture.of_dots(dots, 16, 16, .Surface).to_ktx2(true)?
+    assert PackedPicture.of_dots(dots, 16, 16, .Surface).to_ktx2(true)? == first
+}

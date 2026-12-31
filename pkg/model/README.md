@@ -320,6 +320,17 @@ if picture.form == .Bc7 && !has_bc7 {
 of them for a card that does not take the form. `to_ktx2` writes such a file, also packed once more with Zstandard. It writes blocks that are there already: this package does not make BC3,
 BC7 or ASTC out of a picture.
 
+### Pack a picture for the card
+
+`PackedPicture.of_dots` makes BC7 from plain dots, with every smaller size, and `to_ktx2` writes it down. Say what the numbers mean: `.Flat` and `.Surface` are colours, `.Bumps` are directions, `.Numbers` are amounts. Cards of desktop computers read BC7 as it is, and `rubra.draw` unpacks it where a card does not. ASTC, for telephones, comes with them.
+
+<!-- at hand: dots: Vec<u8> -->
+```blood
+let picture = rubra.model.PackedPicture.of_dots(dots, 256, 256, .Surface)
+let file = picture.to_ktx2(true) catch { _ => return }
+let bytes = file.len()
+```
+
 ## Limits
 
 Files are never trusted. What a file may ask for is in `Limits`, and each number is for the whole file. The usual ones:

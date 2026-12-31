@@ -1129,6 +1129,46 @@ pub fn PackedPicture.unpack(
 Unpacks one version into dots of 4 bytes: red, green, blue and how solid it is, row after row. This is for
 cards that do not take the form, and for looking at single dots.
 
+## PictureMeaning
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum PictureMeaning {
+    /// A picture of a flat game or of the screen. Its colours are spaced for the eye.
+    Flat
+    /// The colour or glow of something in 3D, spaced for the eye as well.
+    Surface
+    /// Which way a surface faces in each dot, as red, green and blue.
+    Bumps
+    /// Amounts, such as how rough something is.
+    Numbers
+}
+```
+
+What the numbers of a picture mean, which says how they are made smaller.
+
+## PictureMeaning.is_for_eyes
+
+```blood
+pub fn PictureMeaning.is_for_eyes(meaning: PictureMeaning) -> bool
+```
+
+Whether the numbers of a picture of this meaning are spaced for the eye.
+
+## PackedPicture.of_dots
+
+```blood
+pub fn PackedPicture.of_dots(
+    dots: [u8],
+    wide: u32,
+    high: u32,
+    meaning: PictureMeaning,
+) -> PackedPicture requires wide > 0 && high > 0 && dots.len() == wide.to_u64() * high.to_u64() * 4
+```
+
+Packs dots of 4 bytes each, row after row from the upper left, as BC7 with every smaller size down to one
+dot. Cards in desktop computers read that as it is.
+
 ## Move
 
 ```blood

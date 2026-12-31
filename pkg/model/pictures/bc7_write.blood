@@ -1,0 +1,492 @@
+/// Packing BC7. Three of its layouts are written: one line with 16 steps for all blocks, two parts for solid
+/// blocks, and a line of its own for how solid a dot is. The closest of them is kept.
+namespace rubra.model
+
+/// The layouts that are written, by their numbers.
+priv const ONE_LINE: u64 = 6
+priv const TWO_PARTS: u64 = 1
+priv const SOLID_APART: u64 = 5
+/// How many of the 64 divisions into two parts are tried in full.
+priv const DIVISIONS_TRIED: u64 = 4
+/// The squared error of a block below which other layouts are not tried: half a step in each number.
+priv const CLOSE_ENOUGH: f32 = 16.0
+/// How often the ends of a line are moved to where they fit the steps best.
+priv const REFITS: u64 = 2
+
+/// The dots of a block as numbers from 0 to 255.
+priv struct DotBlock { dots: [[f32; 4]; 16] }
+
+/// How an end of a line is written.
+@derive(Copy, Eq)
+priv enum EndForm {
+    /// 7 bits and one of its own below them.
+    SevenAndBit
+    /// 6 bits and one below them that both ends share, which make 7.
+    SixAndShared
+    /// 7 bits.
+    Seven
+    /// All 8.
+    Eight
+}
+
+/// The ends of one line, the bits below them and the step of each dot on it.
+@derive(Copy)
+priv struct BlockLine {
+    ends: [[u32; 4]; 2]
+    bits: [u32; 2]
+    steps: [u64; 16]
+    error: f32
+}
+
+/// The 128 bits of a block while they are written, from the lowest.
+priv struct BitsOut { low: u64 = 0, high: u64 = 0, at: u64 = 0 }
+
+priv fn BitsOut.put(mut out: BitsOut, count: u64, value: u32) {
+    let number = value.to_u64() & (1u64 << count) - 1
+    if out.at < 64 {
+        out.low |= number << out.at
+        if out.at + count > 64 { out.high |= number >> (64 - out.at) }
+    } else {
+        out.high |= number << (out.at - 64)
+    }
+    out.at += count
+}
+
+/// The blocks of one size of a picture, row after row. Dots that a block has beyond the edge repeat the edge.
+priv fn blocks_of_bc7(dots: [u8], wide: u32, high: u32) -> Vec<u8> {
+    let (w, h) = (wide.to_u64(), high.to_u64())
+    let out: Vec<u8> = Vec.with_capacity<u8>((w + 3) / 4 * ((h + 3) / 4) * 16)
+    let last = DotBlock { dots: [[0.0; 4]; 16] }
+    let done: [u8; 16] = [0; 16]
+    let has_last = false
+    for top in 0..(h + 3) / 4 {
+        for left in 0..(w + 3) / 4 {
+            let block = DotBlock { dots: [[0.0; 4]; 16] }
+            let is_same = has_last
+            for i in 0..16u64 {
+                let x = std.num.min(left * 4 + i % 4, w - 1)
+                let y = std.num.min(top * 4 + i / 4, h - 1)
+                for k in 0..4u64 {
+                    block.dots[i][k] = dots[(y * w + x) * 4 + k].to_f32()
+                    if block.dots[i][k] != last.dots[i][k] { is_same = false }
+                }
+            }
+            // Flat areas have many blocks that are alike.
+            if !is_same {
+                done = bytes_of_block(block)
+                last = block
+                has_last = true
+            }
+            for i in 0..16u64 { out.push(done[i]) }
+        }
+    }
+    out
+}
+
+priv fn bytes_of_block(block: DotBlock) -> [u8; 16] {
+    if is_one_colour(block) { return one_colour(block.dots[0]) }
+    let best = fit(block.dots, 0xFFFF, 0, 4, .SevenAndBit, SIXTEEN_STEPS)
+    let (layout, error) = (ONE_LINE, best.error)
+    let out = write_one_line(best)
+
+    let is_solid = block.dots.all({ dot => dot[3] == 255.0 })
+    if error > CLOSE_ENOUGH && !is_solid {
+        let colour = fit(block.dots, 0xFFFF, 0, 3, .Seven, FOUR_STEPS)
+        let solid = fit(block.dots, 0xFFFF, 3, 4, .Eight, FOUR_STEPS)
+        if colour.error + solid.error < error { out = write_solid_apart(colour, solid) }
+    }
+    if error > CLOSE_ENOUGH && is_solid {
+        if two_parts(block, error) is .Some(closer) { out = closer }
+    }
+    out
+}
+
+priv fn is_one_colour(block: DotBlock) -> bool {
+    for i in 1..16u64 {
+        for k in 0..4u64 {
+            if block.dots[i][k] != block.dots[0][k] { return false }
+        }
+    }
+    true
+}
+
+/// One colour is exact: its numbers lie a third of the way between two ends that have 7 bits.
+priv fn one_colour(dot: [f32; 4]) -> [u8; 16] {
+    let low: [u32; 3] = [0; 3]
+    let high: [u32; 3] = [0; 3]
+    for k in 0..3u64 {
+        let (a, b) = third_between(dot[k].to_u32())
+        low[k] = a
+        high[k] = b
+    }
+    let out = BitsOut {}
+    out.put(SOLID_APART + 1, 1u32 << SOLID_APART.to_u32())
+    out.put(2, 0)
+    for k in 0..3u64 {
+        out.put(7, low[k])
+        out.put(7, high[k])
+    }
+    out.put(8, dot[3].to_u32())
+    out.put(8, dot[3].to_u32())
+    // Every dot takes the second of four steps, and the first one has a bit less.
+    out.put(1, 1)
+    for _ in 1..16u64 { out.put(2, 1) }
+    out.put(31, 0)
+    block_bytes(out)
+}
+
+/// Two ends of 7 bits whose mix of 43 to 21 is the wanted number.
+priv fn third_between(wanted: u32) -> (u32, u32) {
+    let middle = wanted >> 1
+    for a in middle.saturating_sub(4)..std.num.min(middle + 5, 128) {
+        for b in middle.saturating_sub(4)..std.num.min(middle + 5, 128) {
+            let (from, to) = (expanded(.Seven, a, 0), expanded(.Seven, b, 0))
+            if (from * 43 + to * 21 + 32) >> 6 == wanted { return (a, b) }
+        }
+    }
+    (middle, middle)
+}
+
+priv fn block_bytes(out: BitsOut) -> [u8; 16] {
+    let bytes: [u8; 16] = [0; 16]
+    for i in 0..8u64 {
+        bytes[i] = (out.low >> (i * 8)).to_u8()
+        bytes[8 + i] = (out.high >> (i * 8)).to_u8()
+    }
+    bytes
+}
+
+/// The number of 8 bits that a card makes of a written end.
+priv fn expanded(form: EndForm, number: u32, bit: u32) -> u32 {
+    match form {
+        .SevenAndBit => number << 1 | bit
+        .SixAndShared => to_eight_bits(number << 1 | bit, 7)
+        .Seven => to_eight_bits(number, 7)
+        .Eight => number
+    }
+}
+
+/// The written number that comes closest to `wanted`.
+priv fn closest(form: EndForm, wanted: f32, bit: u32) -> u32 {
+    let (most, step): (u32, f32) = match form {
+        .SevenAndBit => (127, 2.0)
+        .SixAndShared => (63, 4.0)
+        .Seven => (127, 2.0)
+        .Eight => (255, 1.0)
+    }
+    let guess = std.f32.max(wanted / step, 0.0).to_u32()
+    let (best, off) = (0u32, 1000000.0f32)
+    for number in std.num.min(guess, most).saturating_sub(1)..std.num.min(guess + 2, most + 1) {
+        let far = std.f32.abs(expanded(form, number, bit).to_f32() - wanted)
+        if far < off {
+            best = number
+            off = far
+        }
+    }
+    best
+}
+
+/// The line through the dots that `which` names, for the numbers `from` to `to` of each, as close as it can
+/// be written. Numbers outside of that range do not count.
+priv fn fit(
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+    form: EndForm,
+    weights: [u32],
+) -> BlockLine {
+    let (start, end) = ends_along_axis(dots, which, from, to)
+    let best = quantized(dots, which, from, to, form, weights, start, end)
+    for _ in 0..REFITS {
+        let .Some((low, high)) = refitted(dots, which, from, to, weights, best.steps) else { break }
+        let next = quantized(dots, which, from, to, form, weights, low, high)
+        if next.error >= best.error { break }
+        best = next
+    }
+    best
+}
+
+/// The main axis of the dots, and how far they reach along it in both directions.
+priv fn ends_along_axis(
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+) -> ([f32; 4], [f32; 4]) {
+    let (mean, axis, _) = main_axis(dots, which, from, to, 8)
+    let (low, high) = (0.0f32, 0.0f32)
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 0 { continue }
+        let far = 0.0f32
+        for k in from..to { far += (dots[i][k] - mean[k]) * axis[k] }
+        low = std.f32.min(low, far)
+        high = std.f32.max(high, far)
+    }
+    let start: [f32; 4] = [0.0; 4]
+    let end: [f32; 4] = [0.0; 4]
+    for k in from..to {
+        start[k] = std.f32.max(std.f32.min(mean[k] + axis[k] * low, 255.0), 0.0)
+        end[k] = std.f32.max(std.f32.min(mean[k] + axis[k] * high, 255.0), 0.0)
+    }
+    (start, end)
+}
+
+/// The mean, the direction in which the dots spread the most, and how much they spread beside it.
+priv fn main_axis(
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+    rounds: u64,
+) -> ([f32; 4], [f32; 4], f32) {
+    let mean: [f32; 4] = [0.0; 4]
+    let count = 0.0f32
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 0 { continue }
+        count += 1.0
+        for k in from..to { mean[k] += dots[i][k] }
+    }
+    for k in from..to { mean[k] /= count }
+    let spread: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 0 { continue }
+        for a in from..to {
+            for b in from..to { spread[a][b] += (dots[i][a] - mean[a]) * (dots[i][b] - mean[b]) }
+        }
+    }
+    // The row of the widest number points near the axis, and multiplying turns it onto it.
+    let widest = from
+    let total = 0.0f32
+    for k in from..to {
+        total += spread[k][k]
+        if spread[k][k] > spread[widest][widest] { widest = k }
+    }
+    let axis = spread[widest]
+    let length = 0.0f32
+    for _ in 0..rounds {
+        let next: [f32; 4] = [0.0; 4]
+        for a in from..to {
+            for b in from..to { next[a] += spread[a][b] * axis[b] }
+        }
+        let square = 0.0f32
+        for k in from..to { square += next[k] * next[k] }
+        let long = std.f32.sqrt(square)
+        if long < 0.0001 { break }
+        for k in from..to { axis[k] = next[k] / long }
+        length = long
+    }
+    if length == 0.0 { return (mean, [0.0; 4], total) }
+    (mean, axis, std.f32.max(total - length, 0.0))
+}
+
+/// The ends as they can be written, with every way of rounding them, and the step of each dot.
+priv fn quantized(
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+    form: EndForm,
+    weights: [u32],
+    start: [f32; 4],
+    end: [f32; 4],
+) -> BlockLine {
+    let ways: u32 = match form {
+        .SevenAndBit => 4
+        .SixAndShared => 2
+        .Seven | .Eight => 1
+    }
+    let best = BlockLine { ends: [[0; 4]; 2], bits: [0, 0], steps: [0; 16], error: std.f32.MAX }
+    for way in 0..ways {
+        let bits: [u32; 2] = if form == .SixAndShared { [way, way] } else { [way & 1, way >> 1] }
+        let line = BlockLine { ends: [[0; 4]; 2], bits, steps: [0; 16], error: 0.0 }
+        let full: [[u32; 4]; 2] = [[0; 4]; 2]
+        for k in from..to {
+            line.ends[0][k] = closest(form, start[k], bits[0])
+            line.ends[1][k] = closest(form, end[k], bits[1])
+            full[0][k] = expanded(form, line.ends[0][k], bits[0])
+            full[1][k] = expanded(form, line.ends[1][k], bits[1])
+        }
+        nearest_steps(mut line, dots, which, from, to, full, weights)
+        if line.error < best.error { best = line }
+    }
+    best
+}
+
+/// For each dot the step whose colour is closest to it.
+priv fn nearest_steps(
+    mut line: BlockLine,
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+    full: [[u32; 4]; 2],
+    weights: [u32],
+) {
+    let colours: [[f32; 4]; 16] = [[0.0; 4]; 16]
+    for step in 0..weights.len() {
+        let far = weights[step]
+        for k in from..to {
+            colours[step][k] = ((full[0][k] * (64 - far) + full[1][k] * far + 32) >> 6).to_f32()
+        }
+    }
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 0 { continue }
+        let off = std.f32.MAX
+        for step in 0..weights.len() {
+            let square = 0.0f32
+            for k in from..to {
+                let far = colours[step][k] - dots[i][k]
+                square += far * far
+            }
+            if square < off {
+                off = square
+                line.steps[i] = step
+            }
+        }
+        line.error += off
+    }
+}
+
+/// The ends that fit these steps with the least squared error.
+priv fn refitted(
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+    weights: [u32],
+    steps: [u64; 16],
+) -> Option<([f32; 4], [f32; 4])> {
+    let (aa, ab, bb) = (0.0f32, 0.0f32, 0.0f32)
+    let x: [f32; 4] = [0.0; 4]
+    let y: [f32; 4] = [0.0; 4]
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 0 { continue }
+        let far = weights[steps[i]].to_f32() / 64.0
+        let near = 1.0 - far
+        aa += near * near
+        ab += near * far
+        bb += far * far
+        for k in from..to {
+            x[k] += near * dots[i][k]
+            y[k] += far * dots[i][k]
+        }
+    }
+    let det = aa * bb - ab * ab
+    if det < 0.001 { return .None }
+    let start: [f32; 4] = [0.0; 4]
+    let end: [f32; 4] = [0.0; 4]
+    for k in from..to {
+        start[k] = std.f32.max(std.f32.min((bb * x[k] - ab * y[k]) / det, 255.0), 0.0)
+        end[k] = std.f32.max(std.f32.min((aa * y[k] - ab * x[k]) / det, 255.0), 0.0)
+    }
+    .Some((start, end))
+}
+
+/// The step of the first dot of a part is written with a bit less, so its highest has to be 0. Turning the
+/// line round does that.
+priv fn turn_for(mut line: BlockLine, anchor: u64, which: u32, steps: u64) {
+    if line.steps[anchor] < steps / 2 { return }
+    let other = line.ends[0]
+    line.ends[0] = line.ends[1]
+    line.ends[1] = other
+    let bit = line.bits[0]
+    line.bits[0] = line.bits[1]
+    line.bits[1] = bit
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 1 { line.steps[i] = steps - 1 - line.steps[i] }
+    }
+}
+
+priv fn write_one_line(best: BlockLine) -> [u8; 16] {
+    let line = best
+    turn_for(mut line, 0, 0xFFFF, 16)
+    let out = BitsOut {}
+    out.put(ONE_LINE + 1, 1u32 << ONE_LINE.to_u32())
+    for k in 0..4u64 {
+        out.put(7, line.ends[0][k])
+        out.put(7, line.ends[1][k])
+    }
+    out.put(1, line.bits[0])
+    out.put(1, line.bits[1])
+    for i in 0..16u64 { out.put(if i == 0 { 3 } else { 4 }, line.steps[i].to_u32()) }
+    block_bytes(out)
+}
+
+priv fn write_solid_apart(colour: BlockLine, solid: BlockLine) -> [u8; 16] {
+    let (first, second) = (colour, solid)
+    turn_for(mut first, 0, 0xFFFF, 4)
+    turn_for(mut second, 0, 0xFFFF, 4)
+    let out = BitsOut {}
+    out.put(SOLID_APART + 1, 1u32 << SOLID_APART.to_u32())
+    out.put(2, 0)
+    for k in 0..3u64 {
+        out.put(7, first.ends[0][k])
+        out.put(7, first.ends[1][k])
+    }
+    out.put(8, second.ends[0][3])
+    out.put(8, second.ends[1][3])
+    for i in 0..16u64 { out.put(if i == 0 { 1 } else { 2 }, first.steps[i].to_u32()) }
+    for i in 0..16u64 { out.put(if i == 0 { 1 } else { 2 }, second.steps[i].to_u32()) }
+    block_bytes(out)
+}
+
+/// A solid block as two parts with a line each, when one of the divisions comes closer than `error`.
+priv fn two_parts(block: DotBlock, error: f32) -> Option<[u8; 16]> {
+    let guesses: Vec<(f32, u64)> = Vec.with_capacity<(f32, u64)>(64)
+    for division in 0..64u64 {
+        let second = IN_TWO[division].to_u32()
+        let (_, _, left) = main_axis(block.dots, 0xFFFF & (0xFFFF ^ second), 0, 3, 3)
+        let (_, _, right) = main_axis(block.dots, second, 0, 3, 3)
+        guesses.push((left + right, division))
+    }
+    let (best, found) = (
+        error,
+        (0u64, [BlockLine { ends: [[0; 4]; 2], bits: [0, 0], steps: [0; 16], error: 0.0 }; 2]),
+    )
+    let has_one = false
+    for _ in 0..DIVISIONS_TRIED {
+        let at = 0u64
+        for i in 1..guesses.len() {
+            if guesses[i].0 < guesses[at].0 { at = i }
+        }
+        let division = guesses[at].1
+        guesses[at] = (std.f32.MAX, division)
+        let second = IN_TWO[division].to_u32()
+        let lines = [
+            fit(block.dots, 0xFFFF & (0xFFFF ^ second), 0, 3, .SixAndShared, EIGHT_STEPS),
+            fit(block.dots, second, 0, 3, .SixAndShared, EIGHT_STEPS),
+        ]
+        if lines[0].error + lines[1].error < best {
+            best = lines[0].error + lines[1].error
+            found = (division, lines)
+            has_one = true
+        }
+    }
+    if !has_one { return .None }
+    .Some(write_two_parts(found.0, found.1))
+}
+
+priv fn write_two_parts(division: u64, lines: [BlockLine; 2]) -> [u8; 16] {
+    let second = IN_TWO[division].to_u32()
+    let short = SHORT_OF_TWO[division].to_u64()
+    let (first, other) = (lines[0], lines[1])
+    turn_for(mut first, 0, 0xFFFF & (0xFFFF ^ second), 8)
+    turn_for(mut other, short, second, 8)
+    let out = BitsOut {}
+    out.put(TWO_PARTS + 1, 1u32 << TWO_PARTS.to_u32())
+    out.put(6, division.to_u32())
+    for k in 0..3u64 {
+        out.put(6, first.ends[0][k])
+        out.put(6, first.ends[1][k])
+        out.put(6, other.ends[0][k])
+        out.put(6, other.ends[1][k])
+    }
+    out.put(1, first.bits[0])
+    out.put(1, other.bits[0])
+    for i in 0..16u64 {
+        let step = if second >> i.to_u32() & 1 == 1 { other.steps[i] } else { first.steps[i] }
+        out.put(if i == 0 || i == short { 2 } else { 3 }, step.to_u32())
+    }
+    block_bytes(out)
+}
