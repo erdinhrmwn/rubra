@@ -358,7 +358,8 @@ A joint shows where it holds both, and the line that it turns around or goes alo
 - Beyond some kilometres from the middle the numbers get coarse: 1 mm at 8 km.
 - What is no number any more is taken out before the next step, and `world.lost` names it.
 - A snapshot has everything in it, also the ground: with a mesh of 100,000 triangles that is some 2.2 MB. It is for the same version of this package.
-- More threads help from about a thousand things on that touch: 1.3 times as fast on four of them, and 1.7 times with 4,000. In a browser there is one.
+- More threads help only large heaps. Beside the same world with `for_threads` on one thread, four are 1.1 times as fast with 1,000 boxes that touch, 1.3 times with 2,000 and 1.6
+  times with 4,000. The order for threads costs time of its own: beside a world without it, four threads gain only somewhere above 2,000 boxes. In a browser there is one.
 
 ## How fast it is
 

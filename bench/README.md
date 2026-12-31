@@ -45,18 +45,18 @@ began, as nothing pushes.
 
 | Scene | Engine | ms for a step | Delta | Apart, mm | Afterwards |
 |---|---|---:|---:|---:|---|
-| Net of 900 balls on 1,740 joints | Rubra | 1.135 | | 372.5 | holds |
-| | Rapier 0.36.1 | 0.401 | -65% | 548.9 | **broke and flew** |
-| | Jolt 5.7.0 | 0.514 | -55% | 642.8 | **broke** |
-| | Jolt 5.7.0, 2 parts | 1.006 | -11% | 199.4 | holds |
-| 20 chains with weights | Rubra | 0.480 | | 35.8 | holds |
-| | Rapier 0.36.1 | 0.198 | -59% | 37.0 | holds |
-| | Jolt 5.7.0 | 0.244 | -49% | 46.4 | holds |
-| | Jolt 5.7.0, 2 parts | 0.483 | +1% | 17.4 | holds |
+| Net of 900 balls on 1,740 joints | Rubra | 0.382 | | 372.5 | holds |
+| | Rapier 0.36.1 | 0.400 | +5% | 548.9 | **broke and flew** |
+| | Jolt 5.7.0 | 0.507 | +33% | 642.8 | **broke** |
+| | Jolt 5.7.0, 2 parts | 0.997 | +161% | 199.4 | holds |
+| 20 chains with weights | Rubra | 0.132 | | 35.8 | holds |
+| | Rapier 0.36.1 | 0.196 | +48% | 37.0 | holds |
+| | Jolt 5.7.0 | 0.244 | +85% | 46.4 | holds |
+| | Jolt 5.7.0, 2 parts | 0.488 | +270% | 17.4 | holds |
 
-Each time is the middle of three runs on 31 December 2026 on a MacBook with an M5. **Rubra loses both.** In the net Jolt with two parts is faster and keeps its joints tighter, and the two that are
-much faster let joints come half a metre apart. In the chains Rapier keeps them as well as Rubra in less than half the time, and Jolt with two parts takes as long and keeps them twice as
-well. Rapier has a second kind of joint, which cannot come apart and cannot make a loop, so that it could take the chains and not the net. It was not measured.
+Each time is the middle of three runs on 31 December 2026 on a MacBook with an M5. The net is close to a draw with Rapier, which there lets joints come half a metre apart. Jolt with two parts
+takes much longer and keeps both scenes tighter: the net to 199 mm and the chains to 17 mm. Rapier has a second kind of joint, which cannot come apart and cannot make a loop, so that it could
+take the chains and not the net. It was not measured. In Rubra balls and plain hinges push four at a time, those that share no body and in an order that ends where one by one does.
 
 **Threads** are the two largest heaps and the net, on one thread and on four. In Rubra that is `step_on_threads`, which works on contacts in another order (`for_threads`), so that a heap or a net
 ends up a little elsewhere than on one thread. In Rapier it is the feature `parallel` with `RAYON_NUM_THREADS=4`, and in Jolt its `JobSystemThreadPool` with three threads beside the one that
@@ -64,21 +64,22 @@ steps.
 
 | Scene | Engine | 1 thread | 4 threads | Times as fast |
 |---|---|---:|---:|---:|
-| Heap of 1,000 boxes | Rubra | 0.234 | 0.274 | 0.9 |
-| | Rapier 0.36.1 | 0.352 | 0.230 | 1.5 |
-| | Jolt 5.7.0 | 0.774 | 0.321 | 2.4 |
-| | Jolt 5.7.0, 2 parts | 1.171 | 0.562 | 2.1 |
-| 1,000 boxes, balls and capsules in a pit | Rubra | 0.625 | 0.614 | 1.0 |
-| | Rapier 0.36.1 | 0.769 | 0.426 | 1.8 |
-| | Jolt 5.7.0 | 1.309 | 0.797 | 1.6 |
-| | Jolt 5.7.0, 2 parts | 2.246 | 1.451 | 1.5 |
-| Net of 900 balls on 1,740 joints | Rubra | 1.157 | 0.676 | 1.7 |
+| Heap of 1,000 boxes | Rubra | 0.232 | 0.255 | 0.9 |
+| | Rapier 0.36.1 | 0.352 | 0.226 | 1.6 |
+| | Jolt 5.7.0 | 0.776 | 0.322 | 2.4 |
+| | Jolt 5.7.0, 2 parts | 1.174 | 0.561 | 2.1 |
+| 1,000 boxes, balls and capsules in a pit | Rubra | 0.623 | 0.615 | 1.0 |
+| | Rapier 0.36.1 | 0.767 | 0.428 | 1.8 |
+| | Jolt 5.7.0 | 1.309 | 0.799 | 1.6 |
+| | Jolt 5.7.0, 2 parts | 2.258 | 1.457 | 1.5 |
+| Net of 900 balls on 1,740 joints | Rubra | 0.384 | 0.369 | 1.0 |
 | | Rapier 0.36.1 | 0.404 | 0.236 | 1.7 |
-| | Jolt 5.7.0 | 0.525 | 0.303 | 1.7 |
-| | Jolt 5.7.0, 2 parts | 1.014 | 0.603 | 1.7 |
+| | Jolt 5.7.0 | 0.517 | 0.302 | 1.7 |
+| | Jolt 5.7.0, 2 parts | 1.031 | 0.602 | 1.7 |
 
-Milliseconds for a step, measured as above. **On four threads Rubra loses all three to Rapier**, and a heap of 1,000 boxes takes it longer than on one thread. How far the joints of the net came
-apart is as in the table of joints, but in Rubra on four threads, where it is 390.2 mm.
+Milliseconds for a step, measured as above. **On four threads Rubra loses all three to Rapier**, and a heap of 1,000 boxes takes it longer than on one thread: the order for threads costs
+more on one thread than the threads give back, and the same heap in that order takes 0.26 ms on one. How far the joints of the net came apart is as in the table of joints, but in Rubra on
+four threads, where it is 390.2 mm.
 
 **Flat figures** are of `flat_figures.blood`: 100 paper people of 10 pieces on bones that walk, 16 lamps that go around of which 4 throw shadows, and 50 walls, in 2560 by 1440 dots. The pieces
 are stiff, so nothing bends. **Rubra is alone here:** the sprites of Bevy 0.20.1 have neither bones nor lamps, and no other rival here draws flat pictures. A frame takes 1.56 ms, the middle of
