@@ -1,0 +1,126 @@
+/// Flat figures with bones that walk under lamps, some of which throw shadows. In Rubra alone, as none of the
+/// rivals here has both bones and lamps for flat pictures.
+namespace bench
+
+priv const PAPER_PEOPLE: u64 = 100
+priv const PAPER_IN_ROW: u64 = 10
+/// Dots for one unit of a paper person, who is 100 units high.
+priv const PAPER_SIZE: f32 = 1.2
+priv const FLAT_LAMPS: u64 = 16
+/// Every so many lamps one throws shadows, which makes 4 of them.
+priv const SHADOW_EVERY: u64 = 4
+priv const FLAT_WALLS: u64 = 50
+/// Lamps go around in circles of so many dots, so that shadows change in each frame.
+priv const LAMP_WAY: f32 = 40.0
+
+/// Walls in all directions, all over the picture, by the same chance in every run.
+priv fn flat_walls() -> Vec<rubra.draw2d.Wall> {
+    let chance = Chance { state: 5 }
+    let all: Vec<rubra.draw2d.Wall> = []
+    for _ in 0..FLAT_WALLS {
+        let from = math.Vec2.new(
+            some_between(mut chance, 0.0, DOTS_WIDE.to_f32()),
+            some_between(mut chance, 0.0, DOTS_HIGH.to_f32()),
+        )
+        let angle = some_between(mut chance, 0.0, 6.28)
+        let long = some_between(mut chance, 40.0, 160.0)
+        let to = from.add(math.Vec2.new(std.f32.cos(angle), std.f32.sin(angle)).scale(long))
+        all.push(rubra.draw2d.Wall { from, to })
+    }
+    all
+}
+
+/// Four rows of four lamps.
+priv fn flat_lamps(seconds: f32) -> Vec<rubra.draw2d.FlatLamp> {
+    let all: Vec<rubra.draw2d.FlatLamp> = []
+    for i in 0..FLAT_LAMPS {
+        let column = (i % 4).to_f32() + 0.5
+        let row = (i / 4).to_f32() + 0.5
+        let middle = math.Vec2.new(column * DOTS_WIDE.to_f32() / 4.0, row * DOTS_HIGH.to_f32() / 4.0)
+        let (sine, cosine) = std.f32.sin_cos(i.to_f32() + seconds)
+        all.push(rubra.draw2d.FlatLamp {
+            place: middle.add(math.Vec2.new(cosine, sine).scale(LAMP_WAY))
+            colour: rubra.core.Colour.new(255, 220, 170, 255)
+            reach: 500.0
+            // One in each row and in each column.
+            throws_shadow: i % SHADOW_EVERY == i / SHADOW_EVERY
+        })
+    }
+    all
+}
+
+/// Where the feet of a walker are: rows of them go to the right, and come back in from the left.
+priv fn paper_at(i: u64, speed: f32, seconds: f32) -> math.Vec2 {
+    let wide = DOTS_WIDE.to_f32()
+    let apart = wide / PAPER_IN_ROW.to_f32()
+    let row = i / PAPER_IN_ROW
+    let start = (i % PAPER_IN_ROW).to_f32() * apart + row.to_f32() * 37.0
+    let gone = start + speed * seconds
+    let x = gone - std.f32.floor(gone / wide) * wide
+    math.Vec2.new(x, (row + 1).to_f32() * DOTS_HIGH.to_f32() / PAPER_IN_ROW.to_f32() - 8.0)
+}
+
+/// Milliseconds for a frame: every figure is moved and posed, and the lit sheet is painted.
+priv fn draw_flat_figures() -> f64 needs { std.sys.Fs, std.sys.Clock, rubra.metal.Metal } fails {
+    rubra.metal.Problem,
+} {
+    let sheet = rubra.draw2d.Sheet.new(DOTS_WIDE.to_f32(), DOTS_HIGH.to_f32())
+    let (figure, images) = rubra.draw2d.FlatFigure.paper_person(mut sheet)
+    let walk = figure.figure.find_movement("walk") ?? 0
+    let players: Vec<rubra.model.Player> = []
+    let poses: Vec<rubra.model.Pose> = []
+    for i in 0..PAPER_PEOPLE {
+        let player = rubra.model.Player.new(figure.figure)
+        player.play(walk)
+        // Each one at another point of its step.
+        player.advance(i.to_f32() * 0.13)
+        players.push(move player)
+        poses.push(figure.figure.rest())
+    }
+    // A round of this movement takes a second.
+    let speed = figure.stride(walk) * PAPER_SIZE
+    let light = rubra.draw2d.Light { walls: flat_walls() }
+    let card = rubra.metal.open()?
+    let canvas = card.canvas(DOTS_WIDE, DOTS_HIGH)?
+    let began: u64 = 0
+    for frame in 0..WARM_FRAMES + FRAMES {
+        if frame == WARM_FRAMES {
+            card.finish(canvas)?
+            began = std.sys.Clock.now()
+        }
+        let seconds = frame.to_f32() / 60.0
+        light.lamps = flat_lamps(seconds)
+        sheet.clear()
+        sheet.begin_light(light)
+        let floor = rubra.draw2d.Area.new(0.0, 0.0, DOTS_WIDE.to_f32(), DOTS_HIGH.to_f32())
+        sheet.area(floor, rubra.core.Colour.new(150, 140, 130, 255))
+        for wall in light.walls { sheet.line(wall.from, wall.to, rubra.core.Colour.SLATE, 6.0) }
+        for i in 0..PAPER_PEOPLE {
+            players[i].advance(1.0 / 60.0)
+            players[i].pose(figure.figure, mut poses[i])
+            let resized = rubra.draw2d.Affine.resized(math.Vec2.splat(PAPER_SIZE))
+            let placing = resized.then(rubra.draw2d.Affine.moved(paper_at(i, speed, seconds)))
+            sheet.flat_figure(figure, images, poses[i], placing)
+        }
+        sheet.end_light()
+        card.paint_sheet(mut canvas, sheet)?
+    }
+    card.finish(canvas)?
+    let took = (std.sys.Clock.now() - began).to_f64() / 1.0e6 / FRAMES.to_f64()
+    let shot = card.read(canvas)?
+    canvas.close()
+    card.close()
+    let png = shot.to_png() catch { wrong => fail rubra.metal.Problem { why: wrong.why.clone() } }
+    std.sys.Fs.write("dist/flat-figures.png", png) catch {
+        why => fail rubra.metal.Problem { why: "cannot write the picture: $why" }
+    }
+    took
+}
+
+priv fn compare_flat_figures() needs { std.sys.Host, rubra.metal.Metal } {
+    say("\n## Flat figures under lamps\n")
+    say("Milliseconds for a frame with $PAPER_PEOPLE figures that walk, $FLAT_LAMPS lamps and $FLAT_WALLS walls.\n")
+    say("| Engine | ms |\n|---|---:|")
+    say("| Rubra | ${shown_time(try draw_flat_figures())} |")
+    say("\nHow it looks: bench/dist/flat-figures.png")
+}
