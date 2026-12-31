@@ -1,8 +1,9 @@
-// Steps a scene in Jolt: `jolt-rival SCENE WARM STEPS RUNS PARTS`.
+// Steps a scene in Jolt: `jolt-rival SCENE WARM STEPS RUNS PARTS [THREADS]`.
 //
 // The same as `rapier/src/main.rs`. Whatever is not set here is as Jolt comes: 10 rounds for speeds and 2 for
 // places, and boxes with an edge rounded by 5 cm. PARTS is how many smaller steps each step is made of.
-// It comes with 1, and tall towers want more.
+// It comes with 1, and tall towers want more. With THREADS above 1 the work goes to its pool of jobs, in which the
+// thread that steps works along.
 //
 // `jolt-rival rays SCENE RAYS RUNS PARTS` follows rays instead, as `rapier/src/main.rs` says, and it says as well
 // what a scene with joints looks like and what is printed for one.
@@ -10,6 +11,7 @@
 
 #include <Jolt/Core/Factory.h>
 #include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -38,6 +40,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <vector>
 
 using namespace JPH;
@@ -225,8 +228,8 @@ static void follow_rays(PhysicsSystem &world, const char *path, int runs)
 
 int main(int count, char **words)
 {
-	if (count != 6) {
-		std::fprintf(stderr, "usage: jolt-rival [rays] SCENE [WARM STEPS | RAYS] RUNS PARTS\n");
+	if (count != 6 && count != 7) {
+		std::fprintf(stderr, "usage: jolt-rival [rays] SCENE [WARM STEPS | RAYS] RUNS PARTS [THREADS]\n");
 		return 2;
 	}
 	bool only_rays = std::strcmp(words[1], "rays") == 0;
@@ -263,12 +266,17 @@ int main(int count, char **words)
 	int warm = only_rays ? 1 : std::atoi(words[2]);
 	int steps = only_rays ? 1 : std::atoi(words[3]), runs = std::atoi(words[4]);
 	int parts = std::atoi(words[5]);
+	int threads = count == 7 ? std::atoi(words[6]) : 1;
 
 	RegisterDefaultAllocator();
 	Factory::sInstance = new Factory();
 	RegisterTypes();
 	TempAllocatorImpl memory(256 * 1024 * 1024);
-	JobSystemSingleThreaded jobs(cMaxPhysicsJobs);
+	std::unique_ptr<JobSystem> jobs;
+	if (threads > 1)
+		jobs = std::make_unique<JobSystemThreadPool>(cMaxPhysicsJobs, cMaxPhysicsBarriers, threads - 1);
+	else
+		jobs = std::make_unique<JobSystemSingleThreaded>(cMaxPhysicsJobs);
 	BroadLayers broad;
 	LayerAgainstBroad against;
 	LayerPairs pairs;
@@ -303,14 +311,14 @@ int main(int count, char **words)
 
 		EPhysicsUpdateError failed = EPhysicsUpdateError::None;
 		if (only_rays) {
-			world.Update(STEP, parts, &memory, &jobs);
+			world.Update(STEP, parts, &memory, jobs.get());
 			follow_rays(world, words[3], runs);
 			return 0;
 		}
-		for (int i = 0; i < warm; i++) failed |= world.Update(STEP, parts, &memory, &jobs);
+		for (int i = 0; i < warm; i++) failed |= world.Update(STEP, parts, &memory, jobs.get());
 		if (looks) {
 			for (int i = 0; i < steps; i++) {
-				failed |= world.Update(STEP, parts, &memory, &jobs);
+				failed |= world.Update(STEP, parts, &memory, jobs.get());
 				for (const Tie &tie : ties) {
 					RVec3 one = bodies.GetWorldTransform(tie.one) * tie.on_one;
 					RVec3 other = bodies.GetWorldTransform(tie.other) * tie.on_other;
@@ -321,7 +329,7 @@ int main(int count, char **words)
 			}
 		}
 		auto start = std::chrono::steady_clock::now();
-		for (int i = 0; i < steps && !looks; i++) failed |= world.Update(STEP, parts, &memory, &jobs);
+		for (int i = 0; i < steps && !looks; i++) failed |= world.Update(STEP, parts, &memory, jobs.get());
 		std::chrono::duration<double, std::milli> took = std::chrono::steady_clock::now() - start;
 		if (failed != EPhysicsUpdateError::None) {
 			std::fprintf(stderr, "Jolt ran out of room for contacts\n");
