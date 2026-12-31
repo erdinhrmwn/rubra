@@ -80,6 +80,7 @@ priv struct Row { line: math.Vec3, turn_a: math.Vec3, turn_b: math.Vec3 }
 /// Gets all joints ready of which one body moves.
 priv fn hold_all(mut world: World, h: f32) {
     world.holdings.clear()
+    world.held.clear()
     if world.bonds.is_empty() { return }
     stiffen(mut world, h)
     for i in 0..world.bonds.len() {
@@ -115,7 +116,35 @@ priv fn hold_all(mut world: World, h: f32) {
             twisted: math.Vec3.ZERO
         })
     }
+    list_held(mut world)
     if world.for_threads { colour_holdings(mut world) }
+}
+
+/// Which bodies joints hold, each once, and a place for how each has turned.
+priv fn list_held(mut world: World) {
+    world.taken.clear()
+    world.turns.clear()
+    for _ in 0..world.bodies.len() {
+        world.taken.push(0)
+        world.turns.push(math.Quat.IDENTITY)
+    }
+    for i in 0..world.holdings.len() {
+        for slot in [world.holdings[i].a, world.holdings[i].b] {
+            let at = slot.to_u64()
+            if world.taken[at] != 0 { continue }
+            world.taken[at] = 1
+            world.held.push(slot)
+        }
+    }
+}
+
+/// How each body that a joint holds has turned since the step began. Turns only change when bodies go on, so
+/// this is worked out once then, and not by each joint in each of its passes.
+priv fn turn_held(mut turns: [math.Quat], motions: [Motion], held: [u32]) {
+    for slot in held {
+        let at = slot.to_u64()
+        turns[at] = turn_from(three(motions[at].turned))
+    }
 }
 
 /// A spring that swings so often and is damped so much, worked out for the end of a small step.
@@ -173,9 +202,8 @@ priv fn still_pushed(bond: Bond) -> [f32; 16] {
     pushes
 }
 
-/// Where the two bodies of a joint are now.
-priv fn reach_of(hold: Holding, a: Motion, b: Motion) -> Reach {
-    let (qa, qb) = (turn_from(three(a.turned)), turn_from(three(b.turned)))
+/// Where the two bodies of a joint are now, which have turned by `qa` and `qb` since the step began.
+priv fn reach_of(hold: Holding, qa: math.Quat, qb: math.Quat, a: Motion, b: Motion) -> Reach {
     let (arm_a, arm_b) = (qa.mul_vec3(hold.arm_a), qb.mul_vec3(hold.arm_b))
     let way = hold.between.add(three(b.moved)).sub(three(a.moved)).add(arm_b).sub(arm_a)
     // Only the places of a ball count, so its ways and its turn are not worked out.
@@ -226,6 +254,7 @@ priv fn as_axis(turn: math.Quat) -> math.Vec3 {
 priv fn solve_joints(
     mut holdings: [Holding],
     mut motions: [Motion],
+    turns: [math.Quat],
     h: f32,
     is_calm: bool,
     is_first: bool,
@@ -235,7 +264,8 @@ priv fn solve_joints(
         let at = if is_calm { count - 1 - i } else { i }
         let (slot_a, slot_b) = (holdings[at].a.to_u64(), holdings[at].b.to_u64())
         let (a, b) = (motions[slot_a], motions[slot_b])
-        solve_holding(mut holdings[at], mut a, mut b, h, is_calm, is_first)
+        let (qa, qb) = (turns[slot_a], turns[slot_b])
+        solve_holding(mut holdings[at], qa, qb, mut a, mut b, h, is_calm, is_first)
         motions[slot_a] = a
         motions[slot_b] = b
     }
@@ -243,13 +273,15 @@ priv fn solve_joints(
 
 priv fn solve_holding(
     mut hold: Holding,
+    qa: math.Quat,
+    qb: math.Quat,
     mut a: Motion,
     mut b: Motion,
     h: f32,
     is_calm: bool,
     is_first: bool,
 ) {
-    let reach = reach_of(hold, a, b)
+    let reach = reach_of(hold, qa, qb, a, b)
     let two = Two { va: three(a.velocity), wa: three(a.spin), vb: three(b.velocity), wb: three(b.spin) }
     if is_first { hold.given = NOTHING_GIVEN }
     if !is_calm {
