@@ -67,7 +67,7 @@ missing address, `404.html`, leads to the top of the host, as no relative link c
 A file of the repository that has a page is reached by a link to that page, and any other one by a link to the repository.
 
 The games are built and their pictures taken only when something that goes into them has changed; the pictures are kept in `dist/pictures`. The first time takes a few minutes. Without
-Chrome the site has no pictures, and says so. A picture is one of dots: Chrome takes the screenshot, and Blood makes of it what stands out from its background, close to what its section is about.
+Chrome the site has no pictures, and says so. A picture of a game is its screenshot in colour. One of the physics or the crate is of dots: Chrome takes the screenshot, and Blood makes of it what stands out from its background, close to what its section is about.
 
 **The pyramid in the page.** Its canvas is not in a frame of its own, as it is a part of the first screen. Keys, the wheel and a finger that scrolls stay with the page, and a tap or a click
 goes to the game: see [`rubra.web`](../pkg/web/README.md#in-a-page-with-words-of-its-own). It begins after the words are shown, not at all when the computer asks for less movement or less data,

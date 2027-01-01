@@ -65,6 +65,11 @@ The two talk by events on the canvas. The page sends `rubra-key` with the code o
 `rubra-title` with what it gave to `set_title`, `rubra-drawn` once its first picture is there, and `rubra-failed` when it cannot run, with why. A page that has a game
 in a frame hears the last two on the canvas there, and finds `data-drawn` or `data-failed` on it when it came too late for them. A game rests while it is scrolled out of sight.
 
+### Where a game is to begin
+
+An address such as `index.html?start=Joints` gives the game a file `page/start` with the word behind `start=`, as long as it has no file of that name itself. A game that wants to be
+asked reads it with `rubra.core.Files`. The tour does, and then shows that scene alone. On a Mac there is no such file.
+
 ## How it works
 
 - **The loop of a game stays.** A browser wants to be asked for each frame, and nothing on a page moves while a program runs. So `next_frame` lets the browser put the whole program aside until the next

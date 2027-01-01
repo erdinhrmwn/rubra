@@ -36,7 +36,8 @@ if (box && seek) {
     };
 
     // The one status of the page says it, and the box shows it, outside of the list.
-    const say = (words) => {
+    const say = (words, isNothing) => {
+        none.querySelector("em").hidden = !isNothing;
         said.textContent = words;
         none.querySelector("span").textContent = words;
         none.hidden = false;
@@ -53,12 +54,17 @@ if (box && seek) {
             const small = title.toLowerCase();
             const all = (small + " " + where).toLowerCase();
             if (!words.every((word) => all.includes(word))) return 9;
-            return small === asked ? 0 : small.startsWith(asked) ? 1 : small.includes(asked) ? 2 : 3;
+            // A function is also found by its name without that of its type.
+            const name = small.split(".").pop();
+            // A page is also exact by its name alone. A function that is, is as good as one that begins so.
+            if (small === asked || (!where && name === asked)) return 0;
+            return small.startsWith(asked) || name.startsWith(asked) ? 1 : small.includes(asked) ? 2 : 3;
         };
         const ranked = entries.map((entry) => [rank(entry), entry]).filter(([r]) => r < 9);
-        ranked.sort((a, b) => a[0] - b[0]);
+        // Where two match as well, the package that stands first in their table comes first.
+        ranked.sort((a, b) => a[0] - b[0] || a[1][3] - b[1][3]);
         list.textContent = "";
-        ranked.slice(0, 12).forEach(([, [title, address, where]], i) => {
+        ranked.slice(0, 12).forEach(([, [title, address, where, , says]], i) => {
             const item = list.appendChild(document.createElement("li"));
             item.role = "option";
             item.id = "found-" + i;
@@ -67,8 +73,9 @@ if (box && seek) {
             link.tabIndex = -1;
             link.textContent = title;
             link.appendChild(document.createElement("small")).textContent = where;
+            if (says) link.appendChild(document.createElement("small")).textContent = says;
         });
-        if (!ranked.length) return say(`nothing found for "${asked}"`);
+        if (!ranked.length) return say(`nothing found for "${asked}".`, true);
         said.textContent = `${Math.min(ranked.length, 12)} found`;
         at = -1;
         show(true);

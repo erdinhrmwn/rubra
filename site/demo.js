@@ -23,16 +23,6 @@ const players = [...document.querySelectorAll(".player")].map((player) => {
         if (rests) rests.hidden = false;
     };
 
-    // A scene of the tour is reached by the key for the next one, once for each frame or two.
-    const press = (game, times) => {
-        if (!times) return;
-        for (const type of ["keydown", "keyup"]) {
-            const event = new KeyboardEvent(type, { code: "KeyN", key: "n" });
-            setTimeout(() => game.dispatchEvent(event), type === "keyup" ? 60 : 0);
-        }
-        setTimeout(() => press(game, times - 1), 150);
-    };
-
     // The picture stays, with words over it, until the game has drawn its first one.
     const shown = (frame) => {
         if (!frame.classList.contains("coming")) return;
@@ -40,7 +30,6 @@ const players = [...document.querySelectorAll(".player")].map((player) => {
         player.classList.remove("is-loading");
         for (const one of [...before, note]) one.remove();
         said.textContent = "";
-        press(frame.contentWindow, Number(player.dataset.keys || 0));
     };
 
     const failed = (frame, why) => {
@@ -68,7 +57,9 @@ const players = [...document.querySelectorAll(".player")].map((player) => {
         frame.className = "coming";
         frame.width = 874;
         frame.height = 546;
-        frame.src = player.dataset.play;
+        // A scene of the tour is asked for by name, and is then shown alone.
+        const start = player.dataset.start;
+        frame.src = player.dataset.play + (start ? `?start=${encodeURIComponent(start)}` : "");
         frame.onload = () => {
             const game = frame.contentWindow;
             // A browser does not match `:focus` on a frame whose page has the keys, so the frame is told.

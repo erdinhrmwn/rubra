@@ -42,16 +42,16 @@ The line under the tab that is chosen is torn in the same way, and the others ha
 
 ## Halftone
 
-Pictures are of dots: black and off-white, and red for the one thing that is talked about, in a fixed pattern of 4 by 4 (an ordered dither) with dots of 2 by 2 points. The scene at the top is drawn that way by Rubra itself, with an effect of its own in WGSL, and so are the pictures that stand for
-scenes until they run. Bars of Rubra are red with that pattern at their end, and lie on a track of thin slanted lines. A picture of a game is taken without what the game writes over it, close to what its section is about, and what is like the rest of its row, such as sky and floor, stays black. A game that is being played looks as it is, with its colours.
+Pictures are of dots for the pyramid, the scenes of the physics and the crate: black and off-white, and red for the one thing that is talked about, in a fixed pattern of 4 by 4 (an ordered dither) with dots of 2 by 2 points. The scene at the top is drawn that way by Rubra itself, with an effect of its own in WGSL, and so are the pictures that stand for
+those scenes until they run. Such a picture is taken without what the game writes over it, close to what its section is about, and what is like the rest of its row, such as sky and floor, stays black. A picture of a game is the game as it looks, in colour, 640 by 400 and under 40 KB, as dots of it say little. Bars of Rubra are red with that pattern at their end, and lie on a track of thin slanted lines. A game that is being played looks as it is, with its colours.
 
 ## The first page
 
 Everything lies in 1,280 dots with 48 at the sides, and 20 on a phone. From the top:
 
-1. **The corner**, to the right and always in reach: `guide`, `packages`, `functions`, `demos`, `progress`, `search` and `github`, small and quiet. On a phone it is one row that scrolls.
+1. **The corner**, to the right and always in reach: `guide`, `packages`, `functions`, `demos`, `progress`, `search` and `github`, small and quiet. On a phone it is one row that scrolls behind `search`, which stays first, and fades at the right while there is more.
 2. **The top**, two halves. Left: the version and that of Blood in small; the sign and RUBRA in red; the sentence, with marks; one line that begins in red with "early alpha." and says what it cannot do; two tabs, AGENT and TERMINAL, with one box to copy from; and links that lead on, each with an arrow.
-   Right: **the pyramid** of 210 boxes, about 480 points wide, in halftone, on a floor of red dots, without a frame, its boxes in two tones in turn with a dark gap, with three thin lines that each end on a box: `210 boxes`, `nothing glued`, and how many still stand. Under it two tabs, HALFTONE and AS IT IS, and one line: how many stand, and "▸ click or tap a box to throw a ball at it". On a phone it comes after the box, as wide as the phone.
+   Right: **the pyramid** of 210 boxes, about 480 points wide, in halftone, on a floor of red dots, without a frame, its boxes in two tones in turn with a dark gap, with three thin lines that each end on a box, and go when boxes have been hit: `210 boxes`, `nothing glued`, and how many still stand. Under it two tabs, HALFTONE and AS IT IS, and one line: how many stand, and "▸ click or tap a box to throw a ball at it". On a phone it comes after the box, as wide as the phone.
 3. **Sections**, each with a rule above it, 6 rem apart. Left, in 250 dots: its name, two or three sentences, one of them with a mark when there is a number worth one, and a link. Right: tabs, one line that says what is seen in quiet words and, after a small red triangle, what to try in bright ones, then the thing itself, then the code that does it.
 
 | Section | Tabs | The thing |

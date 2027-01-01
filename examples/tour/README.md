@@ -57,4 +57,6 @@ Each scene has a function that begins it, and where it needs them one that lets 
 
 ## In a browser
 
+A page that has the tour in it can ask for one scene by its name in the table, as in `index.html?start=Joints`. That scene is then shown alone, without words, and no key leads away from it.
+
 It is the same program there. A browser has one thread, so the scene about loading holds up a frame while it unpacks the model.

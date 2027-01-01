@@ -117,6 +117,10 @@ async function fetchFiles() {
         files.set(name, new Uint8Array(await answer.arrayBuffer()));
         note.textContent = `Loading ${++there} of ${names.length}`;
     });
+    // What the address says behind `?start=` is a file of the game by this name, so that a page with the game
+    // in it can say where it is to begin.
+    const start = new URLSearchParams(location.search).get("start");
+    if (start !== null && !names.includes("page/start")) files.set("page/start", letters.encode(start));
     // The names themselves, for whoever wants to list them. No game has a file without a name.
     files.set("", letters.encode(names.join("\n")));
     await Promise.all(getting);
