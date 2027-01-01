@@ -17,13 +17,13 @@ What the website of Rubra will be.
 | `/packages/NAME/` | one page for each package | `pkg/NAME/README.md` |
 | `/api/NAME/` | its functions, with search | `docs/api/` |
 | `/demos/` | games and scenes that run in the page, each with its source | `examples/`, built for the web |
-| `/benchmarks/` | all numbers, also where Rubra loses, with how to repeat them | written by `bench` |
+| `/benchmarks/` | all numbers, also where Rubra loses, with how to repeat them | `bench/README.md`, and the tables in `ROADMAP.md` |
 | `/progress/` | how far it is | `MILESTONES.md` and `PARITY.md` |
-| `/changelog/` | what changed | `CHANGELOG.md` |
+| `/changelog/` | what changed. It comes with the first version, as `CHANGELOG.md` does | `CHANGELOG.md` |
 | `/llms.txt`, `/llms-full.txt` | the same for agents | made from all of the above |
 
-**Nothing is written twice.** What the repository says is where the site takes it from. Only the first page has words of its own. A number on the site comes from a file that `bench` wrote, with
-its date and machine.
+**Nothing is written twice.** What the repository says is where the site takes it from. Only the first page has words of its own. A number on the site is read from the table in which it stands, with
+its date and machine, and when that table no longer has it the site is not built.
 
 ## How it looks
 
@@ -37,7 +37,7 @@ its date and machine.
 - **A name and a sign of its own,** and its own words, pictures and style sheet
 - It credits Blood, which it is written in.
 
-The visual design itself is made when the site is and goes into `site/DESIGN.md`. It begins from this page.
+The visual design itself is in [site/DESIGN.md](../site/DESIGN.md). It begins from this page.
 
 ## What it has to keep to
 
