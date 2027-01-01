@@ -28,6 +28,7 @@ rubra/
 ├── examples/            whole programs. `rubra play NAME` plays one that is built, such as `coins`
 ├── games/*              games of whoever uses this folder. Git ignores it
 ├── tools/               the one command, `rubra`
+│   └── ready/ site/ web/   making files ready, the website, and games for browsers
 ├── bench/               the rivals, and how far they are apart
 │   └── rivals/          copies of their sources. Git ignores it
 ├── notes/               what only matters on one computer. Git ignores it
@@ -49,7 +50,8 @@ rubra/
 
 - **A folder in `pkg/` is a package.** `pkg/physics` is the package `rubra.physics`. Its files say `namespace rubra.physics`, and a game writes `rubra.physics.World`. The folder leaves out
   `rubra`, as everything here is that already. Blood's own guide would have `pkg/rubra/physics`; `check`, `lint`, tests and games work the same without it, tried with 0.0.26.
-- **Folders inside of a package have its namespace and no manifest.** They come when three or more files belong together, such as `physics/joints/`.
+- **Folders inside of a package have its namespace and no manifest.** They come when three or more files belong together, such as `physics/joints/`. What stays
+  outside of them is where to begin reading: in `physics` the world, its bodies, and what a game tells them.
 - **One subject in a file, and about 400 lines at most.** What games see comes first. No file is called `utils`, `common` or `misc`.
 - **Tests lie beside the code.** `solver.blood` is tested by `solver_tests.blood`. What takes longer than a second goes into `soak` of the command.
 - **Files for tests** lie in `testdata/` of their package, small, with a note on where they come from.

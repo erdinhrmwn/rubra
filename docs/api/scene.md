@@ -3,6 +3,88 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/scene/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
+## Stage.add_block
+
+```blood
+pub fn Stage.add_block(
+    mut stage: Stage,
+    middle: math.Vec3,
+    size: math.Vec3,
+    colour: rubra.core.Colour = rubra.core.Colour.LIGHT_GREY,
+) -> rubra.core.Entity
+```
+
+Adds a block that stands still, such as a floor, a wall or a stair, with its middle at `middle`. `size` is
+how long all of it is along each side, as in the file of a level.
+
+```blood
+let floor = stage.add_block(math.Vec3.new(0.0, -0.5, 0.0), math.Vec3.new(20.0, 1.0, 20.0), .SLATE)
+```
+
+## Stage.add_seen
+
+```blood
+pub fn Stage.add_seen(
+    mut stage: Stage,
+    at: math.Vec3,
+    look: Look,
+    rotation: math.Quat = math.Quat.IDENTITY,
+) -> rubra.core.Entity
+```
+
+Adds something that is only seen, and that everybody goes through, such as a sign or the top of a tree. Of
+a look without a form nothing is seen, as there is no body to take one from.
+
+## Stage.add_cloth
+
+```blood
+pub fn Stage.add_cloth(
+    mut stage: Stage,
+    move cloth: rubra.physics.Cloth,
+    look: Look = Look {},
+) -> rubra.core.Entity
+```
+
+Adds a cloth or a rope, which is seen in the colour or the material of `look`, a sheet from both sides.
+Change its wind and its pins in `stage.cloths`. Its place is that of its first point.
+
+```blood
+let flag = stage.add_cloth(move sheet, rubra.scene.Look { colour: rubra.core.Colour.RED })
+```
+
+## Stage.pin_cloth
+
+```blood
+pub fn Stage.pin_cloth(
+    mut stage: Stage,
+    cloth: rubra.core.Entity,
+    point: u64,
+    to: rubra.core.Entity,
+) -> bool
+```
+
+Pins a point of a cloth to a thing of the stage, such as a cape to somebody's back. Returns whether both
+are there.
+
+## Stage.give_wheels
+
+```blood
+pub fn Stage.give_wheels(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    move vehicle: rubra.physics.Vehicle,
+    wheel: Look = Look {},
+) -> bool
+```
+
+Puts a loose thing on wheels. Drive it with `stage.vehicles`. Each wheel is seen as `wheel`, with its axle
+along `x`, or as a black tyre of the right size. Returns whether the thing is loose.
+
+```blood
+let _ = stage.give_wheels(car, rubra.physics.Vehicle.car(half))
+let _ = stage.vehicles.edit(car, { mut c => c.gas = window.input.arrows().y })
+```
+
 ## Senses
 
 ```blood
@@ -116,88 +198,6 @@ pub fn Stage.seen_from(stage: Stage, entity: rubra.core.Entity, place: math.Vec3
 ```
 
 A place in the world as seen from the model of a thing, for `edit_pose`. Nothing when it is not there.
-
-## Stage.add_block
-
-```blood
-pub fn Stage.add_block(
-    mut stage: Stage,
-    middle: math.Vec3,
-    size: math.Vec3,
-    colour: rubra.core.Colour = rubra.core.Colour.LIGHT_GREY,
-) -> rubra.core.Entity
-```
-
-Adds a block that stands still, such as a floor, a wall or a stair, with its middle at `middle`. `size` is
-how long all of it is along each side, as in the file of a level.
-
-```blood
-let floor = stage.add_block(math.Vec3.new(0.0, -0.5, 0.0), math.Vec3.new(20.0, 1.0, 20.0), .SLATE)
-```
-
-## Stage.add_seen
-
-```blood
-pub fn Stage.add_seen(
-    mut stage: Stage,
-    at: math.Vec3,
-    look: Look,
-    rotation: math.Quat = math.Quat.IDENTITY,
-) -> rubra.core.Entity
-```
-
-Adds something that is only seen, and that everybody goes through, such as a sign or the top of a tree. Of
-a look without a form nothing is seen, as there is no body to take one from.
-
-## Stage.add_cloth
-
-```blood
-pub fn Stage.add_cloth(
-    mut stage: Stage,
-    move cloth: rubra.physics.Cloth,
-    look: Look = Look {},
-) -> rubra.core.Entity
-```
-
-Adds a cloth or a rope, which is seen in the colour or the material of `look`, a sheet from both sides.
-Change its wind and its pins in `stage.cloths`. Its place is that of its first point.
-
-```blood
-let flag = stage.add_cloth(move sheet, rubra.scene.Look { colour: rubra.core.Colour.RED })
-```
-
-## Stage.pin_cloth
-
-```blood
-pub fn Stage.pin_cloth(
-    mut stage: Stage,
-    cloth: rubra.core.Entity,
-    point: u64,
-    to: rubra.core.Entity,
-) -> bool
-```
-
-Pins a point of a cloth to a thing of the stage, such as a cape to somebody's back. Returns whether both
-are there.
-
-## Stage.give_wheels
-
-```blood
-pub fn Stage.give_wheels(
-    mut stage: Stage,
-    entity: rubra.core.Entity,
-    move vehicle: rubra.physics.Vehicle,
-    wheel: Look = Look {},
-) -> bool
-```
-
-Puts a loose thing on wheels. Drive it with `stage.vehicles`. Each wheel is seen as `wheel`, with its axle
-along `x`, or as a black tyre of the right size. Returns whether the thing is loose.
-
-```blood
-let _ = stage.give_wheels(car, rubra.physics.Vehicle.car(half))
-let _ = stage.vehicles.edit(car, { mut c => c.gas = window.input.arrows().y })
-```
 
 ## Shot
 
@@ -434,6 +434,135 @@ pub fn Stage.is_playing(stage: Stage, entity: rubra.core.Entity) -> bool
 
 Whether a movement of `play` still goes on.
 
+## Stage.place_held
+
+```blood
+pub fn Stage.place_held(
+    stage: Stage,
+    entity: rubra.core.Entity,
+    held: rubra.model.Held,
+) -> Option<rubra.core.Placing>
+```
+
+Where something is in the world that hangs on a bone of a figure, as `draw` showed that figure last. Ask
+after `draw`, and draw it there. Nothing for a thing without a figure.
+
+```blood
+stage.draw(camera, mut picture)
+if stage.place_held(hero, sword) is .Some(placing) { picture.mesh(blade, placing) }
+```
+
+## Stage.add_walker
+
+```blood
+pub fn Stage.add_walker(
+    mut stage: Stage,
+    feet: math.Vec3,
+    build: rubra.character.Build = rubra.character.Build {},
+    look: Look = Look {},
+    facing: f32 = 0.0,
+) -> rubra.core.Entity
+```
+
+Adds somebody who walks, with the soles at `feet`, looking towards `facing`, in radians around the way up
+from `+z`.
+
+```blood
+let hero = stage.add_walker(math.Vec3.ZERO)
+```
+
+## Stage.give_walker
+
+```blood
+pub fn Stage.give_walker(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    build: rubra.character.Build = rubra.character.Build {},
+) -> bool
+```
+
+Gives legs and a body to a thing that is there. Its place is that of the feet, and they look where it is
+turned to. Returns whether that was possible, which it is not while it hangs on something or has a path.
+
+## Stage.steer
+
+```blood
+pub fn Stage.steer(mut stage: Stage, entity: rubra.core.Entity, wish: math.Vec3) -> bool
+```
+
+Lets somebody go along `wish`, in metres per second, until told otherwise. Returns whether they walk.
+
+## Stage.jump
+
+```blood
+pub fn Stage.jump(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Lets somebody jump, if they stand on something, did so a moment ago, or will in a moment. Returns whether
+they walk at all.
+
+## Stage.is_standing
+
+```blood
+pub fn Stage.is_standing(stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Whether somebody stands or goes on something, and is not in the air.
+
+## Stage.make_ways
+
+```blood
+pub fn Stage.make_ways(
+    mut stage: Stage,
+    who: rubra.nav.Who = rubra.nav.Who {},
+) fails { rubra.nav.BadMap }
+```
+
+Makes the map that walkers of one size find their ways on, from all fixed bodies on the stage, terrains
+among them. Make it again when what stands there has changed; who is on the way goes on.
+
+```blood
+stage.make_ways()?
+let _ = stage.send(hero, door)
+```
+
+## Stage.edit_map
+
+```blood
+pub fn Stage.edit_map(mut stage: Stage, change: (mut rubra.nav.Map) -> ()) -> bool
+```
+
+Changes the map, such as to shut a door on it or to say what mud costs. False before `make_ways`.
+
+```blood
+let _ = stage.edit_map({ mut map => map.block(doorway) })
+```
+
+## Stage.send
+
+```blood
+pub fn Stage.send(mut stage: Stage, entity: rubra.core.Entity, goal: math.Vec3) -> bool
+```
+
+Sends a walker to a place, at the pace at which they walk. False when they are no walker, or there is no
+map yet.
+
+## Stage.stop_sending
+
+```blood
+pub fn Stage.stop_sending(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Lets a walker stand where they are, and steer them yourself again. False when they were not sent.
+
+## Stage.is_there
+
+```blood
+pub fn Stage.is_there(stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Whether a walker who was sent is at their goal, or as close to it as others let them.
+
 ## Stage.hang
 
 ```blood
@@ -478,24 +607,6 @@ pub fn Stage.hangs_on(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.c
 ```
 
 What a thing hangs on, if it does.
-
-## Stage.place_held
-
-```blood
-pub fn Stage.place_held(
-    stage: Stage,
-    entity: rubra.core.Entity,
-    held: rubra.model.Held,
-) -> Option<rubra.core.Placing>
-```
-
-Where something is in the world that hangs on a bone of a figure, as `draw` showed that figure last. Ask
-after `draw`, and draw it there. Nothing for a thing without a figure.
-
-```blood
-stage.draw(camera, mut picture)
-if stage.place_held(hero, sword) is .Some(placing) { picture.mesh(blade, placing) }
-```
 
 ## Stage.add_terrain
 
@@ -1468,114 +1579,3 @@ pub fn Stage.next_step(mut stage: Stage) -> bool
 
 Goes on by the next step of this frame, or returns that there is none left. What happened is that of this
 one step.
-
-## Stage.add_walker
-
-```blood
-pub fn Stage.add_walker(
-    mut stage: Stage,
-    feet: math.Vec3,
-    build: rubra.character.Build = rubra.character.Build {},
-    look: Look = Look {},
-    facing: f32 = 0.0,
-) -> rubra.core.Entity
-```
-
-Adds somebody who walks, with the soles at `feet`, looking towards `facing`, in radians around the way up
-from `+z`.
-
-```blood
-let hero = stage.add_walker(math.Vec3.ZERO)
-```
-
-## Stage.give_walker
-
-```blood
-pub fn Stage.give_walker(
-    mut stage: Stage,
-    entity: rubra.core.Entity,
-    build: rubra.character.Build = rubra.character.Build {},
-) -> bool
-```
-
-Gives legs and a body to a thing that is there. Its place is that of the feet, and they look where it is
-turned to. Returns whether that was possible, which it is not while it hangs on something or has a path.
-
-## Stage.steer
-
-```blood
-pub fn Stage.steer(mut stage: Stage, entity: rubra.core.Entity, wish: math.Vec3) -> bool
-```
-
-Lets somebody go along `wish`, in metres per second, until told otherwise. Returns whether they walk.
-
-## Stage.jump
-
-```blood
-pub fn Stage.jump(mut stage: Stage, entity: rubra.core.Entity) -> bool
-```
-
-Lets somebody jump, if they stand on something, did so a moment ago, or will in a moment. Returns whether
-they walk at all.
-
-## Stage.is_standing
-
-```blood
-pub fn Stage.is_standing(stage: Stage, entity: rubra.core.Entity) -> bool
-```
-
-Whether somebody stands or goes on something, and is not in the air.
-
-## Stage.make_ways
-
-```blood
-pub fn Stage.make_ways(
-    mut stage: Stage,
-    who: rubra.nav.Who = rubra.nav.Who {},
-) fails { rubra.nav.BadMap }
-```
-
-Makes the map that walkers of one size find their ways on, from all fixed bodies on the stage, terrains
-among them. Make it again when what stands there has changed; who is on the way goes on.
-
-```blood
-stage.make_ways()?
-let _ = stage.send(hero, door)
-```
-
-## Stage.edit_map
-
-```blood
-pub fn Stage.edit_map(mut stage: Stage, change: (mut rubra.nav.Map) -> ()) -> bool
-```
-
-Changes the map, such as to shut a door on it or to say what mud costs. False before `make_ways`.
-
-```blood
-let _ = stage.edit_map({ mut map => map.block(doorway) })
-```
-
-## Stage.send
-
-```blood
-pub fn Stage.send(mut stage: Stage, entity: rubra.core.Entity, goal: math.Vec3) -> bool
-```
-
-Sends a walker to a place, at the pace at which they walk. False when they are no walker, or there is no
-map yet.
-
-## Stage.stop_sending
-
-```blood
-pub fn Stage.stop_sending(mut stage: Stage, entity: rubra.core.Entity) -> bool
-```
-
-Lets a walker stand where they are, and steer them yourself again. False when they were not sent.
-
-## Stage.is_there
-
-```blood
-pub fn Stage.is_there(stage: Stage, entity: rubra.core.Entity) -> bool
-```
-
-Whether a walker who was sent is at their goal, or as close to it as others let them.

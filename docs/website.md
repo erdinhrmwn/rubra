@@ -23,7 +23,7 @@ What the website of Rubra is.
 | `/llms.txt`, `/llms-full.txt` | the same for agents | made from all of the above |
 | `/sitemap.xml` | every page, for search engines | made from all of the above |
 
-**What is for those who work on the repository stays away**, such as the stage from which something is there. One file, `tools/site_left_out.blood`, says what that is.
+**What is for those who work on the repository stays away**, such as the stage from which something is there. One file, `tools/site/site_left_out.blood`, says what that is.
 
 **Nothing is written twice.** What the repository says is where the site takes it from. Only the first page has words of its own. A number on the site is read from the table in which it stands, with
 its date and machine, and when that table no longer has it the site is not built.
@@ -63,10 +63,10 @@ the repository and the page for a missing address, `404.html`, have whole addres
 | The scripts: copying and the marked heading, search, tabs, the scene, a game to play | `site/site.js`, `search.js`, `tabs.js`, `front.js`, `demo.js` |
 | Where the repository is fetched from, where the site is shown, and the remote that it is sent to | `site/settings.json` |
 | Reading Markdown, links, colours of code, the rail and the headings beside a page, the search list | `tools/site_*.blood`, one subject in a file |
-| The first page: its bars, what there is to try, the demos, the games and their pictures, the dots | `tools/site_front.blood`, `site_bars.blood`, `site_things.blood`, `site_demos.blood`, `site_pictures.blood`, `site_dots.blood` |
-| Talking to a Chrome without a window | `tools/chrome.blood` |
-| What is checked in it | `tools/site_checks.blood`, `site_addresses.blood`, `site_looks.blood` |
-| Sending it to where it is shown | `tools/site_publish.blood` |
+| The first page: its bars, what there is to try, the demos, the games and their pictures, the dots | `tools/site/site_front.blood`, `site_bars.blood`, `site_things.blood`, `site_demos.blood`, `site_pictures.blood`, `site_dots.blood` |
+| Talking to a Chrome without a window | `tools/web/chrome.blood` |
+| What is checked in it | `tools/site/site_checks.blood`, `site_addresses.blood`, `site_looks.blood` |
+| Sending it to where it is shown | `tools/site/site_publish.blood` |
 
 A file of the repository that has a page is reached by a link to that page, and any other one by a link to the repository.
 

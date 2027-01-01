@@ -3,45 +3,6 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/shader/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
-## Wanted
-
-```blood
-@derive(Copy, Eq, Show)
-pub enum Wanted {
-    /// `var<uniform>`
-    Numbers
-    /// `var<storage, read>`
-    List
-    Picture
-    PicturesInLayers
-    PictureAround
-    Depths
-    DepthsInLayers
-    Sampler
-    /// A sampler that compares depths.
-    ComparingSampler
-}
-```
-
-What belongs to an `@binding`.
-
-## Binding
-
-```blood
-@derive(Copy, Eq, Show)
-pub struct Binding { pub number: u64, pub wants: Wanted }
-```
-
-The number in `@binding`, and what has to be there.
-
-## Shader.bindings
-
-```blood
-pub fn Shader.bindings(shader: Shader) -> Vec<Binding>
-```
-
-Everything that the shader declares, in the order of the numbers, whether or not each stage uses it.
-
 ## read
 
 ```blood
@@ -58,76 +19,22 @@ It knows the part of WGSL that pictures need: functions for corners and for dots
 matrices, textures and samplers. What it does not know, such as pointers or shaders that only compute, it
 says so.
 
-## Glsl
+## Mistake
 
 ```blood
-pub struct Glsl {
-    /// The text for corners and the one for dots.
-    pub corners: str
-    pub dots: str
-    /// What has to be handed over, for both.
-    pub places: Vec<GlslPlace>
+pub struct Mistake { pub line: u64, pub why: str }
+```
+
+What is wrong in a shader, and where.
+
+## Shader
+
+```blood
+pub struct Shader {
 }
 ```
 
-A shader for WebGL 2.
-
-## GlslPlace
-
-```blood
-@derive(Eq)
-pub struct GlslPlace {
-    /// What it is called there: a block of numbers, a list, or a texture.
-    pub name: str
-    pub wants: Wanted
-    /// The number in `@binding`, and for a texture that of its sampler, if it is looked into with one.
-    pub number: u64
-    pub sampler: Option<u64>
-}
-```
-
-Something that is handed to a shader of WebGL 2.
-
-## LIST_WIDE
-
-```blood
-pub const LIST_WIDE: u64 = 2048
-```
-
-How wide the picture of a list is, in dots of four numbers.
-
-## Shader.to_glsl
-
-```blood
-pub fn Shader.to_glsl(shader: Shader, corners: str, dots: str) -> Glsl fails { Mistake }
-```
-
-The shader for WebGL 2, of its function for corners and the one for dots, which may be empty. It fails for
-the few things that WebGL 2 cannot do.
-
-## Shader.to_metal
-
-```blood
-pub fn Shader.to_metal(shader: Shader) -> str
-```
-
-The whole shader for Metal. Its functions for corners and dots have the names that `metal_name` gives.
-
-## metal_name
-
-```blood
-pub fn metal_name(name: str) -> str
-```
-
-The name that a function of a shader has in Metal.
-
-## Shader.size_of
-
-```blood
-pub fn Shader.size_of(shader: Shader, name: str) -> Option<u64>
-```
-
-How many bytes the struct `name` of a shader takes, so that a game can see whether it hands over as many.
+A shader that was read and has no mistakes that could be found.
 
 ## Carries
 
@@ -393,19 +300,112 @@ pub fn Given.give_whole(mut given: Given, number: u64, numbers: [u32]) requires 
 
 The same with whole numbers.
 
-## Mistake
+## Wanted
 
 ```blood
-pub struct Mistake { pub line: u64, pub why: str }
-```
-
-What is wrong in a shader, and where.
-
-## Shader
-
-```blood
-pub struct Shader {
+@derive(Copy, Eq, Show)
+pub enum Wanted {
+    /// `var<uniform>`
+    Numbers
+    /// `var<storage, read>`
+    List
+    Picture
+    PicturesInLayers
+    PictureAround
+    Depths
+    DepthsInLayers
+    Sampler
+    /// A sampler that compares depths.
+    ComparingSampler
 }
 ```
 
-A shader that was read and has no mistakes that could be found.
+What belongs to an `@binding`.
+
+## Binding
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct Binding { pub number: u64, pub wants: Wanted }
+```
+
+The number in `@binding`, and what has to be there.
+
+## Shader.bindings
+
+```blood
+pub fn Shader.bindings(shader: Shader) -> Vec<Binding>
+```
+
+Everything that the shader declares, in the order of the numbers, whether or not each stage uses it.
+
+## Glsl
+
+```blood
+pub struct Glsl {
+    /// The text for corners and the one for dots.
+    pub corners: str
+    pub dots: str
+    /// What has to be handed over, for both.
+    pub places: Vec<GlslPlace>
+}
+```
+
+A shader for WebGL 2.
+
+## GlslPlace
+
+```blood
+@derive(Eq)
+pub struct GlslPlace {
+    /// What it is called there: a block of numbers, a list, or a texture.
+    pub name: str
+    pub wants: Wanted
+    /// The number in `@binding`, and for a texture that of its sampler, if it is looked into with one.
+    pub number: u64
+    pub sampler: Option<u64>
+}
+```
+
+Something that is handed to a shader of WebGL 2.
+
+## LIST_WIDE
+
+```blood
+pub const LIST_WIDE: u64 = 2048
+```
+
+How wide the picture of a list is, in dots of four numbers.
+
+## Shader.to_glsl
+
+```blood
+pub fn Shader.to_glsl(shader: Shader, corners: str, dots: str) -> Glsl fails { Mistake }
+```
+
+The shader for WebGL 2, of its function for corners and the one for dots, which may be empty. It fails for
+the few things that WebGL 2 cannot do.
+
+## Shader.to_metal
+
+```blood
+pub fn Shader.to_metal(shader: Shader) -> str
+```
+
+The whole shader for Metal. Its functions for corners and dots have the names that `metal_name` gives.
+
+## metal_name
+
+```blood
+pub fn metal_name(name: str) -> str
+```
+
+The name that a function of a shader has in Metal.
+
+## Shader.size_of
+
+```blood
+pub fn Shader.size_of(shader: Shader, name: str) -> Option<u64>
+```
+
+How many bytes the struct `name` of a shader takes, so that a game can see whether it hands over as many.

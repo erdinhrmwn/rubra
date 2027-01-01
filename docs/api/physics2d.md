@@ -241,135 +241,6 @@ pub fn Body.is_finite(body: Body) -> bool
 
 Whether all about it are numbers that something can be worked out with.
 
-## FAR
-
-```blood
-pub const FAR: f32 = 1.0e9
-```
-
-Nothing is this far away.
-
-## Hit
-
-```blood
-@derive(Copy)
-pub struct Hit {
-    pub entity: rubra.core.Entity
-    pub distance: f32
-    pub at: math.Vec2
-    /// The way out of the surface there.
-    pub normal: math.Vec2
-    pub material: Material
-    pub layers: u32
-    pub tag: u64
-    /// Which piece of the body it is, from 0: a part of a compound, or a line of a chain.
-    pub part: u32
-    /// Whether it began inside. Then the distance is 0. The normal of a ray looks back then, and that of a
-    /// shape is the way out.
-    pub is_inside: bool
-}
-```
-
-What a ray hit, or a shape that was moved.
-
-## World.raycast
-
-```blood
-pub fn World.raycast(
-    world: World,
-    from: math.Vec2,
-    direction: math.Vec2,
-    far: f32 = FAR,
-    search: Search = Search {},
-) -> Option<Hit>
-```
-
-The first thing that a ray from `from` in `direction` hits within `far` metres.
-
-```blood
-let shot = world.raycast(muzzle, forward, 200.0, rubra.physics2d.Search.SHOT)
-```
-
-## World.raycast_all
-
-```blood
-pub fn World.raycast_all(
-    world: World,
-    mut hits: Vec<Hit>,
-    from: math.Vec2,
-    direction: math.Vec2,
-    far: f32 = FAR,
-    search: Search = Search {},
-)
-```
-
-Everything that a ray hits, the nearest first, into `hits`, which is emptied before. Each body is in it
-once, where the ray hits it first.
-
-## Chain
-
-```blood
-pub struct Chain {
-    pub points: Vec<math.Vec2>
-    /// Whether the last point is joined to the first one.
-    pub is_closed: bool = false
-    /// Whether it also stops what comes from behind.
-    pub has_two_sides: bool = false
-    /// Whether it holds only who comes from its front. See `World.drop`.
-    pub is_one_way: bool = false
-    /// What each of its lines is made of, from the first point on. Where there is none, it is what the body
-    /// is made of.
-    pub materials: Vec<Material> = []
-}
-```
-
-Lines from point to point, for ground that does not move. A line has no inside: it stops what comes to
-it, and nothing else.
-
-Its front is on the left hand of whoever walks along the points, seen as on a screen: over a floor the
-points go from left to right. A closed chain that goes round as the hands of a clock is a hill, and one
-that goes the other way is a room.
-
-## Chain.open
-
-```blood
-pub fn Chain.open(move points: Vec<math.Vec2>) -> Chain
-```
-
-Lines from the first point to the last.
-
-## Chain.closed
-
-```blood
-pub fn Chain.closed(move points: Vec<math.Vec2>) -> Chain
-```
-
-Lines all around, from the last point back to the first.
-
-## Chain.len
-
-```blood
-pub fn Chain.len(chain: Chain) -> u64
-```
-
-How many lines it has.
-
-## Chain.is_sound
-
-```blood
-pub fn Chain.is_sound(chain: Chain) -> bool
-```
-
-Whether it has enough points, and none lies on the one before.
-
-## MOST_CORNERS
-
-```blood
-pub const MOST_CORNERS: u64 = 8
-```
-
-How many corners a polygon may have.
-
 ## Meeting
 
 ```blood
@@ -876,48 +747,6 @@ pub fn World.twist(mut world: World, entity: rubra.core.Entity, torque: f32) -> 
 
 Twists a loose body during the next step, with `torque` in newton metres.
 
-## Gap
-
-```blood
-@derive(Copy)
-pub struct Gap {
-    /// Below 0 when they overlap: how far one has to go out along `normal`.
-    pub distance: f32
-    /// On the first and on the second of them, in the world.
-    pub at: math.Vec2
-    pub other_at: math.Vec2
-    /// The way from the first to the second.
-    pub normal: math.Vec2
-}
-```
-
-The two places at which two things are nearest to each other. When they overlap these are the ones that
-are deepest in each other.
-
-## Shape.gap
-
-```blood
-pub fn Shape.gap(
-    shape: Shape,
-    position: math.Vec2,
-    angle: f32,
-    other: Shape,
-    other_position: math.Vec2,
-    other_angle: f32,
-) -> Gap
-```
-
-How far two shapes are apart that lie anywhere, without any world. The first place, angle and shape are
-for `at` of the outcome.
-
-## World.gap
-
-```blood
-pub fn World.gap(world: World, one: rubra.core.Entity, other: rubra.core.Entity) -> Option<Gap>
-```
-
-How far two bodies are apart, or nothing when one of them has no body.
-
 ## JointKind
 
 ```blood
@@ -1197,6 +1026,71 @@ pub fn World.load(world: World, entity: rubra.core.Entity) -> Option<Load>
 
 What a joint had to hold in the last step.
 
+## FAR
+
+```blood
+pub const FAR: f32 = 1.0e9
+```
+
+Nothing is this far away.
+
+## Hit
+
+```blood
+@derive(Copy)
+pub struct Hit {
+    pub entity: rubra.core.Entity
+    pub distance: f32
+    pub at: math.Vec2
+    /// The way out of the surface there.
+    pub normal: math.Vec2
+    pub material: Material
+    pub layers: u32
+    pub tag: u64
+    /// Which piece of the body it is, from 0: a part of a compound, or a line of a chain.
+    pub part: u32
+    /// Whether it began inside. Then the distance is 0. The normal of a ray looks back then, and that of a
+    /// shape is the way out.
+    pub is_inside: bool
+}
+```
+
+What a ray hit, or a shape that was moved.
+
+## World.raycast
+
+```blood
+pub fn World.raycast(
+    world: World,
+    from: math.Vec2,
+    direction: math.Vec2,
+    far: f32 = FAR,
+    search: Search = Search {},
+) -> Option<Hit>
+```
+
+The first thing that a ray from `from` in `direction` hits within `far` metres.
+
+```blood
+let shot = world.raycast(muzzle, forward, 200.0, rubra.physics2d.Search.SHOT)
+```
+
+## World.raycast_all
+
+```blood
+pub fn World.raycast_all(
+    world: World,
+    mut hits: Vec<Hit>,
+    from: math.Vec2,
+    direction: math.Vec2,
+    far: f32 = FAR,
+    search: Search = Search {},
+)
+```
+
+Everything that a ray hits, the nearest first, into `hits`, which is emptied before. Each body is in it
+once, where the ray hits it first.
+
 ## Answer
 
 ```blood
@@ -1305,6 +1199,166 @@ pub fn World.slide_with(
 
 The same, and asks about each thing that it meets what to do. `met` is emptied before, and then has all
 that it met in the order in which it did.
+
+## Nearest
+
+```blood
+@derive(Copy)
+pub struct Nearest {
+    pub entity: rubra.core.Entity
+    pub at: math.Vec2
+    /// The way out of the surface there.
+    pub normal: math.Vec2
+    /// Below 0 when the point is inside, or when the shape overlaps the body.
+    pub distance: f32
+    pub material: Material
+    pub layers: u32
+    /// Which piece of the body it is, from 0: a part of a compound, or a line of a chain.
+    pub part: u32
+}
+```
+
+A place on a body that is nearest to some point or shape.
+
+## Overlap
+
+```blood
+@derive(Copy)
+pub struct Overlap {
+    pub entity: rubra.core.Entity
+    pub at: math.Vec2
+    /// The way in which the shape would leave the body.
+    pub normal: math.Vec2
+    pub depth: f32
+    pub material: Material
+    pub layers: u32
+    /// Which piece of the body it is, from 0: a part of a compound, or a line of a chain.
+    pub part: u32
+}
+```
+
+A body that a shape overlaps.
+
+## World.in_box
+
+```blood
+pub fn World.in_box(
+    world: World,
+    area: rubra.core.Rect,
+    visit: rubra.core.Entity -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone of whom a piece touches a rectangle with its own, which is quick and a little generous.
+
+## World.in_shape
+
+```blood
+pub fn World.in_shape(
+    world: World,
+    shape: Shape,
+    position: math.Vec2,
+    angle: f32,
+    visit: Overlap -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone who overlaps a shape at `position`, with the way out and how deep it is.
+
+## World.around
+
+```blood
+pub fn World.around(
+    world: World,
+    middle: math.Vec2,
+    radius: f32,
+    visit: Nearest -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone within `radius` of a place, such as around an explosion.
+
+## World.nearest
+
+```blood
+pub fn World.nearest(
+    world: World,
+    point: math.Vec2,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Nearest>
+```
+
+The place on any body that is nearest to `point`, within `far` metres.
+
+## World.nearest_to
+
+```blood
+pub fn World.nearest_to(
+    world: World,
+    shape: Shape,
+    position: math.Vec2,
+    angle: f32,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Nearest>
+```
+
+The place on any body that is nearest to a shape that stands at `position`, within `far` metres.
+
+## World.contents
+
+```blood
+pub fn World.contents(
+    world: World,
+    point: math.Vec2,
+    search: Search = Search { sees_ghosts: true },
+) -> u32
+```
+
+What is at a point, as the layers of everything there together: 0 for air, `WATER` in water, and so on.
+
+```blood
+let swims = world.contents(eyes) & rubra.physics2d.WATER != 0
+```
+
+## World.sweep
+
+```blood
+pub fn World.sweep(
+    world: World,
+    shape: Shape,
+    from: math.Vec2,
+    angle: f32,
+    direction: math.Vec2,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Hit>
+```
+
+The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
+distance is how far it gets. One that overlaps something from the start gets nowhere, unless it goes out.
+
+## World.sweep_all
+
+```blood
+pub fn World.sweep_all(
+    world: World,
+    mut hits: Vec<Hit>,
+    shape: Shape,
+    from: math.Vec2,
+    angle: f32,
+    direction: math.Vec2,
+    far: f32,
+    search: Search = Search {},
+)
+```
+
+Everything that a shape hits when it is moved like that and goes through it all, the nearest first, into
+`hits`, which is emptied before. Each body is in it once.
 
 ## Outline
 
@@ -1424,71 +1478,6 @@ pub fn World.drop(
 Lets a body fall through the platforms that it stands on, and through all others that it meets within
 `seconds`, or a quarter of one. Once it is on its way through one it falls out below. Returns whether
 there is such a body.
-
-## Polygon
-
-```blood
-@derive(Copy)
-pub struct Polygon { priv core: Core }
-```
-
-A shape without dents. Make one with `around`, `regular` or `rounded_box`.
-
-## Polygon.around
-
-```blood
-pub fn Polygon.around(points: Vec<math.Vec2>, radius: f32 = 0.0) -> Option<Polygon> requires radius >= 0.0
-```
-
-The polygon that a string around all of these points makes, with `radius` around it for round edges. There
-is none when they lie in one line, or when more than `MOST_CORNERS` of them are corners.
-
-```blood
-let ramp = rubra.physics2d.Polygon.around([low, right, high].to_vec())
-```
-
-## Polygon.regular
-
-```blood
-pub fn Polygon.regular(count: u64, size: f32, radius: f32 = 0.0) -> Polygon requires count >= 3
-&& count <= 8 && size > 0.0 && radius >= 0.0
-```
-
-A polygon with `count` equal sides, whose corners are `size` from its middle.
-
-## Polygon.rounded_box
-
-```blood
-pub fn Polygon.rounded_box(half: math.Vec2, radius: f32) -> Polygon requires radius >= 0.0 && radius < half.x
-&& radius < half.y
-```
-
-A box with half of its size along each side, whose corners are round by `radius`.
-
-## Polygon.len
-
-```blood
-pub fn Polygon.len(polygon: Polygon) -> u64
-```
-
-How many corners it has.
-
-## Polygon.corner
-
-```blood
-pub fn Polygon.corner(polygon: Polygon, i: u64) -> math.Vec2 requires i < polygon.core.count
-```
-
-One of its corners, without what is round about it. They go round from `x` towards `y`, which is as the
-hands of a clock do.
-
-## Polygon.radius
-
-```blood
-pub fn Polygon.radius(polygon: Polygon) -> f32
-```
-
-How round its edges are.
 
 ## Build
 
@@ -1897,130 +1886,126 @@ pub fn Runner.feet(runner: Runner, body: Body) -> math.Vec2
 
 Where the soles of a runner are whose body is this one.
 
-## Nearest
+## Chain
 
 ```blood
-@derive(Copy)
-pub struct Nearest {
-    pub entity: rubra.core.Entity
-    pub at: math.Vec2
-    /// The way out of the surface there.
-    pub normal: math.Vec2
-    /// Below 0 when the point is inside, or when the shape overlaps the body.
-    pub distance: f32
-    pub material: Material
-    pub layers: u32
-    /// Which piece of the body it is, from 0: a part of a compound, or a line of a chain.
-    pub part: u32
+pub struct Chain {
+    pub points: Vec<math.Vec2>
+    /// Whether the last point is joined to the first one.
+    pub is_closed: bool = false
+    /// Whether it also stops what comes from behind.
+    pub has_two_sides: bool = false
+    /// Whether it holds only who comes from its front. See `World.drop`.
+    pub is_one_way: bool = false
+    /// What each of its lines is made of, from the first point on. Where there is none, it is what the body
+    /// is made of.
+    pub materials: Vec<Material> = []
 }
 ```
 
-A place on a body that is nearest to some point or shape.
+Lines from point to point, for ground that does not move. A line has no inside: it stops what comes to
+it, and nothing else.
 
-## Overlap
+Its front is on the left hand of whoever walks along the points, seen as on a screen: over a floor the
+points go from left to right. A closed chain that goes round as the hands of a clock is a hill, and one
+that goes the other way is a room.
+
+## Chain.open
+
+```blood
+pub fn Chain.open(move points: Vec<math.Vec2>) -> Chain
+```
+
+Lines from the first point to the last.
+
+## Chain.closed
+
+```blood
+pub fn Chain.closed(move points: Vec<math.Vec2>) -> Chain
+```
+
+Lines all around, from the last point back to the first.
+
+## Chain.len
+
+```blood
+pub fn Chain.len(chain: Chain) -> u64
+```
+
+How many lines it has.
+
+## Chain.is_sound
+
+```blood
+pub fn Chain.is_sound(chain: Chain) -> bool
+```
+
+Whether it has enough points, and none lies on the one before.
+
+## Polygon
 
 ```blood
 @derive(Copy)
-pub struct Overlap {
-    pub entity: rubra.core.Entity
-    pub at: math.Vec2
-    /// The way in which the shape would leave the body.
-    pub normal: math.Vec2
-    pub depth: f32
-    pub material: Material
-    pub layers: u32
-    /// Which piece of the body it is, from 0: a part of a compound, or a line of a chain.
-    pub part: u32
-}
+pub struct Polygon { priv core: Core }
 ```
 
-A body that a shape overlaps.
+A shape without dents. Make one with `around`, `regular` or `rounded_box`.
 
-## World.in_box
+## Polygon.around
 
 ```blood
-pub fn World.in_box(
-    world: World,
-    area: rubra.core.Rect,
-    visit: rubra.core.Entity -> (),
-    search: Search = Search {},
-)
+pub fn Polygon.around(points: Vec<math.Vec2>, radius: f32 = 0.0) -> Option<Polygon> requires radius >= 0.0
 ```
 
-Shows everyone of whom a piece touches a rectangle with its own, which is quick and a little generous.
-
-## World.in_shape
+The polygon that a string around all of these points makes, with `radius` around it for round edges. There
+is none when they lie in one line, or when more than `MOST_CORNERS` of them are corners.
 
 ```blood
-pub fn World.in_shape(
-    world: World,
-    shape: Shape,
-    position: math.Vec2,
-    angle: f32,
-    visit: Overlap -> (),
-    search: Search = Search {},
-)
+let ramp = rubra.physics2d.Polygon.around([low, right, high].to_vec())
 ```
 
-Shows everyone who overlaps a shape at `position`, with the way out and how deep it is.
-
-## World.around
+## Polygon.regular
 
 ```blood
-pub fn World.around(
-    world: World,
-    middle: math.Vec2,
-    radius: f32,
-    visit: Nearest -> (),
-    search: Search = Search {},
-)
+pub fn Polygon.regular(count: u64, size: f32, radius: f32 = 0.0) -> Polygon requires count >= 3
+&& count <= 8 && size > 0.0 && radius >= 0.0
 ```
 
-Shows everyone within `radius` of a place, such as around an explosion.
+A polygon with `count` equal sides, whose corners are `size` from its middle.
 
-## World.nearest
+## Polygon.rounded_box
 
 ```blood
-pub fn World.nearest(
-    world: World,
-    point: math.Vec2,
-    far: f32,
-    search: Search = Search {},
-) -> Option<Nearest>
+pub fn Polygon.rounded_box(half: math.Vec2, radius: f32) -> Polygon requires radius >= 0.0 && radius < half.x
+&& radius < half.y
 ```
 
-The place on any body that is nearest to `point`, within `far` metres.
+A box with half of its size along each side, whose corners are round by `radius`.
 
-## World.nearest_to
+## Polygon.len
 
 ```blood
-pub fn World.nearest_to(
-    world: World,
-    shape: Shape,
-    position: math.Vec2,
-    angle: f32,
-    far: f32,
-    search: Search = Search {},
-) -> Option<Nearest>
+pub fn Polygon.len(polygon: Polygon) -> u64
 ```
 
-The place on any body that is nearest to a shape that stands at `position`, within `far` metres.
+How many corners it has.
 
-## World.contents
+## Polygon.corner
 
 ```blood
-pub fn World.contents(
-    world: World,
-    point: math.Vec2,
-    search: Search = Search { sees_ghosts: true },
-) -> u32
+pub fn Polygon.corner(polygon: Polygon, i: u64) -> math.Vec2 requires i < polygon.core.count
 ```
 
-What is at a point, as the layers of everything there together: 0 for air, `WATER` in water, and so on.
+One of its corners, without what is round about it. They go round from `x` towards `y`, which is as the
+hands of a clock do.
+
+## Polygon.radius
 
 ```blood
-let swims = world.contents(eyes) & rubra.physics2d.WATER != 0
+pub fn Polygon.radius(polygon: Polygon) -> f32
 ```
+
+How round its edges are.
 
 ## Shape
 
@@ -2109,6 +2094,112 @@ pub fn Shape.bounds(shape: Shape, position: math.Vec2, angle: f32) -> rubra.core
 
 The rectangle around a shape that is turned and placed.
 
+## Tile
+
+```blood
+@derive(Copy, Eq)
+pub enum Tile {
+    /// Nothing does.
+    Empty
+    /// It is full, and made of this.
+    Full(Material)
+    /// A floor along its upper side, to jump up through and stand on.
+    Platform(Material)
+}
+```
+
+What stands on a tile of a map.
+
+## Tiles
+
+```blood
+pub struct Tiles {
+    pub wide: u64
+    pub high: u64
+    /// How long a side of a tile is.
+    pub size: f32
+    pub all: Vec<Tile>
+}
+```
+
+A map of square tiles, row by row from the upper left.
+
+## Tiles.new
+
+```blood
+pub fn Tiles.new(wide: u64, high: u64, size: f32) -> Tiles requires size > 0.0
+```
+
+A map without any tiles yet.
+
+## Tiles.at
+
+```blood
+pub fn Tiles.at(tiles: Tiles, x: u64, y: u64) -> Tile
+```
+
+The tile at a place in the map. All around it there is nothing.
+
+## Tiles.set
+
+```blood
+pub fn Tiles.set(mut tiles: Tiles, x: u64, y: u64, tile: Tile) requires x < tiles.wide && y < tiles.high
+```
+
+Puts another tile there. The body that was made of the map stays as it was: give it the new shape.
+
+## Tiles.chains
+
+```blood
+pub fn Tiles.chains(tiles: Tiles) -> Vec<Chain>
+```
+
+The outlines of all tiles as chains. Its upper left corner is at 0, and each line is made of what the
+tiles behind it are made of.
+
+## Tiles.shape
+
+```blood
+pub fn Tiles.shape(tiles: Tiles) -> Option<Shape>
+```
+
+The whole map as the shape of one body, or nothing when no tile stands there.
+
+## BadSnapshot
+
+```blood
+pub struct BadSnapshot { pub why: str }
+```
+
+Why bytes are no world.
+
+## World.snapshot
+
+```blood
+pub fn World.snapshot(world: World) -> Vec<u8>
+```
+
+All of the world as bytes, but for what the last step told, such as `began` and `entered`. Steps after
+`restore` go on from there with exactly the same numbers.
+
+## World.restore
+
+```blood
+pub fn World.restore(mut world: World, bytes: [u8]) fails { BadSnapshot }
+```
+
+Brings a world back to what it was at a snapshot, whatever is in it now. When the bytes are no snapshot
+it stays as it is, and the reason says what is wrong with them.
+
+## World.sum
+
+```blood
+pub fn World.sum(world: World) -> u64
+```
+
+A number that two worlds share when all of their bodies are in the same places and as fast, to the last
+digit. Players who send it to each other see at once when their games part.
+
 ## World.wake
 
 ```blood
@@ -2157,41 +2248,6 @@ pub fn World.group_of(mut world: World, entity: rubra.core.Entity) -> Option<u64
 ```
 
 Which group a loose body belongs to, as a number that all of the group share until somebody comes or goes.
-
-## BadSnapshot
-
-```blood
-pub struct BadSnapshot { pub why: str }
-```
-
-Why bytes are no world.
-
-## World.snapshot
-
-```blood
-pub fn World.snapshot(world: World) -> Vec<u8>
-```
-
-All of the world as bytes, but for what the last step told, such as `began` and `entered`. Steps after
-`restore` go on from there with exactly the same numbers.
-
-## World.restore
-
-```blood
-pub fn World.restore(mut world: World, bytes: [u8]) fails { BadSnapshot }
-```
-
-Brings a world back to what it was at a snapshot, whatever is in it now. When the bytes are no snapshot
-it stays as it is, and the reason says what is wrong with them.
-
-## World.sum
-
-```blood
-pub fn World.sum(world: World) -> u64
-```
-
-A number that two worlds share when all of their bodies are in the same places and as fast, to the last
-digit. Players who send it to each other see at once when their games part.
 
 ## World.step
 
@@ -2401,111 +2457,55 @@ pub fn Surfaces.set(
 
 Changes a kind for everything that is made of it from now on.
 
-## World.sweep
+## MOST_CORNERS
 
 ```blood
-pub fn World.sweep(
-    world: World,
-    shape: Shape,
-    from: math.Vec2,
-    angle: f32,
-    direction: math.Vec2,
-    far: f32,
-    search: Search = Search {},
-) -> Option<Hit>
+pub const MOST_CORNERS: u64 = 8
 ```
 
-The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
-distance is how far it gets. One that overlaps something from the start gets nowhere, unless it goes out.
+How many corners a polygon may have.
 
-## World.sweep_all
-
-```blood
-pub fn World.sweep_all(
-    world: World,
-    mut hits: Vec<Hit>,
-    shape: Shape,
-    from: math.Vec2,
-    angle: f32,
-    direction: math.Vec2,
-    far: f32,
-    search: Search = Search {},
-)
-```
-
-Everything that a shape hits when it is moved like that and goes through it all, the nearest first, into
-`hits`, which is emptied before. Each body is in it once.
-
-## Tile
+## Gap
 
 ```blood
-@derive(Copy, Eq)
-pub enum Tile {
-    /// Nothing does.
-    Empty
-    /// It is full, and made of this.
-    Full(Material)
-    /// A floor along its upper side, to jump up through and stand on.
-    Platform(Material)
+@derive(Copy)
+pub struct Gap {
+    /// Below 0 when they overlap: how far one has to go out along `normal`.
+    pub distance: f32
+    /// On the first and on the second of them, in the world.
+    pub at: math.Vec2
+    pub other_at: math.Vec2
+    /// The way from the first to the second.
+    pub normal: math.Vec2
 }
 ```
 
-What stands on a tile of a map.
+The two places at which two things are nearest to each other. When they overlap these are the ones that
+are deepest in each other.
 
-## Tiles
-
-```blood
-pub struct Tiles {
-    pub wide: u64
-    pub high: u64
-    /// How long a side of a tile is.
-    pub size: f32
-    pub all: Vec<Tile>
-}
-```
-
-A map of square tiles, row by row from the upper left.
-
-## Tiles.new
+## Shape.gap
 
 ```blood
-pub fn Tiles.new(wide: u64, high: u64, size: f32) -> Tiles requires size > 0.0
+pub fn Shape.gap(
+    shape: Shape,
+    position: math.Vec2,
+    angle: f32,
+    other: Shape,
+    other_position: math.Vec2,
+    other_angle: f32,
+) -> Gap
 ```
 
-A map without any tiles yet.
+How far two shapes are apart that lie anywhere, without any world. The first place, angle and shape are
+for `at` of the outcome.
 
-## Tiles.at
+## World.gap
 
 ```blood
-pub fn Tiles.at(tiles: Tiles, x: u64, y: u64) -> Tile
+pub fn World.gap(world: World, one: rubra.core.Entity, other: rubra.core.Entity) -> Option<Gap>
 ```
 
-The tile at a place in the map. All around it there is nothing.
-
-## Tiles.set
-
-```blood
-pub fn Tiles.set(mut tiles: Tiles, x: u64, y: u64, tile: Tile) requires x < tiles.wide && y < tiles.high
-```
-
-Puts another tile there. The body that was made of the map stays as it was: give it the new shape.
-
-## Tiles.chains
-
-```blood
-pub fn Tiles.chains(tiles: Tiles) -> Vec<Chain>
-```
-
-The outlines of all tiles as chains. Its upper left corner is at 0, and each line is made of what the
-tiles behind it are made of.
-
-## Tiles.shape
-
-```blood
-pub fn Tiles.shape(tiles: Tiles) -> Option<Shape>
-```
-
-The whole map as the shape of one body, or nothing when no tile stands there.
+How far two bodies are apart, or nothing when one of them has no body.
 
 ## World
 

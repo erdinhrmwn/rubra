@@ -3,85 +3,6 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/audio/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
-## Clip
-
-```blood
-pub struct Clip {
-    /// Samples a second.
-    pub rate: u32
-    /// Left and right in turn, from -1 to 1.
-    pub samples: Vec<f32>
-}
-```
-
-A sound in memory, with two channels.
-
-## Clip.from_one
-
-```blood
-pub fn Clip.from_one(rate: u32, samples: [f32]) -> Clip requires rate > 0
-```
-
-A clip from samples with one channel, which goes to both sides.
-
-## Clip.from_two
-
-```blood
-pub fn Clip.from_two(rate: u32, samples: [f32]) -> Clip requires rate > 0 && samples.len() % 2 == 0
-```
-
-A clip from samples with two channels, left and right in turn.
-
-## Clip.open
-
-```blood
-pub fn Clip.open(file: [u8]) -> Clip fails { BadFile }
-```
-
-Reads a whole file: WAV, FLAC, QOA, Ogg Vorbis or MP3. For what is longer than a minute take a `Stream`.
-
-## Clip.frames
-
-```blood
-pub fn Clip.frames(clip: Clip) -> u64
-```
-
-How long it is, in frames. A frame is one sample for the left and one for the right.
-
-## Clip.seconds
-
-```blood
-pub fn Clip.seconds(clip: Clip) -> f32
-```
-
-How long it is, in seconds.
-
-## Clip.at_rate
-
-```blood
-pub fn Clip.at_rate(clip: Clip, rate: u32) -> Clip requires rate > 0
-```
-
-The same clip with another number of samples in a second. It sounds as long and as high as before. What is
-too high for the lower rate is taken out.
-
-## Bus
-
-```blood
-@derive(Copy, Eq, Show)
-pub enum Bus {
-    Music
-    /// What happens in the game: steps, shots, buttons.
-    Effects
-    /// What is always there: wind, water, traffic.
-    Surroundings
-    /// Everything together, and the last that sound goes through.
-    All
-}
-```
-
-What sounds belong to. Each has a volume and effects of its own.
-
 ## Ducks
 
 ```blood
@@ -204,6 +125,14 @@ pub fn Format.of(file: [u8]) -> Format fails { BadFile }
 ```
 
 The kind of file, told from its first bytes. The name of a file is not asked.
+
+## Clip.to_qoa
+
+```blood
+pub fn Clip.to_qoa(clip: Clip) -> Vec<u8> requires clip.samples.len() % 2 == 0
+```
+
+Packs a clip into QOA with two channels, at 3.2 bits for a sample: a fifth of WAV.
 
 ## Wave
 
@@ -837,6 +766,85 @@ pub fn Mixer.stop_all(mut mixer: Mixer)
 
 Ends all sounds. Music goes on.
 
+## Clip
+
+```blood
+pub struct Clip {
+    /// Samples a second.
+    pub rate: u32
+    /// Left and right in turn, from -1 to 1.
+    pub samples: Vec<f32>
+}
+```
+
+A sound in memory, with two channels.
+
+## Clip.from_one
+
+```blood
+pub fn Clip.from_one(rate: u32, samples: [f32]) -> Clip requires rate > 0
+```
+
+A clip from samples with one channel, which goes to both sides.
+
+## Clip.from_two
+
+```blood
+pub fn Clip.from_two(rate: u32, samples: [f32]) -> Clip requires rate > 0 && samples.len() % 2 == 0
+```
+
+A clip from samples with two channels, left and right in turn.
+
+## Clip.open
+
+```blood
+pub fn Clip.open(file: [u8]) -> Clip fails { BadFile }
+```
+
+Reads a whole file: WAV, FLAC, QOA, Ogg Vorbis or MP3. For what is longer than a minute take a `Stream`.
+
+## Clip.frames
+
+```blood
+pub fn Clip.frames(clip: Clip) -> u64
+```
+
+How long it is, in frames. A frame is one sample for the left and one for the right.
+
+## Clip.seconds
+
+```blood
+pub fn Clip.seconds(clip: Clip) -> f32
+```
+
+How long it is, in seconds.
+
+## Clip.at_rate
+
+```blood
+pub fn Clip.at_rate(clip: Clip, rate: u32) -> Clip requires rate > 0
+```
+
+The same clip with another number of samples in a second. It sounds as long and as high as before. What is
+too high for the lower rate is taken out.
+
+## Bus
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum Bus {
+    Music
+    /// What happens in the game: steps, shots, buttons.
+    Effects
+    /// What is always there: wind, water, traffic.
+    Surroundings
+    /// Everything together, and the last that sound goes through.
+    All
+}
+```
+
+What sounds belong to. Each has a volume and effects of its own.
+
 ## Music
 
 ```blood
@@ -972,14 +980,6 @@ pub fn Ears.hear(ears: Ears, place: Place) -> Heard
 
 How something at `place` sounds here. The mixer asks this for every sound with a place, and a game may as
 well, for example to leave out what nobody would hear.
-
-## Clip.to_qoa
-
-```blood
-pub fn Clip.to_qoa(clip: Clip) -> Vec<u8> requires clip.samples.len() % 2 == 0
-```
-
-Packs a clip into QOA with two channels, at 3.2 bits for a sample: a fifth of WAV.
 
 ## Repeat
 

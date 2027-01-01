@@ -3,23 +3,6 @@
 Everything that a game can use. How to use it is on [its page](../../pkg/nav/README.md).
 Written by `rubra docs` from the comments in the code: change those, not this.
 
-## Who
-
-```blood
-@derive(Copy)
-pub struct Who {
-    /// Half of how wide, and how tall, in metres.
-    pub radius: f32 = 0.3
-    pub height: f32 = 1.75
-    /// What is no higher than this is walked up like a stair.
-    pub stair: f32 = 0.32
-    /// Steeper ground than this does not hold, in radians.
-    pub steepest: f32 = 0.87
-}
-```
-
-Who is to walk on a map. The words mean the same as for a walker.
-
 ## Steps
 
 ```blood
@@ -151,178 +134,6 @@ pub fn Map.coarse_way(map: Map, from: math.Vec3, to: math.Vec3) -> Option<Vec<ma
 The places through which one comes from `from` to `to` across the squares that were ever in the map,
 the gates on the way, with `to` at the end. Nothing when none are known to lead there.
 
-## Crowd
-
-```blood
-pub struct Crowd {
-}
-```
-
-Many who go to their goals over one map. It keeps the room that its searches and steps need.
-
-## Crowd.new
-
-```blood
-pub fn Crowd.new() -> Crowd
-```
-
-Nobody is in it yet.
-
-## Crowd.set_costs
-
-```blood
-pub fn Crowd.set_costs(mut crowd: Crowd, move costs: Costs)
-```
-
-What the kinds of ground cost for all of them.
-
-## Crowd.add
-
-```blood
-pub fn Crowd.add(mut crowd: Crowd, place: math.Vec3, radius: f32 = 0.3, speed: f32 = 1.4) -> u64
-requires radius > 0.0 && speed >= 0.0
-```
-
-Somebody at `place`, with their feet there, who walks `speed` metres a second. The number stays theirs
-until they are removed.
-
-## Crowd.remove
-
-```blood
-pub fn Crowd.remove(mut crowd: Crowd, who: u64)
-```
-
-Takes somebody out.
-
-## Crowd.put
-
-```blood
-pub fn Crowd.put(mut crowd: Crowd, who: u64, place: math.Vec3, velocity: math.Vec2)
-```
-
-Says where somebody is and how fast they are, when something else than the crowd moves them.
-
-## Crowd.send
-
-```blood
-pub fn Crowd.send(mut crowd: Crowd, who: u64, goal: math.Vec3)
-```
-
-Sends somebody to a place. They find their way at the next step, or, when more than 40 search at once,
-one of the steps after it, and stand until then.
-
-## Crowd.look_again
-
-```blood
-pub fn Crowd.look_again(mut crowd: Crowd, who: u64)
-```
-
-Lets somebody find their way anew at the next step, as after the map has changed.
-
-## Crowd.stop
-
-```blood
-pub fn Crowd.stop(mut crowd: Crowd, who: u64)
-```
-
-Lets somebody stand where they are. They still make room for others.
-
-## Crowd.place
-
-```blood
-pub fn Crowd.place(crowd: Crowd, who: u64) -> math.Vec3 requires who < crowd.people.len()
-```
-
-Where somebody is.
-
-## Crowd.wanted
-
-```blood
-pub fn Crowd.wanted(crowd: Crowd, who: u64) -> math.Vec2 requires who < crowd.people.len()
-```
-
-How somebody moves, or wants to move when the game moves them.
-
-## Crowd.is_there
-
-```blood
-pub fn Crowd.is_there(crowd: Crowd, who: u64) -> bool
-```
-
-Whether somebody is at their goal, or as close to it as others let them.
-
-## Crowd.step
-
-```blood
-pub fn Crowd.step(mut crowd: Crowd, map: Map, seconds: f32)
-```
-
-Moves everybody on by `seconds`: `steer`, and then each as far as the map lets them.
-
-## Crowd.steer
-
-```blood
-pub fn Crowd.steer(mut crowd: Crowd, map: Map, seconds: f32)
-```
-
-Works out what everybody wants to do in the next `seconds`, to be read with `wanted`. For a game that
-moves them itself and tells with `put` where they got to.
-
-## Boid
-
-```blood
-@derive(Copy, Eq)
-pub struct Boid {
-    pub place: math.Vec2
-    pub velocity: math.Vec2 = math.Vec2.ZERO
-}
-```
-
-One of a flock.
-
-## Flock
-
-```blood
-pub struct Flock {
-    /// How much each keeps away from who is closer than `room`.
-    pub apart: f32 = 2.5
-    /// How much each takes on the speed of its neighbours.
-    pub alike: f32 = 1.0
-    /// How much each goes towards the middle of its neighbours.
-    pub together: f32 = 0.8
-    /// How much the wish from outside counts.
-    pub wish: f32 = 1.0
-    /// How close is too close, in metres.
-    pub room: f32 = 1.2
-    /// How far one sees its neighbours.
-    pub sight: f32 = 4.0
-    /// How many of the nearest count.
-    pub nearest: u64 = 7
-    /// The top speed, and how much it can change in a second.
-    pub fastest: f32 = 4.0
-    pub strength: f32 = 12.0
-}
-```
-
-How a flock behaves, and the room that a step needs. Change what is different in your game.
-
-## Flock.new
-
-```blood
-pub fn Flock.new() -> Flock
-```
-
-A flock with the usual ways. Set what is different: `flock.apart = 4.0`.
-
-## Flock.step
-
-```blood
-pub fn Flock.step(mut flock: Flock, mut boids: Vec<Boid>, seconds: f32, wished: math.Vec2 -> math.Vec2)
-```
-
-Moves all of them on by `seconds`. `wished` says for a place which way all there would like to go, with a
-length of 1 at the most: a `Flow`, the wind, the player. Zero for no wish.
-
 ## Flow
 
 ```blood
@@ -371,6 +182,23 @@ pub fn Flow.way_at(flow: Flow, place: math.Vec2) -> Option<math.Vec2>
 
 Which way to go from a place in the world, smooth between the cells, with a length of 1. Zero at a goal,
 and nothing where no goal can be reached from.
+
+## Who
+
+```blood
+@derive(Copy)
+pub struct Who {
+    /// Half of how wide, and how tall, in metres.
+    pub radius: f32 = 0.3
+    pub height: f32 = 1.75
+    /// What is no higher than this is walked up like a stair.
+    pub stair: f32 = 0.32
+    /// Steeper ground than this does not hold, in radians.
+    pub steepest: f32 = 0.87
+}
+```
+
+Who is to walk on a map. The words mean the same as for a walker.
 
 ## BadMap
 
@@ -586,6 +414,178 @@ pub fn Map.slide(map: Map, from: math.Vec3, to: math.Vec3) -> Option<math.Vec3>
 ```
 
 Like `ray`, but goes on along what is in the way, as a character does who is pushed against a wall.
+
+## Crowd
+
+```blood
+pub struct Crowd {
+}
+```
+
+Many who go to their goals over one map. It keeps the room that its searches and steps need.
+
+## Crowd.new
+
+```blood
+pub fn Crowd.new() -> Crowd
+```
+
+Nobody is in it yet.
+
+## Crowd.set_costs
+
+```blood
+pub fn Crowd.set_costs(mut crowd: Crowd, move costs: Costs)
+```
+
+What the kinds of ground cost for all of them.
+
+## Crowd.add
+
+```blood
+pub fn Crowd.add(mut crowd: Crowd, place: math.Vec3, radius: f32 = 0.3, speed: f32 = 1.4) -> u64
+requires radius > 0.0 && speed >= 0.0
+```
+
+Somebody at `place`, with their feet there, who walks `speed` metres a second. The number stays theirs
+until they are removed.
+
+## Crowd.remove
+
+```blood
+pub fn Crowd.remove(mut crowd: Crowd, who: u64)
+```
+
+Takes somebody out.
+
+## Crowd.put
+
+```blood
+pub fn Crowd.put(mut crowd: Crowd, who: u64, place: math.Vec3, velocity: math.Vec2)
+```
+
+Says where somebody is and how fast they are, when something else than the crowd moves them.
+
+## Crowd.send
+
+```blood
+pub fn Crowd.send(mut crowd: Crowd, who: u64, goal: math.Vec3)
+```
+
+Sends somebody to a place. They find their way at the next step, or, when more than 40 search at once,
+one of the steps after it, and stand until then.
+
+## Crowd.look_again
+
+```blood
+pub fn Crowd.look_again(mut crowd: Crowd, who: u64)
+```
+
+Lets somebody find their way anew at the next step, as after the map has changed.
+
+## Crowd.stop
+
+```blood
+pub fn Crowd.stop(mut crowd: Crowd, who: u64)
+```
+
+Lets somebody stand where they are. They still make room for others.
+
+## Crowd.place
+
+```blood
+pub fn Crowd.place(crowd: Crowd, who: u64) -> math.Vec3 requires who < crowd.people.len()
+```
+
+Where somebody is.
+
+## Crowd.wanted
+
+```blood
+pub fn Crowd.wanted(crowd: Crowd, who: u64) -> math.Vec2 requires who < crowd.people.len()
+```
+
+How somebody moves, or wants to move when the game moves them.
+
+## Crowd.is_there
+
+```blood
+pub fn Crowd.is_there(crowd: Crowd, who: u64) -> bool
+```
+
+Whether somebody is at their goal, or as close to it as others let them.
+
+## Crowd.step
+
+```blood
+pub fn Crowd.step(mut crowd: Crowd, map: Map, seconds: f32)
+```
+
+Moves everybody on by `seconds`: `steer`, and then each as far as the map lets them.
+
+## Crowd.steer
+
+```blood
+pub fn Crowd.steer(mut crowd: Crowd, map: Map, seconds: f32)
+```
+
+Works out what everybody wants to do in the next `seconds`, to be read with `wanted`. For a game that
+moves them itself and tells with `put` where they got to.
+
+## Boid
+
+```blood
+@derive(Copy, Eq)
+pub struct Boid {
+    pub place: math.Vec2
+    pub velocity: math.Vec2 = math.Vec2.ZERO
+}
+```
+
+One of a flock.
+
+## Flock
+
+```blood
+pub struct Flock {
+    /// How much each keeps away from who is closer than `room`.
+    pub apart: f32 = 2.5
+    /// How much each takes on the speed of its neighbours.
+    pub alike: f32 = 1.0
+    /// How much each goes towards the middle of its neighbours.
+    pub together: f32 = 0.8
+    /// How much the wish from outside counts.
+    pub wish: f32 = 1.0
+    /// How close is too close, in metres.
+    pub room: f32 = 1.2
+    /// How far one sees its neighbours.
+    pub sight: f32 = 4.0
+    /// How many of the nearest count.
+    pub nearest: u64 = 7
+    /// The top speed, and how much it can change in a second.
+    pub fastest: f32 = 4.0
+    pub strength: f32 = 12.0
+}
+```
+
+How a flock behaves, and the room that a step needs. Change what is different in your game.
+
+## Flock.new
+
+```blood
+pub fn Flock.new() -> Flock
+```
+
+A flock with the usual ways. Set what is different: `flock.apart = 4.0`.
+
+## Flock.step
+
+```blood
+pub fn Flock.step(mut flock: Flock, mut boids: Vec<Boid>, seconds: f32, wished: math.Vec2 -> math.Vec2)
+```
+
+Moves all of them on by `seconds`. `wished` says for a place which way all there would like to go, with a
+length of 1 at the most: a `Flow`, the wind, the player. Zero for no wish.
 
 ## limit
 

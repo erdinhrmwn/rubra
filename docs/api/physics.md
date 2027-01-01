@@ -241,344 +241,6 @@ pub fn Body.is_finite(body: Body) -> bool
 
 Whether all about it are numbers that something can be worked out with.
 
-## FAR
-
-```blood
-pub const FAR: f32 = 1.0e9
-```
-
-Nothing is this far away.
-
-## Hit
-
-```blood
-@derive(Copy)
-pub struct Hit {
-    pub entity: rubra.core.Entity
-    pub distance: f32
-    pub at: math.Vec3
-    /// The way out of the surface there.
-    pub normal: math.Vec3
-    pub material: Material
-    pub layers: u32
-    pub tag: u64
-    /// Which part of a compound it is, or which triangle of the ground, from 0.
-    pub part: u32
-    /// Whether it began inside. Then the distance is 0, and the normal looks back.
-    pub is_inside: bool
-}
-```
-
-What a ray hit, or a shape that was moved.
-
-## Nearest
-
-```blood
-@derive(Copy)
-pub struct Nearest {
-    pub entity: rubra.core.Entity
-    pub at: math.Vec3
-    /// The way out of the surface there.
-    pub normal: math.Vec3
-    /// Below 0 when the point is inside, or when the shape overlaps the body.
-    pub distance: f32
-    pub material: Material
-    pub layers: u32
-    /// Which part of a compound it is, or which triangle of the ground, from 0.
-    pub part: u32
-}
-```
-
-A place on a body that is nearest to some point or shape.
-
-## Overlap
-
-```blood
-@derive(Copy)
-pub struct Overlap {
-    pub entity: rubra.core.Entity
-    pub at: math.Vec3
-    /// The way in which the shape would leave the body.
-    pub normal: math.Vec3
-    pub depth: f32
-    pub material: Material
-    pub layers: u32
-    /// Which part of a compound it is, or which triangle of the ground, from 0.
-    pub part: u32
-}
-```
-
-A body that a shape overlaps.
-
-## World.raycast
-
-```blood
-pub fn World.raycast(
-    world: World,
-    from: math.Vec3,
-    direction: math.Vec3,
-    far: f32 = FAR,
-    search: Search = Search {},
-) -> Option<Hit>
-```
-
-The first thing that a ray from `from` in `direction` hits within `far` metres.
-
-```blood
-let shot = world.raycast(muzzle, forward, 200.0, rubra.physics.Search.SHOT)
-```
-
-## World.raycast_all
-
-```blood
-pub fn World.raycast_all(
-    world: World,
-    mut hits: Vec<Hit>,
-    from: math.Vec3,
-    direction: math.Vec3,
-    far: f32 = FAR,
-    search: Search = Search {},
-)
-```
-
-Everything that a ray hits, the nearest first, into `hits`, which is emptied before.
-
-## Cloth
-
-```blood
-pub struct Cloth {
-    /// How many points go across and how many down. A rope has one across.
-    pub wide: u64
-    pub high: u64
-    /// Metres per second, each second, and how strongly it counts.
-    pub gravity: math.Vec3 = EARTH
-    /// Metres per second, and how much that comes and goes, from 0 to 1.
-    pub wind: math.Vec3 = math.Vec3.ZERO
-    pub gusts: f32 = 0.3
-    /// How much of its speed it loses in a second.
-    pub drag: f32 = 0.3
-    pub friction: f32 = 0.4
-    /// How far it stays away from everything, in metres. Points that are further apart than twice this let
-    /// thin things through between them.
-    pub thickness: f32 = 0.02
-    /// Smaller steps in each step. More of them make it stiffer, and take longer. Leather of many points
-    /// needs 30.
-    pub small_steps: u64 = 8
-
-}
-```
-
-A sheet of cloth, or a rope. Change what should be different, and call `step` right after each step of the
-world.
-
-## Cloth.sheet
-
-```blood
-pub fn Cloth.sheet(
-    corner: math.Vec3,
-    across: math.Vec3,
-    down: math.Vec3,
-    wide: u64,
-    high: u64,
-    mass: f32,
-    stiff: f32 = 0.1,
-) -> Cloth requires wide >= 2 && high >= 2 && mass > 0.0 && stiff >= 0.0 && stiff <= 1.0
-```
-
-A sheet that begins as a flat piece: from `corner` it goes `across` with `wide` points, and `down` with
-`high` of them. `stiff` says how hard it is to fold, from 0 for silk to 1 for leather.
-
-```blood
-let flag = rubra.physics.Cloth.sheet(top, math.Vec3.X.scale(1.5), math.Vec3.NEG_Y, 16, 11, 0.3)
-```
-
-## Cloth.rope
-
-```blood
-pub fn Cloth.rope(
-    from: math.Vec3,
-    to: math.Vec3,
-    count: u64,
-    mass: f32,
-    radius: f32 = 0.02,
-    long: Option<f32> = .None,
-    stiff: f32 = 0.0,
-) -> Cloth requires count >= 2 && mass > 0.0 && radius > 0.0 && stiff >= 0.0 && stiff <= 1.0
-```
-
-A rope with `count` points from one place to another. When it is `long`er than that it sags. `stiff` is as
-in `sheet`.
-
-## Cloth.len
-
-```blood
-pub fn Cloth.len(cloth: Cloth) -> u64
-```
-
-How many points it has. They go row by row, the first one across.
-
-## Cloth.number
-
-```blood
-pub fn Cloth.number(cloth: Cloth, x: u64, y: u64) -> u64 requires x < cloth.wide
-&& y < cloth.high
-```
-
-The number of a point by its place in the sheet.
-
-## Cloth.position
-
-```blood
-pub fn Cloth.position(
-    cloth: Cloth,
-    point: u64,
-) -> math.Vec3 requires point < cloth.len()
-```
-
-Where a point is.
-
-## Cloth.velocity
-
-```blood
-pub fn Cloth.velocity(
-    cloth: Cloth,
-    point: u64,
-) -> math.Vec3 requires point < cloth.len()
-```
-
-How fast it is.
-
-## Cloth.positions
-
-```blood
-pub fn Cloth.positions(cloth: Cloth) -> [math.Vec3] from { cloth }
-```
-
-All points, for a picture.
-
-## Cloth.rope_radius
-
-```blood
-pub fn Cloth.rope_radius(cloth: Cloth) -> f32
-```
-
-How thick a rope is around its middle, or 0 for a sheet.
-
-## Cloth.push
-
-```blood
-pub fn Cloth.push(mut cloth: Cloth, point: u64, impulse: math.Vec3) requires point < cloth.len()
-```
-
-Pushes a point, in newton seconds.
-
-## Cloth.pin
-
-```blood
-pub fn Cloth.pin(mut cloth: Cloth, point: u64) requires point < cloth.len()
-```
-
-Holds a point where it is.
-
-```blood
-for x in 0..flag.wide { flag.pin(flag.number(x, 0)) }
-```
-
-## Cloth.pin_to
-
-```blood
-pub fn Cloth.pin_to(
-    mut cloth: Cloth,
-    point: u64,
-    world: World,
-    entity: rubra.core.Entity,
-) -> bool requires point < cloth.len()
-```
-
-Holds a point at a place of a body, wherever that goes. It is let go when the body is taken out. Returns
-whether there is such a body.
-
-## Cloth.hold
-
-```blood
-pub fn Cloth.hold(mut cloth: Cloth, point: u64, at: math.Vec3) requires point < cloth.len()
-```
-
-Moves a pinned point, or pins it there: such as the hand that holds a curtain.
-
-## Cloth.unpin
-
-```blood
-pub fn Cloth.unpin(mut cloth: Cloth, point: u64) -> bool requires point < cloth.len()
-```
-
-Lets a point go. Returns whether it was pinned.
-
-## Cloth.is_held
-
-```blood
-pub fn Cloth.is_held(cloth: Cloth, point: u64) -> bool requires point < cloth.len()
-```
-
-Whether a point is held.
-
-## Cloth.bounds
-
-```blood
-pub fn Cloth.bounds(cloth: Cloth) -> math.Aabb
-```
-
-The upright box around it.
-
-## Cloth.each_triangle
-
-```blood
-pub fn Cloth.each_triangle(cloth: Cloth, visit: (u64, u64, u64) -> ())
-```
-
-Shows each triangle of a sheet by the numbers of its points, against the clock as seen from where `across`
-× `down` comes from.
-
-## Cloth.normals
-
-```blood
-pub fn Cloth.normals(cloth: Cloth, mut out: Vec<math.Vec3>)
-```
-
-Which way the sheet looks at each of its points, into `out`, which is emptied before.
-
-## Cloth.outlines
-
-```blood
-pub fn Cloth.outlines(
-    cloth: Cloth,
-    visit: Line -> (),
-    colour: rubra.core.Colour = rubra.core.Colour { r: 220, g: 220, b: 160, a: 255 },
-)
-```
-
-Shows its threads as lines, for whoever looks for what is wrong.
-
-## Cloth.step
-
-```blood
-pub fn Cloth.step(
-    mut cloth: Cloth,
-    world: World,
-    seconds: f32,
-    filter: Filter = Filter.PROP,
-) requires seconds > 0.0 && cloth.small_steps > 0 && cloth.thickness > 0.0
-```
-
-Moves it on by `seconds`. It lies on the bodies of `world` where those are now, so call it right after the
-step of the world. It lies on whatever is on one of the layers that `filter` meets, but not on its own
-team.
-
-```blood
-world.step(1.0 / 60.0)
-flag.step(world, 1.0 / 60.0)
-```
-
 ## Meeting
 
 ```blood
@@ -1149,102 +811,6 @@ pub fn World.lead_tree(world: World, mut tree: rubra.core.Tree)
 Puts everything that is loose where its body is, as far as it is in the tree and hangs on nothing there.
 What hangs on it goes along at the next `tree.update()`.
 
-## MOST_HULL_CORNERS
-
-```blood
-pub const MOST_HULL_CORNERS: u64 = 64
-```
-
-How many corners a hull has at most. Of more points those are kept that make the largest hull.
-
-## Hull
-
-```blood
-pub struct Hull { priv made: Box<Making> }
-```
-
-A shape with flat sides and no dents, as a cloth pulled tight around some points makes it.
-
-## Hull.around
-
-```blood
-pub fn Hull.around(points: Vec<math.Vec3>) -> Option<Hull>
-```
-
-The hull around these points, such as the corners of a mesh. There is none when they all lie in a plane.
-
-```blood
-let stone = rubra.physics.Hull.around(mesh_points) ?? rubra.physics.Hull.octahedron(0.5)
-```
-
-## Hull.wedge
-
-```blood
-pub fn Hull.wedge(half: math.Vec3) -> Hull requires half.x > 0.0 && half.y > 0.0 && half.z > 0.0
-```
-
-A ramp as large as a box with half of these sizes. It rises towards `-z`, where it is as high as that box.
-
-## Hull.prism
-
-```blood
-pub fn Hull.prism(
-    count: u64,
-    radius: f32,
-    half: f32,
-) -> Hull requires count >= 3 && radius > 0.0 && half > 0.0
-```
-
-A pillar with `count` equal sides, that reaches `half` up and down. Its corners are `radius` from `y`.
-
-## Hull.octahedron
-
-```blood
-pub fn Hull.octahedron(radius: f32) -> Hull requires radius > 0.0
-```
-
-Eight equal triangles, with corners that are `radius` from the middle.
-
-## Hull.len
-
-```blood
-pub fn Hull.len(hull: Hull) -> u64
-```
-
-How many corners it has.
-
-## Hull.corner
-
-```blood
-pub fn Hull.corner(hull: Hull, i: u64) -> math.Vec3 requires i < hull.len()
-```
-
-A corner, as the points were given.
-
-## Hull.sides
-
-```blood
-pub fn Hull.sides(hull: Hull) -> u64
-```
-
-How many flat sides it has. Triangles that lie in a plane are one.
-
-## Hull.each_side
-
-```blood
-pub fn Hull.each_side(hull: Hull, visit: (math.Vec3, Vec<math.Vec3>) -> ())
-```
-
-Shows each side: its way out, and its corners against the clock as seen from outside. For a mesh of it.
-
-## Hull.holds
-
-```blood
-pub fn Hull.holds(hull: Hull, point: math.Vec3) -> bool
-```
-
-Whether a point is inside, or on a side.
-
 ## JointKind
 
 ```blood
@@ -1616,6 +1182,570 @@ pub fn World.joint_at(world: World, entity: rubra.core.Entity) -> Option<f32>
 How far a joint is from rest now: the angle of a hinge or of how far a shoulder is turned around itself,
 how far a slider went along, or how long a rod, a spring or a rope is. 0 for all others.
 
+## FAR
+
+```blood
+pub const FAR: f32 = 1.0e9
+```
+
+Nothing is this far away.
+
+## Hit
+
+```blood
+@derive(Copy)
+pub struct Hit {
+    pub entity: rubra.core.Entity
+    pub distance: f32
+    pub at: math.Vec3
+    /// The way out of the surface there.
+    pub normal: math.Vec3
+    pub material: Material
+    pub layers: u32
+    pub tag: u64
+    /// Which part of a compound it is, or which triangle of the ground, from 0.
+    pub part: u32
+    /// Whether it began inside. Then the distance is 0, and the normal looks back.
+    pub is_inside: bool
+}
+```
+
+What a ray hit, or a shape that was moved.
+
+## Nearest
+
+```blood
+@derive(Copy)
+pub struct Nearest {
+    pub entity: rubra.core.Entity
+    pub at: math.Vec3
+    /// The way out of the surface there.
+    pub normal: math.Vec3
+    /// Below 0 when the point is inside, or when the shape overlaps the body.
+    pub distance: f32
+    pub material: Material
+    pub layers: u32
+    /// Which part of a compound it is, or which triangle of the ground, from 0.
+    pub part: u32
+}
+```
+
+A place on a body that is nearest to some point or shape.
+
+## Overlap
+
+```blood
+@derive(Copy)
+pub struct Overlap {
+    pub entity: rubra.core.Entity
+    pub at: math.Vec3
+    /// The way in which the shape would leave the body.
+    pub normal: math.Vec3
+    pub depth: f32
+    pub material: Material
+    pub layers: u32
+    /// Which part of a compound it is, or which triangle of the ground, from 0.
+    pub part: u32
+}
+```
+
+A body that a shape overlaps.
+
+## World.raycast
+
+```blood
+pub fn World.raycast(
+    world: World,
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = FAR,
+    search: Search = Search {},
+) -> Option<Hit>
+```
+
+The first thing that a ray from `from` in `direction` hits within `far` metres.
+
+```blood
+let shot = world.raycast(muzzle, forward, 200.0, rubra.physics.Search.SHOT)
+```
+
+## World.raycast_all
+
+```blood
+pub fn World.raycast_all(
+    world: World,
+    mut hits: Vec<Hit>,
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = FAR,
+    search: Search = Search {},
+)
+```
+
+Everything that a ray hits, the nearest first, into `hits`, which is emptied before.
+
+## World.in_box
+
+```blood
+pub fn World.in_box(
+    world: World,
+    area: math.Aabb,
+    visit: rubra.core.Entity -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone whose box touches `area`, which is quick and a little generous.
+
+## World.in_shape
+
+```blood
+pub fn World.in_shape(
+    world: World,
+    shape: Shape,
+    position: math.Vec3,
+    rotation: math.Quat,
+    visit: Overlap -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone who overlaps a shape at `position`, with the way out and how deep it is.
+
+## World.around
+
+```blood
+pub fn World.around(
+    world: World,
+    middle: math.Vec3,
+    radius: f32,
+    visit: Nearest -> (),
+    search: Search = Search {},
+)
+```
+
+Shows everyone within `radius` of a place, such as around an explosion.
+
+## World.nearest
+
+```blood
+pub fn World.nearest(
+    world: World,
+    point: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Nearest>
+```
+
+The place on any body that is nearest to `point`, within `far` metres.
+
+## World.nearest_to
+
+```blood
+pub fn World.nearest_to(
+    world: World,
+    shape: Shape,
+    position: math.Vec3,
+    rotation: math.Quat,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Nearest>
+```
+
+The place on any body that is nearest to a shape that stands at `position`, within `far` metres. How far
+apart two things are, for whoever has to keep a distance.
+
+## World.contents
+
+```blood
+pub fn World.contents(
+    world: World,
+    point: math.Vec3,
+    search: Search = Search { sees_ghosts: true },
+) -> u32
+```
+
+What is at a point, as the layers of everything there together: 0 for air, `WATER` in water, and so on.
+
+```blood
+let swims = world.contents(eyes) & rubra.physics.WATER != 0
+```
+
+## World.sweep
+
+```blood
+pub fn World.sweep(
+    world: World,
+    shape: Shape,
+    from: math.Vec3,
+    rotation: math.Quat,
+    direction: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+) -> Option<Hit>
+```
+
+The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
+distance is how far it gets. One that overlaps something from the start gets nowhere.
+
+## World.sweep_all
+
+```blood
+pub fn World.sweep_all(
+    world: World,
+    mut hits: Vec<Hit>,
+    shape: Shape,
+    from: math.Vec3,
+    rotation: math.Quat,
+    direction: math.Vec3,
+    far: f32,
+    search: Search = Search {},
+)
+```
+
+Everything that a shape hits when it is moved like that and goes through it all, the nearest first, into
+`hits`, which is emptied before. Each body is in it once.
+
+## Line
+
+```blood
+@derive(Copy, Eq)
+pub struct Line {
+    pub from: math.Vec3
+    pub to: math.Vec3
+    pub colour: rubra.core.Colour
+}
+```
+
+A line to draw.
+
+## Looks
+
+```blood
+@derive(Copy)
+pub struct Looks {
+    pub bodies: bool = true
+    pub areas: bool = true
+    /// Where things touch, and which way they push.
+    pub contacts: bool = true
+    /// Lines from the middle of a body to where a joint holds it, and from there to the other one, with the
+    /// line that a hinge, a slider or a shoulder goes by.
+    pub joints: bool = true
+    /// The upright box around each body, in which others are looked for.
+    pub rooms: bool = false
+    /// How fast each body is, as the way that it goes in a tenth of a second.
+    pub speeds: bool = false
+    pub fixed: rubra.core.Colour = rubra.core.Colour { r: 120, g: 200, b: 120, a: 255 }
+    pub driven: rubra.core.Colour = rubra.core.Colour { r: 120, g: 160, b: 240, a: 255 }
+    pub loose: rubra.core.Colour = rubra.core.Colour { r: 240, g: 180, b: 100, a: 255 }
+    pub asleep: rubra.core.Colour = rubra.core.Colour { r: 140, g: 140, b: 140, a: 255 }
+    pub area: rubra.core.Colour = rubra.core.Colour { r: 200, g: 120, b: 220, a: 255 }
+    pub contact: rubra.core.Colour = rubra.core.Colour { r: 240, g: 80, b: 80, a: 255 }
+    pub joint: rubra.core.Colour = rubra.core.Colour { r: 240, g: 240, b: 240, a: 255 }
+    pub room: rubra.core.Colour = rubra.core.Colour { r: 80, g: 80, b: 110, a: 255 }
+}
+```
+
+What to show, and in which colours.
+
+## World.outlines
+
+```blood
+pub fn World.outlines(world: World, visit: Line -> (), looks: Looks = Looks {})
+```
+
+Shows the world as lines.
+
+```blood
+world.outlines({ line => picture.line(line.from, line.to, line.colour) })
+```
+
+## Travel
+
+```blood
+@derive(Copy)
+pub struct Travel {
+    /// Metres per second.
+    pub speed: f32 = 1.0
+    /// Seconds to stay at each stop.
+    pub wait: f32 = 0.0
+    /// Once, again from the first stop, or back the way it came.
+    pub repeats: rubra.core.Repeat = .Once
+}
+```
+
+How to go from stop to stop.
+
+## World.send
+
+```blood
+pub fn World.send(
+    mut world: World,
+    entity: rubra.core.Entity,
+    move stops: Vec<math.Vec3>,
+    how: Travel = Travel {},
+) -> bool requires how.speed > 0.0 && how.wait >= 0.0
+```
+
+Sends a driven body from stop to stop, whatever is in its way. It begins where it is. Returns whether
+there is such a body.
+
+```blood
+world.send(lift, [low, high].to_vec(), rubra.physics.Travel { speed: 2.0, repeats: .ToAndFro })
+```
+
+## World.halt
+
+```blood
+pub fn World.halt(mut world: World, entity: rubra.core.Entity) -> bool
+```
+
+Stops a body that was sent somewhere, right where it is.
+
+## World.travels
+
+```blood
+pub fn World.travels(world: World, entity: rubra.core.Entity) -> bool
+```
+
+Whether a body is still on its way to some stop.
+
+## Cloth
+
+```blood
+pub struct Cloth {
+    /// How many points go across and how many down. A rope has one across.
+    pub wide: u64
+    pub high: u64
+    /// Metres per second, each second, and how strongly it counts.
+    pub gravity: math.Vec3 = EARTH
+    /// Metres per second, and how much that comes and goes, from 0 to 1.
+    pub wind: math.Vec3 = math.Vec3.ZERO
+    pub gusts: f32 = 0.3
+    /// How much of its speed it loses in a second.
+    pub drag: f32 = 0.3
+    pub friction: f32 = 0.4
+    /// How far it stays away from everything, in metres. Points that are further apart than twice this let
+    /// thin things through between them.
+    pub thickness: f32 = 0.02
+    /// Smaller steps in each step. More of them make it stiffer, and take longer. Leather of many points
+    /// needs 30.
+    pub small_steps: u64 = 8
+
+}
+```
+
+A sheet of cloth, or a rope. Change what should be different, and call `step` right after each step of the
+world.
+
+## Cloth.sheet
+
+```blood
+pub fn Cloth.sheet(
+    corner: math.Vec3,
+    across: math.Vec3,
+    down: math.Vec3,
+    wide: u64,
+    high: u64,
+    mass: f32,
+    stiff: f32 = 0.1,
+) -> Cloth requires wide >= 2 && high >= 2 && mass > 0.0 && stiff >= 0.0 && stiff <= 1.0
+```
+
+A sheet that begins as a flat piece: from `corner` it goes `across` with `wide` points, and `down` with
+`high` of them. `stiff` says how hard it is to fold, from 0 for silk to 1 for leather.
+
+```blood
+let flag = rubra.physics.Cloth.sheet(top, math.Vec3.X.scale(1.5), math.Vec3.NEG_Y, 16, 11, 0.3)
+```
+
+## Cloth.rope
+
+```blood
+pub fn Cloth.rope(
+    from: math.Vec3,
+    to: math.Vec3,
+    count: u64,
+    mass: f32,
+    radius: f32 = 0.02,
+    long: Option<f32> = .None,
+    stiff: f32 = 0.0,
+) -> Cloth requires count >= 2 && mass > 0.0 && radius > 0.0 && stiff >= 0.0 && stiff <= 1.0
+```
+
+A rope with `count` points from one place to another. When it is `long`er than that it sags. `stiff` is as
+in `sheet`.
+
+## Cloth.len
+
+```blood
+pub fn Cloth.len(cloth: Cloth) -> u64
+```
+
+How many points it has. They go row by row, the first one across.
+
+## Cloth.number
+
+```blood
+pub fn Cloth.number(cloth: Cloth, x: u64, y: u64) -> u64 requires x < cloth.wide
+&& y < cloth.high
+```
+
+The number of a point by its place in the sheet.
+
+## Cloth.position
+
+```blood
+pub fn Cloth.position(
+    cloth: Cloth,
+    point: u64,
+) -> math.Vec3 requires point < cloth.len()
+```
+
+Where a point is.
+
+## Cloth.velocity
+
+```blood
+pub fn Cloth.velocity(
+    cloth: Cloth,
+    point: u64,
+) -> math.Vec3 requires point < cloth.len()
+```
+
+How fast it is.
+
+## Cloth.positions
+
+```blood
+pub fn Cloth.positions(cloth: Cloth) -> [math.Vec3] from { cloth }
+```
+
+All points, for a picture.
+
+## Cloth.rope_radius
+
+```blood
+pub fn Cloth.rope_radius(cloth: Cloth) -> f32
+```
+
+How thick a rope is around its middle, or 0 for a sheet.
+
+## Cloth.push
+
+```blood
+pub fn Cloth.push(mut cloth: Cloth, point: u64, impulse: math.Vec3) requires point < cloth.len()
+```
+
+Pushes a point, in newton seconds.
+
+## Cloth.pin
+
+```blood
+pub fn Cloth.pin(mut cloth: Cloth, point: u64) requires point < cloth.len()
+```
+
+Holds a point where it is.
+
+```blood
+for x in 0..flag.wide { flag.pin(flag.number(x, 0)) }
+```
+
+## Cloth.pin_to
+
+```blood
+pub fn Cloth.pin_to(
+    mut cloth: Cloth,
+    point: u64,
+    world: World,
+    entity: rubra.core.Entity,
+) -> bool requires point < cloth.len()
+```
+
+Holds a point at a place of a body, wherever that goes. It is let go when the body is taken out. Returns
+whether there is such a body.
+
+## Cloth.hold
+
+```blood
+pub fn Cloth.hold(mut cloth: Cloth, point: u64, at: math.Vec3) requires point < cloth.len()
+```
+
+Moves a pinned point, or pins it there: such as the hand that holds a curtain.
+
+## Cloth.unpin
+
+```blood
+pub fn Cloth.unpin(mut cloth: Cloth, point: u64) -> bool requires point < cloth.len()
+```
+
+Lets a point go. Returns whether it was pinned.
+
+## Cloth.is_held
+
+```blood
+pub fn Cloth.is_held(cloth: Cloth, point: u64) -> bool requires point < cloth.len()
+```
+
+Whether a point is held.
+
+## Cloth.bounds
+
+```blood
+pub fn Cloth.bounds(cloth: Cloth) -> math.Aabb
+```
+
+The upright box around it.
+
+## Cloth.each_triangle
+
+```blood
+pub fn Cloth.each_triangle(cloth: Cloth, visit: (u64, u64, u64) -> ())
+```
+
+Shows each triangle of a sheet by the numbers of its points, against the clock as seen from where `across`
+× `down` comes from.
+
+## Cloth.normals
+
+```blood
+pub fn Cloth.normals(cloth: Cloth, mut out: Vec<math.Vec3>)
+```
+
+Which way the sheet looks at each of its points, into `out`, which is emptied before.
+
+## Cloth.outlines
+
+```blood
+pub fn Cloth.outlines(
+    cloth: Cloth,
+    visit: Line -> (),
+    colour: rubra.core.Colour = rubra.core.Colour { r: 220, g: 220, b: 160, a: 255 },
+)
+```
+
+Shows its threads as lines, for whoever looks for what is wrong.
+
+## Cloth.step
+
+```blood
+pub fn Cloth.step(
+    mut cloth: Cloth,
+    world: World,
+    seconds: f32,
+    filter: Filter = Filter.PROP,
+) requires seconds > 0.0 && cloth.small_steps > 0 && cloth.thickness > 0.0
+```
+
+Moves it on by `seconds`. It lies on the bodies of `world` where those are now, so call it right after the
+step of the world. It lies on whatever is on one of the layers that `filter` meets, but not on its own
+team.
+
+```blood
+world.step(1.0 / 60.0)
+flag.step(world, 1.0 / 60.0)
+```
+
 ## Bend
 
 ```blood
@@ -1743,110 +1873,6 @@ The first limb that a ray from `from` in `direction` meets within `far` metres, 
 if limbs.cast(places, muzzle, forward, 200.0) is .Some(hit) && hit.limb == head { points += 100 }
 ```
 
-## Line
-
-```blood
-@derive(Copy, Eq)
-pub struct Line {
-    pub from: math.Vec3
-    pub to: math.Vec3
-    pub colour: rubra.core.Colour
-}
-```
-
-A line to draw.
-
-## Looks
-
-```blood
-@derive(Copy)
-pub struct Looks {
-    pub bodies: bool = true
-    pub areas: bool = true
-    /// Where things touch, and which way they push.
-    pub contacts: bool = true
-    /// Lines from the middle of a body to where a joint holds it, and from there to the other one, with the
-    /// line that a hinge, a slider or a shoulder goes by.
-    pub joints: bool = true
-    /// The upright box around each body, in which others are looked for.
-    pub rooms: bool = false
-    /// How fast each body is, as the way that it goes in a tenth of a second.
-    pub speeds: bool = false
-    pub fixed: rubra.core.Colour = rubra.core.Colour { r: 120, g: 200, b: 120, a: 255 }
-    pub driven: rubra.core.Colour = rubra.core.Colour { r: 120, g: 160, b: 240, a: 255 }
-    pub loose: rubra.core.Colour = rubra.core.Colour { r: 240, g: 180, b: 100, a: 255 }
-    pub asleep: rubra.core.Colour = rubra.core.Colour { r: 140, g: 140, b: 140, a: 255 }
-    pub area: rubra.core.Colour = rubra.core.Colour { r: 200, g: 120, b: 220, a: 255 }
-    pub contact: rubra.core.Colour = rubra.core.Colour { r: 240, g: 80, b: 80, a: 255 }
-    pub joint: rubra.core.Colour = rubra.core.Colour { r: 240, g: 240, b: 240, a: 255 }
-    pub room: rubra.core.Colour = rubra.core.Colour { r: 80, g: 80, b: 110, a: 255 }
-}
-```
-
-What to show, and in which colours.
-
-## World.outlines
-
-```blood
-pub fn World.outlines(world: World, visit: Line -> (), looks: Looks = Looks {})
-```
-
-Shows the world as lines.
-
-```blood
-world.outlines({ line => picture.line(line.from, line.to, line.colour) })
-```
-
-## Travel
-
-```blood
-@derive(Copy)
-pub struct Travel {
-    /// Metres per second.
-    pub speed: f32 = 1.0
-    /// Seconds to stay at each stop.
-    pub wait: f32 = 0.0
-    /// Once, again from the first stop, or back the way it came.
-    pub repeats: rubra.core.Repeat = .Once
-}
-```
-
-How to go from stop to stop.
-
-## World.send
-
-```blood
-pub fn World.send(
-    mut world: World,
-    entity: rubra.core.Entity,
-    move stops: Vec<math.Vec3>,
-    how: Travel = Travel {},
-) -> bool requires how.speed > 0.0 && how.wait >= 0.0
-```
-
-Sends a driven body from stop to stop, whatever is in its way. It begins where it is. Returns whether
-there is such a body.
-
-```blood
-world.send(lift, [low, high].to_vec(), rubra.physics.Travel { speed: 2.0, repeats: .ToAndFro })
-```
-
-## World.halt
-
-```blood
-pub fn World.halt(mut world: World, entity: rubra.core.Entity) -> bool
-```
-
-Stops a body that was sent somewhere, right where it is.
-
-## World.travels
-
-```blood
-pub fn World.travels(world: World, entity: rubra.core.Entity) -> bool
-```
-
-Whether a body is still on its way to some stop.
-
 ## Ragdoll
 
 ```blood
@@ -1963,92 +1989,252 @@ pub fn Ragdoll.limb_of(doll: Ragdoll, entity: rubra.core.Entity) -> Option<u64>
 
 Which limb an entity is, such as that of a `Hit`.
 
-## World.in_box
+## Wheel
 
 ```blood
-pub fn World.in_box(
-    world: World,
-    area: math.Aabb,
-    visit: rubra.core.Entity -> (),
-    search: Search = Search {},
-)
+@derive(Copy)
+pub struct Wheel {
+    /// The middle of the wheel when its spring is pressed together as far as it goes.
+    pub at: math.Vec3
+    pub radius: f32 = 0.35
+    pub width: f32 = 0.25
+    /// How far the spring lets it down from there.
+    pub travel: f32 = 0.25
+    /// How often the vehicle bobs on its springs in a second, and how much of that is lost: at 1 it does not
+    /// swing on.
+    pub hertz: f32 = 2.2
+    pub damping: f32 = 0.55
+    /// How far it turns with the steering, as a part of `Vehicle.most_steer`. Below 0 it turns the other way,
+    /// as rear wheels do that steer as well.
+    pub steers: f32 = 0.0
+    /// Its part of the motor's pull, and of the brakes. The hand brake only works on some.
+    pub drives: f32 = 0.0
+    pub brakes: f32 = 1.0
+    pub has_hand_brake: bool = false
+    /// How well the tyre holds, beside the friction of the ground: 1 is a road car.
+    pub grip: f32 = 1.0
+}
 ```
 
-Shows everyone whose box touches `area`, which is quick and a little generous.
+A wheel, as seen from the body of its vehicle.
 
-## World.in_shape
+## Rolling
 
 ```blood
-pub fn World.in_shape(
-    world: World,
-    shape: Shape,
-    position: math.Vec3,
-    rotation: math.Quat,
-    visit: Overlap -> (),
-    search: Search = Search {},
-)
+@derive(Copy)
+pub struct Rolling {
+    /// What it stands on, if it does.
+    pub ground: Option<rubra.core.Entity> = .None
+    pub material: Material = Material.PLAIN
+    /// Where it touches the ground, and the way out of that.
+    pub at: math.Vec3 = math.Vec3.ZERO
+    pub normal: math.Vec3 = math.Vec3.Y
+    /// How far the spring lets it down now.
+    pub down: f32 = 0.0
+    /// Newtons with which it stands on the ground.
+    pub load: f32 = 0.0
+    /// Radians, for a picture: how it is steered, and how far it has turned.
+    pub steer: f32 = 0.0
+    pub turned: f32 = 0.0
+    /// Radians per second. Faster than the ground goes by when it spins, and slower when it is locked.
+    pub spin: f32 = 0.0
+    /// How fast the tyre slides over the ground, in metres per second. For marks, smoke and squealing.
+    pub slip: f32 = 0.0
+}
 ```
 
-Shows everyone who overlaps a shape at `position`, with the way out and how deep it is.
+What a wheel does since the last `drive`.
 
-## World.around
+## Vehicle
 
 ```blood
-pub fn World.around(
-    world: World,
-    middle: math.Vec3,
+pub struct Vehicle {
+    /// Forwards up to 1, and backwards down to -1.
+    pub gas: f32 = 0.0
+    /// From 0 to 1.
+    pub brake: f32 = 0.0
+    pub hand_brake: f32 = 0.0
+    /// From -1 for right to 1 for left.
+    pub steer: f32 = 0.0
+
+    pub wheels: Vec<Wheel>
+    /// What each wheel does now, in the same order.
+    pub rolling: Vec<Rolling>
+    /// The most that the motor pulls with, in newtons, and its power in watts, which counts when it is fast.
+    pub pull: f32 = 9000.0
+    pub power: f32 = 110_000.0
+    /// The most that all brakes together hold with, in newtons, and what rolls out without gas.
+    pub stops: f32 = 10_000.0
+    pub drag: f32 = 200.0
+    /// How far the front wheels turn when it stands, in radians, and at `fast` metres per second and more.
+    pub most_steer: f32 = 0.6
+    pub fast_steer: f32 = 0.12
+    pub fast: f32 = 40.0
+    /// How fast they get there, in radians per second.
+    pub steer_speed: f32 = 2.5
+    /// How much it leans in curves, from 0 for not at all to 1 for as much as it really would.
+    pub roll: f32 = 0.4
+    /// For what has wheels in one line: how strongly it keeps upright, in newton metres for each radian. It
+    /// leans into curves then.
+    pub balance: f32 = 0.0
+}
+```
+
+Something on wheels. Set `gas`, `brake`, `hand_brake` and `steer` as somebody drives, and call `drive`
+before each step of the world.
+
+## Vehicle.new
+
+```blood
+pub fn Vehicle.new(wheels: Vec<Wheel>) -> Vehicle
+```
+
+A vehicle with these wheels.
+
+## Vehicle.car
+
+```blood
+pub fn Vehicle.car(half: math.Vec3, radius: f32 = 0.35) -> Vehicle requires half.x > 0.0 && half.y > 0.0
+&& half.z > 0.0 && radius > 0.0
+```
+
+A car whose body is a box with half of this size. The front wheels steer, and the rear ones drive.
+
+```blood
+let half = math.Vec3.new(0.9, 0.35, 2.1)
+world.add(car, rubra.physics.Body.loose(.Box(half), place, 1.0).with_mass(1200.0))
+let vehicle = rubra.physics.Vehicle.car(half)
+```
+
+## Vehicle.drive
+
+```blood
+pub fn Vehicle.drive(
+    mut car: Vehicle,
+    mut world: World,
+    entity: rubra.core.Entity,
+    seconds: f32,
+) -> bool requires seconds > 0.0 && car.rolling.len() == car.wheels.len()
+```
+
+Lets a vehicle drive during the next step of `seconds`. `entity` is its loose body. Call it before each
+step. Returns whether there is such a body.
+
+## Vehicle.speed
+
+```blood
+pub fn Vehicle.speed(car: Vehicle, body: Body) -> f32
+```
+
+How fast it goes the way it looks, in metres per second. Below 0 it goes backwards.
+
+## Vehicle.placing
+
+```blood
+pub fn Vehicle.placing(
+    car: Vehicle,
+    wheel: u64,
+    body: Body,
+) -> rubra.core.Placing requires wheel < car.wheels.len()
+```
+
+Where a wheel is, how it is steered and how far it has turned, to draw it with its axle along `x`.
+
+## MOST_HULL_CORNERS
+
+```blood
+pub const MOST_HULL_CORNERS: u64 = 64
+```
+
+How many corners a hull has at most. Of more points those are kept that make the largest hull.
+
+## Hull
+
+```blood
+pub struct Hull { priv made: Box<Making> }
+```
+
+A shape with flat sides and no dents, as a cloth pulled tight around some points makes it.
+
+## Hull.around
+
+```blood
+pub fn Hull.around(points: Vec<math.Vec3>) -> Option<Hull>
+```
+
+The hull around these points, such as the corners of a mesh. There is none when they all lie in a plane.
+
+```blood
+let stone = rubra.physics.Hull.around(mesh_points) ?? rubra.physics.Hull.octahedron(0.5)
+```
+
+## Hull.wedge
+
+```blood
+pub fn Hull.wedge(half: math.Vec3) -> Hull requires half.x > 0.0 && half.y > 0.0 && half.z > 0.0
+```
+
+A ramp as large as a box with half of these sizes. It rises towards `-z`, where it is as high as that box.
+
+## Hull.prism
+
+```blood
+pub fn Hull.prism(
+    count: u64,
     radius: f32,
-    visit: Nearest -> (),
-    search: Search = Search {},
-)
+    half: f32,
+) -> Hull requires count >= 3 && radius > 0.0 && half > 0.0
 ```
 
-Shows everyone within `radius` of a place, such as around an explosion.
+A pillar with `count` equal sides, that reaches `half` up and down. Its corners are `radius` from `y`.
 
-## World.nearest
+## Hull.octahedron
 
 ```blood
-pub fn World.nearest(
-    world: World,
-    point: math.Vec3,
-    far: f32,
-    search: Search = Search {},
-) -> Option<Nearest>
+pub fn Hull.octahedron(radius: f32) -> Hull requires radius > 0.0
 ```
 
-The place on any body that is nearest to `point`, within `far` metres.
+Eight equal triangles, with corners that are `radius` from the middle.
 
-## World.nearest_to
+## Hull.len
 
 ```blood
-pub fn World.nearest_to(
-    world: World,
-    shape: Shape,
-    position: math.Vec3,
-    rotation: math.Quat,
-    far: f32,
-    search: Search = Search {},
-) -> Option<Nearest>
+pub fn Hull.len(hull: Hull) -> u64
 ```
 
-The place on any body that is nearest to a shape that stands at `position`, within `far` metres. How far
-apart two things are, for whoever has to keep a distance.
+How many corners it has.
 
-## World.contents
+## Hull.corner
 
 ```blood
-pub fn World.contents(
-    world: World,
-    point: math.Vec3,
-    search: Search = Search { sees_ghosts: true },
-) -> u32
+pub fn Hull.corner(hull: Hull, i: u64) -> math.Vec3 requires i < hull.len()
 ```
 
-What is at a point, as the layers of everything there together: 0 for air, `WATER` in water, and so on.
+A corner, as the points were given.
+
+## Hull.sides
 
 ```blood
-let swims = world.contents(eyes) & rubra.physics.WATER != 0
+pub fn Hull.sides(hull: Hull) -> u64
 ```
+
+How many flat sides it has. Triangles that lie in a plane are one.
+
+## Hull.each_side
+
+```blood
+pub fn Hull.each_side(hull: Hull, visit: (math.Vec3, Vec<math.Vec3>) -> ())
+```
+
+Shows each side: its way out, and its corners against the clock as seen from outside. For a mesh of it.
+
+## Hull.holds
+
+```blood
+pub fn Hull.holds(hull: Hull, point: math.Vec3) -> bool
+```
+
+Whether a point is inside, or on a side.
 
 ## Shape
 
@@ -2152,6 +2338,41 @@ pub fn Shape.bounds(shape: Shape, position: math.Vec3, rotation: math.Quat) -> m
 
 The box around a shape that is turned and placed.
 
+## BadSnapshot
+
+```blood
+pub struct BadSnapshot { pub why: str }
+```
+
+Why bytes are no world.
+
+## World.snapshot
+
+```blood
+pub fn World.snapshot(world: World) -> Vec<u8>
+```
+
+All of the world as bytes, but for what the last step told, such as `began` and `entered`. Steps after
+`restore` go on from there with exactly the same numbers.
+
+## World.restore
+
+```blood
+pub fn World.restore(mut world: World, bytes: [u8]) fails { BadSnapshot }
+```
+
+Brings a world back to what it was at a snapshot, whatever is in it now. When the bytes are no snapshot
+it stays as it is, and the reason says what is wrong with them.
+
+## World.sum
+
+```blood
+pub fn World.sum(world: World) -> u64
+```
+
+A number that two worlds share when all of their bodies are in the same places and as fast, to the last
+digit. Players who send it to each other see at once when their games part.
+
 ## World.wake
 
 ```blood
@@ -2201,40 +2422,26 @@ pub fn World.group_of(mut world: World, entity: rubra.core.Entity) -> Option<u64
 
 Which group a loose body belongs to, as a number that all of the group share until somebody comes or goes.
 
-## BadSnapshot
+## World.step_on_threads
 
 ```blood
-pub struct BadSnapshot { pub why: str }
+pub fn World.step_on_threads(
+    mut world: World,
+    seconds: f32,
+    most: u64 = 4,
+) needs { std.tasks.Tasks } requires seconds > 0.0 && most > 0
 ```
 
-Why bytes are no world.
-
-## World.snapshot
+The same as `step`, on up to `most` threads of `std.tasks`. It sets `for_threads`, and every step after
+that ends with the same numbers, on one thread or on many. In a browser there is only one. A world with
+fewer than 2,500 patches of touch, a joint counting as one and a half, is stepped as by `step`, as threads
+would not help it.
 
 ```blood
-pub fn World.snapshot(world: World) -> Vec<u8>
+world.step_on_threads(1.0 / 60.0)
+
 ```
-
-All of the world as bytes, but for what the last step told, such as `began` and `entered`. Steps after
-`restore` go on from there with exactly the same numbers.
-
-## World.restore
-
-```blood
-pub fn World.restore(mut world: World, bytes: [u8]) fails { BadSnapshot }
-```
-
-Brings a world back to what it was at a snapshot, whatever is in it now. When the bytes are no snapshot
-it stays as it is, and the reason says what is wrong with them.
-
-## World.sum
-
-```blood
-pub fn World.sum(world: World) -> u64
-```
-
-A number that two worlds share when all of their bodies are in the same places and as fast, to the last
-digit. Players who send it to each other see at once when their games part.
+Whoever calls it needs `std.tasks.Tasks`, for which `main` provides `std.tasks.PoolTasks`.
 
 ## MOST_SURFACES
 
@@ -2435,213 +2642,6 @@ pub fn Surfaces.set(
 ```
 
 Changes a kind for everything that is made of it from now on.
-
-## World.sweep
-
-```blood
-pub fn World.sweep(
-    world: World,
-    shape: Shape,
-    from: math.Vec3,
-    rotation: math.Quat,
-    direction: math.Vec3,
-    far: f32,
-    search: Search = Search {},
-) -> Option<Hit>
-```
-
-The first thing that a shape hits when it is moved from `from` in `direction`, within `far` metres. The
-distance is how far it gets. One that overlaps something from the start gets nowhere.
-
-## World.sweep_all
-
-```blood
-pub fn World.sweep_all(
-    world: World,
-    mut hits: Vec<Hit>,
-    shape: Shape,
-    from: math.Vec3,
-    rotation: math.Quat,
-    direction: math.Vec3,
-    far: f32,
-    search: Search = Search {},
-)
-```
-
-Everything that a shape hits when it is moved like that and goes through it all, the nearest first, into
-`hits`, which is emptied before. Each body is in it once.
-
-## World.step_on_threads
-
-```blood
-pub fn World.step_on_threads(
-    mut world: World,
-    seconds: f32,
-    most: u64 = 4,
-) needs { std.tasks.Tasks } requires seconds > 0.0 && most > 0
-```
-
-The same as `step`, on up to `most` threads of `std.tasks`. It sets `for_threads`, and every step after
-that ends with the same numbers, on one thread or on many. In a browser there is only one. A world with
-fewer than 2,500 patches of touch, a joint counting as one and a half, is stepped as by `step`, as threads
-would not help it.
-
-```blood
-world.step_on_threads(1.0 / 60.0)
-
-```
-Whoever calls it needs `std.tasks.Tasks`, for which `main` provides `std.tasks.PoolTasks`.
-
-## Wheel
-
-```blood
-@derive(Copy)
-pub struct Wheel {
-    /// The middle of the wheel when its spring is pressed together as far as it goes.
-    pub at: math.Vec3
-    pub radius: f32 = 0.35
-    pub width: f32 = 0.25
-    /// How far the spring lets it down from there.
-    pub travel: f32 = 0.25
-    /// How often the vehicle bobs on its springs in a second, and how much of that is lost: at 1 it does not
-    /// swing on.
-    pub hertz: f32 = 2.2
-    pub damping: f32 = 0.55
-    /// How far it turns with the steering, as a part of `Vehicle.most_steer`. Below 0 it turns the other way,
-    /// as rear wheels do that steer as well.
-    pub steers: f32 = 0.0
-    /// Its part of the motor's pull, and of the brakes. The hand brake only works on some.
-    pub drives: f32 = 0.0
-    pub brakes: f32 = 1.0
-    pub has_hand_brake: bool = false
-    /// How well the tyre holds, beside the friction of the ground: 1 is a road car.
-    pub grip: f32 = 1.0
-}
-```
-
-A wheel, as seen from the body of its vehicle.
-
-## Rolling
-
-```blood
-@derive(Copy)
-pub struct Rolling {
-    /// What it stands on, if it does.
-    pub ground: Option<rubra.core.Entity> = .None
-    pub material: Material = Material.PLAIN
-    /// Where it touches the ground, and the way out of that.
-    pub at: math.Vec3 = math.Vec3.ZERO
-    pub normal: math.Vec3 = math.Vec3.Y
-    /// How far the spring lets it down now.
-    pub down: f32 = 0.0
-    /// Newtons with which it stands on the ground.
-    pub load: f32 = 0.0
-    /// Radians, for a picture: how it is steered, and how far it has turned.
-    pub steer: f32 = 0.0
-    pub turned: f32 = 0.0
-    /// Radians per second. Faster than the ground goes by when it spins, and slower when it is locked.
-    pub spin: f32 = 0.0
-    /// How fast the tyre slides over the ground, in metres per second. For marks, smoke and squealing.
-    pub slip: f32 = 0.0
-}
-```
-
-What a wheel does since the last `drive`.
-
-## Vehicle
-
-```blood
-pub struct Vehicle {
-    /// Forwards up to 1, and backwards down to -1.
-    pub gas: f32 = 0.0
-    /// From 0 to 1.
-    pub brake: f32 = 0.0
-    pub hand_brake: f32 = 0.0
-    /// From -1 for right to 1 for left.
-    pub steer: f32 = 0.0
-
-    pub wheels: Vec<Wheel>
-    /// What each wheel does now, in the same order.
-    pub rolling: Vec<Rolling>
-    /// The most that the motor pulls with, in newtons, and its power in watts, which counts when it is fast.
-    pub pull: f32 = 9000.0
-    pub power: f32 = 110_000.0
-    /// The most that all brakes together hold with, in newtons, and what rolls out without gas.
-    pub stops: f32 = 10_000.0
-    pub drag: f32 = 200.0
-    /// How far the front wheels turn when it stands, in radians, and at `fast` metres per second and more.
-    pub most_steer: f32 = 0.6
-    pub fast_steer: f32 = 0.12
-    pub fast: f32 = 40.0
-    /// How fast they get there, in radians per second.
-    pub steer_speed: f32 = 2.5
-    /// How much it leans in curves, from 0 for not at all to 1 for as much as it really would.
-    pub roll: f32 = 0.4
-    /// For what has wheels in one line: how strongly it keeps upright, in newton metres for each radian. It
-    /// leans into curves then.
-    pub balance: f32 = 0.0
-}
-```
-
-Something on wheels. Set `gas`, `brake`, `hand_brake` and `steer` as somebody drives, and call `drive`
-before each step of the world.
-
-## Vehicle.new
-
-```blood
-pub fn Vehicle.new(wheels: Vec<Wheel>) -> Vehicle
-```
-
-A vehicle with these wheels.
-
-## Vehicle.car
-
-```blood
-pub fn Vehicle.car(half: math.Vec3, radius: f32 = 0.35) -> Vehicle requires half.x > 0.0 && half.y > 0.0
-&& half.z > 0.0 && radius > 0.0
-```
-
-A car whose body is a box with half of this size. The front wheels steer, and the rear ones drive.
-
-```blood
-let half = math.Vec3.new(0.9, 0.35, 2.1)
-world.add(car, rubra.physics.Body.loose(.Box(half), place, 1.0).with_mass(1200.0))
-let vehicle = rubra.physics.Vehicle.car(half)
-```
-
-## Vehicle.drive
-
-```blood
-pub fn Vehicle.drive(
-    mut car: Vehicle,
-    mut world: World,
-    entity: rubra.core.Entity,
-    seconds: f32,
-) -> bool requires seconds > 0.0 && car.rolling.len() == car.wheels.len()
-```
-
-Lets a vehicle drive during the next step of `seconds`. `entity` is its loose body. Call it before each
-step. Returns whether there is such a body.
-
-## Vehicle.speed
-
-```blood
-pub fn Vehicle.speed(car: Vehicle, body: Body) -> f32
-```
-
-How fast it goes the way it looks, in metres per second. Below 0 it goes backwards.
-
-## Vehicle.placing
-
-```blood
-pub fn Vehicle.placing(
-    car: Vehicle,
-    wheel: u64,
-    body: Body,
-) -> rubra.core.Placing requires wheel < car.wheels.len()
-```
-
-Where a wheel is, how it is steered and how far it has turned, to draw it with its axle along `x`.
 
 ## World
 
