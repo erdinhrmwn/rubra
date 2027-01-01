@@ -2,7 +2,7 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stages 0 to 9, 14, 16 and 18 are built. Whole games can be made for a Mac and for browsers, played, and given to others.
+**Now:** stages 0 to 9, 14, 16, 18 and 19 are built. Whole games can be made for a Mac and for browsers, played, and given to others.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; pictures with `rubra.shader`, `rubra.draw` and
   `rubra.metal`, and the same ones on the CPU with `rubra.headless`; models with `rubra.model`, whose figures bend on the card and walk without sliding feet; flat pictures, text and effects with `rubra.draw2d`, and flat physics with joints and runners
