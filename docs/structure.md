@@ -59,6 +59,18 @@ rubra/
 - **Only the packages for one system reach files, network and time**, and call the libraries of that system.
 - **Nothing that is made is kept in Git**, but for `docs/api/`, so that it can be read on GitHub. `check` refuses it when it is out of date.
 
+## Functions that stay long
+
+A function of more than 60 lines is divided into steps, but for these:
+
+| Function | Why it stays in one piece |
+|---|---|
+| `World.new` in `physics` | one line for each field, with what it begins as |
+| `Limbs.person` | the list of the sizes of a body |
+| `lay_out` in `physics` | what it works out all goes into one batch, and it is the busiest part of the beginning of a step |
+| `hold_wheel` in `physics` | the forces on one wheel, each from the one before |
+| `widest_edges` in `physics` | one loop over all pairs of edges, which is on the way of every two hulls that touch |
+
 ## One package cannot hand on another
 
 Tried with Blood 0.0.26: a game that names only `rubra` cannot use `rubra.physics`. It has to list each package that it uses. So the command writes that list when it begins a game, and

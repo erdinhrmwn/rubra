@@ -40,6 +40,11 @@ Largest numbers, sizes and speeds, what happens beyond them, and systems on whic
 
 The table that `bench` prints for this package, with the date, the machine and the versions. Rivals stand beside it, also where they win.
 
+## Where to begin reading
+
+For those who read the code, in a package with folders: three to six files in order, each with a link and one sentence, then one line for each
+folder.
+
 ## What it needs
 
 The packages of Rubra that come with it.

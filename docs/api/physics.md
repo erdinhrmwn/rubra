@@ -1588,6 +1588,7 @@ How many points it has. They go row by row, the first one across.
 
 ```blood
 pub fn Cloth.number(cloth: Cloth, x: u64, y: u64) -> u64 requires x < cloth.wide
+
 && y < cloth.high
 ```
 
@@ -2095,6 +2096,7 @@ A vehicle with these wheels.
 
 ```blood
 pub fn Vehicle.car(half: math.Vec3, radius: f32 = 0.35) -> Vehicle requires half.x > 0.0 && half.y > 0.0
+
 && half.z > 0.0 && radius > 0.0
 ```
 

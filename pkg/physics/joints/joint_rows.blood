@@ -1,0 +1,175 @@
+/// One push of a joint: along which line it goes, how fast the two bodies part along it, and how much is
+/// pushed. joint_pushes.blood says when, and joint_kinds.blood which of these pushes each kind of joint has.
+namespace rubra.physics
+
+/// What one push of a joint does: along a line or around it.
+@derive(Copy)
+priv struct Row { line: math.Vec3, turn_a: math.Vec3, turn_b: math.Vec3 }
+
+/// What a joint does along each of its pushes. Where nothing is pushed the row is empty.
+priv fn row_of(joint_push: JointPush, reach: Reach, i: u64) -> Row {
+    let joint: view Joint = joint_push.joint
+    // Along a line the push goes through where the second body is held, also for the first one.
+    let through = reach.arm_a.add(reach.way)
+    match joint.kind {
+        .Rod | .Spring | .Rope => {
+            if i < SPRINGS { return no_row() }
+            line_row(reach.way.try_normalize() ?? reach.x, reach.arm_a, reach.arm_b)
+        }
+        .Ball => if i < TURNS { line_row(unit_of(i), reach.arm_a, reach.arm_b) } else { no_row() }
+        .Weld | .Hold => {
+            if i < TURNS { return line_row(unit_of(i), reach.arm_a, reach.arm_b) }
+            if i < SPRINGS { turn_row(unit_of(i - TURNS)) } else { no_row() }
+        }
+        .Hinge => {
+            if i < TURNS { return line_row(unit_of(i), reach.arm_a, reach.arm_b) }
+            if i < SPRINGS { turn_row(if i == TURNS { reach.y } else { reach.z }) } else { turn_row(reach.x) }
+        }
+        .Slider => {
+            if i < TURNS { return line_row(if i == HOLDS { reach.y } else { reach.z }, through, reach.arm_b) }
+            if i < SPRINGS { turn_row(unit_of(i - TURNS)) } else { line_row(reach.x, through, reach.arm_b) }
+        }
+        .Shoulder => {
+            if i < TURNS { return line_row(unit_of(i), reach.arm_a, reach.arm_b) }
+            if i < SPRINGS { return turn_row(leaning(reach, joint.leans).around) }
+            // The spring works all around, and has the places of the three after the limits.
+            if i > MOST && i < MOST + 4 { return turn_row(unit_of(i - MOST - 1)) }
+            turn_row(reach.x)
+        }
+        .Free => {
+            let k = i % TURNS
+            let way = if k == 0 { reach.x } else if k == 1 { reach.y } else { reach.z }
+            // For each way what holds at the least, and then at the most.
+            let is_line = i < TURNS || i >= SPRINGS && i < SPRINGS + TURNS
+            if i >= 4 * TURNS { return no_row() }
+            if is_line { line_row(way, through, reach.arm_b) } else { turn_row(way) }
+        }
+        .Apart => no_row()
+    }
+}
+
+priv fn no_row() -> Row { Row { line: math.Vec3.ZERO, turn_a: math.Vec3.ZERO, turn_b: math.Vec3.ZERO } }
+
+@inline(always)
+priv fn line_row(line: math.Vec3, arm_a: math.Vec3, arm_b: math.Vec3) -> Row {
+    Row { line, turn_a: quick_cross(arm_a, line), turn_b: quick_cross(arm_b, line) }
+}
+
+@inline(always)
+priv fn turn_row(around: math.Vec3) -> Row { Row { line: math.Vec3.ZERO, turn_a: around, turn_b: around } }
+
+priv fn unit_of(i: u64) -> math.Vec3 {
+    if i == 0 { math.Vec3.X } else if i == 1 { math.Vec3.Y } else { math.Vec3.Z }
+}
+
+/// All that a joint pushes and turns with, in the directions that it has now.
+priv fn all_given(joint_push: JointPush, reach: Reach) -> Given {
+    let sum = NOTHING_GIVEN
+    let first: u64 = 0
+    // Those that hold places push along the three ways of the world first, which together is one push.
+    if joint_push.joint.kind is .Ball | .Weld | .Hold | .Hinge | .Shoulder {
+        let push = math.Vec3.new(
+            joint_push.pushes[HOLDS],
+            joint_push.pushes[HOLDS + 1],
+            joint_push.pushes[HOLDS + 2],
+        )
+        sum = Given { push, turn_a: quick_cross(reach.arm_a, push), turn_b: quick_cross(reach.arm_b, push) }
+        first = TURNS
+    }
+    for i in first..PUSHES {
+        if joint_push.pushes[i] == 0.0 { continue }
+        let row = row_of(joint_push, reach, i)
+        sum.push = sum.push.add(row.line.scale(joint_push.pushes[i]))
+        sum.turn_a = sum.turn_a.add(row.turn_a.scale(joint_push.pushes[i]))
+        sum.turn_b = sum.turn_b.add(row.turn_b.scale(joint_push.pushes[i]))
+    }
+    sum
+}
+
+/// How the second body is twisted at the joint itself, without what pushes at the end of its arm do.
+priv fn twist_given(joint_push: JointPush, reach: Reach) -> math.Vec3 {
+    joint_push.given.turn_b.sub(quick_cross(reach.arm_b, joint_push.given.push))
+}
+
+/// How fast two bodies part along a row, and how much a push along it changes that.
+@inline(always)
+priv fn speed_along(two: Two, row: Row) -> f32 {
+    row.line.dot(two.vb.sub(two.va)) + row.turn_b.dot(two.wb) - row.turn_a.dot(two.wa)
+}
+
+@inline(always)
+priv fn lifts_along(joint_push: JointPush, row: Row) -> f32 {
+    let line = row.line.mul(row.line).dot(joint_push.bearing_a.give.add(joint_push.bearing_b.give))
+    line + row.turn_a.dot(turned_by_bearing(joint_push.bearing_a, row.turn_a))
+        + row.turn_b.dot(turned_by_bearing(joint_push.bearing_b, row.turn_b))
+}
+
+/// How a push is worked out: how far it is from where it should be, how it gives way, and between what it
+/// stays.
+@derive(Copy)
+priv struct Aimed { off: f32, spring: Spring, is_calm: bool, least: f32, most: f32 }
+
+priv fn push_row(mut joint_push: JointPush, mut two: Two, row: Row, i: u64, aimed: Aimed) {
+    let lifts = lifts_along(joint_push, row)
+    if lifts <= 0.0 { return }
+    let spring = aimed.spring
+    // Without springs what these added to the speed is taken out again.
+    let (bias, share, keep) = if aimed.is_calm {
+        (0.0f32, 1.0f32, 0.0f32)
+    } else {
+        (spring.rate * aimed.off, spring.share, spring.keep)
+    }
+    let before = joint_push.pushes[i]
+    let wanted = before - share / lifts * (speed_along(two, row) + bias) - keep * before
+    let push = std.f32.clamp(wanted, aimed.least, aimed.most)
+    joint_push.pushes[i] = push
+    let more = push - before
+    give(mut two, mut joint_push, Given {
+        push: row.line.scale(more)
+        turn_a: row.turn_a.scale(more)
+        turn_b: row.turn_b.scale(more)
+    })
+}
+
+/// Keeps something at `least` at least, and at `most` at most. Where it is still away from there it may go
+/// that far in this small step, and no further.
+priv fn push_limits(
+    mut joint_push: JointPush,
+    mut two: Two,
+    row: Row,
+    at: f32,
+    play: Play,
+    slots: (u64, u64),
+    h: f32,
+    is_calm: bool,
+) {
+    let far = std.f32.INFINITY
+    for (off, sign, slot) in [(at - play.least, 1.0f32, slots.0), (play.most - at, -1.0, slots.1)] {
+        if !std.f32.is_finite(off) {
+            joint_push.pushes[slot] = 0.0
+            continue
+        }
+        let lifts = lifts_along(joint_push, row)
+        if lifts <= 0.0 { continue }
+        let before = joint_push.pushes[slot]
+        let speed = sign * speed_along(two, row)
+        let spring = joint_push.firm
+        let (bias, share, keep) = if off > 0.0 {
+            (off / h, 1.0f32, 0.0f32)
+        } else if is_calm {
+            (0.0f32, 1.0f32, 0.0f32)
+        } else {
+            (spring.rate * off, spring.share, spring.keep)
+        }
+        // The push along the row, which is above 0 at the least and below at the most.
+        let own = sign * before
+        let push = std.f32.clamp(own - share / lifts * (speed + bias) - keep * own, 0.0, far)
+        joint_push.pushes[slot] = sign * push
+        let more = sign * push - before
+        give(mut two, mut joint_push, Given {
+            push: row.line.scale(more)
+            turn_a: row.turn_a.scale(more)
+            turn_b: row.turn_b.scale(more)
+        })
+    }
+}

@@ -1,0 +1,127 @@
+/// Goes through the tree of boxes: everything in a box, and everything that a ray or a swept box passes.
+namespace rubra.physics
+
+/// Shows every slot whose box touches `box`.
+priv fn each_in_box(tree: BoxTree, box: math.Aabb, visit: u32 -> ()) {
+    let (low_x, low_y, low_z) = (same(box.min.x), same(box.min.y), same(box.min.z))
+    let (high_x, high_y, high_z) = (same(box.max.x), same(box.max.y), same(box.max.z))
+    let waiting: [u32; 160] = [0; 160]
+    let count: u64 = 1
+    while count > 0 {
+        count -= 1
+        let node: view Node = tree.nodes[waiting[count].to_u64()]
+        let touches = (node.min_x <= high_x) & (node.max_x >= low_x)
+            & (node.min_y <= high_y) & (node.max_y >= low_y)
+            & (node.min_z <= high_z) & (node.max_z >= low_z)
+        let left = std.simd.boolx4.bitmask(touches)
+        while left != 0 {
+            let child = node.children[std.u32.trailing_zeros(left).to_u64()]
+            left = left & (left - 1)
+            if child & LEAF != 0 {
+                // A search without an end reaches the places where nobody is.
+                if child != NO_CHILD { visit(child & ~LEAF) }
+                continue
+            }
+            waiting[count] = child
+            count += 1
+        }
+    }
+}
+
+/// A ray as the sides of boxes ask about it. Where it meets a plane at x is x · by - from · by, and which
+/// of two planes comes first only depends on its direction.
+@derive(Copy)
+priv struct Slant {
+    by_x: simd<f32, 4>
+    by_y: simd<f32, 4>
+    by_z: simd<f32, 4>
+    less_x: simd<f32, 4>
+    less_y: simd<f32, 4>
+    less_z: simd<f32, 4>
+    back_x: bool
+    back_y: bool
+    back_z: bool
+}
+
+/// Shows every slot whose box a ray goes through, nearer ones mostly first. `visit` returns how far the ray
+/// still has to be followed, so that what lies behind a hit is left alone.
+priv fn each_on_ray(tree: BoxTree, from: math.Vec3, along: math.Vec3, far: f32, visit: (u32, f32) -> f32) {
+    let by = math.Vec3 { x: steepness(along.x), y: steepness(along.y), z: steepness(along.z) }
+    let slant = Slant {
+        by_x: same(by.x)
+        by_y: same(by.y)
+        by_z: same(by.z)
+        less_x: same(-from.x * by.x)
+        less_y: same(-from.y * by.y)
+        less_z: same(-from.z * by.z)
+        back_x: by.x < 0.0
+        back_y: by.y < 0.0
+        back_z: by.z < 0.0
+    }
+    let _ = follow_ray(tree, slant, 0, far, visit)
+}
+
+/// Goes through all that hangs below a node, and returns how far the ray still has to be followed.
+///
+/// What waits is kept in a short pile, as each call clears all of it first. Where a tree is so deep that the
+/// pile is full, the rest of the way down is gone by a call of its own, in the same order.
+priv fn follow_ray(tree: BoxTree, slant: Slant, top: u32, far: f32, visit: (u32, f32) -> f32) -> f32 {
+    let left_to_go = far
+    // Where each begins, and below that the child. As whole numbers they sort like the distances do.
+    let waiting: [u64; 32] = [0; 32]
+    let count: u64 = 0
+    let next = together(0.0, top)
+    loop {
+        let (begin, child) = apart(next)
+        if begin <= left_to_go {
+            if child & LEAF != 0 {
+                left_to_go = visit(child & ~LEAF, left_to_go)
+            } else if count + 4 > waiting.len() {
+                left_to_go = follow_ray(tree, slant, child, left_to_go, visit)
+            } else {
+                let node: view Node = tree.nodes[child.to_u64()]
+                let (x0, x1) = if slant.back_x { (node.max_x, node.min_x) } else { (node.min_x, node.max_x) }
+                let (y0, y1) = if slant.back_y { (node.max_y, node.min_y) } else { (node.min_y, node.max_y) }
+                let (z0, z1) = if slant.back_z { (node.max_z, node.min_z) } else { (node.min_z, node.max_z) }
+                let sides_in = larger(fma(x0, slant.by_x, slant.less_x), fma(y0, slant.by_y, slant.less_y))
+                let sides_out = smaller(fma(x1, slant.by_x, slant.less_x), fma(y1, slant.by_y, slant.less_y))
+                let enters = larger(larger(sides_in, fma(z0, slant.by_z, slant.less_z)), ZEROS)
+                let leaves = smaller(smaller(sides_out, fma(z1, slant.by_z, slant.less_z)), same(left_to_go))
+                let left = std.simd.boolx4.bitmask(enters <= leaves)
+                let first = count
+                while left != 0 {
+                    let lane = std.u32.trailing_zeros(left).to_u64()
+                    left = left & (left - 1)
+                    // A ray that has no end, or a direction that is no number, gets to empty places as well.
+                    if node.children[lane] == NO_CHILD { continue }
+                    let one = together(std.simd.f32x4.lane(enters, lane), node.children[lane])
+                    // The nearest ends up on top of the pile.
+                    let at = count
+                    while at > first && waiting[at - 1] < one {
+                        waiting[at] = waiting[at - 1]
+                        at -= 1
+                    }
+                    waiting[at] = one
+                    count += 1
+                }
+            }
+        }
+        if count == 0 { return left_to_go }
+        count -= 1
+        next = waiting[count]
+    }
+}
+
+/// One over a part of a direction, and next to infinite where that is next to nothing.
+priv fn steepness(part: f32) -> f32 {
+    let least: f32 = 1.0e-18
+    1.0 / (if std.f32.abs(part) < least { std.f32.copysign(least, part) } else { part })
+}
+
+@inline(always)
+priv fn together(begin: f32, child: u32) -> u64 { begin.to_bits().to_u64() << 32 | child.to_u64() }
+
+@inline(always)
+priv fn apart(one: u64) -> (f32, u32) {
+    (std.f32.from_bits((one >> 32).to_u32()), (one & 0xFFFF_FFFF).to_u32())
+}

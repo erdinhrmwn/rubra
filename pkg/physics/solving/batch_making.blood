@@ -1,0 +1,286 @@
+/// Makes a batch out of four patches at the beginning of a step: everything about them that stays the same
+/// until its end. contact_order.blood says which four, and contact_batches.blood says what a batch is.
+namespace rubra.physics
+
+priv fn lay_out_all(mut world: World, h: f32) {
+    let (contact_batches, grips) = (std.mem.take(mut world.contact_batches), std.mem.take(mut world.grips))
+    contact_batches.clear()
+    grips.clear()
+    let soft = spring_of(CONTACT_HERTZ, h)
+    // Against something that never moves contacts can be twice as stiff.
+    let firm = spring_of(CONTACT_HERTZ * 2.0, h)
+    for i in 0..world.contact_order.len() { lay_out(
+        mut contact_batches,
+        mut grips,
+        world,
+        world.contact_order[i],
+        soft,
+        firm,
+    ) }
+    world.contact_batches = move contact_batches
+    world.grips = move grips
+}
+
+@inline(always)
+priv fn ease_of(stands: [Stand], slots: [u32; 4]) -> Ease {
+    let p: view Stand = stands[slots[0].to_u64()]
+    let q: view Stand = stands[slots[1].to_u64()]
+    let r: view Stand = stands[slots[2].to_u64()]
+    let s: view Stand = stands[slots[3].to_u64()]
+    Ease {
+        own: beside(p.own, q.own, r.own, s.own)
+        mixed: beside(p.mixed, q.mixed, r.mixed, s.mixed)
+        give: beside(p.give, q.give, r.give, s.give)
+    }
+}
+
+/// How four bodies turn under these turns.
+@inline(always)
+priv fn turned_with(ease: Ease, v: Vec3x4) -> Vec3x4 {
+    Vec3x4 {
+        x: fma(ease.own.x, v.x, fma(ease.mixed.x, v.y, ease.mixed.y * v.z))
+        y: fma(ease.mixed.x, v.x, fma(ease.own.y, v.y, ease.mixed.z * v.z))
+        z: fma(ease.mixed.y, v.x, fma(ease.mixed.z, v.y, ease.own.z * v.z))
+    }
+}
+
+@inline(always)
+priv fn each_turned(ease: Ease, v: (Vec3x4, Vec3x4, Vec3x4)) -> (Vec3x4, Vec3x4, Vec3x4) {
+    (turned_with(ease, v.0), turned_with(ease, v.1), turned_with(ease, v.2))
+}
+
+/// How three directions of the world and the places of four bodies look from these.
+@derive(Copy)
+priv struct Axes { x: Vec3x4, y: Vec3x4, z: Vec3x4, place: Vec3x4 }
+
+@inline(always)
+priv fn axes_of(stands: [Stand], slots: [u32; 4]) -> Axes {
+    let p: view Stand = stands[slots[0].to_u64()]
+    let q: view Stand = stands[slots[1].to_u64()]
+    let r: view Stand = stands[slots[2].to_u64()]
+    let s: view Stand = stands[slots[3].to_u64()]
+    Axes {
+        x: beside(p.x_axis, q.x_axis, r.x_axis, s.x_axis)
+        y: beside(p.y_axis, q.y_axis, r.y_axis, s.y_axis)
+        z: beside(p.z_axis, q.z_axis, r.z_axis, s.z_axis)
+        place: beside(p.place, q.place, r.place, s.place)
+    }
+}
+
+@inline(always)
+priv fn numbers(of_four: [f32; 4]) -> simd<f32, 4> { std.simd.f32x4.from_array(of_four) }
+
+/// What four patches have for each of their spots, the first spot of all four together.
+@inline(always)
+priv fn by_spot(p: simd<f32, 4>, q: simd<f32, 4>, r: simd<f32, 4>, s: simd<f32, 4>) -> [simd<f32, 4>; 4] {
+    let (first, second, third, fourth) = exchanged(p, q, r, s)
+    [first, second, third, fourth]
+}
+
+/// Whether a joint holds one of these bodies and can move it.
+priv fn has_jointed(world: World, a: [u32; 4], b: [u32; 4]) -> bool {
+    if world.held.is_empty() { return false }
+    for lane in 0..4 {
+        if world.jointed[a[lane].to_u64()] || world.jointed[b[lane].to_u64()] { return true }
+    }
+    false
+}
+
+/// How the gaps of four patches have changed since their spots were found: in the middle, and for each step
+/// along `across` and along the third way.
+@inline(always)
+priv fn opened_since(
+    world: World,
+    at: [u32; 4],
+    normal: Vec3x4,
+    a: [u32; 4],
+    b: [u32; 4],
+) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    let p: view ContactPatch = world.contact_patches[at[0].to_u64()]
+    let q: view ContactPatch = world.contact_patches[at[1].to_u64()]
+    let r: view ContactPatch = world.contact_patches[at[2].to_u64()]
+    let s: view ContactPatch = world.contact_patches[at[3].to_u64()]
+    let axes_a = axes_of(world.stands, a)
+    let axes_b = axes_of(world.stands, b)
+    let normal_a = seen_by(axes_a, normal)
+    let normal_b = seen_by(axes_b, normal)
+    let anchor_a = beside(p.anchor_a, q.anchor_a, r.anchor_a, s.anchor_a)
+    let anchor_b = beside(p.anchor_b, q.anchor_b, r.anchor_b, s.anchor_b)
+    let across_a = beside(p.across_a, q.across_a, r.across_a, s.across_a)
+    let across_b = beside(p.across_b, q.across_b, r.across_b, s.across_b)
+    let side_a = beside(p.side_a, q.side_a, r.side_a, s.side_a)
+    let side_b = beside(p.side_b, q.side_b, r.side_b, s.side_b)
+    let between = minus(axes_b.place, axes_a.place)
+    let opened = dot(normal, between) + dot(normal_b, anchor_b) - dot(normal_a, anchor_a)
+    let opened_u = dot(normal_b, across_b) - dot(normal_a, across_a)
+    let opened_v = dot(normal_b, side_b) - dot(normal_a, side_a)
+    (opened, opened_u, opened_v)
+}
+
+/// What pushes and tips of 1 in the middle of four batches do.
+@derive(Copy)
+priv struct Lifting {
+    lifts: simd<f32, 4>
+    lift_u: simd<f32, 4>
+    lift_v: simd<f32, 4>
+    tip_uu: simd<f32, 4>
+    tip_uv: simd<f32, 4>
+    tip_vv: simd<f32, 4>
+}
+
+/// Adds the spots of four patches, and says whether any is apart, and whether one of those closes fast.
+@inline(always)
+priv fn lay_grips(
+    mut grips: Vec<Grip>,
+    world: World,
+    at: [u32; 4],
+    count: u64,
+    lifting: Lifting,
+    opened_by: (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>),
+    start: (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>),
+) -> (bool, bool) {
+    let p: view ContactPatch = world.contact_patches[at[0].to_u64()]
+    let q: view ContactPatch = world.contact_patches[at[1].to_u64()]
+    let r: view ContactPatch = world.contact_patches[at[2].to_u64()]
+    let s: view ContactPatch = world.contact_patches[at[3].to_u64()]
+    let (opened, opened_u, opened_v) = opened_by
+    let Lifting { lifts, lift_u, lift_v, tip_uu, tip_uv, tip_vv } = lifting
+    let least_away = numbers([p.least_away, q.least_away, r.least_away, s.least_away])
+    let zero = same(0.0)
+    let is_apart = false
+    let is_fast = false
+    let all_u = by_spot(p.u, q.u, r.u, s.u)
+    let all_v = by_spot(p.v, q.v, r.v, s.v)
+    let all_gaps = by_spot(p.gap, q.gap, r.gap, s.gap)
+    let all_there = by_spot(p.there, q.there, r.there, s.there)
+    let all_pushes = by_spot(p.push, q.push, r.push, s.push)
+    for k in 0..count {
+        let (u, v, gap, there) = (all_u[k], all_v[k], all_gaps[k], all_there[k])
+        let now = (gap + fma(u, opened_u, fma(v, opened_v, opened))) * there
+        let closing = zero - fma(u, start.1, fma(v, start.2, start.0))
+        let is_open = now > zero
+        if std.simd.boolx4.any(is_open) { is_apart = true }
+        if std.simd.boolx4.any(is_open & (closing > same(SLOW_CLOSING))) { is_fast = true }
+        let here = fma(u, lift_u, fma(v, lift_v, lifts))
+        let tips_u = fma(u, tip_uu, fma(v, tip_uv, lift_u))
+        let tips_v = fma(u, tip_uv, fma(v, tip_vv, lift_v))
+        grips.push(Grip {
+            u
+            v
+            gap: now
+            push: all_pushes[k]
+            mass: over(fma(u, tips_u, fma(v, tips_v, here))) * there
+            lifts: here
+            tips_u
+            tips_v
+            away: larger(least_away, std.simd.f32x4.sqrt(fma(u, u, v * v)))
+            closing
+            most_push: zero
+        })
+    }
+    (is_apart, is_fast)
+}
+
+/// Turns up to four patches into a batch.
+priv fn lay_out(
+    mut contact_batches: Vec<ContactBatch>,
+    mut grips: Vec<Grip>,
+    world: World,
+    contact_order: OpenBatch,
+    soft: Spring,
+    firm: Spring,
+) {
+    let at = contact_order.contact_patches
+    let p: view ContactPatch = world.contact_patches[at[0].to_u64()]
+    let q: view ContactPatch = world.contact_patches[at[1].to_u64()]
+    let r: view ContactPatch = world.contact_patches[at[2].to_u64()]
+    let s: view ContactPatch = world.contact_patches[at[3].to_u64()]
+    let (a, b) = ([p.a, q.a, r.a, s.a], [p.b, q.b, r.b, s.b])
+    let ease_a = ease_of(world.stands, a)
+    let ease_b = ease_of(world.stands, b)
+
+    let normal = beside(p.normal, q.normal, r.normal, s.normal)
+    let across = beside(p.across, q.across, r.across, s.across)
+    let side = cross(normal, across)
+    let arm_a = beside(p.arm_a, q.arm_a, r.arm_a, s.arm_a)
+    let arm_b = beside(p.arm_b, q.arm_b, r.arm_b, s.arm_b)
+    let lever_a = (cross(arm_a, normal), cross(arm_a, across), cross(arm_a, side))
+    let lever_b = (cross(arm_b, normal), cross(arm_b, across), cross(arm_b, side))
+    let turn_a = each_turned(ease_a, lever_a)
+    let turn_b = each_turned(ease_b, lever_b)
+    let twist_a = each_turned(ease_a, (normal, across, side))
+    let twist_b = each_turned(ease_b, (normal, across, side))
+
+    let (opened, opened_u, opened_v) = opened_since(world, at, normal, a, b)
+
+    // What pushes and tips of 1 in the middle do. A push at (u, v) tips by v around `across` and by -u around
+    // `side`, as across × normal is -side.
+    let zero = same(0.0)
+    let gives = plus(ease_a.give, ease_b.give)
+    let lifts = dot(each_times(gives, normal), normal) + dot(lever_a.0, turn_a.0) + dot(lever_b.0, turn_b.0)
+    let across_turn = plus(twist_a.1, twist_b.1)
+    let side_turn = plus(twist_a.2, twist_b.2)
+    let lift_u = zero - dot(lever_a.0, twist_a.2) - dot(lever_b.0, twist_b.2)
+    let lift_v = dot(lever_a.0, twist_a.1) + dot(lever_b.0, twist_b.1)
+    let tip_uu = dot(side, side_turn)
+    let tip_vv = dot(across, across_turn)
+    let tip_uv = zero - dot(across, side_turn)
+
+    let is_firm = (dot(ease_a.give, ease_a.give) == zero) | (dot(ease_b.give, ease_b.give) == zero)
+    let motions_a = speeds_in(world.motions, a)
+    let motions_b = speeds_in(world.motions, b)
+    let start = along_normal(motions_a, motions_b, normal, across, side, lever_a.0, lever_b.0)
+    let bounce = numbers([p.bounce, q.bounce, r.bounce, s.bounce])
+    let count = std.num.max(std.num.max(p.count, q.count), std.num.max(r.count, s.count)).to_u64()
+    let rub = beside(p.rub, q.rub, r.rub, s.rub)
+    let first = grips.len()
+    let lifting = Lifting { lifts, lift_u, lift_v, tip_uu, tip_uv, tip_vv }
+    let opened_by = (opened, opened_u, opened_v)
+    let (is_apart, is_fast) = lay_grips(mut grips, world, at, count, lifting, opened_by, start)
+    let slides_u = dot(
+        each_times(gives, across),
+        across,
+    ) + dot(lever_a.1, turn_a.1) + dot(lever_b.1, turn_b.1)
+    let slides_v = dot(each_times(gives, side), side) + dot(lever_a.2, turn_a.2) + dot(lever_b.2, turn_b.2)
+    contact_batches.push(ContactBatch {
+        a
+        b
+        contact_patches: at
+        first
+        count
+        normal
+        across
+        side
+        give_a: ease_a.give
+        give_b: ease_b.give
+        arm_a
+        arm_b
+        lever_a
+        lever_b
+        turn_a
+        turn_b
+        twist_a
+        twist_b
+        slide_mass: (over(slides_u), over(slides_v))
+        twist_mass: over(dot(normal, twist_a.0) + dot(normal, twist_b.0))
+        rate: pick(is_firm, same(firm.rate), same(soft.rate))
+        share: pick(is_firm, same(firm.share), same(soft.share))
+        keep: pick(is_firm, same(firm.keep), same(soft.keep))
+        friction: numbers([p.friction, q.friction, r.friction, s.friction])
+        bounce
+        rub: (rub.x, rub.y, rub.z)
+        total: zero
+        opened: (zero, zero, zero)
+        bounces: std.simd.boolx4.any(bounce > zero)
+        is_apart
+        // Where an open spot closes fast, what one spot leaves to the next is a lot. So the batch goes over
+        // its spots once for each. A joint changes speeds between two passes, so that an open spot of a body
+        // that one holds may be fast later, however slow it is now.
+        sweeps: if is_fast || is_apart && has_jointed(world, a, b) { count } else { 1 }
+    })
+}
+
+/// A spot with a gap counts as slow when it closes no faster than this, in metres a second. In one small step
+/// it then comes less than half a millimetre, so what a spot leaves to the next is too little to be seen, and
+/// once over all spots is enough. What a push speeds up meanwhile is for `stop_fast`.
+priv const SLOW_CLOSING: f32 = 0.1

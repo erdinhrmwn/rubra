@@ -1,0 +1,180 @@
+/// What each kind of joint does.
+namespace rubra.physics
+
+test "physics.joints: a door turns between its limits, and nothing pulls it off its line" {
+    let s = empty_scene()
+    let frame = put_in(mut s, Body.fixed(.Box(vec(0.05, 1.0, 0.05)), math.Vec3.ZERO))
+    let door = put_in(mut s, Body.loose(.Box(vec(0.4, 1.0, 0.03)), vec(0.5, 0.0, 0.0), 400.0))
+    let hinge = Joint.hinge(frame, door, vec(0.08, 0.0, 0.0), math.Vec3.Y)
+    let pin = join_in(mut s, Joint { least: -0.5, most: 1.2, ..hinge })
+    for (push, wanted) in [(-120.0f32, 1.2f32), (120.0, -0.5)] {
+        for _ in 0..180 {
+            // Also upwards and inwards, which it does not follow.
+            let _ = s.world.pull_at(door, vec(-20.0, 300.0, push), of(s, door).to_world(vec(0.4, 0.5, 0.0)))
+            s.world.step(STEP)
+            assert abs(of(s, door).position.y) < 0.01
+        }
+        let .Some(angle) = s.world.joint_at(pin) else { return assert false }
+        assert abs(angle - wanted) < 0.02
+        let up = of(s, door).rotation.mul_vec3(math.Vec3.Y)
+        assert up.y > 0.9999
+    }
+}
+
+test "physics.joints: a motor turns as fast as it is told, and no harder than it can" {
+    let g = gallows()
+    g.s.world.gravity = math.Vec3.ZERO
+    let wheel = put_in(mut g.s, Body.loose(.Cylinder { half: 0.1, radius: 0.5 }, vec(0.0, 1.0, 0.0), 500.0))
+    let axle = Joint.hinge(g.post, wheel, vec(0.0, 1.0, 0.0), math.Vec3.Y)
+    let pin = join_in(mut g.s, Joint { motor_speed: 8.0, motor_strength: 5.0, ..axle })
+    let inertia = of(g.s, wheel).inertia.y
+    play(mut g.s, 30)
+    // Half a second with 5 newton metres.
+    assert abs(of(g.s, wheel).spin.y - 0.5 * 5.0 / inertia) < 0.02
+    play(mut g.s, 1000)
+    assert abs(of(g.s, wheel).spin.y - 8.0) < 0.01
+    assert g.s.world.edit_joint(pin, { mut j =>
+        j.motor_speed = 0.0
+        j.motor_strength = 100.0
+    })
+    play(mut g.s, 60)
+    assert of(g.s, wheel).spin.length() < 0.001
+}
+
+test "physics.joints: a spring drives a hinge and a slider to where they should be" {
+    let g = gallows()
+    let arm = put_in(mut g.s, Body.loose(.Box(vec(0.5, 0.05, 0.05)), vec(0.6, 0.0, 0.0), 500.0))
+    let hinge = Joint.hinge(g.post, arm, vec(0.1, 0.0, 0.0), math.Vec3.Z)
+    let pin = join_in(mut g.s, Joint { hertz: 6.0, goal: 0.7, ..hinge })
+    play(mut g.s, 240)
+    let .Some(angle) = g.s.world.joint_at(pin) else { return assert false }
+    // Its weight pulls it down a little.
+    assert angle > 0.6 && angle < 0.7
+    let box = put_in(mut g.s, Body.loose(.Box(math.Vec3.splat(0.1)), vec(0.0, 0.5, 0.0), 500.0))
+    let slider = Joint.slider(g.post, box, vec(0.0, 0.5, 0.0), math.Vec3.X)
+    let rail = join_in(mut g.s, Joint { hertz: 3.0, goal: 1.5, ..slider })
+    play(mut g.s, 240)
+    let .Some(way) = g.s.world.joint_at(rail) else { return assert false }
+    assert abs(way - 1.5) < 0.001 && of(g.s, box).position.distance(vec(1.5, 0.5, 0.0)) < 0.005
+}
+
+test "physics.joints: a drawer goes along its line only, between its ends, and does not turn" {
+    let g = gallows()
+    let drawer = put_in(mut g.s, Body.loose(.Box(vec(0.3, 0.1, 0.3)), vec(0.0, 0.5, 0.0), 300.0))
+    let along = vec(1.0, 0.0, 1.0)
+    let slider = Joint.slider(g.post, drawer, vec(0.0, 0.5, 0.0), along)
+    let rail = join_in(
+        mut g.s,
+        Joint { least: 0.0, most: 0.8, motor_speed: 1.0, motor_strength: 500.0, ..slider },
+    )
+    play(mut g.s, 30)
+    assert abs(of(g.s, drawer).velocity.dot(along.normalize_or_zero()) - 1.0) < 0.01
+    for _ in 0..120 {
+        let _ = g.s.world.twist(drawer, vec(30.0, -20.0, 40.0))
+        let _ = g.s.world.pull(drawer, vec(200.0, -300.0, -200.0))
+        g.s.world.step(STEP)
+    }
+    let .Some(way) = g.s.world.joint_at(rail) else { return assert false }
+    let now = of(g.s, drawer)
+    assert abs(way - 0.8) < 0.01 && now.rotation.w > 0.9999
+    assert now.position.distance(vec(0.0, 0.5, 0.0).add(along.normalize_or_zero().scale(way))) < 0.01
+}
+
+test "physics.joints: things that are welded are one, and turned as they were" {
+    let s = on_ground()
+    let lean = math.Quat.from_rotation_z(0.4)
+    let one = put_in(mut s, Body.loose(.Box(vec(0.5, 0.2, 0.2)), vec(0.0, 2.0, 0.0), 500.0))
+    let two = put_in(
+        mut s,
+        Body { rotation: lean, ..Body.loose(.Box(vec(0.2, 0.5, 0.2)), vec(0.6, 2.4, 0.0), 500.0) },
+    )
+    let _ = join_in(mut s, Joint.weld(one, two, vec(0.5, 2.2, 0.0)))
+    let place = of(s, one).to_body(of(s, two).position)
+    play(mut s, 300)
+    let (a, b) = (of(s, one), of(s, two))
+    assert a.to_body(b.position).distance(place) < 0.01
+    assert angle_between(a.rotation.conjugate().mul(b.rotation), lean) < 0.02
+    assert s.world.sleeps(one) && s.world.sleeps(two)
+}
+
+test "physics.joints: an arm in its shoulder leans and turns no further than it may" {
+    let g = gallows()
+    let chance = rubra.core.Random.new(21)
+    let arm = put_in(mut g.s, Body.loose(.Capsule { half: 0.3, radius: 0.08 }, vec(0.0, -0.4, 0.0), 1000.0))
+    let joint = Joint.shoulder(g.post, arm, math.Vec3.ZERO, math.Vec3.NEG_Y, 0.8, 0.4)
+    let pin = join_in(mut g.s, joint)
+    let (leant, twisted): (f32, f32) = (0.0, 0.0)
+    for i in 0..900 {
+        if i % 60 == 0 {
+            let _ = g.s.world.turn(arm, random_place(mut chance, 0.6))
+            let _ = g.s.world.push_at(
+                arm,
+                random_place(mut chance, 12.0),
+                of(g.s, arm).to_world(vec(0.0, -0.3, 0.0)),
+            )
+        }
+        g.s.world.step(STEP)
+        let down = of(g.s, arm).rotation.mul_vec3(math.Vec3.NEG_Y)
+        leant = std.num.max(leant, std.f32.acos(std.f32.clamp(-down.y, -1.0, 1.0)))
+        twisted = std.num.max(twisted, abs(g.s.world.joint_at(pin) ?? 9.0))
+        assert of(g.s, arm).to_world(vec(0.0, 0.4, 0.0)).length() < 0.01
+    }
+    assert leant > 0.75 && leant < 0.86 && twisted > 0.35 && twisted < 0.46
+}
+
+test "physics.joints: a shoulder may lean further to one side than to the other" {
+    let g = gallows()
+    g.s.world.gravity = math.Vec3.ZERO
+    let bone = Body.loose(.Capsule { half: 0.3, radius: 0.08 }, vec(0.4, 0.0, 0.0), 1000.0)
+    // It comes to rest where it is pulled to.
+    let arm = put_in(mut g.s, Body { drag: 5.0, spin_drag: 5.0, ..bone })
+    let joint = Joint.shoulder(g.post, arm, math.Vec3.ZERO, math.Vec3.X, 0.0, 0.2)
+    // Around `y` it swings level, and around `z` up and down.
+    let _ = join_in(mut g.s, Joint { across: .Some(math.Vec3.Y), leans: math.Vec2.new(1.0, 0.3), ..joint })
+    for (force, most) in [(vec(0.0, 0.0, 60.0), 1.0f32), (vec(0.0, 60.0, 0.0), 0.3)] {
+        for _ in 0..180 {
+            let _ = g.s.world.pull(arm, force)
+            g.s.world.step(STEP)
+        }
+        let place = of(g.s, arm).position
+        let lean = std.f32.atan2(std.f32.hypot(place.y, place.z), place.x)
+        assert abs(lean - most) < 0.03
+    }
+}
+
+test "physics.joints: a free one lets each of its six ways do what it is told" {
+    let g = gallows()
+    let box = put_in(mut g.s, Body.loose(.Box(math.Vec3.splat(0.2)), vec(0.0, 1.0, 0.0), 500.0))
+    let moves = [Play.within(0.5), Play.NONE, Play { least: 0.0, most: 1.0 }]
+    let turns = [Play.NONE, Play.ANY, Play.within(0.3)]
+    let _ = join_in(mut g.s, Joint.free(g.post, box, vec(0.0, 1.0, 0.0), moves, turns))
+    for sign in [1.0f32, -1.0] {
+        for _ in 0..240 {
+            let _ = g.s.world.pull(box, vec(100.0, 50.0, 100.0).scale(sign))
+            let _ = g.s.world.twist(box, vec(5.0, 0.0, 5.0).scale(sign))
+            g.s.world.step(STEP)
+        }
+        let now = of(g.s, box)
+        let far = vec(0.5 * sign, 1.0, if sign > 0.0 { 1.0 } else { 0.0 })
+        assert now.position.distance(far) < 0.01
+        assert abs(as_axis(now.rotation).z - 0.3 * sign) < 0.02 && abs(as_axis(now.rotation).x) < 0.02
+    }
+    let _ = g.s.world.turn(box, vec(0.0, 3.0, 0.0))
+    play(mut g.s, 30)
+    assert of(g.s, box).spin.y > 0.5
+}
+
+test "physics.joints: a hold carries something to a place and a turn, and lets go of what is too heavy" {
+    let g = gallows()
+    let box = put_in(mut g.s, Body.loose(.Box(math.Vec3.splat(0.2)), vec(1.0, 0.0, 0.0), 500.0))
+    let turn = math.Quat.from_rotation_y(1.0)
+    let hold = Joint { turn: .Some(turn), ..Joint.hold(g.post, box, vec(1.5, 0.8, 0.3), 2000.0, 300.0) }
+    let hand = join_in(mut g.s, hold)
+    play(mut g.s, 240)
+    let now = of(g.s, box)
+    assert now.position.distance(vec(1.5, 0.8, 0.3)) < 0.02 && angle_between(now.rotation, turn) < 0.01
+    // It weighs 314 newtons.
+    assert g.s.world.edit_joint(hand, { mut j => j.strength = 200.0 })
+    play(mut g.s, 120)
+    assert of(g.s, box).position.y < -1.0
+}

@@ -1,0 +1,162 @@
+/// What happens in one step, in the order in which it does: get ready, find who touches, solve, and move on.
+namespace rubra.physics
+
+/// Everything before it is looked at who touches whom.
+priv fn begin_all(mut world: World, seconds: f32) {
+    world.began.clear()
+    world.hits.clear()
+    // Who parted since the last step, as somebody was taken out, is told together with those of this one.
+    world.ended.drop_front(world.told)
+    world.steps += 1
+    if world.gravity != world.felt {
+        world.felt = world.gravity
+        world.wake_all()
+    }
+    go_on_trips(mut world, seconds)
+    gather_moving(mut world)
+    take_out_lost(mut world)
+    for i in 0..world.moving.len() { begin_step(mut world, world.moving[i].to_u64(), seconds) }
+    poke_joined(mut world)
+    drop_gone_pairs(mut world)
+    find_pairs(mut world)
+}
+
+/// Everything after that and before the small steps of `h` seconds.
+priv fn get_ready(mut world: World, seconds: f32, h: f32) {
+    wake_poked(mut world, seconds)
+    if !world.is_ordered || world.is_coloured != wants_colours(world) { order_contacts(mut world) }
+    if !world.pulls.is_empty() { add_pulls(mut world, h) }
+    hold_all(mut world, h)
+}
+
+/// Brings all bodies to where the small steps moved them.
+priv fn move_all(mut world: World) {
+    for i in 0..world.moving.len() { end_step(mut world, world.moving[i].to_u64()) }
+    hold_above_ground(mut world)
+}
+
+/// Everything after the small steps, when everybody is in place and contacts know how hard they pushed.
+priv fn end_all(mut world: World, seconds: f32) {
+    tell_pieces(mut world)
+    let_go(mut world, seconds)
+    if world.may_sleep { rest(mut world, seconds) }
+    notice_visits(mut world)
+    world.told = world.ended.len()
+}
+
+priv fn take_out_lost(mut world: World) {
+    world.lost.clear()
+    for slot in world.moving {
+        if !world.bodies[slot.to_u64()].is_finite() { world.lost.push(world.owners[slot.to_u64()]) }
+    }
+    if world.lost.is_empty() { return }
+    for i in 0..world.lost.len() { let _ = world.remove(world.lost[i]) }
+    gather_moving(mut world)
+}
+
+priv fn gather_moving(mut world: World) {
+    world.moving.clear()
+    for slot in 1..world.moves.len() {
+        if world.moves[slot] { world.moving.push(slot.to_u32()) }
+    }
+}
+
+/// How far a body may come from where it was last looked at before its contacts are looked at closely again.
+priv const DRIFT: f32 = 0.0005
+
+/// Gets a body ready for the small steps.
+priv fn begin_step(mut world: World, slot: u64, seconds: f32) {
+    let body: view Body = world.bodies[slot]
+    let state = world.states[slot]
+    let velocity = unlocked(body.velocity, body.locks.x, body.locks.y, body.locks.z)
+    let spin = unlocked(body.spin, body.locks.turn_x, body.locks.turn_y, body.locks.turn_z)
+    let zero = same(0.0)
+    world.motions[slot] = Motion { velocity: four(velocity), spin: four(spin), moved: zero, turned: zero }
+
+    let h = seconds / SUBSTEPS.to_f32()
+    let base = NO_BASE
+    let fall: f32 = 0.0
+    if state.is_loose {
+        let pull = world.gravity.scale(body.weightiness)
+        fall = pull.length() * seconds
+        base = Base {
+            pull: four(unlocked(pull.scale(h), body.locks.x, body.locks.y, body.locks.z))
+            keep: same(1.0 / (1.0 + body.drag * h))
+            spin_keep: same(1.0 / (1.0 + body.spin_drag * h))
+            is_loose: true
+            ..NO_BASE
+        }
+    }
+    world.bases[slot] = base
+
+    // A turn by an angle moves a point by no more than that times how far it is from the middle.
+    let most = (velocity.length() + fall + spin.length() * state.reach) * seconds
+    world.states[slot].way_ahead = state.way + most.to_f64()
+    if state.room < most + REACH { make_room(mut world, slot, seconds) }
+
+    let turned = angle_between(body.rotation, state.mark_turn) * state.reach
+    let strayed = state.middle.distance(state.mark) + turned
+    if strayed > DRIFT {
+        world.states[slot].mark = state.middle
+        world.states[slot].mark_turn = body.rotation
+        world.states[slot].epoch = state.epoch.wrapping_add(1)
+    }
+}
+
+/// Put where it is used, as a call would stand between the numbers of every body in every step.
+@inline(always)
+priv fn unlocked(v: math.Vec3, x: bool, y: bool, z: bool) -> math.Vec3 {
+    math.Vec3 { x: if x { 0.0 } else { v.x }, y: if y { 0.0 } else { v.y }, z: if z { 0.0 } else { v.z } }
+}
+
+/// The angle from one turn to another, for small ones.
+priv fn angle_between(p: math.Quat, q: math.Quat) -> f32 {
+    // The first three numbers are as long as the sine of half the angle.
+    let x = p.w * q.x - p.x * q.w + p.z * q.y - p.y * q.z
+    let y = p.w * q.y - p.y * q.w + p.x * q.z - p.z * q.x
+    let z = p.w * q.z - p.z * q.w + p.y * q.x - p.x * q.y
+    2.0 * std.f32.sqrt(x * x + y * y + z * z)
+}
+
+/// Carries the outcome of the small steps back to a body.
+priv fn end_step(mut world: World, slot: u64) {
+    let motion = world.motions[slot]
+    let moved = three(motion.moved)
+    let turned = three(motion.turned)
+    let state = world.states[slot]
+    let angle = turned.length()
+
+    let middle = state.middle.add(moved)
+    state.middle = middle
+    world.bodies[slot].velocity = three(motion.velocity)
+    world.bodies[slot].spin = three(motion.spin)
+    if angle > 0.0 {
+        let rotation = turned_by(world.bodies[slot].rotation, turned, angle)
+        world.bodies[slot].rotation = rotation
+        state.pose = pose_of(middle, rotation)
+    }
+    let position = middle
+    if state.is_lopsided { position = middle.sub(outward(state.pose, world.frames[slot].position)) }
+    state.pose.position = position
+    world.bodies[slot].position = position
+    let turned_by_now = angle * state.reach
+    let come = moved.length() + turned_by_now
+    state.way += come.to_f64()
+    state.turned += turned_by_now.to_f64()
+    state.room -= come
+    world.states[slot] = state
+    stand_up(mut world, slot)
+    // Pushed further than it could know: what looks for it would not find it.
+    if state.room < 0.0 { make_room(mut world, slot, 0.0) }
+}
+
+/// `q` turned around `by`, which is `angle` long.
+priv fn turned_by(q: math.Quat, by: math.Vec3, angle: f32) -> math.Quat {
+    let half = angle / 2.0
+    // For the small turns of a step the first terms of the series are as exact as a float can be.
+    let is_small = half < 0.1
+    let squared = half * half
+    let part = if is_small { 0.5 - squared / 12.0 } else { std.f32.sin(half) / angle }
+    let w = if is_small { 1.0 - squared / 2.0 + squared * squared / 24.0 } else { std.f32.cos(half) }
+    math.Quat { x: by.x * part, y: by.y * part, z: by.z * part, w }.mul(q).normalize_or_identity()
+}

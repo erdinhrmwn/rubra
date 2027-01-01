@@ -1,0 +1,101 @@
+/// Pushes, pulls, drag and locks.
+namespace rubra.physics
+
+test "physics.forces: a force moves a body as Newton says, and only for a step" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec3.ZERO
+    let e = put_in(mut s, Body.loose(.Box(math.Vec3.splat(0.5)), math.Vec3.ZERO, 10.0))
+    for _ in 0..60 {
+        assert s.world.pull(e, vec(20.0, 0.0, 0.0))
+        s.world.step(STEP)
+    }
+    // 20 N on 10 kg for a second.
+    assert abs(of(s, e).velocity.x - 2.0) < 0.001
+    play(mut s, 60)
+    assert abs(of(s, e).velocity.x - 2.0) < 0.001
+    assert s.world.push(e, vec(-20.0, 0.0, 0.0)) && abs(of(s, e).velocity.x) < 0.001
+}
+
+test "physics.forces: a push off the middle also turns, as hard as its arm is long" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec3.ZERO
+    let rotation = math.Quat.from_rotation_z(0.7)
+    let shape = Shape.Box(vec(0.5, 1.0, 0.5))
+    let e = put_in(mut s, Body { rotation, ..Body.loose(shape.clone(), math.Vec3.ZERO, 10.0) })
+    let other = put_in(mut s, Body { rotation, ..Body.loose(shape, math.Vec3.X.scale(9.0), 10.0) })
+    assert s.world.push_at(e, vec(0.0, 0.0, 3.0), vec(1.0, 0.0, 0.0))
+    // The turning is arm × push. It has to come back from the spin by the inertia of the turned body.
+    let body = of(s, e)
+    let turning = body.rotation.mul_vec3(body.rotation.conjugate().mul_vec3(body.spin).mul(body.inertia))
+    assert turning.distance(vec(0.0, -3.0, 0.0)) < 0.0001
+    // The same as a force and a torque over a second.
+    let arm = math.Vec3.X
+    for _ in 0..60 {
+        let at = of(s, other).position.add(arm)
+        assert s.world.pull_at(other, vec(0.0, 0.0, 0.05), at)
+        s.world.step(STEP)
+    }
+    assert abs(of(s, other).velocity.z - 0.05 / of(s, other).mass) < 0.0001 && of(s, other).spin.y < 0.0
+}
+
+test "physics.forces: drag slows down evenly, and what weighs nothing floats" {
+    let s = empty_scene()
+    let floating = Body {
+        weightiness: 0.0
+        velocity: math.Vec3.X
+        spin: math.Vec3.Y
+        ..crate_at(0.0, 0.0, 0.0)
+    }
+    let slowed = put_in(mut s, Body { drag: 1.0, spin_drag: 2.0, ..floating.clone() })
+    let free = put_in(mut s, Body { position: math.Vec3.Y.scale(9.0), ..floating })
+    let rising = put_in(mut s, Body { weightiness: -0.5, ..crate_at(20.0, 0.0, 0.0) })
+    play(mut s, 60)
+    assert abs(of(s, slowed).velocity.x - std.f32.exp(-1.0)) < 0.002
+    assert abs(of(s, slowed).spin.y - std.f32.exp(-2.0)) < 0.002
+    assert of(s, free).velocity == math.Vec3.X && abs(of(s, rising).velocity.y - 4.905) < 0.001
+}
+
+test "physics.locks: a locked body moves only where it may, whoever pushes it" {
+    let s = empty_scene()
+    s.world.gravity = math.Vec3.ZERO
+    let locks = Locks { x: true, z: true, turn_x: true, turn_y: true }
+    let e = put_in(mut s, Body { locks, ..crate_at(0.0, 0.0, 0.0) })
+    let velocity = vec(8.0, 6.0, 3.0)
+    let _ = put_in(mut s, Body { velocity, ..crate_at(-2.0, -1.2, -0.6) })
+    play(mut s, 60)
+    let b = of(s, e)
+    assert b.position.x == 0.0 && b.position.z == 0.0 && b.position.y > 0.1
+    assert b.spin.x == 0.0 && b.spin.y == 0.0
+}
+
+test "physics.locks: an upright body never tips, and stands on a slope" {
+    let s = on_ground()
+    let tall = Body.loose(.Capsule { half: 0.6, radius: 0.3 }, vec(0.0, 0.9, 0.0), 1000.0)
+    let e = put_in(mut s, Body { locks: Locks.UPRIGHT, ..tall })
+    let _ = put_in(mut s, Body { velocity: vec(9.0, 0.0, 0.0), ..crate_at(-4.0, 1.6, 0.0) })
+    play(mut s, 90)
+    assert of(s, e).rotation == math.Quat.IDENTITY && of(s, e).position.x > 0.05
+}
+
+test "physics.forces: a pull is not left for whoever takes the place of who was taken out" {
+    let s = on_ground()
+    let first = put_in(mut s, crate_at(0.0, 5.0, 0.0))
+    assert s.world.pull(first, vec(100000.0, 0.0, 0.0))
+    assert s.world.remove(first)
+    let second = put_in(mut s, crate_at(0.0, 5.0, 0.0))
+    s.world.step(1.0 / 60.0)
+    assert abs(of(s, second).velocity.x) < 0.001
+}
+
+test "physics.forces: what was sent somewhere falls when it becomes loose" {
+    let s = on_ground()
+    let lift = put_in(mut s, Body.driven(.Box(vec(0.5, 0.1, 0.5)), vec(0.0, 5.0, 0.0)))
+    assert s.world.send(lift, [vec(0.0, 9.0, 0.0)].to_vec())
+    s.world.step(1.0 / 60.0)
+    assert s.world.edit(lift, { mut body =>
+        body.kind = .Loose
+        body.mass = 1.0
+    })
+    for _ in 0..60 { s.world.step(1.0 / 60.0) }
+    assert !s.world.travels(lift) && of(s, lift).position.y < 4.0
+}

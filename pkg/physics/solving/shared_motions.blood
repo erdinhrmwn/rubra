@@ -1,0 +1,149 @@
+/// How the bodies move, in memory that all threads write to, and the joints that are pushed from there.
+namespace rubra.physics
+
+/// The same as `begin_first`, `begin_next` and `go_on` for some bodies.
+priv fn move_crowd(mut crowd: Crowd, shop: Shop, task: Task, h: f32) {
+    let (motions, is_held): (view Vec<Shared>, view Vec<bool>) = (shop.motions, shop.is_held)
+    let one = [AT_REST; 1]
+    let bases = [NO_BASE; 1]
+    let first = [0u32; 1]
+    for i in 0..crowd.slots.len() {
+        let slot = crowd.slots[i].to_u64()
+        one[0] = motion_in(motions[slot])
+        bases[0] = crowd.bases[i]
+        if task == .Begin {
+            begin_first(mut one, mut bases, first)
+        } else if task == .Next {
+            begin_next(mut one, mut bases, first)
+        } else {
+            go_on(mut one, first, h)
+        }
+        crowd.bases[i] = bases[0]
+        share_motion(motions[slot], one[0])
+        if task == .GoOn && is_held[slot] {
+            share_four(motions[slot], 8, turn_four(turn_from(three(one[0].turned))))
+        }
+    }
+}
+
+priv fn hold_piece(mut some: Held, shop: Shop, task: Task, h: f32) {
+    for i in 0..some.alone.len() { hold_shared(mut some.alone[i], shop, task, h) }
+    let firm = give_way(JOINT_HERTZ, JOINT_DAMPING, h)
+    for i in 0..some.fours.len() { hold_shared_four(mut some.fours[i], shop, task, firm) }
+}
+
+priv fn hold_shared_four(mut joints: Four, shop: Shop, task: Task, firm: Spring) {
+    let (motions, is_loose): (view Vec<Shared>, view Vec<bool>) = (shop.motions, shop.is_loose)
+    let two = Twos { a: shared_speeds(motions, joints.a), b: shared_speeds(motions, joints.b) }
+    let moved = minus(shared_ways(motions, joints.b).velocity, shared_ways(motions, joints.a).velocity)
+    let (qa, qb) = (shared_turns(motions, joints.a), shared_turns(motions, joints.b))
+    solve_four(mut joints, mut two, qa, qb, moved, firm, task == .HoldCalmly, task == .HoldFirst)
+    share_speeds(motions, is_loose, joints.a, two.a)
+    share_speeds(motions, is_loose, joints.b, two.b)
+}
+
+priv fn shared_turns(motions: Vec<Shared>, slots: [u32; 4]) -> Turned {
+    turned_of(
+        four_in(motions[slots[0].to_u64()], 8),
+        four_in(motions[slots[1].to_u64()], 8),
+        four_in(motions[slots[2].to_u64()], 8),
+        four_in(motions[slots[3].to_u64()], 8),
+    )
+}
+
+priv fn hold_shared(mut hold: JointPush, shop: Shop, task: Task, h: f32) {
+    let (slot_a, slot_b) = (hold.a.to_u64(), hold.b.to_u64())
+    let (a, b) = (motion_in(shop.motions[slot_a]), motion_in(shop.motions[slot_b]))
+    let qa = turn_of(four_in(shop.motions[slot_a], 8))
+    let qb = turn_of(four_in(shop.motions[slot_b], 8))
+    solve_joint_push(mut hold, qa, qb, mut a, mut b, h, task == .HoldCalmly, task == .HoldFirst)
+    if shop.is_loose[slot_a] { share_speed(shop.motions[slot_a], a.velocity, a.spin) }
+    if shop.is_loose[slot_b] { share_speed(shop.motions[slot_b], b.velocity, b.spin) }
+}
+
+priv fn shared_motion(motion: Motion) -> Shared {
+    let nothing = Shared {
+        parts: [
+            std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64)
+            std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64)
+            std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64)
+            std.sync.Atomic.new(0u64)
+        ]
+    }
+    share_motion(nothing, motion)
+    nothing
+}
+
+/// Four floats out of two places. Nobody writes to them meanwhile, as the pieces are done one colour after
+/// the other.
+@inline(always)
+priv fn four_in(one: Shared, first: u64) -> simd<f32, 4> {
+    let (low, high) = (one.parts[first].load(.Relaxed), one.parts[first + 1].load(.Relaxed))
+    std.simd.f32x4.from_array([
+        std.f32.from_bits((low & 0xFFFF_FFFF).to_u32()), std.f32.from_bits((low >> 32).to_u32())
+        std.f32.from_bits((high & 0xFFFF_FFFF).to_u32()), std.f32.from_bits((high >> 32).to_u32())
+    ])
+}
+
+@inline(always)
+priv fn share_four(one: Shared, first: u64, v: simd<f32, 4>) {
+    let x = std.simd.f32x4.to_array(v)
+    one.parts[first].store(x[0].to_bits().to_u64() | x[1].to_bits().to_u64() << 32, .Relaxed)
+    one.parts[first + 1].store(x[2].to_bits().to_u64() | x[3].to_bits().to_u64() << 32, .Relaxed)
+}
+
+@inline(always)
+priv fn motion_in(one: Shared) -> Motion {
+    Motion { velocity: four_in(one, 0), spin: four_in(one, 2), moved: four_in(one, 4), turned: four_in(
+        one,
+        6,
+    ) }
+}
+
+@inline(always)
+priv fn share_motion(one: Shared, motion: Motion) {
+    share_speed(one, motion.velocity, motion.spin)
+    share_four(one, 4, motion.moved)
+    share_four(one, 6, motion.turned)
+}
+
+@inline(always)
+priv fn share_speed(one: Shared, velocity: simd<f32, 4>, spin: simd<f32, 4>) {
+    share_four(one, 0, velocity)
+    share_four(one, 2, spin)
+}
+
+@inline(always)
+priv fn shared_fours(motions: Vec<Shared>, slots: [u32; 4], first: u64) -> Vec3x4 {
+    beside(
+        four_in(motions[slots[0].to_u64()], first),
+        four_in(motions[slots[1].to_u64()], first),
+        four_in(motions[slots[2].to_u64()], first),
+        four_in(motions[slots[3].to_u64()], first),
+    )
+}
+
+@inline(always)
+priv fn shared_speeds(motions: Vec<Shared>, slots: [u32; 4]) -> Speeds {
+    Speeds { velocity: shared_fours(motions, slots, 0), spin: shared_fours(motions, slots, 2) }
+}
+
+@inline(always)
+priv fn shared_ways(motions: Vec<Shared>, slots: [u32; 4]) -> Speeds {
+    Speeds { velocity: shared_fours(motions, slots, 4), spin: shared_fours(motions, slots, 6) }
+}
+
+/// The ground is part of many contacts at the same time, so nobody writes to what cannot be pushed.
+@inline(always)
+priv fn share_speeds(motions: Vec<Shared>, is_loose: Vec<bool>, slots: [u32; 4], speeds: Speeds) {
+    let (v, w) = (speeds.velocity, speeds.spin)
+    let velocities = exchanged(v.x, v.y, v.z, same(0.0))
+    let spins = exchanged(w.x, w.y, w.z, same(0.0))
+    let all = [
+        (velocities.0, spins.0), (velocities.1, spins.1), (velocities.2, spins.2), (velocities.3, spins.3)
+    ]
+    for lane in 0..4 {
+        let slot = slots[lane].to_u64()
+        if is_loose[slot] { share_speed(motions[slot], all[lane].0, all[lane].1) }
+    }
+}

@@ -21,7 +21,7 @@ priv struct Shared { parts: [std.sync.Atomic<u64>; 10] }
 
 /// Some batches of one colour.
 priv struct Block {
-    seats: Vec<Seats>
+    contact_order: Vec<OpenBatch>
     contact_batches: Vec<ContactBatch>
     grips: Vec<Grip>
     is_apart: bool
@@ -33,47 +33,6 @@ priv struct Crowd { slots: Vec<u32>, bases: Vec<Base> }
 
 /// Some joints of one colour: those that push alone, which of `World.joint_pushes` they are, and the fours.
 priv struct Held { alone: Vec<JointPush>, at: Vec<u32>, fours: Vec<Four> }
-
-/// What has to be done with a piece.
-@derive(Copy, Eq)
-priv enum Task {
-    LayOut
-    Begin
-    Warm
-    Next
-    HoldFirst
-    Hold
-    Spring
-    Stop
-    GoOn
-    HoldCalmly
-    PushCalmly
-    Rub
-    Rebound
-}
-
-/// A piece of work, and how many before it have to be done first. `is_back` is what `is_back_in` says about
-/// its small step.
-@derive(Copy)
-priv struct Job { task: Task, which: u32, after: u64, is_back: bool = false }
-
-/// All that threads share while they solve a step.
-priv linear struct Shop {
-    jobs: Vec<Job>
-    blocks: Vec<std.sync.Mutex<Block>>
-    crowds: Vec<std.sync.Mutex<Crowd>>
-    holds: Vec<std.sync.Mutex<Held>>
-    motions: Vec<Shared>
-    /// Whose motion is never written, as nothing changes it.
-    is_loose: Vec<bool>
-    /// Whose turn is worked out after each time that it goes on.
-    is_held: Vec<bool>
-    taken: std.sync.Atomic<u64>
-    /// Keeps the two counters in lines of memory of their own, so that whoever takes a piece does not slow
-    /// down those who wait for one to be done.
-    apart: [u64; 16]
-    done: std.sync.Atomic<u64>
-}
 
 /// The same as `step`, on up to `most` threads of `std.tasks`. It sets `for_threads`, and every step after
 /// that ends with the same numbers, on one thread or on many. In a browser there is only one. A world with
@@ -106,7 +65,7 @@ pub fn World.step_on_threads(
     }
     let h = seconds / SUBSTEPS.to_f32()
     get_ready(mut world, seconds, h)
-    if !world.is_coloured || world.seats.len() + world.joint_pushes.len() < least {
+    if !world.is_coloured || world.contact_order.len() + world.joint_pushes.len() < least {
         lay_out_all(mut world, h)
         solve_all(
             mut world.contact_batches,
@@ -273,12 +232,12 @@ priv fn each_piece_range(colours: Vec<u32>, each: u64, visit: (u64, u64) -> ()) 
 priv fn blocks_of(world: World) -> Vec<std.sync.Mutex<Block>> {
     let blocks: Vec<std.sync.Mutex<Block>> = Vec.new_linear()
     each_piece_range(world.colours, BATCHES_IN_PIECE, { from, until =>
-        let seats = [ world.seats[i] for i in from..until ]
+        let contact_order = [ world.contact_order[i] for i in from..until ]
         // Room for all of it at once, as a list that grows copies what it holds again and again.
         let block = Block {
-            contact_batches: Vec.with_capacity(seats.len())
-            grips: Vec.with_capacity(seats.len() * 4)
-            seats: move seats
+            contact_batches: Vec.with_capacity(contact_order.len())
+            grips: Vec.with_capacity(contact_order.len() * 4)
+            contact_order: move contact_order
             is_apart: false
             bounces: false
         }
@@ -342,255 +301,3 @@ priv fn plan(blocks: Vec<u32>, joints: Vec<u32>, crowds: u64) -> Vec<Job> {
 }
 
 priv fn last_of(ends: Vec<u32>) -> u32 { if ends.is_empty() { 0 } else { ends[ends.len() - 1] } }
-
-/// Adds the same task for all pieces, one colour after the other or the other way round.
-priv fn each_colour(mut jobs: Vec<Job>, task: Task, ends: Vec<u32>, is_back: bool) {
-    for i in 0..ends.len() {
-        let colour = if is_back { ends.len() - 1 - i } else { i }
-        let from = if colour == 0 { 0 } else { ends[colour - 1] }
-        let after = jobs.len()
-        for which in from..ends[colour] { jobs.push(Job { task, which, after }) }
-    }
-}
-
-/// What each thread does until nothing is left.
-priv fn work_on(world: World, shop: Shop, h: f32) {
-    loop {
-        let at = shop.taken.fetch_add(1, .Relaxed)
-        if at >= shop.jobs.len() { return }
-        let job = shop.jobs[at]
-        // Whatever this waits for was taken by a thread that is at work on it.
-        while shop.done.load(.Acquire) < job.after {}
-        do_job(world, shop, job, h)
-        let _ = shop.done.fetch_add(1, .AcqRel)
-    }
-}
-
-priv fn do_job(world: World, shop: Shop, job: Job, h: f32) {
-    let which = job.which.to_u64()
-    match job.task {
-        .LayOut => shop.blocks[which].with { mut block => lay_out_block(mut block, world, h) }
-        .Begin | .Next | .GoOn => shop.crowds[which].with { mut crowd => move_crowd(
-            mut crowd,
-            shop,
-            job.task,
-            h,
-        ) }
-        .HoldFirst | .Hold | .HoldCalmly => {
-            shop.holds[which].with { mut some => hold_piece(mut some, shop, job.task, h) }
-        }
-        .Stop => stop_all(shop, h)
-        .Warm | .Spring | .PushCalmly | .Rub | .Rebound => {
-            shop.blocks[which].with { mut block =>
-                if job.task != .Rebound || block.bounces {
-                    for i in 0..block.contact_batches.len() {
-                        push_batch(mut block.contact_batches[i], mut block.grips, shop, job, h)
-                    }
-                }
-            }
-        }
-    }
-}
-
-priv fn lay_out_block(mut block: Block, world: World, h: f32) {
-    let (soft, firm) = (spring_of(CONTACT_HERTZ, h), spring_of(CONTACT_HERTZ * 2.0, h))
-    for seats in block.seats { lay_out(mut block.contact_batches, mut block.grips, world, seats, soft, firm) }
-    for i in 0..block.contact_batches.len() {
-        if block.contact_batches[i].is_apart { block.is_apart = true }
-        if block.contact_batches[i].bounces { block.bounces = true }
-    }
-}
-
-priv fn push_batch(mut batch: ContactBatch, mut grips: [Grip], shop: Shop, job: Job, h: f32) {
-    let task = job.task
-    let (motions, is_loose): (view Vec<Shared>, view Vec<bool>) = (shop.motions, shop.is_loose)
-    if task == .Rebound && !batch.bounces { return }
-    let (a, b) = (shared_speeds(motions, batch.a), shared_speeds(motions, batch.b))
-    match task {
-        .Warm => start_warm(batch, grips, mut a, mut b)
-        .PushCalmly => {
-            let (way_a, way_b) = (shared_ways(motions, batch.a), shared_ways(motions, batch.b))
-            push_calmly(mut batch, mut grips, mut a, mut b, way_a, way_b, h, job.is_back)
-        }
-        .Rub => rub(mut batch, grips, mut a, mut b)
-        .Rebound => rebound(batch, mut grips, mut a, mut b)
-        .LayOut | .Begin | .Next | .HoldFirst | .Hold | .Spring | .Stop | .GoOn | .HoldCalmly => {
-            push_springs(batch, mut grips, mut a, mut b, h, job.is_back)
-        }
-    }
-    share_speeds(motions, is_loose, batch.a, a)
-    share_speeds(motions, is_loose, batch.b, b)
-}
-
-/// The same as `stop_fast`. Only few contacts need it, so that one thread does it alone.
-priv fn stop_all(shop: Shop, h: f32) {
-    for _ in 0..MOST_STOPS {
-        let is_done = true
-        for which in 0..shop.blocks.len() {
-            shop.blocks[which].with { mut block =>
-                if block.is_apart {
-                    for i in 0..block.contact_batches.len() {
-                        if !block.contact_batches[i].is_apart { continue }
-                        let batch: view ContactBatch = block.contact_batches[i]
-                        let (a, b) = (
-                            shared_speeds(shop.motions, batch.a),
-                            shared_speeds(shop.motions, batch.b),
-                        )
-                        if !runs_on(batch, block.grips, a, b, h) { continue }
-                        let again = Job { task: .Spring, which: 0, after: 0 }
-                        push_batch(mut block.contact_batches[i], mut block.grips, shop, again, h)
-                        is_done = false
-                    }
-                }
-            }
-        }
-        if is_done { return }
-    }
-}
-
-/// The same as `begin_first`, `begin_next` and `go_on` for some bodies.
-priv fn move_crowd(mut crowd: Crowd, shop: Shop, task: Task, h: f32) {
-    let (motions, is_held): (view Vec<Shared>, view Vec<bool>) = (shop.motions, shop.is_held)
-    let one = [AT_REST; 1]
-    let bases = [NO_BASE; 1]
-    let first = [0u32; 1]
-    for i in 0..crowd.slots.len() {
-        let slot = crowd.slots[i].to_u64()
-        one[0] = motion_in(motions[slot])
-        bases[0] = crowd.bases[i]
-        if task == .Begin {
-            begin_first(mut one, mut bases, first)
-        } else if task == .Next {
-            begin_next(mut one, mut bases, first)
-        } else {
-            go_on(mut one, first, h)
-        }
-        crowd.bases[i] = bases[0]
-        share_motion(motions[slot], one[0])
-        if task == .GoOn && is_held[slot] {
-            share_four(motions[slot], 8, turn_four(turn_from(three(one[0].turned))))
-        }
-    }
-}
-
-priv fn hold_piece(mut some: Held, shop: Shop, task: Task, h: f32) {
-    for i in 0..some.alone.len() { hold_shared(mut some.alone[i], shop, task, h) }
-    let firm = give_way(JOINT_HERTZ, JOINT_DAMPING, h)
-    for i in 0..some.fours.len() { hold_shared_four(mut some.fours[i], shop, task, firm) }
-}
-
-priv fn hold_shared_four(mut joints: Four, shop: Shop, task: Task, firm: Spring) {
-    let (motions, is_loose): (view Vec<Shared>, view Vec<bool>) = (shop.motions, shop.is_loose)
-    let two = Twos { a: shared_speeds(motions, joints.a), b: shared_speeds(motions, joints.b) }
-    let moved = minus(shared_ways(motions, joints.b).velocity, shared_ways(motions, joints.a).velocity)
-    let (qa, qb) = (shared_turns(motions, joints.a), shared_turns(motions, joints.b))
-    solve_four(mut joints, mut two, qa, qb, moved, firm, task == .HoldCalmly, task == .HoldFirst)
-    share_speeds(motions, is_loose, joints.a, two.a)
-    share_speeds(motions, is_loose, joints.b, two.b)
-}
-
-priv fn shared_turns(motions: Vec<Shared>, slots: [u32; 4]) -> Turned {
-    turned_of(
-        four_in(motions[slots[0].to_u64()], 8),
-        four_in(motions[slots[1].to_u64()], 8),
-        four_in(motions[slots[2].to_u64()], 8),
-        four_in(motions[slots[3].to_u64()], 8),
-    )
-}
-
-priv fn hold_shared(mut hold: JointPush, shop: Shop, task: Task, h: f32) {
-    let (slot_a, slot_b) = (hold.a.to_u64(), hold.b.to_u64())
-    let (a, b) = (motion_in(shop.motions[slot_a]), motion_in(shop.motions[slot_b]))
-    let qa = turn_of(four_in(shop.motions[slot_a], 8))
-    let qb = turn_of(four_in(shop.motions[slot_b], 8))
-    solve_joint_push(mut hold, qa, qb, mut a, mut b, h, task == .HoldCalmly, task == .HoldFirst)
-    if shop.is_loose[slot_a] { share_speed(shop.motions[slot_a], a.velocity, a.spin) }
-    if shop.is_loose[slot_b] { share_speed(shop.motions[slot_b], b.velocity, b.spin) }
-}
-
-priv fn shared_motion(motion: Motion) -> Shared {
-    let nothing = Shared {
-        parts: [
-            std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64)
-            std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64)
-            std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64)
-            std.sync.Atomic.new(0u64)
-        ]
-    }
-    share_motion(nothing, motion)
-    nothing
-}
-
-/// Four floats out of two places. Nobody writes to them meanwhile, as the pieces are done one colour after
-/// the other.
-@inline(always)
-priv fn four_in(one: Shared, first: u64) -> simd<f32, 4> {
-    let (low, high) = (one.parts[first].load(.Relaxed), one.parts[first + 1].load(.Relaxed))
-    std.simd.f32x4.from_array([
-        std.f32.from_bits((low & 0xFFFF_FFFF).to_u32()), std.f32.from_bits((low >> 32).to_u32())
-        std.f32.from_bits((high & 0xFFFF_FFFF).to_u32()), std.f32.from_bits((high >> 32).to_u32())
-    ])
-}
-
-@inline(always)
-priv fn share_four(one: Shared, first: u64, v: simd<f32, 4>) {
-    let x = std.simd.f32x4.to_array(v)
-    one.parts[first].store(x[0].to_bits().to_u64() | x[1].to_bits().to_u64() << 32, .Relaxed)
-    one.parts[first + 1].store(x[2].to_bits().to_u64() | x[3].to_bits().to_u64() << 32, .Relaxed)
-}
-
-@inline(always)
-priv fn motion_in(one: Shared) -> Motion {
-    Motion { velocity: four_in(one, 0), spin: four_in(one, 2), moved: four_in(one, 4), turned: four_in(
-        one,
-        6,
-    ) }
-}
-
-@inline(always)
-priv fn share_motion(one: Shared, motion: Motion) {
-    share_speed(one, motion.velocity, motion.spin)
-    share_four(one, 4, motion.moved)
-    share_four(one, 6, motion.turned)
-}
-
-@inline(always)
-priv fn share_speed(one: Shared, velocity: simd<f32, 4>, spin: simd<f32, 4>) {
-    share_four(one, 0, velocity)
-    share_four(one, 2, spin)
-}
-
-@inline(always)
-priv fn shared_fours(motions: Vec<Shared>, slots: [u32; 4], first: u64) -> Vec3x4 {
-    beside(
-        four_in(motions[slots[0].to_u64()], first),
-        four_in(motions[slots[1].to_u64()], first),
-        four_in(motions[slots[2].to_u64()], first),
-        four_in(motions[slots[3].to_u64()], first),
-    )
-}
-
-@inline(always)
-priv fn shared_speeds(motions: Vec<Shared>, slots: [u32; 4]) -> Speeds {
-    Speeds { velocity: shared_fours(motions, slots, 0), spin: shared_fours(motions, slots, 2) }
-}
-
-@inline(always)
-priv fn shared_ways(motions: Vec<Shared>, slots: [u32; 4]) -> Speeds {
-    Speeds { velocity: shared_fours(motions, slots, 4), spin: shared_fours(motions, slots, 6) }
-}
-
-/// The ground is part of many contacts at the same time, so nobody writes to what cannot be pushed.
-@inline(always)
-priv fn share_speeds(motions: Vec<Shared>, is_loose: Vec<bool>, slots: [u32; 4], speeds: Speeds) {
-    let (v, w) = (speeds.velocity, speeds.spin)
-    let velocities = exchanged(v.x, v.y, v.z, same(0.0))
-    let spins = exchanged(w.x, w.y, w.z, same(0.0))
-    let all = [
-        (velocities.0, spins.0), (velocities.1, spins.1), (velocities.2, spins.2), (velocities.3, spins.3)
-    ]
-    for lane in 0..4 {
-        let slot = slots[lane].to_u64()
-        if is_loose[slot] { share_speed(motions[slot], all[lane].0, all[lane].1) }
-    }
-}

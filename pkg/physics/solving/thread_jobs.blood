@@ -1,0 +1,156 @@
+/// The pieces of work of a step on several threads, and how a thread does one of them. threads.blood makes
+/// the list of them.
+namespace rubra.physics
+
+/// What has to be done with a piece.
+@derive(Copy, Eq)
+priv enum Task {
+    LayOut
+    Begin
+    Warm
+    Next
+    HoldFirst
+    Hold
+    Spring
+    Stop
+    GoOn
+    HoldCalmly
+    PushCalmly
+    Rub
+    Rebound
+}
+
+/// A piece of work, and how many before it have to be done first. `is_back` is what `is_back_in` says about
+/// its small step.
+@derive(Copy)
+priv struct Job { task: Task, which: u32, after: u64, is_back: bool = false }
+
+/// All that threads share while they solve a step.
+priv linear struct Shop {
+    jobs: Vec<Job>
+    blocks: Vec<std.sync.Mutex<Block>>
+    crowds: Vec<std.sync.Mutex<Crowd>>
+    holds: Vec<std.sync.Mutex<Held>>
+    motions: Vec<Shared>
+    /// Whose motion is never written, as nothing changes it.
+    is_loose: Vec<bool>
+    /// Whose turn is worked out after each time that it goes on.
+    is_held: Vec<bool>
+    taken: std.sync.Atomic<u64>
+    /// Keeps the two counters in lines of memory of their own, so that whoever takes a piece does not slow
+    /// down those who wait for one to be done.
+    apart: [u64; 16]
+    done: std.sync.Atomic<u64>
+}
+
+/// Adds the same task for all pieces, one colour after the other or the other way round.
+priv fn each_colour(mut jobs: Vec<Job>, task: Task, ends: Vec<u32>, is_back: bool) {
+    for i in 0..ends.len() {
+        let colour = if is_back { ends.len() - 1 - i } else { i }
+        let from = if colour == 0 { 0 } else { ends[colour - 1] }
+        let after = jobs.len()
+        for which in from..ends[colour] { jobs.push(Job { task, which, after }) }
+    }
+}
+
+/// What each thread does until nothing is left.
+priv fn work_on(world: World, shop: Shop, h: f32) {
+    loop {
+        let at = shop.taken.fetch_add(1, .Relaxed)
+        if at >= shop.jobs.len() { return }
+        let job = shop.jobs[at]
+        // Whatever this waits for was taken by a thread that is at work on it.
+        while shop.done.load(.Acquire) < job.after {}
+        do_job(world, shop, job, h)
+        let _ = shop.done.fetch_add(1, .AcqRel)
+    }
+}
+
+priv fn do_job(world: World, shop: Shop, job: Job, h: f32) {
+    let which = job.which.to_u64()
+    match job.task {
+        .LayOut => shop.blocks[which].with { mut block => lay_out_block(mut block, world, h) }
+        .Begin | .Next | .GoOn => shop.crowds[which].with { mut crowd => move_crowd(
+            mut crowd,
+            shop,
+            job.task,
+            h,
+        ) }
+        .HoldFirst | .Hold | .HoldCalmly => {
+            shop.holds[which].with { mut some => hold_piece(mut some, shop, job.task, h) }
+        }
+        .Stop => stop_all(shop, h)
+        .Warm | .Spring | .PushCalmly | .Rub | .Rebound => {
+            shop.blocks[which].with { mut block =>
+                if job.task != .Rebound || block.bounces {
+                    for i in 0..block.contact_batches.len() {
+                        push_batch(mut block.contact_batches[i], mut block.grips, shop, job, h)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn lay_out_block(mut block: Block, world: World, h: f32) {
+    let (soft, firm) = (spring_of(CONTACT_HERTZ, h), spring_of(CONTACT_HERTZ * 2.0, h))
+    for contact_order in block.contact_order { lay_out(
+        mut block.contact_batches,
+        mut block.grips,
+        world,
+        contact_order,
+        soft,
+        firm,
+    ) }
+    for i in 0..block.contact_batches.len() {
+        if block.contact_batches[i].is_apart { block.is_apart = true }
+        if block.contact_batches[i].bounces { block.bounces = true }
+    }
+}
+
+priv fn push_batch(mut batch: ContactBatch, mut grips: [Grip], shop: Shop, job: Job, h: f32) {
+    let task = job.task
+    let (motions, is_loose): (view Vec<Shared>, view Vec<bool>) = (shop.motions, shop.is_loose)
+    if task == .Rebound && !batch.bounces { return }
+    let (a, b) = (shared_speeds(motions, batch.a), shared_speeds(motions, batch.b))
+    match task {
+        .Warm => start_warm(batch, grips, mut a, mut b)
+        .PushCalmly => {
+            let (way_a, way_b) = (shared_ways(motions, batch.a), shared_ways(motions, batch.b))
+            push_calmly(mut batch, mut grips, mut a, mut b, way_a, way_b, h, job.is_back)
+        }
+        .Rub => rub(mut batch, grips, mut a, mut b)
+        .Rebound => rebound(batch, mut grips, mut a, mut b)
+        .LayOut | .Begin | .Next | .HoldFirst | .Hold | .Spring | .Stop | .GoOn | .HoldCalmly => {
+            push_springs(batch, mut grips, mut a, mut b, h, job.is_back)
+        }
+    }
+    share_speeds(motions, is_loose, batch.a, a)
+    share_speeds(motions, is_loose, batch.b, b)
+}
+
+/// The same as `stop_fast`. Only few contacts need it, so that one thread does it alone.
+priv fn stop_all(shop: Shop, h: f32) {
+    for _ in 0..MOST_STOPS {
+        let is_done = true
+        for which in 0..shop.blocks.len() {
+            shop.blocks[which].with { mut block =>
+                if block.is_apart {
+                    for i in 0..block.contact_batches.len() {
+                        if !block.contact_batches[i].is_apart { continue }
+                        let batch: view ContactBatch = block.contact_batches[i]
+                        let (a, b) = (
+                            shared_speeds(shop.motions, batch.a),
+                            shared_speeds(shop.motions, batch.b),
+                        )
+                        if !runs_on(batch, block.grips, a, b, h) { continue }
+                        let again = Job { task: .Spring, which: 0, after: 0 }
+                        push_batch(mut block.contact_batches[i], mut block.grips, shop, again, h)
+                        is_done = false
+                    }
+                }
+            }
+        }
+        if is_done { return }
+    }
+}

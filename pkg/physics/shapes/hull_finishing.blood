@@ -1,0 +1,240 @@
+/// Makes a hull of the triangles that hull_making.blood wrapped around the points: flat sides with their
+/// corners in order, edges, and what it weighs.
+namespace rubra.physics
+
+/// Works out all about a hull from its corners and which of them stand around each side.
+priv fn finish_hull(move corners: Vec<math.Vec3>, loops: Vec<Vec<u32>>, weight: Weight) -> Option<Making> {
+    if corners.len() < 4 || loops.len() < 4 || !(weight.volume > 0.0) { return .None }
+    let (sides, rims): (Vec<Side>, Vec<u32>) = ([], [])
+    for around in loops {
+        let normal = normal_of_loop(corners, around)
+        let level = std.f32.NEG_INFINITY
+        for corner in corners { level = std.num.max(level, normal.dot(corner)) }
+        sides.push(Side { normal, level, first: rims.len().to_u32(), count: around.len().to_u32() })
+        for n in around { rims.push(n) }
+    }
+    let edges = edges_of(corners, sides, rims)
+    let fours = in_fours(corners)
+    let middle = weight.middle.to_f32()
+    let inner = sides.fold(std.f32.INFINITY, { least, side =>
+        std.num.min(least, side.level - side.normal.dot(middle))
+    })
+    let outer = corners.fold(0.0f32, { most, corner => std.num.max(most, corner.distance(middle)) })
+    let mark = corners.fold(FIRST_MARK, { sum, corner => marked_with(sum, corner) })
+    .Some(Making {
+        corners: move corners
+        fours: move fours
+        sides: move sides
+        rims: move rims
+        edges: move edges
+        weight
+        middle
+        inner
+        outer
+        mark
+    })
+}
+
+/// The number of the side that each triangle belongs to. The largest triangles begin one, and all around them
+/// that lie in the same plane belong to it.
+priv fn groups_of(wrap: Wrap, triangles: Vec<Patchlet>) -> Vec<u64> {
+    let groups = Vec.filled(triangles.len(), std.u64.MAX)
+    let order = [ i for i in 0..triangles.len() ]
+    order.sort_by { a, b =>
+        let (one, other) = (triangle_size(wrap, triangles[a]), triangle_size(wrap, triangles[b]))
+        if one > other { Ordering.Less } else if one < other { Ordering.Greater } else { a.cmp(b) }
+    }
+    let count: u64 = 0
+    for start in order {
+        if groups[start] != std.u64.MAX { continue }
+        let plane = triangles[start]
+        groups[start] = count
+        let grows = true
+        while grows {
+            grows = false
+            for i in 0..triangles.len() {
+                if groups[i] != std.u64.MAX || !lies_in(wrap, triangles[i], plane) { continue }
+                if !is_beside(triangles, groups, i, count) { continue }
+                groups[i] = count
+                grows = true
+            }
+        }
+        count += 1
+    }
+    groups
+}
+
+priv fn triangle_size(wrap: Wrap, t: Patchlet) -> f64 {
+    wrap.corners[t.b].sub(wrap.corners[t.a]).cross(wrap.corners[t.c].sub(wrap.corners[t.a])).length()
+}
+
+priv fn lies_in(wrap: Wrap, t: Patchlet, plane: Patchlet) -> bool {
+    for i in [t.a, t.b, t.c] {
+        if std.f64.abs(plane.normal.dot(wrap.corners[i]) - plane.level) > wrap.size * FLAT { return false }
+    }
+    t.normal.dot(plane.normal) > 0.0
+}
+
+priv fn is_beside(triangles: Vec<Patchlet>, groups: Vec<u64>, which: u64, group: u64) -> bool {
+    let me = triangles[which]
+    for i in 0..triangles.len() {
+        if groups[i] != group { continue }
+        for (from, to) in edges_around(me) {
+            for other in edges_around(triangles[i]) {
+                if other.0 == to && other.1 == from { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn edges_around(t: Patchlet) -> [(u64, u64); 3] { [(t.a, t.b), (t.b, t.c), (t.c, t.a)] }
+
+/// The corners around all triangles of a side, in order.
+priv fn loop_around(triangles: Vec<Patchlet>, groups: Vec<u64>, group: u64) -> Vec<u64> {
+    let all: Vec<(u64, u64)> = []
+    for i in 0..triangles.len() {
+        if groups[i] != group { continue }
+        for edge in edges_around(triangles[i]) { all.push(edge) }
+    }
+    let rim: Vec<(u64, u64)> = []
+    for edge in all {
+        if !(all.any { other => other.0 == edge.1 && other.1 == edge.0 }) { rim.push(edge) }
+    }
+    let around: Vec<u64> = []
+    if rim.is_empty() { return around }
+    let at = rim[0].0
+    for _ in 0..rim.len() {
+        around.push(at)
+        for edge in rim {
+            if edge.0 == at {
+                at = edge.1
+                break
+            }
+        }
+        if at == rim[0].0 { break }
+    }
+    around
+}
+
+/// The way out of a side, from all of its corners together.
+priv fn normal_of_loop(corners: Vec<math.Vec3>, around: Vec<u32>) -> math.Vec3 {
+    let first = math.DVec3.from_f32(corners[around[0].to_u64()])
+    let sum = math.DVec3.ZERO
+    for i in 1..around.len() - 1 {
+        let one = math.DVec3.from_f32(corners[around[i].to_u64()]).sub(first)
+        let other = math.DVec3.from_f32(corners[around[i + 1].to_u64()]).sub(first)
+        sum = sum.add(one.cross(other))
+    }
+    sum.normalize_or_zero().to_f32()
+}
+
+priv fn in_fours(points: Vec<math.Vec3>) -> Vec<Vec3x4> {
+    let made: Vec<Vec3x4> = []
+    for i in 0..(points.len() + 3) / 4 { made.push(four_of(points, i * 4)) }
+    made
+}
+
+/// Four from `first` on, and the last one again when there are fewer.
+priv fn four_of(points: Vec<math.Vec3>, first: u64) -> Vec3x4 {
+    let last = points.len() - 1
+    beside(
+        four(points[first]),
+        four(points[std.num.min(first + 1, last)]),
+        four(points[std.num.min(first + 2, last)]),
+        four(points[std.num.min(first + 3, last)]),
+    )
+}
+
+priv fn edges_of(corners: Vec<math.Vec3>, sides: Vec<Side>, rims: Vec<u32>) -> Vec<Edges> {
+    let all: Vec<OneEdge> = []
+    each_rim_edge(sides, rims, { a, b, one =>
+        // Each edge is there twice, once for each side, and only once with the lower number first.
+        if a > b { return }
+        each_rim_edge(sides, rims, { c, d, other =>
+            if c != b || d != a { return }
+            let (from, to) = (corners[a.to_u64()], corners[b.to_u64()])
+            all.push(OneEdge { from, to, left: sides[one].normal, right: sides[other].normal })
+        })
+    })
+    let made: Vec<Edges> = []
+    while !all.is_empty() { made.push(next_edges(mut all)) }
+    made
+}
+
+@derive(Copy)
+priv struct OneEdge { from: math.Vec3, to: math.Vec3, left: math.Vec3, right: math.Vec3 }
+
+/// Takes out the first edge and the three that look most as it does, so that all four can be left out
+/// together when something is on the other side.
+priv fn next_edges(mut all: Vec<OneEdge>) -> Edges {
+    let first = take_edge(mut all, 0)
+    let four_edges = [first; 4]
+    let out = first.left.add(first.right)
+    for k in 1..4 {
+        if all.is_empty() { break }
+        let (best, most) = (0u64, std.f32.NEG_INFINITY)
+        for i in 0..all.len() {
+            let alike = all[i].left.add(all[i].right).normalize_or_zero().dot(out)
+            if alike > most {
+                most = alike
+                best = i
+            }
+        }
+        for later in k..4 { four_edges[later] = all[best] }
+        let _ = take_edge(mut all, best)
+    }
+    let e = four_edges
+    let way = [ e[k].to.sub(e[k].from) for k in 0..4 ]
+    let blunt = [ 2.0 / e[k].left.add(e[k].right).length() for k in 0..4 ]
+    let along = [ way[k].normalize_or_zero() for k in 0..4 ]
+    Edges {
+        from: beside(four(e[0].from), four(e[1].from), four(e[2].from), four(e[3].from))
+        along: beside(four(along[0]), four(along[1]), four(along[2]), four(along[3]))
+        long: lanes(way[0].length(), way[1].length(), way[2].length(), way[3].length())
+        left: beside(four(e[0].left), four(e[1].left), four(e[2].left), four(e[3].left))
+        right: beside(four(e[0].right), four(e[1].right), four(e[2].right), four(e[3].right))
+        blunt: lanes(blunt[0], blunt[1], blunt[2], blunt[3])
+    }
+}
+
+priv fn take_edge(mut all: Vec<OneEdge>, i: u64) -> OneEdge {
+    let edge = all[i]
+    all.swap(i, all.len() - 1)
+    let _ = all.try_pop()
+    edge
+}
+
+priv fn each_rim_edge(sides: Vec<Side>, rims: Vec<u32>, visit: (u32, u32, u64) -> ()) {
+    for i in 0..sides.len() {
+        let (first, count) = (sides[i].first.to_u64(), sides[i].count.to_u64())
+        for k in 0..count { visit(rims[first + k], rims[first + (k + 1) % count], i) }
+    }
+}
+
+/// From all pyramids between the triangles and one point.
+priv fn weight_of_triangles(corners: Vec<math.DVec3>, triangles: Vec<Patchlet>) -> Weight {
+    let tip = corners[0]
+    let all = NO_WEIGHT
+    for t in triangles {
+        let (a, b, c) = (corners[t.a].sub(tip), corners[t.b].sub(tip), corners[t.c].sub(tip))
+        let volume = a.dot(b.cross(c)) / 6.0
+        if volume <= 0.0 { continue }
+        let middle = a.add(b).add(c).scale(0.25)
+        // The squares of its places, from its four corners around its middle.
+        let (own, mixed) = (math.DVec3.ZERO, math.DVec3.ZERO)
+        for corner in [math.DVec3.ZERO, a, b, c] {
+            let d = corner.sub(middle)
+            own = own.add(d.mul(d))
+            mixed = mixed.add(math.DVec3.new(d.x * d.y, d.x * d.z, d.y * d.z))
+        }
+        let part = volume / 20.0
+        all = both_weights(all, Weight {
+            volume
+            middle: middle.add(tip)
+            own: math.DVec3.new(own.y + own.z, own.x + own.z, own.x + own.y).scale(part)
+            mixed: mixed.scale(-part)
+        })
+    }
+    all
+}

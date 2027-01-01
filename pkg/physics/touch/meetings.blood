@@ -1,0 +1,151 @@
+/// How two that are near each other touch during a step, also when they are so fast that they meet only on
+/// the way. contact_patches.blood keeps what is found.
+namespace rubra.physics
+
+/// Whether two flat sides that rest on several spots lie almost as they did when those were found. Then the
+/// spots, the normal and the arms stay as they were, and only the gaps are measured anew.
+///
+/// This is what lets tall stacks stand. Working out the arms anew in each step, under pushes that are carried
+/// over, feeds a little energy into any lean, and a tower of twenty falls within seconds.
+priv fn still_fits(world: World, patch: ContactPatch) -> bool {
+    if patch.count < 3 { return false }
+    let (one, other) = (patch.a.to_u64(), patch.b.to_u64())
+    let (a, b): (view Body, view Body) = (world.bodies[one], world.bodies[other])
+    let (a_far, a_small) = flat_size(shape_at(world, one, patch.piece_a))
+    let (b_far, b_small) = flat_size(shape_at(world, other, patch.piece_b))
+    if a_small == 0.0 || b_small == 0.0 { return false }
+    if angle_between(a.rotation, patch.turn_a) > KEEP_TURN { return false }
+    if angle_between(b.rotation, patch.turn_b) > KEEP_TURN { return false }
+    let then = patch.turn_a.conjugate().mul(patch.turn_b)
+    let turned = angle_between(a.rotation.conjugate().mul(b.rotation), then)
+    let place = inward(world.states[one].pose, world.states[other].middle.sub(world.states[one].middle))
+    // What turns inside of a larger body also comes further.
+    if patch.piece_a != NONE { a_far = world.states[one].reach }
+    if patch.piece_b != NONE { b_far = world.states[other].reach }
+    let drift = place.distance(patch.place) + turned * std.num.min(a_far, b_far)
+    let small = std.num.min(a_small, b_small)
+    let far = if is_ground(a.shape) || is_ground(b.shape) { KEEP_ON_GROUND } else { KEEP_WAY }
+    drift < std.num.min(far, small * KEEP_PART)
+}
+
+/// How far it is from the middle of something with a flat side to its furthest point, and how small it is at
+/// its thinnest. Both are 0 for all else.
+priv fn flat_size(shape: Shape) -> (f32, f32) {
+    match shape {
+        .Box(half) => (half.length(), least_part(half))
+        .Cylinder { half, radius } => (std.f32.sqrt(half * half + radius * radius), std.num.min(half, radius))
+        .Hull(hull) => {
+            let made: view Making = hull.made.view()
+            (made.outer, made.inner)
+        }
+        .Ground(_) => (std.f32.INFINITY, std.f32.INFINITY)
+        .Ball(_) | .Capsule { .. } | .Tapered { .. } | .Compound(_) => (0.0, 0.0)
+    }
+}
+
+priv fn least_part(v: math.Vec3) -> f32 { std.num.min(v.x, std.num.min(v.y, v.z)) }
+
+/// How two bodies touch in this step, and after how many seconds. Things that are fast are followed on their
+/// way, also when they turn, so that a ball is hit where it is struck and not where it was seen from afar.
+/// `before` is the patch that they had, or `NONE`, and `way` about the direction from the first to the second
+/// when that is known.
+priv fn find_touch(
+    world: World,
+    a: u64,
+    piece_a: u32,
+    one_pose: Pose,
+    b: u64,
+    piece_b: u32,
+    two_pose: Pose,
+    before: u32,
+    way: math.Vec3,
+    seconds: f32,
+) -> (Touch, f32) {
+    let (one, two): (view Body, view Body) = (world.bodies[a], world.bodies[b])
+    let (one_shape, two_shape) = (shape_at(world, a, piece_a), shape_at(world, b, piece_b))
+    let most = ways_ahead(world, a, b)
+    let is_slow = is_slow_pair(one_shape, two_shape)
+    let guess = way
+    let small = std.num.min(world.states[a].reach, world.states[b].reach)
+    if before != NONE && most < std.num.max(small * SHORT_WAY, REACH) {
+        let old: view ContactPatch = world.contact_patches[before.to_u64()]
+        if is_slow {
+            guess = three(old.normal)
+            let again = touch_again(one_shape, one_pose, two_shape, two_pose, guess, old.feature[0], REACH)
+            if again is .Some(known) && (known.count > 0 || most <= REACH) { return (known, 0.0) }
+        }
+        // Whoever touched before and does not come far is only looked at where they are.
+        let known = touch(one_shape, one_pose, two_shape, two_pose, REACH, guess)
+        if known.count > 0 || most <= REACH { return (known, 0.0) }
+    }
+    if most <= REACH { return (touch(one_shape, one_pose, two_shape, two_pose, REACH, guess), 0.0) }
+    if is_slow { return follow_fast_pair(world, a, piece_a, b, piece_b, guess, seconds) }
+
+    let going = two.velocity.sub(one.velocity)
+    // Turning and falling may bring any two points closer by this much in a second besides.
+    let other_ways = most / seconds - one.velocity.length() - two.velocity.length()
+    let when: f32 = 0.0
+    let found = touch(one_shape, one_pose, two_shape, two_pose, REACH + most)
+    for _ in 0..MOST_LOOKS {
+        if found.count == 0 { return (found, when) }
+        // There is a plane between the two, and until one has come through that they cannot touch.
+        let closing = -going.dot(found.normal) + other_ways
+        let nearest = nearest_gap(found)
+        if nearest <= MET {
+            let is_grazing = closing < GRAZING * going.length() && closing * (seconds - when) < REACH
+            return (if is_grazing && when > 0.0 { no_touch(0.0) } else { found }, when)
+        }
+        if nearest > closing * (seconds - when) { return (no_touch(0.0), when) }
+        when += nearest / closing
+        let (then_a, then_b) = (pose_after(world, a, piece_a, when), pose_after(world, b, piece_b, when))
+        found = touch(one_shape, then_a, two_shape, then_b, REACH + most)
+    }
+    (found, when)
+}
+
+/// How much closer two bodies may come in this step at most.
+@inline(always)
+priv fn ways_ahead(world: World, a: u64, b: u64) -> f32 {
+    let (one, two): (view State, view State) = (world.states[a], world.states[b])
+    (one.way_ahead - one.way + two.way_ahead - two.way).to_f32()
+}
+
+priv fn nearest_gap(touch: Touch) -> f32 {
+    let least = touch.spots[0].gap
+    for i in 1..touch.count { least = std.num.min(least, touch.spots[i].gap) }
+    least
+}
+
+/// Where a piece of a body will be when that goes on like this.
+priv fn pose_after(world: World, slot: u64, piece: u32, seconds: f32) -> Pose {
+    let (body, state): (view Body, view State) = (world.bodies[slot], world.states[slot])
+    let way = body.velocity.scale(seconds)
+    let pose = state.pose
+    if body.spin == math.Vec3.ZERO {
+        pose.position = pose.position.add(way)
+    } else {
+        pose = pose_of(math.Vec3.ZERO, turn_after(body, seconds))
+        pose.position = state.middle.add(way).sub(outward(pose, world.frames[slot].position))
+    }
+    let is_whole = piece == NONE || world.pieces[slot].is_empty()
+    if is_whole { pose } else { pose_within(pose, world.pieces[slot][piece.to_u64()].pose) }
+}
+
+priv fn turn_after(body: Body, seconds: f32) -> math.Quat {
+    let turned = body.spin.scale(seconds)
+    turned_by(body.rotation, turned, turned.length())
+}
+
+/// Whether one of the two is a floor that holds only from above, and the other does not come from there.
+priv fn slips_through(world: World, a: u64, b: u64, touch: Touch) -> bool {
+    let is_deep = nearest_gap(touch) < -ONE_WAY_DEPTH
+    // Cosine of 45 degrees: more from above than from the side.
+    let from_above: f32 = 0.7
+    if world.bodies[a].filter.layers & ONE_WAY != 0 {
+        if is_deep || touch.normal.dot(world.states[a].pose.y) < from_above { return true }
+    }
+    if world.bodies[b].filter.layers & ONE_WAY != 0 {
+        if is_deep || -touch.normal.dot(world.states[b].pose.y) < from_above { return true }
+    }
+    false
+}

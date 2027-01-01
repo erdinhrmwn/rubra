@@ -1,0 +1,365 @@
+/// What each kind of joint pushes in a small step. joint_pushes.blood comes before, and joint_rows.blood
+/// works out each of the pushes.
+namespace rubra.physics
+
+/// How far a shoulder may still lean, and the line around which it turns to do so.
+@derive(Copy)
+priv struct Leaning { left: f32, around: math.Vec3 }
+
+/// How far it may lean goes around an ellipse. Where that is narrower than beside it, what presses against it
+/// slides on along it, so that `around` stands square on the ellipse and not on the way that it leans.
+priv fn leaning(reach: Reach, leans: math.Vec2) -> Leaning {
+    let along = lean_axis(reach.turn)
+    let sine = std.f32.sqrt(along.y * along.y + along.z * along.z)
+    if sine < LEAST_LEAN_LINE { return Leaning { left: std.f32.INFINITY, around: reach.y } }
+    let (to_y, to_z) = (along.y / sine, along.z / sine)
+    // Leaning towards the third way is turning around the second one, and the other way round.
+    let (wide, deep) = (std.num.max(leans.x, NARROWEST), std.num.max(leans.y, NARROWEST))
+    let (by_z, by_y) = (1.0 / (wide * wide), 1.0 / (deep * deep))
+    let round = to_z * to_z * by_z + to_y * to_y * by_y
+    let most = 1.0 / std.f32.sqrt(round)
+    // How much further it may lean for each radian that it goes on around `x`.
+    let more = -most / round * to_y * to_z * (by_z - by_y)
+    let towards = reach.y.scale(to_y).add(reach.z.scale(to_z))
+    let aside = reach.x.sub(towards.scale(along.x / sine))
+    let around = quick_cross(reach.x, towards).sub(aside.scale(more))
+    let long = around.length()
+    Leaning { left: (most - std.f32.atan2(sine, along.x)) / long, around: around.scale(1.0 / long) }
+}
+
+/// Where a turn takes `x`.
+priv fn lean_axis(turn: math.Quat) -> math.Vec3 { turn.mul_vec3(math.Vec3.X) }
+
+/// A direction in the three ways of the first body, as the world has it.
+priv fn spun(reach: Reach, v: math.Vec3) -> math.Vec3 {
+    reach.x.scale(v.x).add(reach.y.scale(v.y)).add(reach.z.scale(v.z))
+}
+
+/// How much a push along each way of the world at the end of `arm` moves that end by turning the body: for
+/// each, `cross(turned_by_bearing(bearing, cross(arm, way)), arm)`, without the products with 0.
+@inline(always)
+priv fn turns_by_places(bearing: Bearing, arm: math.Vec3) -> [math.Vec3; 3] {
+    let (o, m) = (bearing.own, bearing.mixed)
+    let x = math.Vec3 {
+        x: m.x * arm.z - m.y * arm.y
+        y: o.y * arm.z - m.z * arm.y
+        z: m.z * arm.z - o.z * arm.y
+    }
+    let y = math.Vec3 {
+        x: m.y * arm.x - o.x * arm.z
+        y: m.z * arm.x - m.x * arm.z
+        z: o.z * arm.x - m.y * arm.z
+    }
+    let z = math.Vec3 {
+        x: o.x * arm.y - m.x * arm.x
+        y: m.x * arm.y - o.y * arm.x
+        z: m.y * arm.y - m.z * arm.x
+    }
+    [quick_cross(x, arm), quick_cross(y, arm), quick_cross(z, arm)]
+}
+
+/// Brings two places together, in all three directions at once and with no more than `most`.
+priv fn hold_places(
+    mut joint_push: JointPush,
+    mut two: Two,
+    reach: Reach,
+    off: math.Vec3,
+    spring: Spring,
+    is_calm: bool,
+    most: f32,
+) {
+    let (a, b) = (reach.arm_a, reach.arm_b)
+    let columns = [math.Vec3.X, math.Vec3.Y, math.Vec3.Z]
+    let (on_a, on_b) = (turns_by_places(joint_push.bearing_a, a), turns_by_places(joint_push.bearing_b, b))
+    for i in 0..3 {
+        columns[i] = columns[i].mul(
+            joint_push.bearing_a.give.add(joint_push.bearing_b.give),
+        ).add(on_a[i]).add(on_b[i])
+    }
+    let speed = two.vb.add(quick_cross(two.wb, b)).sub(two.va).sub(quick_cross(two.wa, a))
+    let more = push_three(mut joint_push, columns, speed, off, HOLDS, spring, is_calm, most)
+    give(
+        mut two,
+        mut joint_push,
+        Given { push: more, turn_a: quick_cross(a, more), turn_b: quick_cross(b, more) },
+    )
+}
+
+/// Turns the second body to where it belongs, around all three directions at once and with no more than
+/// `most`.
+priv fn hold_turn(
+    mut joint_push: JointPush,
+    mut two: Two,
+    off: math.Vec3,
+    spring: Spring,
+    is_calm: bool,
+    most: f32,
+) {
+    let columns = [math.Vec3.X, math.Vec3.Y, math.Vec3.Z]
+    for i in 0..3 {
+        let unit = columns[i]
+        columns[i] = turned_by_bearing(joint_push.bearing_a, unit).add(
+            turned_by_bearing(joint_push.bearing_b, unit),
+        )
+    }
+    let more = push_three(mut joint_push, columns, two.wb.sub(two.wa), off, TURNS, spring, is_calm, most)
+    give(mut two, mut joint_push, Given { push: math.Vec3.ZERO, turn_a: more, turn_b: more })
+}
+
+/// Works out three pushes that belong together, and returns how much they changed.
+priv fn push_three(
+    mut joint_push: JointPush,
+    columns: [math.Vec3; 3],
+    speed: math.Vec3,
+    off: math.Vec3,
+    first: u64,
+    spring: Spring,
+    is_calm: bool,
+    most: f32,
+) -> math.Vec3 {
+    let before = math.Vec3.new(
+        joint_push.pushes[first],
+        joint_push.pushes[first + 1],
+        joint_push.pushes[first + 2],
+    )
+    let (bias, share, keep) = if is_calm {
+        (math.Vec3.ZERO, 1.0f32, 0.0f32)
+    } else {
+        (off.scale(spring.rate), spring.share, spring.keep)
+    }
+    let wanted = before.sub(solve_three(columns, speed.add(bias)).scale(share)).sub(before.scale(keep))
+    let long = wanted.length()
+    let push = if long > most { wanted.scale(most / long) } else { wanted }
+    joint_push.pushes[first] = push.x
+    joint_push.pushes[first + 1] = push.y
+    joint_push.pushes[first + 2] = push.z
+    push.sub(before)
+}
+
+/// The `x` with x0 · columns[0] + x1 · columns[1] + x2 · columns[2] = v, after Cramer.
+priv fn solve_three(columns: [math.Vec3; 3], v: math.Vec3) -> math.Vec3 {
+    let (a, b, c) = (columns[0], columns[1], columns[2])
+    let across = b.cross(c)
+    let size = a.dot(across)
+    if size == 0.0 { return math.Vec3.ZERO }
+    math.Vec3.new(v.dot(across), a.dot(v.cross(c)), a.dot(b.cross(v))).scale(1.0 / size)
+}
+
+/// Everything that a joint of some kind does.
+priv fn push_joint(mut joint_push: JointPush, mut two: Two, reach: Reach, h: f32, is_calm: bool) {
+    let joint = joint_push.joint
+    let far = std.f32.INFINITY
+    let (firm, soft) = (joint_push.firm, joint_push.soft)
+    match joint.kind {
+        .Rod | .Spring | .Rope => push_between(mut joint_push, mut two, reach, h, is_calm)
+        .Ball => hold_places(mut joint_push, mut two, reach, reach.way, firm, is_calm, far)
+        .Weld => {
+            let spring = if joint_push.has_spring { soft } else { firm }
+            let rests = is_calm && !joint_push.has_spring
+            hold_turn(mut joint_push, mut two, turned_off(reach), spring, rests, far)
+            hold_places(mut joint_push, mut two, reach, reach.way, spring, rests, far)
+        }
+        .Hold => {
+            hold_turn(mut joint_push, mut two, turned_off(reach), soft, false, joint.twist * h)
+            hold_places(mut joint_push, mut two, reach, reach.way, soft, false, joint.strength * h)
+        }
+        .Hinge => push_hinge(mut joint_push, mut two, reach, h, is_calm)
+        .Slider => push_slider(mut joint_push, mut two, reach, h, is_calm)
+        .Shoulder => push_shoulder(mut joint_push, mut two, reach, h, is_calm)
+        .Free => push_free(mut joint_push, mut two, reach, h, is_calm)
+        .Apart => ()
+    }
+}
+
+/// Where something is to stay at 0 that is `off` now.
+@inline(always)
+priv fn firm_aim(joint_push: JointPush, off: f32, is_calm: bool) -> Aimed {
+    let far = std.f32.INFINITY
+    Aimed { off, spring: joint_push.firm, is_calm, least: -far, most: far }
+}
+
+/// A rod, a spring or a rope: how far apart the two places are.
+@inline(always)
+priv fn push_between(mut joint_push: JointPush, mut two: Two, reach: Reach, h: f32, is_calm: bool) {
+    let joint = joint_push.joint
+    let row = row_of(joint_push, reach, SPRINGS)
+    let long = reach.way.length()
+    if joint.kind is .Rod {
+        let aimed = firm_aim(joint_push, long - joint_push.long, is_calm)
+        push_row(mut joint_push, mut two, row, SPRINGS, aimed)
+    } else if joint.kind is .Spring {
+        // A spring is never calm, or it would lose what it holds.
+        let most = joint.strength * h
+        let aimed = Aimed {
+            off: long - joint_push.long
+            spring: joint_push.soft
+            is_calm: false
+            least: -most
+            most
+        }
+        push_row(mut joint_push, mut two, row, SPRINGS, aimed)
+    }
+    let play = Play { least: joint.least, most: joint.most }
+    if joint.kind is .Rope { play.most = std.num.min(joint.most, joint_push.long) }
+    push_limits(mut joint_push, mut two, row, long, play, (LEAST, MOST), h, is_calm)
+}
+
+/// A hinge: its motor and limits, then what keeps both lines and both places together.
+@inline(always)
+priv fn push_hinge(mut joint_push: JointPush, mut two: Two, reach: Reach, h: f32, is_calm: bool) {
+    let row = turn_row(reach.x)
+    let most = joint_push.joint.twist
+    push_driven(mut joint_push, mut two, row, twist_of(reach.turn), most, h, is_calm)
+    // The line of the second body, as far as it is beside that of the first.
+    let beside = lean_axis(reach.turn)
+    let around_y = firm_aim(joint_push, -beside.z, is_calm)
+    let around_z = firm_aim(joint_push, beside.y, is_calm)
+    push_row(mut joint_push, mut two, turn_row(reach.y), TURNS, around_y)
+    push_row(mut joint_push, mut two, turn_row(reach.z), TURNS + 1, around_z)
+    let firm = joint_push.firm
+    hold_places(mut joint_push, mut two, reach, reach.way, firm, is_calm, std.f32.INFINITY)
+}
+
+/// A slider: its motor and limits, then what keeps it from turning and from going aside.
+@inline(always)
+priv fn push_slider(mut joint_push: JointPush, mut two: Two, reach: Reach, h: f32, is_calm: bool) {
+    let row = row_of(joint_push, reach, SPRINGS)
+    let most = joint_push.joint.strength
+    push_driven(mut joint_push, mut two, row, reach.way.dot(reach.x), most, h, is_calm)
+    let firm = joint_push.firm
+    hold_turn(mut joint_push, mut two, turned_off(reach), firm, is_calm, std.f32.INFINITY)
+    let (off_y, off_z) = (reach.way.dot(reach.y), reach.way.dot(reach.z))
+    let (aside_y, aside_z) = (row_of(joint_push, reach, HOLDS), row_of(joint_push, reach, HOLDS + 1))
+    let to_y = firm_aim(joint_push, off_y, is_calm)
+    push_row(mut joint_push, mut two, aside_y, HOLDS, to_y)
+    let to_z = firm_aim(joint_push, off_z, is_calm)
+    push_row(mut joint_push, mut two, aside_z, HOLDS + 1, to_z)
+}
+
+/// A free joint: each way of turning, then each way of moving.
+@inline(always)
+priv fn push_free(mut joint_push: JointPush, mut two: Two, reach: Reach, h: f32, is_calm: bool) {
+    let joint = joint_push.joint
+    let turned = as_axis(reach.turn)
+    for k in 0..3 {
+        let row = row_of(joint_push, reach, TURNS + k)
+        let (off, play) = (part_of(turned, k), joint.turns[k])
+        push_play(mut joint_push, mut two, row, off, play, TURNS + k, h, is_calm)
+    }
+    let ways = [reach.x, reach.y, reach.z]
+    for k in 0..3 {
+        let row = row_of(joint_push, reach, k)
+        push_play(mut joint_push, mut two, row, reach.way.dot(ways[k]), joint.moves[k], k, h, is_calm)
+    }
+}
+
+/// How far the second body is turned from where it belongs, in the directions of the world.
+priv fn turned_off(reach: Reach) -> math.Vec3 { spun(reach, as_axis(reach.turn)) }
+
+/// One way of a free joint, which holds, has limits, or does nothing.
+priv fn push_play(
+    mut joint_push: JointPush,
+    mut two: Two,
+    row: Row,
+    at: f32,
+    play: Play,
+    slot: u64,
+    h: f32,
+    is_calm: bool,
+) {
+    let far = std.f32.INFINITY
+    if play.least == play.most {
+        let spring = if joint_push.has_spring { joint_push.soft } else { joint_push.firm }
+        let rests = is_calm && !joint_push.has_spring
+        push_row(
+            mut joint_push,
+            mut two,
+            row,
+            slot,
+            Aimed { off: at - play.least, spring, is_calm: rests, least: -far, most: far },
+        )
+        return
+    }
+    push_limits(mut joint_push, mut two, row, at, play, (slot, slot + SPRINGS), h, is_calm)
+}
+
+/// The spring, the motor and the limits of a hinge or a slider.
+priv fn push_driven(
+    mut joint_push: JointPush,
+    mut two: Two,
+    row: Row,
+    at: f32,
+    strength: f32,
+    h: f32,
+    is_calm: bool,
+) {
+    let joint = joint_push.joint
+    if joint_push.has_spring {
+        let most = strength * h
+        let off = at - joint.goal
+        push_row(
+            mut joint_push,
+            mut two,
+            row,
+            SPRINGS,
+            Aimed { off, spring: joint_push.soft, is_calm: false, least: -most, most },
+        )
+    }
+    if joint.motor_strength > 0.0 {
+        let most = joint.motor_strength * h
+        // Its speed is what it should be, so nothing gives way.
+        let lifts = lifts_along(joint_push, row)
+        if lifts > 0.0 {
+            let before = joint_push.pushes[DRIVES]
+            let push = std.f32.clamp(
+                before - (speed_along(two, row) - joint.motor_speed) / lifts,
+                -most,
+                most,
+            )
+            joint_push.pushes[DRIVES] = push
+            let more = push - before
+            give(mut two, mut joint_push, Given {
+                push: row.line.scale(more)
+                turn_a: row.turn_a.scale(more)
+                turn_b: row.turn_b.scale(more)
+            })
+        }
+    }
+    let limits = Play { least: joint.least, most: joint.most }
+    push_limits(mut joint_push, mut two, row, at, limits, (LEAST, MOST), h, is_calm)
+}
+
+/// A shoulder: how far it leans has an ellipse as its limit, and how far it turns around itself two ends.
+priv fn push_shoulder(mut joint_push: JointPush, mut two: Two, reach: Reach, h: f32, is_calm: bool) {
+    let joint = joint_push.joint
+    if joint_push.has_spring {
+        // Back to rest around all three directions, with the places after the limits.
+        let off = turned_off(reach)
+        let most = joint.twist * h
+        for k in 0..3 {
+            let aimed = Aimed {
+                off: part_of(off, k)
+                spring: joint_push.soft
+                is_calm: false
+                least: -most
+                most
+            }
+            push_row(mut joint_push, mut two, turn_row(unit_of(k)), MOST + 1 + k, aimed)
+        }
+    }
+    let twist = Play { least: joint.least, most: joint.most }
+    push_limits(
+        mut joint_push,
+        mut two,
+        turn_row(reach.x),
+        twist_of(reach.turn),
+        twist,
+        (LEAST, MOST),
+        h,
+        is_calm,
+    )
+    let lean = leaning(reach, joint.leans)
+    let play = Play { least: std.f32.NEG_INFINITY, most: lean.left }
+    push_limits(mut joint_push, mut two, turn_row(lean.around), 0.0, play, (TURNS, TURNS + 1), h, is_calm)
+    hold_places(mut joint_push, mut two, reach, reach.way, joint_push.firm, is_calm, std.f32.INFINITY)
+}

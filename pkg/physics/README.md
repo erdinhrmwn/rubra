@@ -395,6 +395,28 @@ boxes of Rapier went further from where they began than those of Rubra: 7.2 cm a
 The pyramid of 210 cylinders is a wall one of them deep, which sways in both: after 11 seconds one is 14.2 cm aside in Rubra and 13.5 in Rapier, and after a minute 9.1 and 19.8.
 `rubra measure` shows it again.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`world.blood`](world.blood): what a world keeps, and how bodies go into it and out of it.
+2. [`bodies.blood`](bodies.blood): what a body is.
+3. [`steps.blood`](steps.blood): what happens in one step, from top to bottom.
+4. [`looking/pairs.blood`](looking/pairs.blood): how bodies that are near each other are found.
+5. [`touch/contact_patches.blood`](touch/contact_patches.blood): what is kept of two bodies that touch.
+6. [`solving/solver.blood`](solving/solver.blood): the loop that pushes them apart.
+
+The folders:
+
+- [`shapes/`](shapes/): what solid things look like, and what they weigh.
+- [`ground/`](ground/): land and walls of triangles or heights.
+- [`touch/`](touch/): where two shapes touch.
+- [`looking/`](looking/): rays, searches, and who is near whom.
+- [`solving/`](solving/): the pushes of each step, four at a time and on several threads, and sleep.
+- [`joints/`](joints/): what holds two bodies together.
+- [`ready_made/`](ready_made/): vehicles, ragdolls and cloth.
+- [`snapshots/`](snapshots/): a world as bytes, and back.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), and `math` of Blood's own packages.

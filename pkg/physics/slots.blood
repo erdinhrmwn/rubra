@@ -1,0 +1,170 @@
+/// Where the world keeps each body, and what has to be worked out anew as one comes, goes or changes.
+namespace rubra.physics
+
+/// Whether a body has all that it needs to be put in.
+priv fn is_complete(body: Body) -> bool {
+    let is_heavy = !(body.kind is .Loose) || body.mass > 0.0 && body.shape.is_solid()
+    let is_rough = body.friction >= 0.0 && body.bounce >= 0.0
+    is_heavy && is_whole(body.shape) && is_rough && body.drag >= 0.0 && body.spin_drag >= 0.0
+}
+
+/// All about a body but its shape.
+priv fn without_shape(body: Body) -> Body {
+    Body {
+        kind: body.kind
+        shape: .Ball(1.0)
+        position: body.position
+        rotation: body.rotation
+        friction: body.friction
+        bounce: body.bounce
+        material: body.material
+        filter: body.filter
+        is_ghost: body.is_ghost
+        is_area: body.is_area
+    }
+}
+
+/// Lets what a body touches already feel that it holds or bounces in another way now.
+priv fn change_surface(mut world: World, slot: u64) {
+    if !world.pieces[slot].is_empty() { make_pieces(mut world, slot) }
+    let me = slot.to_u32()
+    for i in 1..world.contact_patches.len() {
+        let patch = world.contact_patches[i]
+        if patch.a != me && patch.b != me { continue }
+        let (_, one_hold, one_bounce) = surface_at(world, patch.a.to_u64(), patch.piece_a)
+        let (_, other_hold, other_bounce) = surface_at(world, patch.b.to_u64(), patch.piece_b)
+        world.contact_patches[i].friction = held(one_hold, other_hold)
+        world.contact_patches[i].bounce = std.num.min(std.num.max(one_bounce, other_bounce), MOST_HOLD)
+    }
+}
+
+/// Works out where everything of a body is from its place and its turn.
+priv fn put_in_place(mut world: World, slot: u64) {
+    let pose = pose_of(world.bodies[slot].position, world.bodies[slot].rotation)
+    world.states[slot].pose = pose
+    world.states[slot].middle = pose.position.add(outward(pose, world.frames[slot].position))
+    stand_up(mut world, slot)
+}
+
+@inline
+priv fn stand_up(mut world: World, slot: u64) {
+    let locks = world.bodies[slot].locks
+    if world.states[slot].is_askew {
+        world.stands[slot] = stand_of(world.states[slot], axes_in_world(world, slot), locks)
+    } else {
+        world.stands[slot] = stand_of(world.states[slot], world.states[slot].pose, locks)
+    }
+}
+
+/// Works out everything that follows from a body that is new, or became something else.
+priv fn settle_in(mut world: World, slot: u64) {
+    make_pieces(mut world, slot)
+    // Once there was one it is looked for them in each step, which takes next to nothing.
+    if !world.pieces[slot].is_empty() || is_ground(world.bodies[slot].shape) { world.has_several = true }
+    let body: view Body = world.bodies[slot]
+    let middle_inside = if body.kind is .Loose { body.shape.middle() } else { math.Vec3.ZERO }
+    let turn = if body.kind is .Loose { body.shape.axes() } else { math.Quat.IDENTITY }
+    let reach = reach_from(body.shape, middle_inside)
+    world.states[slot].is_there = true
+    world.states[slot].is_lopsided = middle_inside != math.Vec3.ZERO
+    world.states[slot].is_askew = turn != math.Quat.IDENTITY
+    world.states[slot].has_pieces = !world.pieces[slot].is_empty()
+    world.frames[slot] = pose_of(middle_inside, turn)
+    // Nobody is linked to it yet, so its way begins anew, whatever became of who had the slot before.
+    world.states[slot].way = 0.0
+    world.states[slot].way_ahead = 0.0
+    world.states[slot].turned = 0.0
+    // As in a world that was restored, which knows nothing of who had the slot.
+    world.states[slot].mark = math.Vec3.ZERO
+    world.states[slot].mark_turn = math.Quat.IDENTITY
+    world.states[slot].reach = reach
+    world.states[slot].epoch = world.states[slot].epoch.wrapping_add(1)
+    world.motions[slot] = AT_REST
+    put_in_place(mut world, slot)
+    weigh_in(mut world, slot)
+    take_box(mut world.tree, slot.to_u32())
+    if world.bodies[slot].is_finite() { make_room(mut world, slot, 0.0) }
+}
+
+/// Works out how easily a body moves, and wakes it.
+priv fn weigh_in(mut world: World, slot: u64) {
+    let body: view Body = world.bodies[slot]
+    let is_loose = body.kind is .Loose
+    let (mass, inertia, nothing) = (body.mass, body.inertia, math.Vec3.ZERO)
+    world.states[slot].is_loose = is_loose
+    world.states[slot].inv_mass = if is_loose { 1.0 / mass } else { 0.0 }
+    world.states[slot].inv_inertia = if is_loose { over_each(inertia) } else { nothing }
+    stand_up(mut world, slot)
+    wake(mut world, slot)
+}
+
+priv fn over_each(v: math.Vec3) -> math.Vec3 {
+    math.Vec3 { x: one_over(v.x), y: one_over(v.y), z: one_over(v.z) }
+}
+
+priv fn one_over(x: f32) -> f32 { if x > 0.0 { 1.0 / x } else { 0.0 } }
+
+priv fn is_on_its_way(body: Body) -> bool {
+    body.kind is .Driven && (body.velocity != math.Vec3.ZERO || body.spin != math.Vec3.ZERO)
+}
+
+priv fn slot_in(world: World, entity: rubra.core.Entity) -> Option<u64> {
+    let at = entity.index.to_u64()
+    if at >= world.slot_of.len() || world.slot_of[at] == NONE { return .None }
+    let slot = world.slot_of[at].to_u64()
+    if world.owners[slot] == entity { .Some(slot) } else { .None }
+}
+
+priv fn new_slot(mut world: World, entity: rubra.core.Entity, move body: Body) -> u64 {
+    if world.free.try_pop() is .Some(slot) {
+        world.bodies[slot.to_u64()] = move body
+        world.owners[slot.to_u64()] = entity
+        return slot.to_u64()
+    }
+    let pose = pose_of(math.Vec3.ZERO, math.Quat.IDENTITY)
+    let state = State {
+        is_there: false
+        is_loose: false
+        sleeps: false
+        is_poked: false
+        still: 0.0
+        still_from: math.Vec3.ZERO
+        pose
+        middle: math.Vec3.ZERO
+        is_lopsided: false
+        is_askew: false
+        has_pieces: false
+        inv_mass: 0.0
+        inv_inertia: math.Vec3.ZERO
+        reach: 0.0
+        way: 0.0
+        way_ahead: 0.0
+        turned: 0.0
+        room: -1.0
+        mark: math.Vec3.ZERO
+        mark_turn: math.Quat.IDENTITY
+        epoch: 0
+    }
+    world.bodies.push(move body)
+    world.pieces.push([])
+    world.frames.push(HERE)
+    world.owners.push(entity)
+    world.states.push(state)
+    world.stands.push(stand_of(state, HERE, Locks {}))
+    world.moves.push(false)
+    world.motions.push(AT_REST)
+    world.bases.push(NO_BASE)
+    world.trip_at.push(NONE)
+    world.is_changed.push(false)
+    // Lists that hold each body once at most, so that a step never has to ask for more.
+    let count = world.bodies.len()
+    keep_ready(mut world.poked, count)
+    keep_ready(mut world.moving, count)
+    keep_ready(mut world.changed, count)
+    keep_ready(mut world.group, count)
+    world.bodies.len() - 1
+}
+
+priv fn keep_ready(mut list: Vec<u32>, count: u64) {
+    if list.cap() < count { list.reserve(count * 2 - list.len()) }
+}
