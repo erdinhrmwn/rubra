@@ -11,15 +11,21 @@ priv const DENSITY: f32 = 500.0
 priv const STEP: f32 = 1.0 / 60.0
 /// So many steps for one frame at most, or a slow computer would fall further and further behind.
 priv const MOST_STEPS: u64 = 3
-/// A box stands while it is less than half its size from where it was built, in metres.
-priv const STANDS_WITHIN: f32 = 0.5
+/// A box stands until it is further than its own size from where it was built, in metres. Over a hole they
+/// sway and sink by half of that, and still stand.
+priv const STANDS_WITHIN: f32 = 1.0
 /// The ball that is thrown: heavy, fast, and from this far before the place that it is thrown at.
 priv const BALL_RADIUS: f32 = 0.9
 priv const BALL_DENSITY: f32 = 2500.0
 priv const BALL_PACE: f32 = 32.0
 priv const THROWN_FROM: f32 = 14.0
-/// So many balls lie about at most.
-priv const MOST_BALLS: u64 = 3
+/// So many balls are there at most. Whoever clicks as fast as they can has about six in the air, and one
+/// that is taken away before it arrives would hit nothing.
+priv const MOST_BALLS: u64 = 12
+/// What fell off the floor and is this far below it is taken away, in metres.
+priv const GONE_BELOW: f32 = -5.0
+/// Where a click meets a hole, the ball goes to the nearest box that stands, if it is this close, in metres.
+priv const REACHED_BESIDE: f32 = 5.0
 /// Where "throw a ball" throws: the middle of the lower half.
 priv const LOWER_HALF: math.Vec3 = math.Vec3 { x: 0.0, y: 5.0, z: 0.0 }
 
@@ -51,6 +57,8 @@ priv struct Game {
     world: rubra.physics.World
     entities: rubra.core.Entities
     boxes: Vec<rubra.core.Entity> = []
+    /// Whether each box has fallen. One that has does not stand again before all are built anew.
+    fallen: Vec<bool> = []
     /// The balls that were thrown, the oldest first.
     balls: Vec<rubra.core.Entity> = []
     cube: rubra.draw.MeshId
@@ -93,6 +101,7 @@ priv fn build(mut game: Game) {
     game.world.may_sleep = false
     game.entities = rubra.core.Entities.new()
     game.boxes = []
+    game.fallen = []
     game.balls = []
     game.waiting = 0.0
     let below = math.Vec3.new(0.0, -1.0, 0.0)
@@ -102,6 +111,7 @@ priv fn build(mut game: Game) {
             let id = game.entities.spawn()
             game.world.add(id, rubra.physics.Body.loose(.Box(HALF), built_at(level, i), DENSITY))
             game.boxes.push(id)
+            game.fallen.push(false)
         }
     }
     game.standing = BOXES
@@ -118,7 +128,9 @@ priv fn play(mut game: Game, input: rubra.input.Input, wide: f32, high: f32, sec
     if input.was_pressed(.H) { game.is_in_dots = true }
     if input.was_pressed(.A) { game.is_in_dots = false }
     if input.was_pressed(.R) { build(mut game) }
-    if input.was_pressed(.B) || input.was_pressed(.Space) { throw_at(mut game, LOWER_HALF) }
+    if input.was_pressed(.B) || input.was_pressed(.Space) {
+        throw_at(mut game, LOWER_HALF, std.f32.INFINITY)
+    }
     if input.was_clicked(.Left) { throw_at_dot(mut game, input.mouse, wide, high) }
     game.time += seconds
     game.waiting = std.f32.min(game.waiting + seconds, STEP * MOST_STEPS.to_f32())
@@ -127,26 +139,49 @@ priv fn play(mut game: Game, input: rubra.input.Input, wide: f32, high: f32, sec
         game.world.step(STEP)
         game.waiting -= STEP
     }
-    game.standing = count_standing(game)
+    see_who_fell(mut game)
+    take_away_gone(mut game)
 }
 
-priv fn count_standing(game: Game) -> u64 {
-    let count: u64 = 0
-    let number: u64 = 0
-    for level in 0..ROWS {
-        for i in 0..ROWS - level {
-            let place = built_at(level, i)
-            let box = game.boxes[number]
-            number += 1
-            let .Some(body) = game.world.body(box) else { continue }
-            if body.position.distance(place) < STANDS_WITHIN { count += 1 }
+/// The place where a box was built, by its number.
+priv fn place_of(number: u64) -> math.Vec3 {
+    let (level, left) = (0u64, number)
+    while left >= ROWS - level {
+        left -= ROWS - level
+        level += 1
+    }
+    built_at(level, left)
+}
+
+priv fn see_who_fell(mut game: Game) {
+    game.standing = 0
+    for number in 0..game.boxes.len() {
+        if game.fallen[number] { continue }
+        let is_there = if game.world.body(game.boxes[number]) is .Some(body) {
+            body.position.distance(place_of(number)) < STANDS_WITHIN
+        } else {
+            false
+        }
+        if is_there { game.standing += 1 } else { game.fallen[number] = true }
+    }
+}
+
+priv fn take_away_gone(mut game: Game) {
+    let kept: Vec<rubra.core.Entity> = []
+    for ball in game.balls {
+        if game.world.body(ball) is .Some(body) && body.position.y > GONE_BELOW {
+            kept.push(ball)
+        } else {
+            let _ = game.world.remove(ball)
         }
     }
-    count
+    game.balls = kept
 }
 
-/// Throws a ball from the side of the eye, so that it comes to a place.
-priv fn throw_at(mut game: Game, place: math.Vec3) {
+/// Throws a ball from the side of the eye, so that it comes to a place. When the boxes there have fallen, it
+/// goes to the nearest one that stands within `reach`: a ball through a hole would hit nothing.
+priv fn throw_at(mut game: Game, wanted: math.Vec3, reach: f32) {
+    let place = near_box(game, wanted, reach) ?? wanted
     let way = place.sub(eye_of(game.time).place).normalize_or_zero()
     let from = place.sub(way.scale(THROWN_FROM))
     let ball = rubra.physics.Body.loose(.Ball(BALL_RADIUS), from, BALL_DENSITY)
@@ -161,14 +196,29 @@ priv fn throw_at(mut game: Game, place: math.Vec3) {
     game.balls.push(id)
 }
 
-/// Throws at what is seen at a dot of the screen, or where nothing is, at the plane of the pyramid.
+/// Where the box is that stands nearest to a place, if one is close enough.
+priv fn near_box(game: Game, wanted: math.Vec3, reach: f32) -> Option<math.Vec3> {
+    let (nearest, found): (f32, Option<math.Vec3>) = (reach, .None)
+    for number in 0..game.boxes.len() {
+        if game.fallen[number] { continue }
+        let .Some(body) = game.world.body(game.boxes[number]) else { continue }
+        let far = body.position.distance(wanted)
+        if far < nearest {
+            nearest = far
+            found = .Some(body.position)
+        }
+    }
+    found
+}
+
+/// Throws at what is seen at a dot of the screen, in the plane of the pyramid. What lies behind it, seen
+/// through a hole, does not count: the ball would begin on the far side.
 priv fn throw_at_dot(mut game: Game, dot: math.Vec2, wide: f32, high: f32) {
     let eye = eye_of(game.time)
     let (from, way) = eye.ray_through(dot, std.f32.max(wide, 1.0).to_u64(), std.f32.max(high, 1.0).to_u64())
-    if game.world.raycast(from, way) is .Some(hit) { return throw_at(mut game, hit.at) }
     if way.z > -0.01 { return }
     let at = from.add(way.scale(-from.z / way.z))
-    throw_at(mut game, math.Vec3.new(at.x, std.f32.max(at.y, BALL_RADIUS), 0.0))
+    throw_at(mut game, math.Vec3.new(at.x, std.f32.max(at.y, BALL_RADIUS), 0.0), REACHED_BESIDE)
 }
 
 /// The camera, which swings slowly a little from side to side. It is placed so that the pyramid is on the
