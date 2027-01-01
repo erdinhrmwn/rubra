@@ -11,10 +11,11 @@ Fetch Rubra and build its command, once:
 ```bash
 git clone https://github.com/erdinhrmwn/rubra
 cd rubra
+blood toolchain install 0.0.28
 BLOOD_TOOLCHAIN=0.0.28 blood build tools.main -o rubra && ./rubra install
 ```
 
-Rubra is made for Blood 0.0.28. When yours is newer, `BLOOD_TOOLCHAIN=0.0.28` in front takes the older one. When you do not have it yet, get it with `blood toolchain install 0.0.28`.
+Rubra is made for Blood 0.0.28. `blood toolchain install 0.0.28` gets it when you do not have it, and `BLOOD_TOOLCHAIN=0.0.28` takes it when yours is newer.
 
 That makes the command `rubra`. Now begin a game, and play it:
 ```bash

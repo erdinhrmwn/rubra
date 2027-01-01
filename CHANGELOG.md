@@ -20,7 +20,7 @@ The first release. Rubra is a game engine for 2D and 3D, made of small packages 
 ### What one needs
 
 - A Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.28 and Apple's command line tools. It was tried on macOS 27.2 on a MacBook with an M5.
-- For a game in a browser: Chrome 137, Firefox 153 or Safari 27, or a later one. Only Chrome 159 on a Mac was tried.
+- For a game in a browser: Chrome 137, Firefox 153 or Safari 27, or a later one. Only Chrome 159 on a Mac was tried. To make the page, `wasm-ld` is needed as well: `brew install lld`.
 
 ### What is not there
 
