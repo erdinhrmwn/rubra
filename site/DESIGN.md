@@ -51,7 +51,7 @@ Everything lies in 1,280 dots with 48 at the sides, and 20 on a phone. From the 
 
 1. **The corner**, to the right and always in reach: `guide`, `packages`, `functions`, `demos`, `progress`, `search` and `github`, small and quiet. On a phone it is one row that scrolls.
 2. **The top**, two halves. Left: the version and that of Blood in small; the sign and RUBRA in red; the sentence, with marks; one line that begins in red with "early alpha." and says what it cannot do; two tabs, AGENT and TERMINAL, with one box to copy from; and links that lead on, each with an arrow.
-   Right: **the tower**, in halftone, on a floor of red dots, without a frame, with three thin lines to what they name: `40 boxes`, `nothing glued`, and the boxes that still stand. Under it two tabs, HALFTONE and AS IT IS, and one line: how many stand, and "▸ click a box, or push it over". On a phone it comes after the box.
+   Right: **the pyramid** of 210 boxes, about 480 points wide, in halftone, on a floor of red dots, without a frame, its boxes in two tones in turn with a dark gap, with three thin lines that each end on a box: `210 boxes`, `nothing glued`, and how many still stand. Under it two tabs, HALFTONE and AS IT IS, and one line: how many stand, and "▸ click or tap a box to throw a ball at it". On a phone it comes after the box, as wide as the phone.
 3. **Sections**, each with a rule above it, 6 rem apart. Left, in 250 dots: its name, two or three sentences, one of them with a mark when there is a number worth one, and a link. Right: tabs, one line that says what is seen in quiet words and, after a small red triangle, what to try in bright ones, then the thing itself, then the code that does it.
 
 | Section | Tabs | The thing |

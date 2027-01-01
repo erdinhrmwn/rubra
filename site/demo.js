@@ -74,7 +74,7 @@ const players = [...document.querySelectorAll(".player")].map((player) => {
     return { player, stop };
 });
 
-for (const name of ["rubra-playing", "tower-playing"]) {
+for (const name of ["rubra-playing", "scene-playing"]) {
     document.addEventListener(name, () => players.forEach((one) => one.stop()));
 }
 // A game in a tab that is left does not go on behind it.

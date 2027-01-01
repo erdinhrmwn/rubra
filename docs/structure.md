@@ -30,7 +30,7 @@ rubra/
 ├── notes/               what only matters on one computer. Git ignores it
 ├── deps/*               fonts and other files made by others, each with its licence
 ├── site/                templates, style sheet and scripts of the website, see [website.md](website.md)
-│   └── tower/           the game on its first page
+│   └── pyramid/         the game on its first page
 ├── docs/
 │   ├── structure.md     this page
 │   ├── style.md         how code is written

@@ -12,7 +12,7 @@ What the website of Rubra is.
 
 | Page | What | Where it comes from |
 |---|---|---|
-| `/` | a tower drawn and moved by Rubra itself, to knock over; how to begin; how fast; what is in it | `site/front.html`, and what it reads from the repository |
+| `/` | a pyramid drawn and moved by Rubra itself, to throw balls at; how to begin; how fast; what is in it | `site/front.html`, and what it reads from the repository |
 | `/docs/` | the guide, and how the files of levels are written | `docs/guide/`, `docs/levels.md` |
 | `/packages/NAME/` | one page for each package | `pkg/NAME/README.md` |
 | `/api/NAME/` | its functions, with search | `docs/api/` |
@@ -31,7 +31,7 @@ its date and machine, and when that table no longer has it the site is not built
 
 As one of the family of sites about Blood, with a name, a sign, words, scenes and a style sheet of its own. [site/DESIGN.md](../site/DESIGN.md) says how.
 
-- **The first screen has a game in it:** a tower of 40 boxes that stands, and that anyone may knock over, drawn by Rubra in dots. It says what no sentence can.
+- **The first screen has a game in it:** a pyramid of 210 boxes that stands, and that anyone may throw a ball at, drawn by Rubra in dots. It says what no sentence can.
 - the name, one sentence, and a box to copy from, for a person or for an agent
 - bars that show how far rivals are apart, soon after that
 - then one section for each thing that matters, with something to try in it
@@ -55,7 +55,7 @@ missing address, `404.html`, leads to the top of the host, as no relative link c
 
 | Part | Where |
 |---|---|
-| The tower, a game as any other, which also runs on the Mac | `site/tower/` |
+| The pyramid, a game as any other, which also runs on the Mac | `site/pyramid/` |
 | The first page and its two scripts | `site/front.html`, `site/front.js`, `site/demo.js` |
 | Reading Markdown, links, colours of code, the rail, the search list | `tools/site_*.blood`, one subject in a file |
 | The first page, the demos, the games and their pictures | `tools/site_front.blood`, `tools/site_demos.blood`, `tools/site_pictures.blood` |
@@ -65,7 +65,7 @@ missing address, `404.html`, leads to the top of the host, as no relative link c
 The games are built and their pictures taken only when something that goes into them has changed; the pictures are kept in `dist/pictures`. The first time takes a few minutes. Without
 Chrome the site has no pictures, and says so.
 
-**The tower in the page.** Its canvas is not in a frame of its own, as it covers the first screen. Keys, the wheel and a finger that scrolls stay with the page, and a tap or a click
+**The pyramid in the page.** Its canvas is not in a frame of its own, as it is a part of the first screen. Keys, the wheel and a finger that scrolls stay with the page, and a tap or a click
 goes to the game: see [`rubra.web`](../pkg/web/README.md#in-a-page-with-words-of-its-own). It begins after the words are shown, not at all when the computer asks for less movement or less data,
 and rests while it is out of sight. Before it, and where it cannot run, a picture of it is there. A demo is played in a frame, which has the keys while it has the focus; Shift and Escape give them
 back.
@@ -74,7 +74,7 @@ back.
 
 `rubra lint` builds the pages without writing them: every link and anchor, one `h1`, a language, title and description on each, nothing loaded from elsewhere, the contrast of the colours, and the
 weight of the first page. `rubra check` also looks at the site in a Chrome without a window, which `rubra site --looked` does alone: no page is wider than a window of 360, 768 or 1280 dots, Tab reaches
-all that can be pressed in order and with an outline, no message in the console, the tower stands for 10 seconds and falls, by a mouse and by fingers, with WebGPU and WebGL 2, the page keeps its keys
+all that can be pressed in order and with an outline, no message in the console, the pyramid stands for 10 seconds and falls, by a mouse and by fingers, with WebGPU and WebGL 2, the page keeps its keys
 and its scrolling, and less movement keeps the scene still. The demos are not played there.
 
 ## When

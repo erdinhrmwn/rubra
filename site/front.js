@@ -1,7 +1,7 @@
-// The tower of the first page: when it begins, and what its buttons do. The game itself is tower/rubra.js.
+// The pyramid of the first page: when it begins, and what its buttons do. The game is pyramid/rubra.js.
 const scene = document.querySelector(".scene");
 const canvas = document.getElementById("game");
-const [push, again, stop] = [".push", ".again", ".stop"].map((name) => scene.querySelector(name));
+const [ball, again, stop] = [".throw", ".again", ".stop"].map((name) => scene.querySelector(name));
 const count = scene.querySelector(".count");
 const looks = scene.querySelector(".looks");
 const standing = scene.querySelector(".stands b");
@@ -21,7 +21,7 @@ function fail(why) {
     if (why?.detail) scene.querySelector(".failed").title = why.detail;
     scene.querySelector(".failed").hidden = false;
     count.textContent = "";
-    push.hidden = again.hidden = stop.hidden = looks.hidden = true;
+    ball.hidden = again.hidden = stop.hidden = looks.hidden = true;
 }
 
 function begin() {
@@ -31,7 +31,7 @@ function begin() {
     count.textContent = "loading";
     const game = document.createElement("script");
     game.type = "module";
-    game.src = "tower/rubra.js";
+    game.src = "pyramid/rubra.js";
     game.onerror = fail;
     document.body.append(game);
 }
@@ -43,24 +43,24 @@ canvas.addEventListener("rubra-title", (event) => {
     count.textContent = event.detail;
     standing.textContent = left;
     scene.classList.toggle("is-fallen", left < Number(scene.dataset.boxes));
-    push.hidden = again.hidden = looks.hidden = false;
+    ball.hidden = again.hidden = looks.hidden = false;
     // The title comes just before the first picture does.
     requestAnimationFrame(() => requestAnimationFrame(() => (scene.dataset.state = "running")));
 });
 canvas.addEventListener("rubra-failed", fail);
 
-for (const [button, key] of [[push, "KeyP"], [again, "KeyR"]]) {
+for (const [button, key] of [[ball, "KeyB"], [again, "KeyR"]]) {
     button.onclick = () => {
         if (isStopped) rest(false);
         send("rubra-key", key);
     };
 }
 stop.onclick = () => {
-    if (!isBegun || isStopped) document.dispatchEvent(new CustomEvent("tower-playing"));
+    if (!isBegun || isStopped) document.dispatchEvent(new CustomEvent("scene-playing"));
     if (isBegun) rest(!isStopped);
     else begin();
 };
-// Only one scene runs at a time: a game that is played puts the tower to rest.
+// Only one scene runs at a time: a game that is played puts the pyramid to rest.
 document.addEventListener("rubra-playing", () => {
     if (!isBegun || isStopped) return;
     rest(true);
