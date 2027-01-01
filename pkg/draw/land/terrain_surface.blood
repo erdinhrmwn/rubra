@@ -1,0 +1,166 @@
+/// Where the land is: how high, how steep, and where a ray comes down on it. It is reckoned on the triangles
+/// that are drawn at their finest, see terrain.blood.
+namespace rubra.draw
+
+/// Where a ray meets the land.
+@derive(Copy)
+pub struct LandHit { pub place: math.Vec3, pub normal: math.Vec3, pub distance: f32 }
+
+/// Where a point of the land is, as seen from its middle.
+priv fn point_of(terrain: Terrain, x: u64, z: u64) -> math.Vec3 {
+    vec(
+        (x.to_f32() - (terrain.across - 1).to_f32() / 2.0) * terrain.step.x,
+        terrain.heights[z * terrain.across + x],
+        (z.to_f32() - (terrain.down - 1).to_f32() / 2.0) * terrain.step.y,
+    )
+}
+
+/// The triangle of the land at `x` and `z`, or nothing beside the land and in a hole.
+priv fn triangle_at(terrain: Terrain, x: f32, z: f32) -> Option<[math.Vec3; 3]> {
+    if terrain.parts.is_empty() { return .None }
+    let along = (x - terrain.middle.x) / terrain.step.x + (terrain.across - 1).to_f32() / 2.0
+    let deep = (z - terrain.middle.z) / terrain.step.y + (terrain.down - 1).to_f32() / 2.0
+    if !(along >= 0.0 && deep >= 0.0) { return .None }
+    if along > (terrain.across - 1).to_f32() || deep > (terrain.down - 1).to_f32() { return .None }
+    let i = std.num.min(along.to_u64(), terrain.across - 2)
+    let k = std.num.min(deep.to_u64(), terrain.down - 2)
+    let is_first = deep - k.to_f32() >= along - i.to_f32()
+    let corners = half_of_square(terrain, i, k, is_first)
+    if corners.all({ one => one.is_finite() }) { .Some(corners) } else { .None }
+}
+
+/// A square is cut from the corner with the lowest numbers to the opposite one. The first half has the side
+/// with the lower `x`.
+priv fn half_of_square(terrain: Terrain, x: u64, z: u64, is_first: bool) -> [math.Vec3; 3] {
+    let (here, opposite) = (point_of(terrain, x, z), point_of(terrain, x + 1, z + 1))
+    if is_first { return [here, point_of(terrain, x, z + 1), opposite] }
+    [here, opposite, point_of(terrain, x + 1, z)]
+}
+
+/// How high the land is at `x` and `z`, or nothing beside it and in a hole.
+///
+///     let on_land = land.height_at(at.x, at.z) ?? 0.0
+pub fn Terrain.height_at(terrain: Terrain, x: f32, z: f32) -> Option<f32> {
+    let .Some(corners) = triangle_at(terrain, x, z) else { return .None }
+    let normal = way_out(corners)
+    let from = corners[0].add(terrain.middle)
+    // On the plane of the triangle, which is never upright.
+    .Some(from.y - (normal.x * (x - from.x) + normal.z * (z - from.z)) / normal.y)
+}
+
+/// Which way the land looks at `x` and `z`, or nothing beside it and in a hole.
+pub fn Terrain.normal_at(terrain: Terrain, x: f32, z: f32) -> Option<math.Vec3> {
+    if triangle_at(terrain, x, z) is .Some(corners) { .Some(way_out(corners)) } else { .None }
+}
+
+/// How steep the land is at `x` and `z`, in radians: 0 is level.
+pub fn Terrain.slope_at(terrain: Terrain, x: f32, z: f32) -> Option<f32> {
+    if terrain.normal_at(x, z) is .Some(normal) { .Some(
+        std.f32.acos(std.f32.min(normal.y, 1.0)),
+    ) } else { .None }
+}
+
+priv fn way_out(corners: [math.Vec3; 3]) -> math.Vec3 {
+    corners[1].sub(corners[0]).cross(corners[2].sub(corners[0])).normalize_or_zero()
+}
+
+/// Where a ray comes down on the land first, within `far` metres. From below it goes through.
+///
+///     let (from, along) = picture.eye.ray_through(mouse, window.wide, window.high)
+///     if land.ray(from, along, 500.0) is .Some(hit) { plant_at(hit.place) }
+pub fn Terrain.ray(terrain: Terrain, from: math.Vec3, along: math.Vec3, far: f32) -> Option<LandHit> {
+    let .Some(way) = along.try_normalize() else { return .None }
+    if terrain.parts.is_empty() { return .None }
+    let start = from.sub(terrain.middle)
+    let extent = terrain.extent()
+    let (low, high) = (extent.low.sub(terrain.middle), extent.high.sub(terrain.middle))
+    let .Some((enters, leaves)) = ray_in_box(start, way, low, high) else { return .None }
+    let most = std.f32.min(leaves, far)
+    if enters > most { return .None }
+
+    let at = start.add(way.scale(enters))
+    let first = point_of(terrain, 0, 0)
+    let x = square_along(at.x - first.x, terrain.step.x, terrain.across)
+    let z = square_along(at.z - first.z, terrain.step.y, terrain.down)
+    for _ in 0..terrain.across + terrain.down + 2 {
+        let found: Option<LandHit> = .None
+        for is_first in [true, false] {
+            let .Some(one) = ray_to_half(terrain, x, z, is_first, start, way) else { continue }
+            let is_behind = found is .Some(before) && before.distance <= one.distance
+            if one.distance <= most && !is_behind { found = .Some(one) }
+        }
+        if found is .Some(one) { return .Some(LandHit { place: one.place.add(terrain.middle), ..one }) }
+        // Whichever line between squares is crossed first says where it goes on.
+        let line_x = first.x + (if way.x > 0.0 { x + 1 } else { x }).to_f32() * terrain.step.x
+        let line_z = first.z + (if way.z > 0.0 { z + 1 } else { z }).to_f32() * terrain.step.y
+        let to_x = if way.x == 0.0 { std.f32.INFINITY } else { (line_x - start.x) / way.x }
+        let to_z = if way.z == 0.0 { std.f32.INFINITY } else { (line_z - start.z) / way.z }
+        if std.f32.min(to_x, to_z) > most { return .None }
+        if to_x <= to_z {
+            let .Some(next) = next_along(x, terrain.across, way.x) else { return .None }
+            x = next
+        } else {
+            let .Some(next) = next_along(z, terrain.down, way.z) else { return .None }
+            z = next
+        }
+    }
+    .None
+}
+
+priv fn square_along(away: f32, step: f32, points: u64) -> u64 {
+    std.f32.clamp(away / step, 0.0, (points - 2).to_f32()).to_u64()
+}
+
+/// The next square along a line of points, or nothing at the rim.
+priv fn next_along(at: u64, points: u64, way: f32) -> Option<u64> {
+    if way > 0.0 { return if at + 2 < points { .Some(at + 1) } else { .None } }
+    if at > 0 { .Some(at - 1) } else { .None }
+}
+
+/// From where and to where a ray is in a box, as distances.
+priv fn ray_in_box(from: math.Vec3, way: math.Vec3, low: math.Vec3, high: math.Vec3) -> Option<(f32, f32)> {
+    let (enters, leaves) = (0.0f32, std.f32.INFINITY)
+    let sides = [
+        (from.x, way.x, low.x, high.x)
+        (from.y, way.y, low.y, high.y)
+        (from.z, way.z, low.z, high.z)
+    ]
+    for (at, along, least, most) in sides {
+        if along == 0.0 {
+            if at < least || at > most { return .None }
+            continue
+        }
+        let (a, b) = ((least - at) / along, (most - at) / along)
+        enters = std.f32.max(enters, std.f32.min(a, b))
+        leaves = std.f32.min(leaves, std.f32.max(a, b))
+    }
+    // A flat land has no height, and numbers are rounded.
+    if enters > leaves + 0.001 { .None } else { .Some((enters, leaves + 0.001)) }
+}
+
+/// Where a ray meets one half of a square from above.
+priv fn ray_to_half(
+    terrain: Terrain,
+    x: u64,
+    z: u64,
+    is_first: bool,
+    from: math.Vec3,
+    way: math.Vec3,
+) -> Option<LandHit> {
+    let corners = half_of_square(terrain, x, z, is_first)
+    let normal = way_out(corners)
+    let down = normal.dot(way)
+    if !(down < 0.0) { return .None }
+    let distance = normal.dot(corners[0].sub(from)) / down
+    if !(distance >= 0.0) { return .None }
+    let place = from.add(way.scale(distance))
+    // A ray along an edge must not slip through between both sides.
+    let room = -0.0001 * terrain.step.x * terrain.step.y
+    for k in 0..3u64 {
+        let (a, b) = (corners[k], corners[(k + 1) % 3])
+        // From above: which side of the edge the place is on.
+        let side = (b.z - a.z) * (place.x - a.x) - (b.x - a.x) * (place.z - a.z)
+        if side < room { return .None }
+    }
+    .Some(LandHit { place, normal, distance })
+}

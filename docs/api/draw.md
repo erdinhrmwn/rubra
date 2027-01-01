@@ -1092,15 +1092,6 @@ pub struct Terrain {
 
 Land from heights. `Terrain.of_heights`, `of_picture` and `flat` make one, and `draw` shows it.
 
-## LandHit
-
-```blood
-@derive(Copy)
-pub struct LandHit { pub place: math.Vec3, pub normal: math.Vec3, pub distance: f32 }
-```
-
-Where a ray meets the land.
-
 ## Terrain.of_heights
 
 ```blood
@@ -1186,6 +1177,59 @@ pub fn Terrain.extent(terrain: Terrain) -> rubra.model.Extent
 
 A box around all of the land.
 
+## Terrain.draw
+
+```blood
+pub fn Terrain.draw(
+    mut terrain: Terrain,
+    mut picture: Picture,
+    material: MaterialId = PLAIN,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    dots_high: f32 = 1080.0,
+) requires material.index.to_u64() < picture.materials.len()
+```
+
+Draws the land in this frame. What is far away is shown with fewer triangles, and what nobody sees is left
+out. Pictures of the material are as large as a metre, unless its `scale` says something else.
+
+`dots_high` is how high the picture is in dots.
+
+## Terrain.leave
+
+```blood
+pub fn Terrain.leave(mut terrain: Terrain, mut picture: Picture)
+```
+
+Lets go of what the picture keeps of the land. Drawing it makes that again.
+
+## Terrain.change
+
+```blood
+pub fn Terrain.change(
+    mut terrain: Terrain,
+    around: math.Vec3,
+    radius: f32,
+    height: (math.Vec3, f32) -> f32,
+) requires radius > 0.0
+```
+
+Changes the land around a place, such as for a crater. `height` gets a point of the land in the world, and
+how far out it is, from 0 in the middle to 1 at the rim, and says how high it is from now on. Only the
+parts around it are made anew.
+
+```blood
+land.change(hit.place, 3.0, { at, out => at.y - 0.5 * (1.0 - out * out) })
+```
+
+## LandHit
+
+```blood
+@derive(Copy)
+pub struct LandHit { pub place: math.Vec3, pub normal: math.Vec3, pub distance: f32 }
+```
+
+Where a ray meets the land.
+
 ## Terrain.height_at
 
 ```blood
@@ -1226,50 +1270,6 @@ Where a ray comes down on the land first, within `far` metres. From below it goe
 let (from, along) = picture.eye.ray_through(mouse, window.wide, window.high)
 if land.ray(from, along, 500.0) is .Some(hit) { plant_at(hit.place) }
 ```
-
-## Terrain.change
-
-```blood
-pub fn Terrain.change(
-    mut terrain: Terrain,
-    around: math.Vec3,
-    radius: f32,
-    height: (math.Vec3, f32) -> f32,
-) requires radius > 0.0
-```
-
-Changes the land around a place, such as for a crater. `height` gets a point of the land in the world, and
-how far out it is, from 0 in the middle to 1 at the rim, and says how high it is from now on. Only the
-parts around it are made anew.
-
-```blood
-land.change(hit.place, 3.0, { at, out => at.y - 0.5 * (1.0 - out * out) })
-```
-
-## Terrain.draw
-
-```blood
-pub fn Terrain.draw(
-    mut terrain: Terrain,
-    mut picture: Picture,
-    material: MaterialId = PLAIN,
-    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
-    dots_high: f32 = 1080.0,
-) requires material.index.to_u64() < picture.materials.len()
-```
-
-Draws the land in this frame. What is far away is shown with fewer triangles, and what nobody sees is left
-out. Pictures of the material are as large as a metre, unless its `scale` says something else.
-
-`dots_high` is how high the picture is in dots.
-
-## Terrain.leave
-
-```blood
-pub fn Terrain.leave(mut terrain: Terrain, mut picture: Picture)
-```
-
-Lets go of what the picture keeps of the land. Drawing it makes that again.
 
 ## ShadowView
 
