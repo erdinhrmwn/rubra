@@ -2,6 +2,124 @@
 /// the way. contact_patches.blood keeps what is found.
 namespace rubra.physics
 
+/// Finds out how the two of a pair touch, unless that is known well enough. Returns whether it had to look.
+priv fn meet(mut world: World, at: u64, seconds: f32) -> bool {
+    let pair = world.pairs[at]
+    if !may_have_changed(world, pair, seconds) { return false }
+    if pair.has_pieces {
+        meet_pieces(mut world, at, seconds)
+        return true
+    }
+    if still_holds(world, pair) {
+        note_same(mut world, pair)
+        return false
+    }
+    let (found, when) = look_closely(world, pair, seconds)
+    take_in_touch(mut world, at, found, when)
+    true
+}
+
+/// Whether the two of a pair may touch otherwise than after the last step, as far as that is known without
+/// looking at them.
+///
+/// It and the next two are put where they are used, as most pairs end here and a call costs more than they.
+@inline(always)
+priv fn may_have_changed(world: World, pair: Pair, seconds: f32) -> bool {
+    if pair.is_visit { return false }
+    let (a, b) = (pair.a.to_u64(), pair.b.to_u64())
+    // Nothing changed between two that rest, and they still hold each other up. Two that were never looked at
+    // are new to each other: something may have been put into one that sleeps.
+    let is_new = pair.patch == NONE && pair.apart_until == 0.0
+    if !is_new && !world.moves[a] && !world.moves[b] { return false }
+    if pair.patch != NONE { return true }
+    if world.states[a].way_ahead + world.states[b].way_ahead < pair.apart_until { return false }
+    pair.memory == NONE || !keeps_apart(world, pair, seconds)
+}
+
+/// Whether what is known about how two touch is still true.
+@inline(always)
+priv fn still_holds(world: World, pair: Pair) -> bool {
+    if pair.patch == NONE { return false }
+    let (a, b) = (pair.a.to_u64(), pair.b.to_u64())
+    let patch: view ContactPatch = world.contact_patches[pair.patch.to_u64()]
+    let is_same = patch.epoch_a == world.states[a].epoch && patch.epoch_b == world.states[b].epoch
+    is_same || !pair.has_pieces && still_fits(world, patch)
+}
+
+@inline(always)
+priv fn note_same(mut world: World, pair: Pair) {
+    let (a, b) = (pair.a.to_u64(), pair.b.to_u64())
+    world.contact_patches[pair.patch.to_u64()].epoch_a = world.states[a].epoch
+    world.contact_patches[pair.patch.to_u64()].epoch_b = world.states[b].epoch
+    poke(mut world, a, b)
+}
+
+/// How two single shapes touch, and after how many seconds.
+priv fn look_closely(world: World, pair: Pair, seconds: f32) -> (Touch, f32) {
+    let (a, b) = (pair.a.to_u64(), pair.b.to_u64())
+    let (one_pose, two_pose): (view Pose, view Pose) = (world.states[a].pose, world.states[b].pose)
+    find_touch(world, a, NONE, one_pose, b, NONE, two_pose, pair.patch, way_before(world, pair), seconds)
+}
+
+/// Gives a pair the patch of what was seen, or takes the one away that it had.
+priv fn take_in_touch(mut world: World, at: u64, found: Touch, when: f32) {
+    let pair = world.pairs[at]
+    let (a, b) = (pair.a.to_u64(), pair.b.to_u64())
+    let ways = world.states[a].way + world.states[b].way
+    if found.count == 0 || slips_through(world, a, b, found) {
+        let apart = if found.count == 0 { found.apart } else { 0.0 }
+        part(mut world, pair.patch)
+        world.pairs[at].patch = NONE
+        world.pairs[at].apart_until = ways + apart.to_f64()
+        if pair.memory != NONE { remember_apart(mut world, at, apart, found.normal) }
+        return
+    }
+    let patch = patch_of(world, a, NONE, b, NONE, found, when)
+    if pair.patch != NONE {
+        let old: view ContactPatch = world.contact_patches[pair.patch.to_u64()]
+        remember(mut patch, old)
+        // How many spots there are does not matter to who sits where.
+        world.contact_patches[pair.patch.to_u64()] = patch
+    } else {
+        world.pairs[at].patch = keep_contact_patch(mut world, patch)
+        world.is_ordered = false
+    }
+    poke(mut world, a, b)
+}
+
+/// Keeps how far two bodies are apart, for `keeps_apart`.
+priv fn remember_apart(mut world: World, at: u64, apart: f32, way: math.Vec3) {
+    let (a, b) = (world.pairs[at].a.to_u64(), world.pairs[at].b.to_u64())
+    world.memories[world.pairs[at].memory.to_u64()] = Memory {
+        place: world.states[b].middle.sub(world.states[a].middle)
+        way
+        apart
+        turned: world.states[a].turned + world.states[b].turned
+    }
+}
+
+/// The direction from the first to the second when they were last looked at, or nothing.
+@inline(always)
+priv fn way_before(world: World, pair: Pair) -> math.Vec3 {
+    if pair.memory == NONE { math.Vec3.ZERO } else { world.memories[pair.memory.to_u64()].way }
+}
+
+/// Whether two bodies have not moved against each other since they were last looked at by as much as they
+/// were apart then, and will not in this step.
+@inline
+priv fn keeps_apart(world: World, pair: Pair, seconds: f32) -> bool {
+    let before: view Memory = world.memories[pair.memory.to_u64()]
+    if before.apart <= 0.0 { return false }
+    let (a, b) = (pair.a.to_u64(), pair.b.to_u64())
+    let (one, two): (view State, view State) = (world.states[a], world.states[b])
+    let moved = two.middle.sub(one.middle).distance(before.place)
+    let turned = (one.turned + two.turned - before.turned).to_f32()
+    let (mine, theirs) = (world.bodies[a].velocity, world.bodies[b].velocity)
+    // All that they may do in this step but for going where they go together.
+    let ahead = ways_ahead(world, a, b) - (mine.length() + theirs.length() - mine.distance(theirs)) * seconds
+    moved + turned + ahead < before.apart
+}
+
 /// Whether two flat sides that rest on several spots lie almost as they did when those were found. Then the
 /// spots, the normal and the arms stay as they were, and only the gaps are measured anew.
 ///
