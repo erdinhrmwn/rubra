@@ -428,6 +428,27 @@ again. The delta is how much longer the rival takes; below 10% it is close to a 
 
 What was not compared: runners, and many threads, which Rubra does not use yet.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`world.blood`](world.blood): what a world keeps, and how bodies go into it and out of it.
+2. [`bodies.blood`](bodies.blood): what a body is.
+3. [`steps.blood`](steps.blood): what happens in one step, from top to bottom.
+4. [`looking/pairs.blood`](looking/pairs.blood): how pieces that are near each other are found.
+5. [`touch/contact_patches.blood`](touch/contact_patches.blood): what is kept of two pieces that touch.
+6. [`solving/solver.blood`](solving/solver.blood): the loop that pushes them apart.
+
+The folders:
+
+- [`shapes/`](shapes/): what solid things look like, and ground of lines and tiles.
+- [`touch/`](touch/): where two shapes touch, and who met.
+- [`looking/`](looking/): rays, searches, moving a shape, and who is near whom.
+- [`solving/`](solving/): the pushes of each step, four at a time, and sleep.
+- [`joints/`](joints/): what holds two bodies together.
+- [`runner/`](runner/): somebody who runs, jumps and slides along walls.
+- [`snapshots/`](snapshots/): a world as bytes, and back.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), and `math` of Blood's own packages.

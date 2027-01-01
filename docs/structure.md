@@ -65,10 +65,11 @@ A function of more than 60 lines is divided into steps, but for these:
 
 | Function | Why it stays in one piece |
 |---|---|
-| `World.new` in `physics` | one line for each field, with what it begins as |
+| `World.new` in `physics` and `physics2d` | one line for each field, with what it begins as |
 | `Limbs.person` | the list of the sizes of a body |
-| `lay_out` in `physics` | what it works out all goes into one batch, and it is the busiest part of the beginning of a step |
+| `lay_out` in `physics` and `physics2d` | what it works out all goes into one batch, and it is the busiest part of the beginning of a step |
 | `hold_wheel` in `physics` | the forces on one wheel, each from the one before |
+| `patch_of` in `physics2d` | most of it says what each field of a new patch is |
 | `widest_edges` in `physics` | one loop over all pairs of edges, which is on the way of every two hulls that touch |
 
 ## One package cannot hand on another
