@@ -15,16 +15,16 @@ A complete game engine for 2D and 3D, made of small packages in pure [Blood](htt
 
 ## Begin
 
-You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.28, and Apple's command line tools. In a terminal, once:
+You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.30, and Apple's command line tools. In a terminal, once:
 
 ```bash
 git clone https://github.com/erdinhrmwn/rubra
 cd rubra
-blood toolchain install 0.0.28
-BLOOD_TOOLCHAIN=0.0.28 blood build tools.main -o rubra && ./rubra install
+blood toolchain install 0.0.30
+BLOOD_TOOLCHAIN=0.0.30 blood build tools.main -o rubra && ./rubra install
 ```
 
-Rubra is made for Blood 0.0.28, and a newer Blood refuses it. So the third line gets that version when you do not have it, and `BLOOD_TOOLCHAIN=0.0.28` in front of the fourth says to take it. `rubra` does the same from then on.
+Rubra is made for Blood 0.0.30, and a newer Blood can refuse it. So the third line gets that version when you do not have it, and `BLOOD_TOOLCHAIN=0.0.30` in front of the fourth says to take it. `rubra` does the same from then on.
 
 Apple's tools come with `xcode-select --install`. The last command makes a link to `rubra` in `~/.local/bin`. When your shell does not look there, write `./rubra` in the folder `rubra` instead.
 

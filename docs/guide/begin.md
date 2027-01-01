@@ -2,7 +2,7 @@
 
 At the end of this page you have a game of your own: somebody runs over green ground and jumps onto a block, with a first menu, a pause and settings. And you have changed it.
 
-You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.28, and Apple's command line tools. For those run `xcode-select --install`.
+You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.30, and Apple's command line tools. For those run `xcode-select --install`.
 
 ## Begin a game
 
@@ -11,11 +11,11 @@ Fetch Rubra and build its command, once:
 ```bash
 git clone https://github.com/erdinhrmwn/rubra
 cd rubra
-blood toolchain install 0.0.28
-BLOOD_TOOLCHAIN=0.0.28 blood build tools.main -o rubra && ./rubra install
+blood toolchain install 0.0.30
+BLOOD_TOOLCHAIN=0.0.30 blood build tools.main -o rubra && ./rubra install
 ```
 
-Rubra is made for Blood 0.0.28. `blood toolchain install 0.0.28` gets it when you do not have it, and `BLOOD_TOOLCHAIN=0.0.28` takes it when yours is newer.
+Rubra is made for Blood 0.0.30. `blood toolchain install 0.0.30` gets it when you do not have it, and `BLOOD_TOOLCHAIN=0.0.30` takes it when yours is newer.
 
 That makes the command `rubra`. Now begin a game, and play it:
 ```bash
