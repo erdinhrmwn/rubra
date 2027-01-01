@@ -2,7 +2,7 @@
 
 What Rubra can be used for, and when. Each milestone is made of stages, whose content and tests are in [ROADMAP.md](ROADMAP.md).
 
-**Now:** stages 0 to 9, 14, 16, 18 and 19 are built. Whole games can be made for a Mac and for browsers, played, and given to others.
+**Now:** stages 0 to 9, 12, 14, 16, 18 and 19 are built. Whole games can be made for a Mac and for browsers, played, and given to others.
 
 - **There:** the command `rubra`; the comparison with the rivals in `bench/`; `rubra.core`, `rubra.physics` and `rubra.character`; pictures with `rubra.shader`, `rubra.draw` and
   `rubra.metal`, and the same ones on the CPU with `rubra.headless`; models with `rubra.model`, whose figures bend on the card and walk without sliding feet; flat pictures, text and effects with `rubra.draw2d`, and flat physics with joints and runners
@@ -23,15 +23,15 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **Ways:** over grids and over maps made from any triangles, for one or for a crowd whose members keep clear of each other, and flocks.
 - **Flat figures and light:** figures with bones that bend, change clothes, reach and turn, and lamps in a flat world with shadows behind walls, tiles and bodies, and bumpy pictures.
 - **Large worlds:** squares of land that come and go without a loading screen, far things as one light mesh, grass, day and weather, people who go on with their day far away, and saved games in parts, shown by [the island](examples/island/README.md).
-- **Next:** stage 12, the website. Then 20, which puts the whole code in order and makes large heaps that fall over faster. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
+- **Next:** stage 20, which puts the whole code in order and makes large heaps that fall over faster. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
 | 1. It stands | 0, 1 | The towers and pyramids of `bench` stay up, in less time than in the fastest rival there, on one thread | done |
 | 2. A game on the Mac | 2 to 6a | The game "Collect the Balls", in few lines | done |
 | 3. The same game in a browser | 7 | It plays there without a change to the game | done |
-| 4. All that a game needs | 6b, 6c, 8a to 8c, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 18 | not begun |
-| 5. For everyone to see | 12 | The website, with games that run in it. It comes after milestone 10 | not begun |
+| 4. All that a game needs | 6b, 6c, 8a to 8c, 9 | Every line of [PARITY.md](PARITY.md) is ticked but those of stages 10 to 18 | done |
+| 5. For everyone to see | 12 | The website, with games that run in it | done |
 | 6. Other systems | 10, 11 | The demo runs on real Linux and Windows machines, and on real phones | not begun |
 | 7. Made by sight, and given away | 13 to 15 | A level made in the editor, in an `.app` that opens on another Mac. Stage 14 comes first, for the large world | not begun |
 | 8. Flat games for phones | 16, 17 | A flat game with figures that bend, on a real phone, with something to buy in it | not begun |
@@ -83,10 +83,12 @@ The first release, `0.1.0-alpha.1`, comes with the website in stage 12. One scen
   this stage touched, and the times of `models.blood`, which were not measured again. Known to be slow or weak: 4,000 boxes that fall over (3.6 ms a step, 1.8 in the rival); four threads, which
   gain nothing below 2,500 patches of touch and 1.4 times with 4,000 boxes; the hall in a browser, 6% slower than on 30 December with WebGPU, which was not looked into; the first run of a program on a computer (239 ms for the first
   picture of the island, and 86 to 330 ms once at each change of scene of the tour); up to 26 ms that the game waits for a long crossfade of MP3; a cloth of 5,000 points (4.7 ms a step); and many large flat lamps (64 take the card 7 ms)
+- [x] 12. Website: 2 January 2027, the commits after `3a27e42`, together with the first release, `0.1.0-alpha.1`. `rubra site` makes 90 pages from what the repository says, and `rubra check` looks at all of them in Chrome: three widths, the keyboard,
+  the pyramid by mouse and by fingers, with WebGPU and WebGL 2. On the way ragdolls that never rested and things that went through the ground were found and mended, and Blood was raised to 0.0.30. Not tested: a real phone, Safari and Firefox, and a screen
+  reader. Known to be weak: of the games on it only Breakout can be played with a finger
 
 Next, in this order:
 
-- [ ] 12. Website
 - [ ] 20. Tidy and easy to read, and `better.rubble`
 
 When Erdin says so:
