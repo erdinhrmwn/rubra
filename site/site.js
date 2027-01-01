@@ -3,7 +3,7 @@ for (const button of document.querySelectorAll(".code button")) {
     if (!navigator.clipboard) break;
     button.hidden = false;
     button.onclick = async () => {
-        await navigator.clipboard.writeText(button.nextElementSibling.textContent);
+        await navigator.clipboard.writeText(button.previousElementSibling.textContent);
         button.textContent = "Copied";
         setTimeout(() => (button.textContent = "Copy"), 2000);
     };

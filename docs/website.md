@@ -13,7 +13,7 @@ What the website of Rubra will be.
 | Page | What | Where it comes from |
 |---|---|---|
 | `/` | a scene drawn by Rubra itself, to touch and turn; how to begin; how fast; what is in it | written for the site |
-| `/docs/` | the guide | `docs/guide/` |
+| `/docs/` | the guide, and how the files of levels are written | `docs/guide/`, `docs/levels.md` |
 | `/packages/NAME/` | one page for each package | `pkg/NAME/README.md` |
 | `/api/NAME/` | its functions, with search | `docs/api/` |
 | `/demos/` | games and scenes that run in the page, each with its source | `examples/`, built for the web |
@@ -21,6 +21,8 @@ What the website of Rubra will be.
 | `/progress/` | how far it is | `MILESTONES.md` and `PARITY.md` |
 | `/changelog/` | what changed. It comes with the first version, as `CHANGELOG.md` does | `CHANGELOG.md` |
 | `/llms.txt`, `/llms-full.txt` | the same for agents | made from all of the above |
+
+**What is for those who work on the repository stays away**, such as the stage from which something is there. One file, `tools/site_left_out.blood`, says what that is.
 
 **Nothing is written twice.** What the repository says is where the site takes it from. Only the first page has words of its own. A number on the site is read from the table in which it stands, with
 its date and machine, and when that table no longer has it the site is not built.
@@ -52,7 +54,8 @@ The visual design itself is in [site/DESIGN.md](../site/DESIGN.md). It begins fr
 ## How it is made
 
 Plain files, written into `dist/site` by the one command from Markdown and a few templates in `site/`. That keeps to the rule that everything is Blood; `md` and `html` are packages of Blood. The
-scene and the demos are the games that `rubra.web` builds. It can lie on any host for plain files.
+scene and the demos are the games that `rubra.web` builds. It can lie on any host for plain files, in any folder of it. Only the page for a
+missing address, `404.html`, leads to the top of the host, as no relative link can be right there: a site that lies in a folder needs its own.
 
 ## When
 
