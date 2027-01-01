@@ -29,22 +29,18 @@ its date and machine, and when that table no longer has it the site is not built
 
 ## How it looks
 
-- nearly black ground (`#0a0a0a`), off-white ink (`#e8e6e1`), greys, thin rules (`#242421`) in place of boxes and shadows
-- one red, `#dc1f3a`. The name means red, so it may cover a whole surface
-- narrow headings; code and small labels in a monospaced face
-- about 1,200 pixels wide, with a rail of 250 pixels for headings
-- **The first screen is a game:** a tower of 40 boxes that stands, and that anyone may knock over. It says what no sentence can.
-- the name, one sentence, and a box to copy the command from, for a person or for an agent
-- bars that show how far rivals are apart, soon after that
-- **A name and a sign of its own,** and its own words, pictures and style sheet
-- It credits Blood, which it is written in.
+As one of the family of sites about Blood, with a name, a sign, words, scenes and a style sheet of its own. [site/DESIGN.md](../site/DESIGN.md) says how.
 
-The visual design itself is in [site/DESIGN.md](../site/DESIGN.md). It begins from this page.
+- **The first screen has a game in it:** a tower of 40 boxes that stands, and that anyone may knock over, drawn by Rubra in dots. It says what no sentence can.
+- the name, one sentence, and a box to copy from, for a person or for an agent
+- bars that show how far rivals are apart, soon after that
+- then one section for each thing that matters, with something to try in it
+- It credits Blood, which it is written in.
 
 ## What it has to keep to
 
-- **Readable:** text has a contrast of 4.5 to 1 at least. `#dc1f3a` on `#0a0a0a` has 4.05, which is enough for large type and not for text. Small red text takes a brighter one, such as
-  `#f43250` with 5.11. Greys darker than `#8a8a8a` are for decoration.
+- **Readable:** text has a contrast of 4.5 to 1 at least. The red `#e84252` has that on
+  `#0a0a0a`, and words of that black have it on the red. Greys darker than `#8a8a8a` are for decoration.
 - **For everyone:** all of it works with the keyboard, and stands still for those who asked their computer for less movement. The scene on the first page has a button to stop it, and a picture in
   its place where it cannot run.
 - **Light:** the words are there before any script. The first page has at most 100 KB before the scene, which loads after it. Fonts are kept on the site, with their licences.
