@@ -1,0 +1,210 @@
+/// Which contacts are worked on together, four at a time and in which order.
+namespace rubra.physics2d
+
+/// A body can sit in this many batches that still have room. Patches beyond that get a batch of their own.
+priv const MOST_OPEN: u64 = 63
+/// Which of them are for patches of one spot, and which for those of two.
+priv const FOR_ONE: u64 = 0xFFFF_FFFF_0000_0000
+priv const FOR_TWO: u64 = 0x8000_0000_FFFF_FFFF
+
+/// Up to four patches that share no loose body, and which of the open batches this was.
+@derive(Copy)
+priv struct OpenBatch { contact_patches: [u32; 4], count: u64, column: u64 }
+
+/// What is in a batch of its own comes after all others.
+priv const NO_COLUMN: u64 = 64
+
+priv const NO_OPEN_BATCH: OpenBatch = OpenBatch { contact_patches: [0; 4], count: 0, column: 0 }
+
+/// Decides which patches are worked on together, for all of them at once. That is done when somebody wakes or
+/// falls asleep, and when many have come or gone.
+///
+/// Each goes into the first open batch in which neither of its loose bodies sits. A batch that is full is
+/// closed, and another one opens in its place. So patches stay nearly in the order of their pairs.
+priv fn order_contacts(mut world: World) {
+    world.is_ordered = true
+    world.order_changes = 0
+    world.newcomers.clear()
+    world.contact_order.clear()
+    world.taken.clear()
+    for _ in 0..world.bodies.len() { world.taken.push(0) }
+    let open: [OpenBatch; 64] = [NO_OPEN_BATCH; 64]
+    let used: u64 = 0
+    let count = gather_joint_pushes(world.pairs, mut world.holding)
+    for i in 0..count {
+        let pair: view Pair = world.pairs[world.holding[i].to_u64()]
+        let (a, b) = bodies_of(pair)
+        let (a_goes, b_goes) = (world.tracks[a].is_loose, world.tracks[b].is_loose)
+        // Two that sleep, or one that sleeps on the ground.
+        if !(a_goes && world.moves[a]) && !(b_goes && world.moves[b]) { continue }
+        let barred = (if a_goes { world.taken[a] } else { 0 }) | (if b_goes { world.taken[b] } else { 0 })
+        // Those of one spot go together, as four of them take half the time.
+        let at = std.u64.trailing_zeros(~barred & (if pair.is_one { FOR_ONE } else { FOR_TWO }))
+        if at >= MOST_OPEN {
+            world.contact_order.push(
+                OpenBatch { contact_patches: [pair.patch, 0, 0, 0], count: 1, column: NO_COLUMN },
+            )
+            continue
+        }
+        let bit = 1u64 << at
+        if a_goes { world.taken[a] = world.taken[a] | bit }
+        if b_goes { world.taken[b] = world.taken[b] | bit }
+        used = std.num.max(used, at + 1)
+        open[at].contact_patches[open[at].count] = pair.patch
+        open[at].count += 1
+        open[at].column = at
+        if open[at].count < 4 { continue }
+        world.contact_order.push(open[at])
+        for patch in open[at].contact_patches {
+            let done: view ContactPatch = world.contact_patches[patch.to_u64()]
+            world.taken[done.a.to_u64()] = world.taken[done.a.to_u64()] & ~bit
+            world.taken[done.b.to_u64()] = world.taken[done.b.to_u64()] & ~bit
+        }
+        open[at] = NO_OPEN_BATCH
+    }
+    for at in 0..used {
+        if open[at].count > 0 { world.contact_order.push(open[at]) }
+    }
+    spread_out(mut world.contact_order)
+    note_places(mut world)
+}
+
+/// Writes down where each patch sits, and which batches have room.
+priv fn note_places(mut world: World) {
+    keep_ready(mut world.roomy, world.contact_order.len())
+    world.roomy.clear()
+    world.place_of.clear()
+    for _ in 0..world.contact_patches.len() { world.place_of.push(NONE) }
+    for i in 0..world.contact_order.len() {
+        let contact_patches = world.contact_order[i].contact_patches
+        for k in 0..4 {
+            if contact_patches[k] != 0 { world.place_of[contact_patches[k].to_u64()] = (i * 4 + k).to_u32() }
+        }
+        if world.contact_order[i].count < 4 { world.roomy.push(i.to_u32()) }
+    }
+}
+
+/// Finds places for the patches that came since the last step. All others stay where they are, so their
+/// batches are as good as before. That makes the order worse with time, and after enough of such changes
+/// all are placed anew.
+priv fn place_newcomers(mut world: World) {
+    while world.place_of.len() < world.contact_patches.len() { world.place_of.push(NONE) }
+    for i in 0..world.newcomers.len() {
+        let patch = world.newcomers[i]
+        if does_move(world, patch) { place_contact(mut world, patch) }
+    }
+    world.newcomers.clear()
+}
+
+/// Whether a patch holds a loose body that is awake. Two that sleep, or one that sleeps on the ground, need
+/// no place.
+priv fn does_move(world: World, patch: u32) -> bool {
+    let (a, b) = (
+        world.contact_patches[patch.to_u64()].a.to_u64(),
+        world.contact_patches[patch.to_u64()].b.to_u64(),
+    )
+    world.moves[a] && world.tracks[a].is_loose || world.moves[b] && world.tracks[b].is_loose
+}
+
+/// So many batches with room are looked at before a new one is opened.
+priv const MOST_LOOKED_AT: u64 = 8
+
+priv fn place_contact(mut world: World, patch: u32) {
+    let is_one = world.contact_patches[patch.to_u64()].count == 1
+    let count = world.roomy.len()
+    for i in 0..std.num.min(count, MOST_LOOKED_AT) {
+        let at = world.roomy[count - 1 - i].to_u64()
+        if is_for_one(world.contact_order[at]) != is_one || !has_room(
+            world,
+            world.contact_order[at],
+            patch,
+        ) { continue }
+        let k: u64 = 0
+        while world.contact_order[at].contact_patches[k] != 0 { k += 1 }
+        world.contact_order[at].contact_patches[k] = patch
+        world.contact_order[at].count += 1
+        world.place_of[patch.to_u64()] = (at * 4 + k).to_u32()
+        if world.contact_order[at].count == 4 {
+            world.roomy.swap(count - 1 - i, count - 1)
+            world.roomy.truncate(count - 1)
+        }
+        return
+    }
+    world.place_of[patch.to_u64()] = (world.contact_order.len() * 4).to_u32()
+    keep_ready(mut world.roomy, world.contact_order.len() + 1)
+    world.roomy.push(world.contact_order.len().to_u32())
+    let column: u64 = if is_one { FIRST_FOR_ONE } else { 0 }
+    world.contact_order.push(OpenBatch { contact_patches: [patch, 0, 0, 0], count: 1, column })
+}
+
+priv const FIRST_FOR_ONE: u64 = 32
+
+priv fn is_for_one(
+    contact_order: OpenBatch,
+) -> bool { contact_order.column >= FIRST_FOR_ONE && contact_order.column < MOST_OPEN }
+
+/// Whether no loose body of a patch sits in a batch already.
+priv fn has_room(world: World, contact_order: OpenBatch, patch: u32) -> bool {
+    let (a, b) = (world.contact_patches[patch.to_u64()].a, world.contact_patches[patch.to_u64()].b)
+    for other in contact_order.contact_patches {
+        if other == 0 { continue }
+        let (c, d) = (world.contact_patches[other.to_u64()].a, world.contact_patches[other.to_u64()].b)
+        if (a == c || a == d) && world.tracks[a.to_u64()].is_loose { return false }
+        if (b == c || b == d) && world.tracks[b.to_u64()].is_loose { return false }
+    }
+    true
+}
+
+/// Leaves the place of a patch empty that is about to go.
+priv fn leave_place(mut world: World, patch: u32) {
+    if !world.is_ordered || patch.to_u64() >= world.place_of.len() { return }
+    let place = world.place_of[patch.to_u64()]
+    if place == NONE { return }
+    let (at, k) = (place.to_u64() / 4, place.to_u64() % 4)
+    world.place_of[patch.to_u64()] = NONE
+    world.contact_order[at].contact_patches[k] = 0
+    world.contact_order[at].count -= 1
+    if world.contact_order[at].count == 3 { world.roomy.push(at.to_u32()) }
+    count_change(mut world)
+}
+
+/// All are placed anew after as many changes as this part of all patches.
+priv const CHANGED_PART: u64 = 4
+
+priv fn count_change(mut world: World) {
+    world.order_changes += 1
+    if world.order_changes > world.contact_order.len() * 4 / CHANGED_PART { world.is_ordered = false }
+}
+
+/// Lists all pairs that have a patch. Whether one has is as good as thrown with dice, so nothing waits here
+/// to know it: each is written down, and the next one over it when it was none.
+priv fn gather_joint_pushes(pairs: [Pair], mut holding: Vec<u32>) -> u64 {
+    while holding.len() < pairs.len { holding.push(0) }
+    let count: u64 = 0
+    for i in 0..pairs.len {
+        holding[count] = i.to_u32()
+        count += if pairs[i].patch == NONE { 0u64 } else { 1 }
+    }
+    count
+}
+
+/// Within so many batches those of the same column go together. Longer ones bring nothing more, and tear
+/// contacts apart that push on the same bodies.
+priv const SPREAD: u64 = 16
+
+/// Orders batches so that one after the other seldom share a body, as the later one would have to wait until
+/// the first has put back its speeds. Those of one column have most often been filled along a row.
+priv fn spread_out(mut contact_order: Vec<OpenBatch>) {
+    let begin: u64 = 0
+    while begin < contact_order.len() {
+        let end = std.num.min(begin + SPREAD, contact_order.len())
+        for i in begin + 1..end {
+            let k = i
+            while k > begin && contact_order[k - 1].column > contact_order[k].column {
+                contact_order.swap(k - 1, k)
+                k -= 1
+            }
+        }
+        begin = end
+    }
+}

@@ -1,0 +1,90 @@
+/// Writes down which contacts are worked on together, and reads it again. The order in which they are decides
+/// the last digits, and since when each has its place cannot be worked out from anything else.
+namespace rubra.physics2d
+
+priv fn write_contact_order(mut snapshot: SnapshotBytes, world: World) {
+    let is_ordered = world.is_ordered
+    snapshot_bool(mut snapshot, mut is_ordered)
+    if !is_ordered { return }
+    let changes = world.order_changes
+    snapshot_u64(mut snapshot, mut changes)
+    let _ = snapshot_count(mut snapshot, world.contact_order.len(), PLACES_SIZE)
+    for i in 0..world.contact_order.len() {
+        let contact_order = world.contact_order[i]
+        snapshot_contact_order(mut snapshot, mut contact_order)
+    }
+    write_slots(mut snapshot, world.roomy)
+}
+
+/// So many bytes four places take.
+priv const PLACES_SIZE: u64 = 24
+
+priv fn snapshot_contact_order(mut snapshot: SnapshotBytes, mut contact_order: OpenBatch) {
+    for k in 0..4 { snapshot_u32(mut snapshot, mut contact_order.contact_patches[k]) }
+    snapshot_u64(mut snapshot, mut contact_order.column)
+}
+
+/// `is_there` says which patches there are.
+priv fn read_contact_order(mut snapshot: SnapshotBytes, mut world: World, is_there: Vec<bool>) {
+    let is_ordered = false
+    snapshot_bool(mut snapshot, mut is_ordered)
+    // What was read before may have waked somebody, which asks for new places.
+    world.is_ordered = false
+    if !is_ordered || !is_good(snapshot) { return }
+    let changes: u64 = 0
+    snapshot_u64(mut snapshot, mut changes)
+    world.order_changes = changes
+    world.place_of = Vec.filled(world.contact_patches.len(), NONE)
+    let count = snapshot_count(mut snapshot, 0, PLACES_SIZE)
+    expect_that(mut snapshot, changes <= count, "its contacts should have been put together anew")
+    for _ in 0..count {
+        read_batch(mut snapshot, mut world, is_there)
+        if !is_good(snapshot) { return }
+    }
+    world.roomy = read_slots(mut snapshot)
+    expect_that(mut snapshot, knows_room(world), "a batch of contacts has room that nobody knows of")
+    if !is_good(snapshot) { return }
+    expect_that(mut snapshot, have_all_places(world), "a contact is in no batch")
+    world.is_ordered = true
+}
+
+priv fn read_batch(mut snapshot: SnapshotBytes, mut world: World, is_there: Vec<bool>) {
+    let read = NO_OPEN_BATCH
+    snapshot_contact_order(mut snapshot, mut read)
+    let contact_order = OpenBatch { column: read.column, ..NO_OPEN_BATCH }
+    for k in 0..4 {
+        let patch = read.contact_patches[k]
+        if patch == 0 { continue }
+        let at = patch.to_u64()
+        let is_right = at < is_there.len() && world.contact_patches[at].count > 0
+            && world.place_of[at] == NONE
+            && does_move(world, patch) && has_room(world, contact_order, patch)
+        expect_that(mut snapshot, is_right, "a contact is in a batch where it cannot be")
+        if !is_good(snapshot) { return }
+        world.place_of[at] = (world.contact_order.len() * 4 + k).to_u32()
+        contact_order.contact_patches[k] = patch
+        contact_order.count += 1
+    }
+    world.contact_order.push(contact_order)
+}
+
+/// Whether the batches with room are exactly those that are said to have some, each of them once.
+priv fn knows_room(world: World) -> bool {
+    let is_said: Vec<bool> = Vec.filled(world.contact_order.len(), false)
+    for batch in world.roomy {
+        let at = batch.to_u64()
+        if at >= is_said.len() || is_said[at] || world.contact_order[at].count == 4 { return false }
+        is_said[at] = true
+    }
+    world.roomy.len() == world.contact_order.count({ contact_order => contact_order.count < 4 })
+}
+
+/// Whether every patch has a place that holds somebody who moves. Between two steps nobody is on the way to a
+/// place.
+priv fn have_all_places(world: World) -> bool {
+    for at in 1..world.contact_patches.len() {
+        if world.contact_patches[at].count == 0 || world.place_of[at] != NONE { continue }
+        if does_move(world, at.to_u32()) { return false }
+    }
+    true
+}

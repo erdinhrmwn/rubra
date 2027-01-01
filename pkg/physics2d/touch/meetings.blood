@@ -4,7 +4,7 @@ namespace rubra.physics2d
 
 /// Two bodies of which some pieces met or parted in this step.
 @derive(Copy)
-priv struct Pair {
+priv struct BodyPair {
     low: u64
     high: u64
     /// How many of their pieces met, parted, and touch now.
@@ -27,9 +27,9 @@ priv fn number_of(entity: rubra.core.Entity) -> u64 {
     entity.index.to_u64() << 32 | entity.generation.to_u64()
 }
 
-priv fn pair_of(a: rubra.core.Entity, b: rubra.core.Entity) -> Pair {
+priv fn body_pair_of(a: rubra.core.Entity, b: rubra.core.Entity) -> BodyPair {
     let (one, other) = (number_of(a), number_of(b))
-    Pair {
+    BodyPair {
         low: std.num.min(one, other)
         high: std.num.max(one, other)
         joined: 0
@@ -41,13 +41,13 @@ priv fn pair_of(a: rubra.core.Entity, b: rubra.core.Entity) -> Pair {
     }
 }
 
-priv fn order_of(a: Pair, b: Pair) -> Ordering {
+priv fn order_of(a: BodyPair, b: BodyPair) -> Ordering {
     let first = a.low.cmp(b.low)
     if first is .Equal { a.high.cmp(b.high) } else { first }
 }
 
 priv fn meeting_of(world: World, at: u64, speed: f32) -> Meeting {
-    let patch: view Patch = world.patches[at]
+    let patch: view ContactPatch = world.contact_patches[at]
     let (a, b) = (patch.a.to_u64(), patch.b.to_u64())
     let one: view Piece = world.pieces[patch.piece_a.to_u64()]
     let other: view Piece = world.pieces[patch.piece_b.to_u64()]
@@ -67,7 +67,7 @@ priv fn meeting_of(world: World, at: u64, speed: f32) -> Meeting {
 }
 
 priv fn event_of(world: World, at: u64, speed: f32) -> Event {
-    let patch: view Patch = world.patches[at]
+    let patch: view ContactPatch = world.contact_patches[at]
     let is_single = is_all_of_body(world, patch.piece_a) && is_all_of_body(world, patch.piece_b)
     Event { meeting: meeting_of(world, at, speed), is_single }
 }
@@ -98,12 +98,12 @@ priv fn tell_meetings(mut world: World) {
     if world.joined.is_empty() && world.parted.is_empty() { return }
 
     count_pairs(mut world)
-    for pair in world.pairs {
-        let before = pair.now + pair.parted - pair.joined
-        if before == 0 && pair.now > 0 { world.began.push(world.joined[pair.hardest].meeting) }
-        if before > 0 && pair.now == 0 { world.ended.push(world.parted[pair.last].meeting) }
-        if pair.joined == 0 { continue }
-        let hardest = world.joined[pair.hardest].meeting
+    for body_pair in world.met_pairs {
+        let before = body_pair.now + body_pair.parted - body_pair.joined
+        if before == 0 && body_pair.now > 0 { world.began.push(world.joined[body_pair.hardest].meeting) }
+        if before > 0 && body_pair.now == 0 { world.ended.push(world.parted[body_pair.last].meeting) }
+        if body_pair.joined == 0 { continue }
+        let hardest = world.joined[body_pair.hardest].meeting
         if hardest.speed >= world.hit_speed { world.hits.push(hardest) }
     }
     world.joined.clear()
@@ -111,51 +111,53 @@ priv fn tell_meetings(mut world: World) {
 }
 
 priv fn count_pairs(mut world: World) {
-    world.pairs.clear()
+    world.met_pairs.clear()
     for i in 0..world.joined.len() {
         let (meeting, is_single) = (world.joined[i].meeting, world.joined[i].is_single)
-        world.pairs.push(Pair { joined: 1, hardest: i, is_single, ..pair_of(meeting.a, meeting.b) })
+        world.met_pairs.push(
+            BodyPair { joined: 1, hardest: i, is_single, ..body_pair_of(meeting.a, meeting.b) },
+        )
     }
     for i in 0..world.parted.len() {
         let (meeting, is_single) = (world.parted[i].meeting, world.parted[i].is_single)
-        world.pairs.push(Pair { parted: 1, last: i, is_single, ..pair_of(meeting.a, meeting.b) })
+        world.met_pairs.push(BodyPair { parted: 1, last: i, is_single, ..body_pair_of(meeting.a, meeting.b) })
     }
-    world.pairs.sort_unstable_by { a, b => order_of(a, b) }
+    world.met_pairs.sort_unstable_by { a, b => order_of(a, b) }
     let last: u64 = 0
-    for i in 1..world.pairs.len() {
-        let pair = world.pairs[i]
-        if order_of(world.pairs[last], pair) is .Equal {
-            let both = both_pairs(world.pairs[last], pair, world.joined)
-            world.pairs[last] = both
+    for i in 1..world.met_pairs.len() {
+        let body_pair = world.met_pairs[i]
+        if order_of(world.met_pairs[last], body_pair) is .Equal {
+            let both = both_body_pairs(world.met_pairs[last], body_pair, world.joined)
+            world.met_pairs[last] = both
         } else {
             last += 1
-            world.pairs[last] = pair
+            world.met_pairs[last] = body_pair
         }
     }
-    world.pairs.truncate(last + 1)
+    world.met_pairs.truncate(last + 1)
     // Two of one piece each have one contact at most, and what became of that is all there is to know. Only
     // for others all contacts are counted.
     let has_several = false
-    for i in 0..world.pairs.len() {
-        let pair = world.pairs[i]
-        if !pair.is_single { has_several = true }
-        if pair.is_single && pair.joined > pair.parted { world.pairs[i].now = 1 }
+    for i in 0..world.met_pairs.len() {
+        let body_pair = world.met_pairs[i]
+        if !body_pair.is_single { has_several = true }
+        if body_pair.is_single && body_pair.joined > body_pair.parted { world.met_pairs[i].now = 1 }
     }
     if !has_several { return }
-    for i in 1..world.patches.len() {
-        let patch: view Patch = world.patches[i]
+    for i in 1..world.contact_patches.len() {
+        let patch: view ContactPatch = world.contact_patches[i]
         if !patch.touches { continue }
-        let wanted = pair_of(world.owners[patch.a.to_u64()], world.owners[patch.b.to_u64()])
-        let .Some(at) = place_among(world.pairs, wanted) else { continue }
-        if !world.pairs[at].is_single { world.pairs[at].now += 1 }
+        let wanted = body_pair_of(world.owners[patch.a.to_u64()], world.owners[patch.b.to_u64()])
+        let .Some(at) = place_among(world.met_pairs, wanted) else { continue }
+        if !world.met_pairs[at].is_single { world.met_pairs[at].now += 1 }
     }
 }
 
-priv fn place_among(pairs: Vec<Pair>, wanted: Pair) -> Option<u64> {
-    let (low, high): (u64, u64) = (0, pairs.len())
+priv fn place_among(met_pairs: Vec<BodyPair>, wanted: BodyPair) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, met_pairs.len())
     while low < high {
         let middle = (low + high) / 2
-        match order_of(pairs[middle], wanted) {
+        match order_of(met_pairs[middle], wanted) {
             .Less => low = middle + 1
             .Greater => high = middle
             .Equal => return .Some(middle)
@@ -165,7 +167,7 @@ priv fn place_among(pairs: Vec<Pair>, wanted: Pair) -> Option<u64> {
 }
 
 /// What is known of two bodies from two of their pieces, whichever came first.
-priv fn both_pairs(a: Pair, b: Pair, joined: Vec<Event>) -> Pair {
+priv fn both_body_pairs(a: BodyPair, b: BodyPair, joined: Vec<Event>) -> BodyPair {
     let hardest = if a.joined == 0 || b.joined == 0 {
         std.num.max(a.hardest, b.hardest)
     } else {
@@ -173,7 +175,7 @@ priv fn both_pairs(a: Pair, b: Pair, joined: Vec<Event>) -> Pair {
         let is_first = one > other || one == other && a.hardest < b.hardest
         if is_first { a.hardest } else { b.hardest }
     }
-    Pair {
+    BodyPair {
         joined: a.joined + b.joined
         parted: a.parted + b.parted
         hardest

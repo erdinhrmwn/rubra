@@ -21,22 +21,22 @@ priv fn speed_along(two: Two, way: Axis) -> f32 {
 
 /// Pushes the second body along a way, and the first one back, and remembers that.
 @inline(always)
-priv fn push_two(mut hold: Hold, mut two: Two, way: Axis, push: f32) {
-    hold.given = Axis {
-        line: hold.given.line.add(way.line.scale(push))
-        spin_a: hold.given.spin_a + way.spin_a * push
-        spin_b: hold.given.spin_b + way.spin_b * push
+priv fn push_two(mut joint_push: JointPush, mut two: Two, way: Axis, push: f32) {
+    joint_push.given = Axis {
+        line: joint_push.given.line.add(way.line.scale(push))
+        spin_a: joint_push.given.spin_a + way.spin_a * push
+        spin_b: joint_push.given.spin_b + way.spin_b * push
     }
-    two.a = two.a - numbers(way.line.x, way.line.y, way.spin_a, 0.0) * hold.ease_a * same(push)
-    two.b = two.b + numbers(way.line.x, way.line.y, way.spin_b, 0.0) * hold.ease_b * same(push)
+    two.a = two.a - numbers(way.line.x, way.line.y, way.spin_a, 0.0) * joint_push.ease_a * same(push)
+    two.b = two.b + numbers(way.line.x, way.line.y, way.spin_b, 0.0) * joint_push.ease_b * same(push)
 }
 
 /// How heavy the two feel along a way, or 0 when nothing moves them that way.
-priv fn mass_along(hold: Hold, way: Axis) -> f32 {
-    let ease = hold.ease_a + hold.ease_b
+priv fn mass_along(joint_push: JointPush, way: Axis) -> f32 {
+    let ease = joint_push.ease_a + joint_push.ease_b
     let straight = way.line.x * way.line.x * lane(ease, 0) + way.line.y * way.line.y * lane(ease, 1)
-    let sum = straight + way.spin_a * way.spin_a * lane(hold.ease_a, 2)
-        + way.spin_b * way.spin_b * lane(hold.ease_b, 2)
+    let sum = straight + way.spin_a * way.spin_a * lane(joint_push.ease_a, 2)
+        + way.spin_b * way.spin_b * lane(joint_push.ease_b, 2)
     if sum > 0.0 { 1.0 / sum } else { 0.0 }
 }
 
@@ -84,33 +84,44 @@ priv fn swing_goal(swing: Swing, off: f32) -> Goal {
 }
 
 /// The same for what should give way to nothing. Without its spring it only keeps still.
-priv fn firm_goal(hold: Hold, off: f32, is_calm: bool) -> Goal {
+priv fn firm_goal(joint_push: JointPush, off: f32, is_calm: bool) -> Goal {
     if is_calm { return Goal { speed: 0.0, pull: 0.0, share: 1.0, keep: 0.0, low: -FREE, high: FREE } }
-    let firm: view Spring = hold.firm
+    let firm: view Spring = joint_push.firm
     Goal { speed: -firm.rate * off, pull: 0.0, share: firm.share, keep: firm.keep, low: -FREE, high: FREE }
 }
 
-priv fn press(mut hold: Hold, mut two: Two, way: Axis, mass: f32, goal: Goal, role: u64) {
-    let before = hold.pushes[role]
+priv fn push_goal(mut joint_push: JointPush, mut two: Two, way: Axis, mass: f32, goal: Goal, role: u64) {
+    let before = joint_push.pushes[role]
     let faster = goal.share * (speed_along(two, way) - goal.speed) + goal.pull
     let wanted = before - mass * faster - goal.keep * before
     let now = std.f32.min(std.f32.max(wanted, goal.low), goal.high)
-    hold.pushes[role] = now
-    push_two(mut hold, mut two, way, now - before)
+    joint_push.pushes[role] = now
+    push_two(mut joint_push, mut two, way, now - before)
 }
 
 /// Keeps something from getting less than `least` and more than `most`. While it is within, it may come as
 /// far as that in a small step.
-priv fn press_limits(mut hold: Hold, mut two: Two, way: Axis, mass: f32, now: f32, h: f32, is_calm: bool) {
-    for (room, sign, role) in [(now - hold.least, 1.0f32, LEAST), (hold.most - now, -1.0, MOST_OF_ALL)] {
+priv fn push_limits(
+    mut joint_push: JointPush,
+    mut two: Two,
+    way: Axis,
+    mass: f32,
+    now: f32,
+    h: f32,
+    is_calm: bool,
+) {
+    for (room, sign, role) in [
+        (now - joint_push.least, 1.0f32, LEAST)
+        (joint_push.most - now, -1.0, MOST_OF_ALL)
+    ] {
         if room == FREE { continue }
         let goal = if room > 0.0 {
             Goal { speed: -sign * room / h, pull: 0.0, share: 1.0, keep: 0.0, low: 0.0, high: FREE }
         } else {
-            firm_goal(hold, sign * room, is_calm)
+            firm_goal(joint_push, sign * room, is_calm)
         }
         let (low, high) = if sign > 0.0 { (0.0f32, FREE) } else { (-FREE, 0.0f32) }
-        press(mut hold, mut two, way, mass, Goal { low, high, ..goal }, role)
+        push_goal(mut joint_push, mut two, way, mass, Goal { low, high, ..goal }, role)
     }
 }
 
@@ -119,12 +130,12 @@ priv fn press_limits(mut hold: Hold, mut two: Two, way: Axis, mass: f32, now: f3
 priv struct Reach { arm_a: math.Vec2, arm_b: math.Vec2, way: math.Vec2, turned_a: f32, turned: f32 }
 
 @inline(always)
-priv fn reach_now(hold: Hold, one: simd<f32, 4>, two: simd<f32, 4>) -> Reach {
+priv fn reach_now(joint_push: JointPush, one: simd<f32, 4>, two: simd<f32, 4>) -> Reach {
     let (turned_a, turned_b) = (lane(one, 2), lane(two, 2))
-    let (arm_a, arm_b) = (turned_by(hold.arm_a, turned_a), turned_by(hold.arm_b, turned_b))
+    let (arm_a, arm_b) = (turned_by(joint_push.arm_a, turned_a), turned_by(joint_push.arm_b, turned_b))
     let gone = point_in(two - one)
-    let way = hold.way.add(gone).add(arm_b.sub(hold.arm_b)).sub(arm_a.sub(hold.arm_a))
-    Reach { arm_a, arm_b, way, turned_a, turned: hold.turned + turned_b - turned_a }
+    let way = joint_push.way.add(gone).add(arm_b.sub(joint_push.arm_b)).sub(arm_a.sub(joint_push.arm_a))
+    Reach { arm_a, arm_b, way, turned_a, turned: joint_push.turned + turned_b - turned_a }
 }
 
 /// A direction turned by a small angle, as long as before.

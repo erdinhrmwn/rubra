@@ -42,30 +42,34 @@ priv const NO_BASE: Base = Base { speed: ZEROS, pull: ZEROS, keep: ONES, is_loos
 priv fn solve_all(mut world: World, h: f32) {
     begin_first(mut world.motions, mut world.bases, world.moving)
     // By number, as a loop over the batches themselves would copy each of them, which are large.
-    for i in 0..world.batches.len() { start_warm(mut world.batches[i], mut world.motions) }
-    for i in 0..world.holds.len() { warm_hold(mut world.holds[i], mut world.motions) }
+    for i in 0..world.contact_batches.len() { start_warm(mut world.contact_batches[i], mut world.motions) }
+    for i in 0..world.joint_pushes.len() { warm_joint_push(mut world.joint_pushes[i], mut world.motions) }
     for i in 0..world.hinges.len() { warm_hinges(mut world.hinges[i], mut world.motions) }
     let (often, least) = (same(1.0 / h), same(-world.sizes.push_speed))
     let (slow, swing) = (slow_enough(world, h), widest_swing(world))
     for round in 0..world.small_steps {
         if round > 0 { begin_next(mut world.motions, mut world.bases, world.moving) }
         solve_joints(mut world, h, false, round == 0)
-        for i in 0..world.batches.len() {
-            push_springs(mut world.batches[i], mut world.motions, often, least)
+        for i in 0..world.contact_batches.len() {
+            push_springs(mut world.contact_batches[i], mut world.motions, often, least)
         }
         stop_fast(mut world, h, slow, swing)
         go_on(mut world.motions, world.moving, h)
         solve_joints(mut world, h, true, false)
         // The other way round than before, as what is pushed at one end of a stack is felt at the other one
         // the sooner for it.
-        for i in 0..world.batches.len() {
-            let at = world.batches.len() - 1 - i
-            calm_and_rub(mut world.batches[at], mut world.motions, often)
+        for i in 0..world.contact_batches.len() {
+            let at = world.contact_batches.len() - 1 - i
+            calm_and_rub(mut world.contact_batches[at], mut world.motions, often)
         }
     }
     let least = world.sizes.bounce_speed
-    for i in 0..world.batches.len() {
-        if world.batches[i].bounces { rebound(mut world.batches[i], mut world.motions, least) }
+    for i in 0..world.contact_batches.len() {
+        if world.contact_batches[i].bounces { rebound(
+            mut world.contact_batches[i],
+            mut world.motions,
+            least,
+        ) }
     }
 }
 
@@ -99,7 +103,7 @@ priv fn begin_next(mut motions: [Motion], mut bases: [Base], moving: [u32]) {
 /// together have to be half as fast each.
 priv fn slow_enough(world: World, h: f32) -> f32 {
     let least = std.f32.INFINITY
-    for at in world.open_batches { least = std.f32.min(least, world.batches[at.to_u64()].least_slip) }
+    for at in world.open_batches { least = std.f32.min(least, world.contact_batches[at.to_u64()].least_slip) }
     least / (2.0 * h)
 }
 
@@ -151,7 +155,7 @@ priv fn ways_in(motions: [Motion], slots: [u32; 4]) -> Four {
 
 /// How fast two bodies part in the middle of their patch, and for each metre along the contact.
 @inline(always)
-priv fn along_normal(batch: Batch, a: Four, b: Four) -> (simd<f32, 4>, simd<f32, 4>) {
+priv fn along_normal(batch: ContactBatch, a: Four, b: Four) -> (simd<f32, 4>, simd<f32, 4>) {
     let straight = fma(batch.normal_x, b.x - a.x, batch.normal_y * (b.y - a.y))
     (straight + batch.lever_b * b.z - batch.lever_a * a.z, b.z - a.z)
 }
@@ -186,7 +190,7 @@ priv fn only_pushed(speed: Four, push: Four, by: simd<f32, 4>, tip: simd<f32, 4>
 }
 
 /// Begins with the pushes of the step before.
-priv fn start_warm(mut batch: Batch, mut motions: [Motion]) {
+priv fn start_warm(mut batch: ContactBatch, mut motions: [Motion]) {
     let (one, other): (view Grip, view Grip) = (batch.grips[0], batch.grips[1])
     let (sum, tip) = (one.push + other.push, fma(one.push, one.u, other.push * other.u))
     let (slots_a, slots_b) = (batch.a, batch.b)
@@ -196,7 +200,14 @@ priv fn start_warm(mut batch: Batch, mut motions: [Motion]) {
 }
 
 /// Pushes with springs, which also drive apart what overlaps.
-priv fn push_springs(mut batch: Batch, mut motions: [Motion], often: simd<f32, 4>, least: simd<f32, 4>) {
+priv fn push_springs(
+    mut batch: ContactBatch,
+    mut motions: [Motion],
+    often: simd<f32,
+    4>,
+    least: simd<f32,
+    4>,
+) {
     let (slots_a, slots_b) = (batch.a, batch.b)
     let (a, b) = (speeds_in(motions, slots_a), speeds_in(motions, slots_b))
     let (parting, tipping) = along_normal(batch, a, b)
@@ -233,7 +244,7 @@ priv fn push_springs(mut batch: Batch, mut motions: [Motion], often: simd<f32, 4
 /// Remembers how fast spots come together that have not met yet. Until then they may still speed up, and it
 /// is the speed of the meeting that bounces.
 @inline(always)
-priv fn note_closing(mut batch: Batch, parting: simd<f32, 4>, tipping: simd<f32, 4>) {
+priv fn note_closing(mut batch: ContactBatch, parting: simd<f32, 4>, tipping: simd<f32, 4>) {
     // Before any of them pushes, as a push at one corner makes the other one come down the faster.
     let has_met = batch.met > ZEROS
     for i in 0..batch.count {
@@ -246,7 +257,7 @@ priv fn note_closing(mut batch: Batch, parting: simd<f32, 4>, tipping: simd<f32,
 /// How the gaps of a batch have changed since the step began, to the second order: a turn takes a point
 /// along an arc, and so nearer to what it turns around.
 @inline(always)
-priv fn measure_opened(mut batch: Batch, motions: [Motion], slots_a: [u32; 4], slots_b: [u32; 4]) {
+priv fn measure_opened(mut batch: ContactBatch, motions: [Motion], slots_a: [u32; 4], slots_b: [u32; 4]) {
     let (a, b) = (ways_in(motions, slots_a), ways_in(motions, slots_b))
     let half = same(0.5)
     let straight = fma(batch.normal_x, b.x - a.x, batch.normal_y * (b.y - a.y))
@@ -265,7 +276,7 @@ priv fn within_one(turn: simd<f32, 4>) -> simd<f32, 4> { larger(smaller(turn, ON
 /// that takes part, and a 0 for the others. Returns the sum of both pushes, and how they tip.
 @inline(always)
 priv fn calm_down(
-    mut batch: Batch,
+    mut batch: ContactBatch,
     a: Four,
     b: Four,
     often: simd<f32, 4>,
@@ -298,7 +309,7 @@ priv fn calm_down(
 /// Friction is as strong as both pushes of a patch together allow. It comes after these, or a box that lands
 /// flat would be dragged aside by the corner that comes first, and it takes no part in the springs: friction
 /// that answers to them would rock a tall stack until it falls.
-priv fn calm_and_rub(mut batch: Batch, mut motions: [Motion], often: simd<f32, 4>) {
+priv fn calm_and_rub(mut batch: ContactBatch, mut motions: [Motion], often: simd<f32, 4>) {
     let (slots_a, slots_b) = (batch.a, batch.b)
     // The next small step begins with the same gaps, so they are worked out only here.
     measure_opened(mut batch, motions, slots_a, slots_b)
@@ -320,7 +331,7 @@ priv fn calm_and_rub(mut batch: Batch, mut motions: [Motion], often: simd<f32, 4
 }
 
 /// Pushes away from what nothing moves, without giving way.
-priv fn hold_firm(mut batch: Batch, mut motions: [Motion], often: simd<f32, 4>) {
+priv fn hold_firm(mut batch: ContactBatch, mut motions: [Motion], often: simd<f32, 4>) {
     let (a, b) = (speeds_in(motions, batch.a), speeds_in(motions, batch.b))
     let firm = batch.firm
     let (sum, tip) = calm_down(mut batch, a, b, often, firm)
@@ -335,20 +346,24 @@ priv fn stop_fast(mut world: World, h: f32, slow: f32, swing: f32) {
     for _ in 0..MOST_STOPS {
         let is_done = true
         for at in world.open_batches {
-            let batch: view Batch = world.batches[at.to_u64()]
+            let batch: view ContactBatch = world.contact_batches[at.to_u64()]
             if !has_fast(batch, world.motions, slow, swing) || !runs_on(batch, world.motions, h) { continue }
-            push_springs(mut world.batches[at.to_u64()], mut world.motions, often, least)
+            push_springs(mut world.contact_batches[at.to_u64()], mut world.motions, often, least)
             is_done = false
         }
         if is_done { return }
     }
     // Where all of it cannot be, walls and the ground have the last word, without giving way.
-    for at in world.open_batches { hold_firm(mut world.batches[at.to_u64()], mut world.motions, often) }
+    for at in world.open_batches { hold_firm(
+        mut world.contact_batches[at.to_u64()],
+        mut world.motions,
+        often,
+    ) }
 }
 
 /// Whether any body of a batch is fast enough somewhere to run through anything.
 @inline(always)
-priv fn has_fast(batch: Batch, motions: [Motion], slow: f32, swing: f32) -> bool {
+priv fn has_fast(batch: ContactBatch, motions: [Motion], slow: f32, swing: f32) -> bool {
     let most = ZEROS
     for i in 0..4 {
         let (a, b) = (motions[batch.a[i].to_u64()].speed, motions[batch.b[i].to_u64()].speed)
@@ -359,7 +374,7 @@ priv fn has_fast(batch: Batch, motions: [Motion], slow: f32, swing: f32) -> bool
 }
 
 /// Whether any two of a batch would still run into each other.
-priv fn runs_on(batch: Batch, motions: [Motion], h: f32) -> bool {
+priv fn runs_on(batch: ContactBatch, motions: [Motion], h: f32) -> bool {
     let (a, b) = (speeds_in(motions, batch.a), speeds_in(motions, batch.b))
     let (parting, tipping) = along_normal(batch, a, b)
     let least = ZEROS - batch.slip
@@ -375,7 +390,7 @@ priv fn runs_on(batch: Batch, motions: [Motion], h: f32) -> bool {
 }
 
 /// Gives back the speed that bouncy things keep.
-priv fn rebound(mut batch: Batch, mut motions: [Motion], least_speed: f32) {
+priv fn rebound(mut batch: ContactBatch, mut motions: [Motion], least_speed: f32) {
     let (a, b) = (speeds_in(motions, batch.a), speeds_in(motions, batch.b))
     let (parting, tipping) = along_normal(batch, a, b)
     let (sum, tip) = (ZEROS, ZEROS)
