@@ -19,7 +19,7 @@ priv const PUSHED_BOX: u64 = BOXES / 3
 
 /// The two colours of `site/style.css` that are in the scene: `--ink` and `--red`, and `--ground`.
 priv const INK: rubra.core.Colour = rubra.core.Colour { r: 232, g: 230, b: 225 }
-priv const RED: rubra.core.Colour = rubra.core.Colour { r: 220, g: 31, b: 58 }
+priv const RED: rubra.core.Colour = rubra.core.Colour { r: 232, g: 66, b: 82 }
 priv const HALL: rubra.core.Colour = rubra.core.Colour { r: 10, g: 10, b: 10 }
 /// The light from everywhere, and the sun. What looks straight up gets both, and they add up to 1 there, so
 /// that the floor is seen in exactly its colour: 0.14 of linear light, and 0.86 of the sun.
@@ -28,21 +28,11 @@ priv const FROM_BELOW: rubra.core.Colour = rubra.core.Colour { r: 55, g: 55, b: 
 priv const TO_SUN: math.Vec3 = math.Vec3 { x: -0.45, y: 1.0, z: 0.7 }
 priv const SUN: f32 = 1.138
 
-/// Where the tower is on the screen, as parts of its width and height from the upper left. The words of the
-/// first page lie where it is not, see `site/style.css`: on a wide screen to its left and above the floor,
-/// and on a narrow one below it, on the floor.
-priv struct Layout {
-    across: f32
-    top: f32
-    foot: f32
-    /// Where the floor ends far away.
-    horizon: f32
-}
-
-priv const WIDE: Layout = Layout { across: 0.72, top: 0.06, foot: 0.90, horizon: 0.74 }
-priv const NARROW: Layout = Layout { across: 0.5, top: 0.03, foot: 0.40, horizon: 0.35 }
-/// A screen that is less wide than this beside its height is narrow.
-priv const NARROW_BELOW: f32 = 0.75
+/// Where the tower is on the screen, as parts of its height from the upper edge: its top and its foot, and
+/// where the floor ends far away. It stands in the middle. The first page puts its lines beside it there.
+priv const TOP: f32 = 0.05
+priv const FOOT: f32 = 0.86
+priv const HORIZON: f32 = 0.66
 /// From which side the camera looks, so that two sides of each box are seen, how far it goes to either side
 /// of that, in radians, and how fast it swings there and back.
 priv const FROM_ASIDE: f32 = 0.55
@@ -61,9 +51,12 @@ priv struct Game {
     standing: u64 = BOXES
     /// What was told last, and no number of boxes at first, so that the first frame tells.
     said: u64 = std.u64.MAX
+    /// The shader that draws all in dots, and whether it is wanted.
+    halftone: Option<rubra.draw2d.ShaderId>
+    is_in_dots: bool = true
 }
 
-priv fn start(mut picture: rubra.draw.Picture) -> Game {
+priv fn start(mut picture: rubra.draw.Picture, mut sheet: rubra.draw2d.Sheet) -> Game {
     picture.sky = .Plain(HALL)
     picture.light_above = AROUND
     picture.light_below = FROM_BELOW
@@ -75,6 +68,7 @@ priv fn start(mut picture: rubra.draw.Picture) -> Game {
         entities: rubra.core.Entities.new()
         cube
         matte
+        halftone: (try sheet.keep_shader(HALFTONE)).ok()
     }
     build(mut game)
     game
@@ -100,8 +94,10 @@ priv fn built_at(number: u64) -> math.Vec3 { math.Vec3.new(0.0, 0.5 + number.to_
 
 /// One frame: what the player did, and the steps that are due.
 priv fn play(mut game: Game, input: rubra.input.Input, wide: f32, high: f32, seconds: f32) {
+    if input.was_pressed(.H) { game.is_in_dots = true }
+    if input.was_pressed(.A) { game.is_in_dots = false }
     if input.was_pressed(.R) { build(mut game) }
-    if input.was_pressed(.P) || input.was_pressed(.Space) { push_over(mut game, wide, high) }
+    if input.was_pressed(.P) || input.was_pressed(.Space) { push_over(mut game) }
     if input.was_clicked(.Left) { push_at_dot(mut game, input.mouse, wide, high) }
     game.time += seconds
     game.waiting = std.f32.min(game.waiting + seconds, STEP * MOST_STEPS.to_f32())
@@ -122,10 +118,9 @@ priv fn count_standing(game: Game) -> u64 {
     count
 }
 
-/// Pushes one box away and a little to the side, so that what stands on it falls far from the words and the
-/// buttons of the page.
-priv fn push_over(mut game: Game, wide: f32, high: f32) {
-    let eye = eye_of(game.time, wide, high)
+/// Pushes one box away and to the side, so that what stands on it stays in the picture as it falls.
+priv fn push_over(mut game: Game) {
+    let eye = eye_of(game.time)
     let ahead = eye.goal.sub(eye.place)
     ahead.y = 0.0
     let ahead = ahead.normalize_or_zero()
@@ -138,7 +133,7 @@ priv fn push_over(mut game: Game, wide: f32, high: f32) {
 
 /// Pushes the box that is seen at a dot of the screen, along the line of sight.
 priv fn push_at_dot(mut game: Game, dot: math.Vec2, wide: f32, high: f32) {
-    let eye = eye_of(game.time, wide, high)
+    let eye = eye_of(game.time)
     let (from, way) = eye.ray_through(dot, std.f32.max(wide, 1.0).to_u64(), std.f32.max(high, 1.0).to_u64())
     let .Some(hit) = game.world.raycast(from, way) else { return }
     if !game.boxes.contains(hit.entity) { return }
@@ -147,25 +142,20 @@ priv fn push_at_dot(mut game: Game, dot: math.Vec2, wide: f32, high: f32) {
 }
 
 /// The camera, which swings slowly from side to side. It is placed so that the tower is on the screen where
-/// `Layout` says, whatever the screen is like.
-priv fn eye_of(time: f32, wide: f32, high: f32) -> rubra.draw.Eye {
-    let aspect = std.f32.max(wide, 1.0) / std.f32.max(high, 1.0)
-    let layout = if aspect < NARROW_BELOW { NARROW } else { WIDE }
+/// `TOP` and `FOOT` say, whatever the screen is like.
+priv fn eye_of(time: f32) -> rubra.draw.Eye {
     let eye = rubra.draw.Eye {}
     // Half the height of the screen, one metre ahead of the eye.
     let half: f32 = std.f32.tan(HALF_FOV)
-    let rise = angle_at(layout.horizon, half)
-    let top = std.f32.tan(rise - angle_at(layout.top, half))
-    let foot = std.f32.tan(rise - angle_at(layout.foot, half))
+    let rise = angle_at(HORIZON, half)
+    let top = std.f32.tan(rise - angle_at(TOP, half))
+    let foot = std.f32.tan(rise - angle_at(FOOT, half))
     let far = BOXES.to_f32() / (top - foot)
     let up = 0.0 - far * foot
 
     let turn = math.Quat.from_rotation_y(FROM_ASIDE + SWING * std.f32.sin(time * SWING_PACE))
     let ahead = turn.mul_vec3(math.Vec3.NEG_Z)
-    let right = ahead.cross(math.Vec3.Y)
-    // Aside, so that the tower is seen beside the middle.
-    let aside = right.scale((0.5 - layout.across) * 2.0 * half * aspect * far)
-    let place = ahead.scale(0.0 - far).add(aside).add(math.Vec3.new(0.0, up, 0.0))
+    let place = ahead.scale(0.0 - far).add(math.Vec3.new(0.0, up, 0.0))
     let look = ahead.scale(std.f32.cos(rise)).add(math.Vec3.new(0.0, std.f32.sin(rise), 0.0))
     let lens: rubra.draw.Lens = .Wide { fov: HALF_FOV * 2.0 }
     rubra.draw.Eye { place, goal: place.add(look.scale(far)), lens, ..eye }
@@ -179,12 +169,18 @@ priv const HALF_FOV: f32 = 0.261_799_4
 priv fn angle_at(part: f32, half: f32) -> f32 { std.f32.atan((part - 0.5) * 2.0 * half) }
 
 /// How far beyond the tower the floor begins to go dark, and where it is gone, as parts of the way to it.
-priv const SEEN_HIGH: f32 = 0.88
+priv const SEEN_HIGH: f32 = 0.78
 priv const DARK_FROM: f32 = 1.1
 priv const DARK_AT: f32 = 2.6
 
-priv fn draw(game: Game, mut picture: rubra.draw.Picture, wide: f32, high: f32) {
-    picture.eye = eye_of(game.time, wide, high)
+priv fn draw(
+    game: Game,
+    mut picture: rubra.draw.Picture,
+    mut sheet: rubra.draw2d.Sheet,
+    wide: f32,
+    high: f32,
+) {
+    picture.eye = eye_of(game.time)
     let far = picture.eye.place.distance(math.Vec3.new(0.0, picture.eye.place.y, 0.0))
     let by = rubra.draw.FogBy.Distance { from: far * DARK_FROM, to: far * DARK_AT }
     picture.fog = rubra.draw.Fog { colour: HALL, by }
@@ -199,4 +195,14 @@ priv fn draw(game: Game, mut picture: rubra.draw.Picture, wide: f32, high: f32) 
         let placing = rubra.core.Placing { position: body.position, rotation: body.rotation, scale }
         let _ = picture.mesh(game.cube, placing, INK, game.matte)
     }
+    if game.is_in_dots { draw_in_dots(game, mut sheet, wide, high) }
+}
+
+/// Lays the dots over all of the picture.
+priv fn draw_in_dots(game: Game, mut sheet: rubra.draw2d.Sheet, wide: f32, high: f32) {
+    let .Some(halftone) = game.halftone else { return }
+    sheet.values[0] = math.Vec4.new(wide * 0.5, high * FOOT, wide * 0.5, high * 0.15)
+    sheet.shader = .Some(halftone)
+    sheet.area(rubra.draw2d.Area.new(-2.0, -2.0, wide + 4.0, high + 4.0), rubra.core.Colour.WHITE)
+    sheet.shader = .None
 }

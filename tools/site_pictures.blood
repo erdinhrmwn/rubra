@@ -6,10 +6,44 @@ namespace tools
 priv const PICTURES: str = "dist/pictures"
 /// The tower, which is no demo but is built like one.
 priv const TOWER: str = "site/tower"
-/// A picture is a file of JPEG with at most so many bytes.
+/// A picture is a file of PNG with at most so many bytes.
 priv const LARGEST_PICTURE: u64 = 80_000
+/// Goes into the stamp of each picture, so that a new way of making them makes them anew.
+priv const PICTURE_KIND: str = "dots 2"
+/// The windows that demos are looked at in, and how many of their dots go into one of the picture: a large
+/// one, and a small one for a phone and for a list.
+priv const LARGE_SHOT: (u64, u64, u64) = (874, 546, 2)
+priv const SMALL_SHOT: (u64, u64, u64) = (640, 400, 4)
+/// The sizes of the place of the scene, on a desk and on a phone, which `site/style.css` has as well.
+priv const WIDE_STAGE: (u64, u64) = (526, 580)
+priv const NARROW_STAGE: (u64, u64) = (320, 440)
 
-priv fn picture_of(name: str) -> str { "$PICTURES/$name.jpg" }
+priv fn picture_of(name: str) -> str { "$PICTURES/$name.png" }
+
+/// A picture of dots on a page, twice as large as its file, so that each dot is 2 points.
+priv fn dots_image(address: str, file: str, alt: str) -> str needs { std.sys.Fs } {
+    let (wide, high) = size_of(file)
+    let sized = "width=\"${wide * 2}\" height=\"${high * 2}\""
+    "<img class=\"dots\" src=\"$address\" alt=\"${escaped(alt)}\" $sized>"
+}
+
+priv fn dots_source(media: str, address: str, file: str) -> str needs { std.sys.Fs } {
+    let (wide, high) = size_of(file)
+    let sized = "width=\"${wide * 2}\" height=\"${high * 2}\""
+    "<source media=\"$media\" srcset=\"$address\" $sized>"
+}
+
+/// The width and height of a file of PNG, which stand at its beginning.
+priv fn size_of(file: str) -> (u64, u64) needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(file) ?? []
+    if bytes.len() < 24 { return (0, 0) }
+    let (wide, high): (u64, u64) = (0, 0)
+    for i in 0..4 {
+        wide = wide * 256 + bytes[16 + i].to_u64()
+        high = high * 256 + bytes[20 + i].to_u64()
+    }
+    (wide, high)
+}
 
 /// The folder of a game, as `page_of` wants it. The smallest window is a program within a package, so it gets
 /// a folder of its own.
@@ -76,8 +110,11 @@ priv fn copy_file_to(from: str, to: str) needs { std.sys.Fs } fails { Stop } {
 
 /// The names of the pictures, and where each lies in the site.
 priv fn picture_places() -> Vec<(str, str)> {
-    let all: Vec<(str, str)> = [("tower-wide", "tower/wide.jpg"), ("tower-narrow", "tower/narrow.jpg")]
-    for demo in demos() { all.push((demo.name.clone(), "demos/${demo.name}/shot.jpg")) }
+    let all: Vec<(str, str)> = [("tower-wide", "tower/wide.png"), ("tower-narrow", "tower/narrow.png")]
+    for demo in demos() {
+        all.push((demo.name.clone(), "demos/${demo.name}/shot.png"))
+        all.push(("${demo.name}.small", "demos/${demo.name}/small.png"))
+    }
     all
 }
 
@@ -109,41 +146,52 @@ priv fn take_with(mut chrome: Chrome, wanted: Vec<str>) needs { std.sys.Host } f
         } else {
             demo_picture(mut chrome, tab, name)?
         }
-        std.sys.Fs.write(picture_of(name), picture) catch {
+        let kept = light_enough(name, move picture)?
+        std.sys.Fs.write(picture_of(name), kept) catch {
             why => fail Stop { why: "cannot keep $name: $why" }
         }
-        write("$PICTURES/$name.key", read("$PAGE_WORK/${game_of(name)}.key")?)?
+        write("$PICTURES/$name.key", picture_key(name)?)?
     }
 }
 
-priv fn game_of(picture: str) -> str { if picture.starts_with("tower-") { "tower" } else { picture.clone() } }
-
-priv fn is_picture_new(name: str) -> bool needs { std.sys.Fs } fails { Stop } {
-    let (kept, built) = ("$PICTURES/$name.key", "$PAGE_WORK/${game_of(name)}.key")
-    if !exists(picture_of(name)) || !exists(kept) || !exists(built) { return false }
-    read(kept)? == read(built)?
+priv fn game_of(picture: str) -> str {
+    if picture.starts_with("tower-") { return "tower" }
+    picture.replace(".small", "")
 }
 
-/// The first page without its words, as the scene is after a moment.
+priv fn picture_key(name: str) -> str needs { std.sys.Fs } fails { Stop } {
+    "$PICTURE_KIND ${read("$PAGE_WORK/${game_of(name)}.key")?}"
+}
+
+priv fn is_picture_new(name: str) -> bool needs { std.sys.Fs } fails { Stop } {
+    let kept = "$PICTURES/$name.key"
+    let built = "$PAGE_WORK/${game_of(name)}.key"
+    if !exists(picture_of(name)) || !exists(kept) || !exists(built) { return false }
+    read(kept)? == picture_key(name)?
+}
+
+/// The scene of the first page alone, as large as its place there, after a moment.
 priv fn tower_picture(
     mut chrome: Chrome,
     tab: Tab,
     is_wide: bool,
 ) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
-    let (wide, high): (u64, u64) = if is_wide { (1280, 736) } else { (360, 670) }
-    // Sharp on a display with two dots to a point as well.
-    resize_tab(tab, mut chrome, wide, high, 2)?
+    let (wide, high) = if is_wide { WIDE_STAGE } else { NARROW_STAGE }
+    resize_tab(tab, mut chrome, wide, high)?
     open_in_tab(tab, mut chrome, "")?
     let running = "document.querySelector('.scene').dataset.state === 'running'"
     if !await_in_tab(tab, mut chrome, running, 30)? {
         fail Stop { why: "the tower does not start in Chrome" }
     }
-    let removed = "document.querySelectorAll('.bar, .words, .status, .poster').forEach((e) => e.remove())"
-    let sized = "document.querySelector('.scene').style.cssText = 'height: 100vh; min-height: 0'"
-    let alone = "$removed; $sized; ''"
-    let _ = run_in_tab(tab, mut chrome, alone)?
+    let stage = "const stage = document.querySelector('.stage')"
+    let bared = "stage.querySelectorAll('picture, .to').forEach((e) => e.remove())"
+    let put = "document.querySelector('.scene').prepend(stage)"
+    let moved = "$put; document.body.replaceChildren(stage.parentNode)"
+    let sized = "stage.style.cssText = 'position: fixed; inset: 0; width: 100%; height: 100%'"
+    let calm = "document.querySelector('.scene').style.padding = '0'"
+    let _ = run_in_tab(tab, mut chrome, "(() => { $stage; $bared; $moved; $sized; $calm; return ''; })()")?
     pause_ms(1500)
-    small_picture(mut chrome, tab)?
+    dots_of(picture_of_tab(tab, mut chrome, "png")?.view_of(), 2, true)?
 }
 
 /// A demo a moment after it has loaded, and after Enter, which leads past a first menu.
@@ -152,23 +200,23 @@ priv fn demo_picture(
     tab: Tab,
     name: str,
 ) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
-    resize_tab(tab, mut chrome, 640, 400, 2)?
+    let (wide, high, across) = if name.ends_with(".small") { SMALL_SHOT } else { LARGE_SHOT }
+    resize_tab(tab, mut chrome, wide, high)?
     // A phone is what a narrow window means to `resize`, and these pictures are of a desk.
     let _ = ask(mut chrome, tab.session, "Emulation.setTouchEmulationEnabled", "{\"enabled\":false}")?
-    open_in_tab(tab, mut chrome, "demos/$name/play/index.html")?
+    open_in_tab(tab, mut chrome, "demos/${game_of(name)}/play/index.html")?
     let loaded = "document.getElementById('note').textContent === ''"
     if !await_in_tab(tab, mut chrome, loaded, 60)? { fail Stop { why: "$name does not start in Chrome" } }
     pause_ms(1000)
     press_in_tab(tab, mut chrome, "Enter", 13, 50)?
     pause_ms(1500)
-    small_picture(mut chrome, tab)?
+    dots_of(picture_of_tab(tab, mut chrome, "png")?.view_of(), across, false)?
 }
 
-/// A file of JPEG under the limit, with as much quality as fits.
-priv fn small_picture(mut chrome: Chrome, tab: Tab) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
-    for quality in [82u64, 70, 55, 40, 28] {
-        let picture = picture_of_tab(tab, mut chrome, "jpeg", quality)?
-        if picture.len() <= LARGEST_PICTURE { return picture }
+/// Refuses a picture that is too heavy.
+priv fn light_enough(name: str, move picture: Vec<u8>) -> Vec<u8> fails { Stop } {
+    if picture.len() > LARGEST_PICTURE {
+        fail Stop { why: "the picture $name is over $LARGEST_PICTURE bytes" }
     }
-    fail Stop { why: "a picture stays over $LARGEST_PICTURE bytes" }
+    picture
 }

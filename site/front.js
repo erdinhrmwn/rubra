@@ -3,6 +3,8 @@ const scene = document.querySelector(".scene");
 const canvas = document.getElementById("game");
 const [push, again, stop] = [".push", ".again", ".stop"].map((name) => scene.querySelector(name));
 const count = scene.querySelector(".count");
+const looks = scene.querySelector(".looks");
+const standing = scene.querySelector(".stands b");
 let isBegun = false;
 let isStopped = false;
 
@@ -10,7 +12,7 @@ const send = (name, detail) => canvas.dispatchEvent(new CustomEvent(name, { deta
 
 function rest(yes) {
     isStopped = yes;
-    stop.textContent = yes ? "Start" : "Stop";
+    stop.textContent = yes ? "start" : "stop";
     send("rubra-stop", yes);
 }
 
@@ -18,14 +20,14 @@ function fail() {
     scene.dataset.state = "failed";
     scene.querySelector(".failed").hidden = false;
     count.textContent = "";
-    push.hidden = again.hidden = stop.hidden = true;
+    push.hidden = again.hidden = stop.hidden = looks.hidden = true;
 }
 
 function begin() {
     isBegun = true;
     scene.dataset.state = "loading";
     rest(false);
-    count.textContent = "Loading";
+    count.textContent = "loading";
     const game = document.createElement("script");
     game.type = "module";
     game.src = "tower/rubra.js";
@@ -34,8 +36,13 @@ function begin() {
 }
 
 canvas.addEventListener("rubra-title", (event) => {
+    const left = parseInt(event.detail);
+    // Before its first frame, and while it rests out of sight, the game has only its name.
+    if (Number.isNaN(left)) return;
     count.textContent = event.detail;
-    push.hidden = again.hidden = false;
+    standing.textContent = left;
+    scene.classList.toggle("is-fallen", left < Number(scene.dataset.boxes));
+    push.hidden = again.hidden = looks.hidden = false;
     // The title comes just before the first picture does.
     requestAnimationFrame(() => requestAnimationFrame(() => (scene.dataset.state = "running")));
 });
@@ -50,8 +57,26 @@ for (const [button, key] of [[push, "KeyP"], [again, "KeyR"]]) {
 stop.onclick = () => (isBegun ? rest(!isStopped) : begin());
 stop.hidden = false;
 
+// In halftone, or with its colours: two tabs, which arrows go between.
+const ways = [...looks.children];
+const look = (chosen) => {
+    for (const way of ways) {
+        way.ariaSelected = way === chosen;
+        way.tabIndex = way === chosen ? 0 : -1;
+    }
+    send("rubra-key", chosen.dataset.key);
+};
+for (const way of ways) way.onclick = () => look(way);
+looks.onkeydown = (event) => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const other = ways[(ways.indexOf(event.target) + 1) % ways.length];
+    look(other);
+    other.focus();
+};
+
 // It begins by itself only when the computer does not ask for less movement or less data, and after the words.
 if (matchMedia("(prefers-reduced-motion: reduce)").matches || navigator.connection?.saveData) {
-    stop.textContent = "Start";
+    stop.textContent = "start";
 } else if (document.readyState === "complete") begin();
 else addEventListener("load", () => begin());

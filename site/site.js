@@ -1,26 +1,34 @@
-// The two things that a page does with a script: copy a piece of code, and search.
+// Every page copies code and searches.
 for (const button of document.querySelectorAll(".code button")) {
     if (!navigator.clipboard) break;
     button.hidden = false;
+    const word = button.textContent;
     button.onclick = async () => {
-        await navigator.clipboard.writeText(button.previousElementSibling.textContent);
-        button.textContent = "Copied";
-        setTimeout(() => (button.textContent = "Copy"), 2000);
+        await navigator.clipboard.writeText(button.previousElementSibling.textContent.trimEnd());
+        button.textContent = "copied";
+        setTimeout(() => (button.textContent = word), 2000);
     };
 }
 
 const box = document.querySelector(".search");
-if (box) {
+const seek = document.querySelector(".seek");
+if (box && seek) {
     const root = document.body.dataset.root;
     const [field, list] = box.children;
     let entries;
     let at = -1;
-    box.hidden = false;
+    seek.hidden = false;
 
-    const show = (open) => {
-        list.hidden = !open;
-        field.setAttribute("aria-expanded", open);
-        if (!open) field.removeAttribute("aria-activedescendant");
+    const open = (yes) => {
+        box.hidden = !yes;
+        seek.setAttribute("aria-expanded", yes);
+        if (yes) field.focus();
+    };
+
+    const show = (yes) => {
+        list.hidden = !yes;
+        field.setAttribute("aria-expanded", yes);
+        if (!yes) field.removeAttribute("aria-activedescendant");
     };
 
     const mark = (next) => {
@@ -59,13 +67,14 @@ if (box) {
         if (!ranked.length) {
             const none = list.appendChild(document.createElement("li"));
             none.className = "none";
-            none.textContent = "Nothing found";
+            none.textContent = "nothing found";
         }
         at = -1;
         show(true);
         mark(0);
     };
 
+    seek.onclick = () => open(box.hidden);
     field.onfocus = async () => {
         if (entries) return search();
         const answer = await fetch(root + "search.json");
@@ -78,17 +87,17 @@ if (box) {
         if (step) mark(at + step);
         else if (event.key === "Enter") list.querySelector("[aria-selected=true] a")?.click();
         else if (event.key !== "Escape") return;
-        else if (list.hidden) field.blur();
+        else if (list.hidden) open(false), seek.focus();
         else show(false);
         event.preventDefault();
     };
-    box.onfocusout = (event) => box.contains(event.relatedTarget) || show(false);
-    // A press on a result must not take the focus from the field before the link is followed.
+    box.onfocusout = ({ relatedTarget: to }) => box.contains(to) || to === seek || open(false);
+    // A press must not take the focus from the field before the link is followed.
     list.onmousedown = (event) => event.preventDefault();
     list.onclick = () => show(false);
     document.addEventListener("keydown", (event) => {
         if (event.key !== "/" || event.target.closest("input, textarea")) return;
         event.preventDefault();
-        field.focus();
+        open(true);
     });
 }
