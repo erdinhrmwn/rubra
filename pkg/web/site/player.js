@@ -24,6 +24,10 @@ const LARGEST_FILE = 2 ** 29;
 
 const letters = new TextEncoder();
 const canvas = document.getElementById("game");
+/** A game that is a part of a page with words of its own, see README.md of `rubra.web`. */
+const isEmbedded = canvas.dataset.embed !== undefined;
+/** A finger or a mouse that goes further than this many points did not tap. */
+const TAP_WITHIN = 10;
 const field = document.getElementById("letters");
 
 export const files = new Map();
@@ -163,28 +167,58 @@ function listen(target, names, what, options) {
     for (const name of names.split(" ")) target.addEventListener(name, what, options);
 }
 
-listen(window, "keydown", pressKey);
-listen(window, "keyup", (event) => tellText(KEY_UP, event.code));
-listen(canvas, "pointerdown", press);
-listen(window, "pointermove", move);
-listen(window, "pointerup pointercancel", lift);
-listen(canvas, "mousedown", button(BUTTON_DOWN));
-listen(window, "mouseup", button(BUTTON_UP));
-listen(canvas, "wheel", turnWheel, { passive: false });
-listen(window, "contextmenu", (event) => event.preventDefault());
-listen(document, "pointerlockchange", pointerChanged);
-listen(field, "input", (event) => event.isComposing || takeLetters());
-listen(field, "compositionupdate", (event) => tellText(COMPOSED, event.data));
-listen(field, "compositionend", () => (tellText(COMPOSED, ""), takeLetters()));
-listen(window, "paste", (event) => {
-    event.preventDefault();
-    pasted = event.clipboardData.getData("text/plain");
-});
-listen(window, "dragover", (event) => event.preventDefault());
-listen(window, "drop", (event) => {
-    event.preventDefault();
-    bring(DROPPED, event.dataTransfer.files);
-});
+/** The keys and the wheel stay with the page, and so does a finger that scrolls it. The game hears of a tap
+    or a click as of a short one of the left button, and of the keys that the page sends it. */
+function listenInPage() {
+    let down;
+    listen(canvas, "pointerdown", (event) => {
+        if (event.isPrimary && event.button === 0) down = event;
+    });
+    listen(canvas, "pointercancel", () => (down = undefined));
+    listen(canvas, "pointerup", (event) => {
+        if (down?.pointerId !== event.pointerId) return;
+        const far = Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY);
+        down = undefined;
+        if (far > TAP_WITHIN) return;
+        const place = placeOf(event);
+        tell(MOUSE_WENT, 0, 0, ...place);
+        tell(BUTTON_DOWN, 0, 0, ...place);
+        tell(BUTTON_UP, 0, 0, ...place);
+    });
+    listen(canvas, "rubra-key", (event) => {
+        tellText(KEY_DOWN, event.detail);
+        tellText(KEY_UP, event.detail);
+    });
+}
+
+/** A game that has the page to itself takes everything that the player does. */
+function listenToAll() {
+    listen(window, "keydown", pressKey);
+    listen(window, "keyup", (event) => tellText(KEY_UP, event.code));
+    listen(canvas, "pointerdown", press);
+    listen(window, "pointermove", move);
+    listen(window, "pointerup pointercancel", lift);
+    listen(canvas, "mousedown", button(BUTTON_DOWN));
+    listen(window, "mouseup", button(BUTTON_UP));
+    listen(canvas, "wheel", turnWheel, { passive: false });
+    listen(window, "contextmenu", (event) => event.preventDefault());
+    listen(document, "pointerlockchange", pointerChanged);
+    listen(field, "input", (event) => event.isComposing || takeLetters());
+    listen(field, "compositionupdate", (event) => tellText(COMPOSED, event.data));
+    listen(field, "compositionend", () => (tellText(COMPOSED, ""), takeLetters()));
+    listen(window, "paste", (event) => {
+        event.preventDefault();
+        pasted = event.clipboardData.getData("text/plain");
+    });
+    listen(window, "dragover", (event) => event.preventDefault());
+    listen(window, "drop", (event) => {
+        event.preventDefault();
+        bring(DROPPED, event.dataTransfer.files);
+    });
+}
+
+if (isEmbedded) listenInPage();
+else listenToAll();
 
 /** Sound. Browsers let a page play only after the player did something. */
 let sound;

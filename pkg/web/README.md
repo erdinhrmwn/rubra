@@ -50,6 +50,20 @@ That writes `dist/share/hop-web.zip`, with `index.html` at its very top, as host
 
 "Collect the Balls" is 1.8 MB as such a file, with its models and levels.
 
+### In a page with words of its own
+
+A game can be a part of a page, as the tower on the website is. Its canvas says in `data-embed` which folder, as seen from the page, has `game.wasm` and the other files, and the
+page loads `rubra.js` from there. The page then keeps what is its own:
+
+| What the player does | Where it goes |
+|---|---|
+| Any key, the wheel, Tab, and a finger that scrolls | to the page. Give the canvas `touch-action: pan-y` |
+| A tap or a click | to the game, as a short press of the left button at that place |
+| Dropped files, pasting, and holding the pointer | nowhere. Such a game is also silent, and keeps nothing |
+
+The two talk by events on the canvas. The page sends `rubra-key` with the code of a key, such as `KeyR`, and `rubra-stop` with `true` or `false`. The game sends
+`rubra-title` with what it gave to `set_title`, and `rubra-failed` when it cannot run, with why. A game rests while it is scrolled out of sight.
+
 ## How it works
 
 - **The loop of a game stays.** A browser wants to be asked for each frame, and nothing on a page moves while a program runs. So `next_frame` lets the browser put the whole program aside until the next
