@@ -4,6 +4,8 @@ Rubra is under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), whichever you
 
 This page says where every font, model, picture, sound and test file in the repository comes from, and what else in it others made.
 
+**A game that you make with Rubra** takes [NOTICES.txt](NOTICES.txt) along: `rubra share` puts it into the app and onto the page. It has the notices that these licences want to go along, and that of Blood.
+
 ## Made by others
 
 | What | Where | Whose, and under what |
@@ -12,7 +14,7 @@ This page says where every font, model, picture, sound and test file in the repo
 | The font JetBrains Mono | `site/fonts/jetbrains-mono-400.woff2` | The JetBrains Mono Project Authors, under the [SIL Open Font License](site/fonts/jetbrains-mono.LICENSE.txt) |
 | Lists of letters, from Unicode 17.0 | `pkg/draw2d/fonts/unicode/` | Unicode, Inc., under the [Unicode License](LICENSE-UNICODE) |
 | How languages count and write numbers, from its CLDR 48 | `pkg/ui/languages/plurals.blood`, `pkg/ui/testdata/plurals.txt` | Unicode, Inc., under the same |
-| The numbers and the curve of the tone mapping AgX | `pkg/draw2d/effects/light_shaders.blood` | AgX is by Troy Sobotka. The numbers are those that Benjamin Wrensch published in 2023 as "Minimal AgX Implementation" |
+| The numbers and the curve of the tone mapping AgX | `pkg/draw2d/effects/light_shaders.blood` | AgX is by Troy Sobotka. The numbers are those that Benjamin Wrensch published in 2023 as "Minimal AgX Implementation", under the MIT License, whose text with his name is in [NOTICES.txt](NOTICES.txt) |
 
 The smoothing of edges in `pkg/draw2d/effects/picture_shaders.blood` is written here after the method that Timothy Lottes published in 2009 as "FXAA".
 
