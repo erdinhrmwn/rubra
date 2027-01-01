@@ -35,8 +35,8 @@ const players = [...document.querySelectorAll(".player")].map((player) => {
 
     // The picture stays, with words over it, until the game has drawn its first one.
     const shown = (frame) => {
-        if (frame.className !== "coming") return;
-        frame.className = "";
+        if (!frame.classList.contains("coming")) return;
+        frame.classList.remove("coming");
         player.classList.remove("is-loading");
         for (const one of [...before, note]) one.remove();
         said.textContent = "";
@@ -63,15 +63,19 @@ const players = [...document.querySelectorAll(".player")].map((player) => {
     play.onclick = () => {
         document.dispatchEvent(new CustomEvent("rubra-playing"));
         const frame = document.createElement("iframe");
-        frame.title = player.dataset.title;
+        frame.title = `${player.dataset.title}. Shift and Escape give the keys back.`;
         frame.allow = "fullscreen; gamepad; clipboard-write";
         frame.className = "coming";
         frame.width = 874;
         frame.height = 546;
         frame.src = player.dataset.play;
         frame.onload = () => {
-            frame.focus();
             const game = frame.contentWindow;
+            // A browser does not match `:focus` on a frame whose page has the keys, so the frame is told.
+            for (const name of ["focus", "blur"]) {
+                game.addEventListener(name, () => frame.classList.toggle("has-keys", name === "focus"));
+            }
+            frame.focus();
             const onKey = (event) => {
                 if (event.code !== "Escape" || !event.shiftKey) return;
                 event.preventDefault();

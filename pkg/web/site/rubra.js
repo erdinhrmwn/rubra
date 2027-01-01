@@ -97,8 +97,9 @@ function game() {
         },
         rubra_title(at, count) {
             // The title of a page with words of its own stays, and the page shows what the game says.
-            if (within === undefined) document.title = text(at, count);
-            else say("rubra-title", text(at, count));
+            // The picture is called as the game calls itself.
+            if (within !== undefined) say("rubra-title", text(at, count));
+            else canvas.ariaLabel = document.title = text(at, count);
         },
         rubra_file_size: (at, count) => files.get(text(at, count))?.length ?? -1,
         rubra_file_read: (at, count, into, size) => bytes(into, size).set(files.get(text(at, count))),

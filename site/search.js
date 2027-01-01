@@ -10,6 +10,7 @@ if (box && seek) {
     const said = document.getElementById("said");
     const none = box.querySelector(".none");
     seek.hidden = false;
+    if (navigator.platform.startsWith("Mac")) seek.querySelector("kbd").textContent = "⌘ K";
 
     const open = (yes) => {
         box.hidden = !yes;
@@ -105,8 +106,12 @@ if (box && seek) {
     // A press must not take the focus from the field before the link is followed.
     list.onmousedown = (event) => event.preventDefault();
     list.onclick = () => show(false);
+    // Control or Command with K everywhere. A key alone only while nothing on the page has the focus.
     document.addEventListener("keydown", (event) => {
-        if (event.key !== "/" || event.target.closest("input, textarea")) return;
+        const isChord = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k";
+        const isFree = [document.body, document.getElementById("content")].includes(document.activeElement);
+        const isAlone = event.key === "/" && !event.ctrlKey && !event.metaKey && isFree;
+        if (!isChord && !isAlone) return;
         event.preventDefault();
         open(true);
     });

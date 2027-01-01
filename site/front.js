@@ -89,23 +89,14 @@ document.addEventListener("rubra-playing", () => {
 });
 stop.hidden = false;
 
-// In halftone, or with its colours: two tabs, which arrows go between.
+// In halftone, or with its colours.
 const ways = [...looks.children];
-const look = (chosen) => {
-    for (const way of ways) {
-        way.ariaSelected = way === chosen;
-        way.tabIndex = way === chosen ? 0 : -1;
-    }
-    send("rubra-key", chosen.dataset.key);
-};
-for (const way of ways) way.onclick = () => look(way);
-looks.onkeydown = (event) => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    event.preventDefault();
-    const other = ways[(ways.indexOf(event.target) + 1) % ways.length];
-    look(other);
-    other.focus();
-};
+for (const way of ways) {
+    way.onclick = () => {
+        for (const other of ways) other.ariaPressed = other === way;
+        send("rubra-key", way.dataset.key);
+    };
+}
 
 // It begins by itself only when the computer does not ask for less movement or less data, and after the words.
 if (matchMedia("(prefers-reduced-motion: reduce)").matches || navigator.connection?.saveData) {
