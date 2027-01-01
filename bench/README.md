@@ -13,9 +13,9 @@ rubra bench
 Let nothing else run beside it.
 
 `rubra measure` does what is too long for a test, and takes about five minutes. It compares where each box ends up with the steadiest rival, looks how far large stacks went aside
-after a minute, and plays four hours of a small game: figures, a lift, water, stairs, and crates that come and go. Five more
+after a minute, drops every heap from twelve beginnings to see that nothing goes through the ground, and plays four hours of a small game: figures, a lift, water, stairs, and crates that come and go. Five more
 games begin in another way each, as a single one may just be lucky. It fails when a box is more than 5 cm higher
-or lower than in the rival, when one went aside more than 1 cm further than the furthest there, when one goes aside more than 5 cm in a minute and further than in the rival, when somebody falls out of the world, or when the memory still
+or lower than in the rival, when one went aside more than 1 cm further than the furthest there, when one goes aside more than 5 cm in a minute and further than in the rival, when in a heap the middle of anything gets below the ground or anything is a quarter faster than it can have become by falling, when somebody falls out of the world, or when the memory still
 grows in the second half. How far apart a box is in both is shown and does not count, as a stack may lean either way. Only the pyramid of 210 cylinders
 goes further than those 5 cm: 9.3 cm after a minute, and in Rapier 19.8.
 
