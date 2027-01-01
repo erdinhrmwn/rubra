@@ -1,0 +1,174 @@
+/// The games of the site and their pictures. Both are made again only when something that goes into them has
+/// changed, as each takes a while.
+namespace tools
+
+/// Where pictures are kept from one build of the site to the next.
+priv const PICTURES: str = "dist/pictures"
+/// The tower, which is no demo but is built like one.
+priv const TOWER: str = "site/tower"
+/// A picture is a file of JPEG with at most so many bytes.
+priv const LARGEST_PICTURE: u64 = 80_000
+
+priv fn picture_of(name: str) -> str { "$PICTURES/$name.jpg" }
+
+/// The folder of a game, as `page_of` wants it. The smallest window is a program within a package, so it gets
+/// a folder of its own.
+priv fn place_of_demo(demo: Demo) -> str needs { std.sys.Fs } fails { Stop } {
+    if demo.name != SMALLEST_NAME { return demo.folder.clone() }
+    let place = "$PAGE_WORK/$SMALLEST_NAME.game"
+    empty_folder(place)?
+    let code = read(SMALLEST)?.replace("namespace smallest.window", "namespace $SMALLEST_NAME")
+    write("$place/main.blood", code)?
+    write("$place/package.blood", manifest_of(SMALLEST_NAME))?
+    place
+}
+
+/// What a built game is made of, as one number.
+priv fn stamp_of(folder: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let hash = std.hash.Blake3.new()
+    let paths = files_below(folder)
+    for path in files_below("pkg") {
+        if is_only_code(path) || path.ends_with(".js") { paths.push(path.clone()) }
+    }
+    for path in paths {
+        let bytes = std.sys.Fs.read(path) catch { _ => fail Stop { why: "cannot read $path" } }
+        hash.update(std.bytes.of_str(path).view_of())
+        hash.update(bytes.view_of())
+    }
+    let digest = hash.finish()
+    std.enc.hex_str(digest[0..16])
+}
+
+/// Builds the pages of the tower and of every demo, those of them that are not built as they are now.
+priv fn build_games() needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    build_game("tower", TOWER)?
+    for demo in demos() { build_game(demo.name, place_of_demo(demo)?)? }
+}
+
+priv fn build_game(name: str, place: str) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let key = stamp_of(place)?
+    let stamp = "$PAGE_WORK/$name.key"
+    if exists("$PAGE_WORK/$name/game.wasm") && exists(stamp) && read(stamp)? == key { return }
+    say("site: building $name for the browser")
+    let _ = page_of(name, place, [])?
+    write(stamp, key)?
+}
+
+/// Puts the built games into the site: the tower as the files that its page loads, and each demo as a page.
+priv fn copy_games(out: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    for file in all_below("$PAGE_WORK/tower", "")? {
+        if file != "index.html" { copy_file_to("$PAGE_WORK/tower/$file", "$out/tower/$file")? }
+    }
+    for demo in demos() {
+        let page = "$PAGE_WORK/${demo.name}"
+        // A check builds the tower alone.
+        if !exists("$page/game.wasm") { continue }
+        for file in all_below(page, "")? {
+            copy_file_to("$page/$file", "$out/demos/${demo.name}/play/$file")?
+        }
+    }
+}
+
+priv fn copy_file_to(from: str, to: str) needs { std.sys.Fs } fails { Stop } {
+    make_folder(std.path.parent(to) ?? ".")?
+    let _ = std.sys.Fs.copy_file(from, to) catch { why => fail Stop { why: "cannot copy $from: $why" } }
+}
+
+/// The names of the pictures, and where each lies in the site.
+priv fn picture_places() -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = [("tower-wide", "tower/wide.jpg"), ("tower-narrow", "tower/narrow.jpg")]
+    for demo in demos() { all.push((demo.name.clone(), "demos/${demo.name}/shot.jpg")) }
+    all
+}
+
+/// Takes the pictures that are missing or old, in a Chrome without a window. Returns whether it took any.
+priv fn take_pictures() -> bool needs { std.sys.Host } fails { Stop } {
+    let wanted: Vec<str> = []
+    for (name, _) in picture_places() {
+        if !is_picture_new(name)? { wanted.push(name.clone()) }
+    }
+    if wanted.is_empty() { return false }
+    if !exists(CHROME) {
+        say("site: no Chrome is here, so the site has no new pictures")
+        return false
+    }
+    make_folder(PICTURES)?
+    let chrome = open_chrome(SITE_OUT, "$PAGE_WORK/pictures.log")?
+    let done = try take_with(mut chrome, wanted)
+    close_chrome(move chrome)
+    done?
+    true
+}
+
+priv fn take_with(mut chrome: Chrome, wanted: Vec<str>) needs { std.sys.Host } fails { Stop } {
+    let tab = new_tab(mut chrome, 640, 400)?
+    for name in wanted {
+        say("site: taking the picture $name")
+        let picture = if name.starts_with("tower-") {
+            tower_picture(mut chrome, tab, name.ends_with("wide"))?
+        } else {
+            demo_picture(mut chrome, tab, name)?
+        }
+        std.sys.Fs.write(picture_of(name), picture) catch {
+            why => fail Stop { why: "cannot keep $name: $why" }
+        }
+        write("$PICTURES/$name.key", read("$PAGE_WORK/${game_of(name)}.key")?)?
+    }
+}
+
+priv fn game_of(picture: str) -> str { if picture.starts_with("tower-") { "tower" } else { picture.clone() } }
+
+priv fn is_picture_new(name: str) -> bool needs { std.sys.Fs } fails { Stop } {
+    let (kept, built) = ("$PICTURES/$name.key", "$PAGE_WORK/${game_of(name)}.key")
+    if !exists(picture_of(name)) || !exists(kept) || !exists(built) { return false }
+    read(kept)? == read(built)?
+}
+
+/// The first page without its words, as the scene is after a moment.
+priv fn tower_picture(
+    mut chrome: Chrome,
+    tab: Tab,
+    is_wide: bool,
+) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
+    let (wide, high): (u64, u64) = if is_wide { (1280, 736) } else { (360, 670) }
+    // Sharp on a display with two dots to a point as well.
+    resize_tab(tab, mut chrome, wide, high, 2)?
+    open_in_tab(tab, mut chrome, "")?
+    let running = "document.querySelector('.scene').dataset.state === 'running'"
+    if !await_in_tab(tab, mut chrome, running, 30)? {
+        fail Stop { why: "the tower does not start in Chrome" }
+    }
+    let removed = "document.querySelectorAll('.bar, .words, .status, .poster').forEach((e) => e.remove())"
+    let sized = "document.querySelector('.scene').style.cssText = 'height: 100vh; min-height: 0'"
+    let alone = "$removed; $sized; ''"
+    let _ = run_in_tab(tab, mut chrome, alone)?
+    pause_ms(1500)
+    small_picture(mut chrome, tab)?
+}
+
+/// A demo a moment after it has loaded, and after Enter, which leads past a first menu.
+priv fn demo_picture(
+    mut chrome: Chrome,
+    tab: Tab,
+    name: str,
+) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
+    resize_tab(tab, mut chrome, 640, 400, 2)?
+    // A phone is what a narrow window means to `resize`, and these pictures are of a desk.
+    let _ = ask(mut chrome, tab.session, "Emulation.setTouchEmulationEnabled", "{\"enabled\":false}")?
+    open_in_tab(tab, mut chrome, "demos/$name/play/index.html")?
+    let loaded = "document.getElementById('note').textContent === ''"
+    if !await_in_tab(tab, mut chrome, loaded, 60)? { fail Stop { why: "$name does not start in Chrome" } }
+    pause_ms(1000)
+    press_in_tab(tab, mut chrome, "Enter", 13, 50)?
+    pause_ms(1500)
+    small_picture(mut chrome, tab)?
+}
+
+/// A file of JPEG under the limit, with as much quality as fits.
+priv fn small_picture(mut chrome: Chrome, tab: Tab) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
+    for quality in [82u64, 70, 55, 40, 28] {
+        let picture = picture_of_tab(tab, mut chrome, "jpeg", quality)?
+        if picture.len() <= LARGEST_PICTURE { return picture }
+    }
+    fail Stop { why: "a picture stays over $LARGEST_PICTURE bytes" }
+}

@@ -1,0 +1,202 @@
+/// The rules and the looks of the tower. The settings of the physics are those of "tower of 40" in `bench/`.
+namespace tower
+
+priv const BOXES: u64 = 40
+priv const HALF: math.Vec3 = math.Vec3 { x: 0.5, y: 0.5, z: 0.5 }
+priv const GROUND: math.Vec3 = math.Vec3 { x: 50.0, y: 1.0, z: 50.0 }
+priv const DENSITY: f32 = 500.0
+priv const STEP: f32 = 1.0 / 60.0
+/// So many steps for one frame at most, or a slow computer would fall further and further behind.
+priv const MOST_STEPS: u64 = 3
+/// A box stands while its middle is this near to where it was built, in metres.
+priv const STANDS_WITHIN: f32 = 0.5
+/// How fast a box would go that is pushed by a click, and by "Push it over", in metres a second, if it
+/// stood alone. Under the weight of thirty others, less than half of that moves nothing.
+priv const CLICKED_AT: f32 = 20.0
+priv const PUSHED_AT: f32 = 25.0
+/// "Push it over" pushes the box at a third of the height.
+priv const PUSHED_BOX: u64 = BOXES / 3
+
+/// The two colours of `site/style.css` that are in the scene: `--ink` and `--red`, and `--ground`.
+priv const INK: rubra.core.Colour = rubra.core.Colour { r: 232, g: 230, b: 225 }
+priv const RED: rubra.core.Colour = rubra.core.Colour { r: 220, g: 31, b: 58 }
+priv const HALL: rubra.core.Colour = rubra.core.Colour { r: 10, g: 10, b: 10 }
+/// The light from everywhere, and the sun. What looks straight up gets both, and they add up to 1 there, so
+/// that the floor is seen in exactly its colour: 0.14 of linear light, and 0.86 of the sun.
+priv const AROUND: rubra.core.Colour = rubra.core.Colour { r: 105, g: 105, b: 105 }
+priv const FROM_BELOW: rubra.core.Colour = rubra.core.Colour { r: 55, g: 55, b: 55 }
+priv const TO_SUN: math.Vec3 = math.Vec3 { x: -0.45, y: 1.0, z: 0.7 }
+priv const SUN: f32 = 1.138
+
+/// Where the tower is on the screen, as parts of its width and height from the upper left. The words of the
+/// first page lie where it is not, see `site/style.css`: on a wide screen to its left and above the floor,
+/// and on a narrow one below it, on the floor.
+priv struct Layout {
+    across: f32
+    top: f32
+    foot: f32
+    /// Where the floor ends far away.
+    horizon: f32
+}
+
+priv const WIDE: Layout = Layout { across: 0.72, top: 0.06, foot: 0.90, horizon: 0.74 }
+priv const NARROW: Layout = Layout { across: 0.5, top: 0.03, foot: 0.40, horizon: 0.35 }
+/// A screen that is less wide than this beside its height is narrow.
+priv const NARROW_BELOW: f32 = 0.75
+/// From which side the camera looks, so that two sides of each box are seen, how far it goes to either side
+/// of that, in radians, and how fast it swings there and back.
+priv const FROM_ASIDE: f32 = 0.55
+priv const SWING: f32 = 0.18
+priv const SWING_PACE: f32 = 0.11
+
+priv struct Game {
+    world: rubra.physics.World
+    entities: rubra.core.Entities
+    boxes: Vec<rubra.core.Entity> = []
+    cube: rubra.draw.MeshId
+    matte: rubra.draw.MaterialId
+    /// Seconds since the beginning, and those that no step has been made for yet.
+    time: f32 = 0.0
+    waiting: f32 = 0.0
+    standing: u64 = BOXES
+    /// What was told last, and no number of boxes at first, so that the first frame tells.
+    said: u64 = std.u64.MAX
+}
+
+priv fn start(mut picture: rubra.draw.Picture) -> Game {
+    picture.sky = .Plain(HALL)
+    picture.light_above = AROUND
+    picture.light_below = FROM_BELOW
+    // Without a shine of its own, so that the colour of a surface is the one that is seen.
+    let matte = picture.keep_material(rubra.model.Material { metal: 0.0, reflection: 0.0 })
+    let cube = picture.keep(rubra.draw.cube_mesh())
+    let game = Game {
+        world: rubra.physics.World.new()
+        entities: rubra.core.Entities.new()
+        cube
+        matte
+    }
+    build(mut game)
+    game
+}
+
+/// A new world with the tower as it was built.
+priv fn build(mut game: Game) {
+    game.world = rubra.physics.World.new()
+    game.world.may_sleep = false
+    game.entities = rubra.core.Entities.new()
+    game.boxes = []
+    let below = math.Vec3.new(0.0, -1.0, 0.0)
+    game.world.add(game.entities.spawn(), rubra.physics.Body.fixed(.Box(GROUND), below))
+    for i in 0..BOXES {
+        let id = game.entities.spawn()
+        game.world.add(id, rubra.physics.Body.loose(.Box(HALF), built_at(i), DENSITY))
+        game.boxes.push(id)
+    }
+    game.standing = BOXES
+}
+
+priv fn built_at(number: u64) -> math.Vec3 { math.Vec3.new(0.0, 0.5 + number.to_f32(), 0.0) }
+
+/// One frame: what the player did, and the steps that are due.
+priv fn play(mut game: Game, input: rubra.input.Input, wide: f32, high: f32, seconds: f32) {
+    if input.was_pressed(.R) { build(mut game) }
+    if input.was_pressed(.P) || input.was_pressed(.Space) { push_over(mut game, wide, high) }
+    if input.was_clicked(.Left) { push_at_dot(mut game, input.mouse, wide, high) }
+    game.time += seconds
+    game.waiting = std.f32.min(game.waiting + seconds, STEP * MOST_STEPS.to_f32())
+    // A little less than a step is enough, or frames of a display of 60 would now and then get none.
+    while game.waiting > STEP * 0.9 {
+        game.world.step(STEP)
+        game.waiting -= STEP
+    }
+    game.standing = count_standing(game)
+}
+
+priv fn count_standing(game: Game) -> u64 {
+    let count: u64 = 0
+    for i in 0..game.boxes.len() {
+        let .Some(body) = game.world.body(game.boxes[i]) else { continue }
+        if body.position.distance(built_at(i)) < STANDS_WITHIN { count += 1 }
+    }
+    count
+}
+
+/// Pushes one box away and a little to the side, so that what stands on it falls far from the words and the
+/// buttons of the page.
+priv fn push_over(mut game: Game, wide: f32, high: f32) {
+    let eye = eye_of(game.time, wide, high)
+    let ahead = eye.goal.sub(eye.place)
+    ahead.y = 0.0
+    let ahead = ahead.normalize_or_zero()
+    let right = ahead.cross(math.Vec3.Y)
+    let way = right.scale(0.4).add(ahead).normalize_or_zero()
+    let box = game.boxes[PUSHED_BOX]
+    let .Some(body) = game.world.body(box) else { return }
+    let _ = game.world.push(box, way.scale(PUSHED_AT * body.mass))
+}
+
+/// Pushes the box that is seen at a dot of the screen, along the line of sight.
+priv fn push_at_dot(mut game: Game, dot: math.Vec2, wide: f32, high: f32) {
+    let eye = eye_of(game.time, wide, high)
+    let (from, way) = eye.ray_through(dot, std.f32.max(wide, 1.0).to_u64(), std.f32.max(high, 1.0).to_u64())
+    let .Some(hit) = game.world.raycast(from, way) else { return }
+    if !game.boxes.contains(hit.entity) { return }
+    let .Some(body) = game.world.body(hit.entity) else { return }
+    let _ = game.world.push_at(hit.entity, way.scale(CLICKED_AT * body.mass), hit.at)
+}
+
+/// The camera, which swings slowly from side to side. It is placed so that the tower is on the screen where
+/// `Layout` says, whatever the screen is like.
+priv fn eye_of(time: f32, wide: f32, high: f32) -> rubra.draw.Eye {
+    let aspect = std.f32.max(wide, 1.0) / std.f32.max(high, 1.0)
+    let layout = if aspect < NARROW_BELOW { NARROW } else { WIDE }
+    let eye = rubra.draw.Eye {}
+    // Half the height of the screen, one metre ahead of the eye.
+    let half: f32 = std.f32.tan(HALF_FOV)
+    let rise = angle_at(layout.horizon, half)
+    let top = std.f32.tan(rise - angle_at(layout.top, half))
+    let foot = std.f32.tan(rise - angle_at(layout.foot, half))
+    let far = BOXES.to_f32() / (top - foot)
+    let up = 0.0 - far * foot
+
+    let turn = math.Quat.from_rotation_y(FROM_ASIDE + SWING * std.f32.sin(time * SWING_PACE))
+    let ahead = turn.mul_vec3(math.Vec3.NEG_Z)
+    let right = ahead.cross(math.Vec3.Y)
+    // Aside, so that the tower is seen beside the middle.
+    let aside = right.scale((0.5 - layout.across) * 2.0 * half * aspect * far)
+    let place = ahead.scale(0.0 - far).add(aside).add(math.Vec3.new(0.0, up, 0.0))
+    let look = ahead.scale(std.f32.cos(rise)).add(math.Vec3.new(0.0, std.f32.sin(rise), 0.0))
+    let lens: rubra.draw.Lens = .Wide { fov: HALF_FOV * 2.0 }
+    rubra.draw.Eye { place, goal: place.add(look.scale(far)), lens, ..eye }
+}
+
+/// Half of the angle that the camera sees from below to above: 15 degrees, as a long lens, or the tower
+/// would lean.
+priv const HALF_FOV: f32 = 0.261_799_4
+
+/// The angle below the middle of the screen at which a part of its height is seen, from the upper edge.
+priv fn angle_at(part: f32, half: f32) -> f32 { std.f32.atan((part - 0.5) * 2.0 * half) }
+
+/// How far beyond the tower the floor begins to go dark, and where it is gone, as parts of the way to it.
+priv const SEEN_HIGH: f32 = 0.88
+priv const DARK_FROM: f32 = 1.1
+priv const DARK_AT: f32 = 2.6
+
+priv fn draw(game: Game, mut picture: rubra.draw.Picture, wide: f32, high: f32) {
+    picture.eye = eye_of(game.time, wide, high)
+    let far = picture.eye.place.distance(math.Vec3.new(0.0, picture.eye.place.y, 0.0))
+    let by = rubra.draw.FogBy.Distance { from: far * DARK_FROM, to: far * DARK_AT }
+    picture.fog = rubra.draw.Fog { colour: HALL, by }
+    picture.shadows.reach = far * DARK_AT
+    picture.shadows.fine = far + BOXES.to_f32() / 2.0
+    picture.sun(TO_SUN.scale(-1.0), rubra.core.Colour.WHITE, SUN)
+    picture.plane(math.Vec3.ZERO, 600.0, RED, game.matte)
+    for id in game.boxes {
+        let .Some(body) = game.world.body(id) else { continue }
+        // A little lower than it is, so that each box is seen beside its neighbours.
+        let scale = math.Vec3.new(1.0, SEEN_HIGH, 1.0)
+        let placing = rubra.core.Placing { position: body.position, rotation: body.rotation, scale }
+        let _ = picture.mesh(game.cube, placing, INK, game.matte)
+    }
+}

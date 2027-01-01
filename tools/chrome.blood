@@ -1,0 +1,406 @@
+/// A Chrome without a window that this command talks to, in the words of the DevTools protocol, so that keys
+/// and fingers are as real ones. It asks no server: each request of a page is answered from a folder here,
+/// and whatever is asked for elsewhere is written down and refused.
+namespace tools
+
+/// Under a folder, so that an address that is not relative leads nowhere. Nothing listens there.
+priv const LOCAL: str = "http://localhost:9/some/folder/"
+/// What Chrome says where it can be talked to.
+priv const LISTENING: str = "DevTools listening on ws://127.0.0.1:"
+/// So long Chrome has for one answer.
+priv const ANSWER_SECONDS: u64 = 20
+/// Pictures of a page come as one message.
+priv const LARGEST_MESSAGE: u64 = 1 << 26
+/// Any mask does on a connection that does not leave this computer.
+priv const MASK: [u8; 4] = [37, 11, 201, 66]
+priv const TYPES: [(str, str); 7] = [
+    (".html", "text/html; charset=utf-8"), (".css", "text/css"), (".js", "text/javascript")
+    (".json", "application/json"), (".svg", "image/svg+xml"), (".woff2", "font/woff2")
+    (".wasm", "application/wasm")
+]
+
+priv linear struct Chrome {
+    child: std.sys.IoChild
+    socket: std.os.Fd
+    link: http.WsClient
+    /// The number of the last question.
+    asked: u64 = 0
+    /// The folder whose files are the site.
+    folder: str
+    /// What pages wrote to their consoles.
+    said: Vec<str> = []
+    /// What pages asked for that is not of the site.
+    elsewhere: Vec<str> = []
+}
+
+/// One page in it, that keys and fingers can be sent to.
+priv struct Tab {
+    session: str
+}
+
+/// Starts a Chrome that hands out `folder`. The log is where it says what is wrong with itself.
+priv fn open_chrome(folder: str, log: str) -> Chrome needs { std.sys.Host } fails { Stop } {
+    write(log, "")?
+    let child = start_chrome("about:blank", log, [
+        "--remote-debugging-port=0", "--hide-scrollbars", "--disable-background-timer-throttling"
+        "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"
+    ])?
+    match move (try joined_to_chrome(log)) {
+        .Ok((socket, link)) => {
+            let folder = folder.clone()
+            let chrome = Chrome { child: move child, socket: move socket, link: move link, folder }
+            // Nothing can be asked before the two have agreed how to talk.
+            let greeted = try greet(mut chrome)
+            if greeted is .Err(stop) {
+                close_chrome(move chrome)
+                fail Stop { why: stop.why.clone() }
+            }
+            move chrome
+        }
+        .Err(stop) => {
+            child.abort()
+            fail stop
+        }
+    }
+}
+
+priv fn greet(mut chrome: Chrome) needs { std.sys.Host } fails { Stop } {
+    send_waiting(mut chrome)?
+    let until = deadline()
+    while !(chrome.link.phase() is .Open) {
+        let _ = take_messages(mut chrome, 0)?
+        if std.sys.Clock.now() > until { fail Stop { why: "Chrome does not take the connection" } }
+        pause_ms(2)
+    }
+}
+
+priv fn close_chrome(move chrome: Chrome) needs { std.sys.Host } {
+    let Chrome { child, socket, .. } = move chrome
+    child.abort()
+    std.sys.Net.close_quiet(move socket)
+}
+
+priv fn joined_to_chrome(log: str) -> (std.os.Fd, http.WsClient) needs { std.sys.Host } fails { Stop } {
+    let until = deadline()
+    let (port, target) = (0u64, "")
+    while target.is_empty() {
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(log) ?? [])
+        for line in text.lines() {
+            if !line.starts_with(LISTENING) { continue }
+            let rest: str = line[LISTENING.len()..]
+            let slash = rest.find("/") ?? 0
+            port = std.num.parse_u64(rest[0..slash]) ?? 0
+            target = rest[slash..].clone()
+        }
+        if std.sys.Clock.now() > until { fail Stop { why: "Chrome does not say where it listens, see $log" } }
+        pause_ms(20)
+    }
+    let address = std.sys.SocketAddr.localhost(port.to_u16())
+    let socket = std.sys.Net.connect(address, .None) catch { why => fail Stop { why: "no Chrome: $why" } }
+    let config = http.WsClientConfig {
+        max_frame_bytes: LARGEST_MESSAGE
+        max_message_bytes: LARGEST_MESSAGE
+    }
+    let nonce: [u8; 16] = [7; 16]
+    match move (try http.WsClient.connect("127.0.0.1:$port", target, nonce, [], .None, config)) {
+        .Ok(link) => (move socket, move link)
+        .Err(_) => {
+            std.sys.Net.close_quiet(move socket)
+            fail Stop { why: "Chrome does not take the connection" }
+        }
+    }
+}
+
+priv fn deadline() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ANSWER_SECONDS * 1_000_000_000 }
+
+priv fn pause_ms(milliseconds: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(milliseconds.to_i64()))
+}
+
+priv fn send_waiting(mut chrome: Chrome) needs { std.sys.Net } fails { Stop } {
+    while chrome.link.has_tx() {
+        let waiting = chrome.link.tx_view().to_vec()
+        std.sys.Net.send(chrome.socket, waiting.view_of()) catch { why => fail Stop { why: "Chrome: $why" } }
+        chrome.link.consume_tx(waiting.len())
+    }
+}
+
+/// Sends a question and does not wait for the answer. `params` is an object of JSON.
+priv fn tell_chrome(
+    mut chrome: Chrome,
+    session: str,
+    method: str,
+    params: str,
+) -> u64 needs { std.sys.Net } fails { Stop } {
+    chrome.asked += 1
+    let of = if session.is_empty() { "" } else { ",\"sessionId\":${quoted(session)}" }
+    let text = "{\"id\":${chrome.asked},\"method\":\"$method\",\"params\":$params$of}"
+    chrome.link.send_text(text, MASK) catch { _ => fail Stop { why: "Chrome is gone at $method" } }
+    send_waiting(mut chrome)?
+    chrome.asked
+}
+
+/// Sends a question, and returns the message with the answer. What else comes meanwhile is looked after.
+priv fn ask(
+    mut chrome: Chrome,
+    session: str,
+    method: str,
+    params: str,
+) -> str needs { std.sys.Host } fails { Stop } {
+    let number = tell_chrome(mut chrome, session, method, params)?
+    let until = deadline()
+    loop {
+        if take_messages(mut chrome, number)? is .Some(answer) { return answer.clone() }
+        if std.sys.Clock.now() > until { fail Stop { why: "Chrome does not answer to $method" } }
+        pause_ms(2)
+    }
+}
+
+/// Reads what has come, and returns the answer to question `wanted` when it is among it.
+priv fn take_messages(mut chrome: Chrome, wanted: u64) -> Option<str> needs { std.sys.Host } fails { Stop } {
+    let found: Option<str> = .None
+    let waiting = std.sys.Net.readable(chrome.socket) ?? 0
+    if waiting == 0 { return .None }
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(chrome.socket, mut bytes, waiting) catch {
+        why => fail Stop { why: "Chrome: $why" }
+    }
+    let events: Vec<http.WsEvent> = []
+    chrome.link.receive(bytes.view_of(), mut events) catch { _ => fail Stop { why: "Chrome speaks wrongly" } }
+    for event in events {
+        let .Message(.Text(text)) = event else { continue }
+        if json_number(text, ["id"]) is .Some(id) {
+            if id == wanted { found = .Some(text.clone()) }
+            continue
+        }
+        note_event(mut chrome, text)?
+    }
+    send_waiting(mut chrome)?
+    found
+}
+
+/// Writes down what a page says, and hands out what it asks for.
+priv fn note_event(mut chrome: Chrome, text: str) needs { std.sys.Host } fails { Stop } {
+    let method = json_text(text, ["method"]) ?? ""
+    if method == "Fetch.requestPaused" { return answer_request(mut chrome, text)? }
+    let is_said = method == "Runtime.consoleAPICalled" || method == "Runtime.exceptionThrown"
+    if is_said || method == "Log.entryAdded" { chrome.said.push(text.clone()) }
+}
+
+priv fn answer_request(mut chrome: Chrome, text: str) needs { std.sys.Host } fails { Stop } {
+    let session = json_text(text, ["sessionId"]) ?? ""
+    let id = json_text(text, ["params", "requestId"]) ?? ""
+    let url = json_text(text, ["params", "request", "url"]) ?? ""
+    let (code, kind, body): (u64, str, Vec<u8>) = match site_file(chrome.folder, url) {
+        .Some((kind, body)) => (200, kind, move body)
+        .None => {
+            if !url.starts_with(LOCAL) { chrome.elsewhere.push(url.clone()) }
+            (404, "text/plain", [])
+        }
+    }
+    let header = "[{\"name\":\"Content-Type\",\"value\":\"$kind\"}]"
+    let encoded = std.enc.base64_str(body.view_of(), .Standard)
+    let answer = "\"requestId\":${quoted(id)},\"responseCode\":$code,\"responseHeaders\":$header"
+    let params = "{$answer,\"body\":\"$encoded\"}"
+    let _ = tell_chrome(mut chrome, session, "Fetch.fulfillRequest", params)?
+}
+
+/// The type and the bytes of the file of the site that an address asks for.
+priv fn site_file(folder: str, url: str) -> Option<(str, Vec<u8>)> needs { std.sys.Fs } {
+    if !url.starts_with(LOCAL) { return .None }
+    let asked = std.text.join(url.split(LOCAL)[1..].to_vec(), LOCAL)
+    let bare = std.text.join(asked.split("?")[0..1].to_vec(), "")
+    let path = file_asked(std.text.join(bare.split("#")[0..1].to_vec(), ""))
+    if path.split("/").any({ part => part == ".." }) { return .None }
+    let .Ok(body) = try std.sys.Fs.read("$folder/$path") else { return .None }
+    .Some((kind_of(path), move body))
+}
+
+priv fn kind_of(path: str) -> str {
+    for (ending, known) in TYPES {
+        if path.ends_with(ending) { return "$known" }
+    }
+    "application/octet-stream"
+}
+
+priv fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, text)
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+/// A value in JSON as it is written there, by the names that lead to it.
+priv fn json_at(text: str, way: Vec<str>) -> Option<Vec<u8>> {
+    let value = std.bytes.of_str(text)
+    for name in way {
+        let next = member(value.view_of(), name)?
+        value = next
+    }
+    .Some(value)
+}
+
+priv fn member(value: [u8], name: str) -> Option<Vec<u8>> {
+    let .Ok(.Some(found)) = try std.json.Cursor.new(value).get_field(name) else { return .None }
+    let .Ok(raw) = try found.raw() else { return .None }
+    .Some(raw.to_vec())
+}
+
+priv fn json_text(text: str, way: Vec<str>) -> Option<str> {
+    let value = json_at(text, way)?
+    (try std.json.Cursor.new(value.view_of()).as_str()).ok()
+}
+
+priv fn json_number(text: str, way: Vec<str>) -> Option<u64> {
+    let value = json_at(text, way)?
+    (try std.json.Cursor.new(value.view_of()).as_u64()).ok()
+}
+
+/// A new page as large as a window of `wide` by `high` points, as a phone has it when it is narrow.
+priv fn new_tab(
+    mut chrome: Chrome,
+    wide: u64,
+    high: u64,
+    sharpness: u64 = 1,
+) -> Tab needs { std.sys.Host } fails { Stop } {
+    let made = ask(mut chrome, "", "Target.createTarget", "{\"url\":\"about:blank\",\"newWindow\":true}")?
+    let target = json_text(made, ["result", "targetId"]) ?? ""
+    let params = "{\"targetId\":${quoted(target)},\"flatten\":true}"
+    let attached = ask(mut chrome, "", "Target.attachToTarget", params)?
+    let tab = Tab { session: json_text(attached, ["result", "sessionId"]) ?? "" }
+    // Keys go to it as to the page in front, also while others are open.
+    let _ = ask(mut chrome, tab.session, "Emulation.setFocusEmulationEnabled", "{\"enabled\":true}")?
+    for domain in ["Page", "Runtime", "Log"] {
+        let _ = ask(mut chrome, tab.session, "$domain.enable", "{}")?
+    }
+    let _ = ask(mut chrome, tab.session, "Fetch.enable", "{}")?
+    resize_tab(tab, mut chrome, wide, high, sharpness)?
+    tab
+}
+
+priv fn resize_tab(
+    tab: Tab,
+    mut chrome: Chrome,
+    wide: u64,
+    high: u64,
+    sharpness: u64 = 1,
+) needs { std.sys.Host } fails { Stop } {
+    let is_phone = wide < 700
+    let params = "{\"width\":$wide,\"height\":$high,\"deviceScaleFactor\":$sharpness,\"mobile\":$is_phone}"
+    let _ = ask(mut chrome, tab.session, "Emulation.setDeviceMetricsOverride", params)?
+    let fingers = "{\"enabled\":$is_phone}"
+    let _ = ask(mut chrome, tab.session, "Emulation.setTouchEmulationEnabled", fingers)?
+}
+
+/// Says to the page that the computer asks for less movement, or no longer.
+priv fn ask_for_calm(
+    tab: Tab,
+    mut chrome: Chrome,
+    yes: bool,
+) needs { std.sys.Host } fails { Stop } {
+    let value = if yes { "reduce" } else { "no-preference" }
+    let params = "{\"features\":[{\"name\":\"prefers-reduced-motion\",\"value\":\"$value\"}]}"
+    let _ = ask(mut chrome, tab.session, "Emulation.setEmulatedMedia", params)?
+}
+
+/// What a piece of JavaScript gives, which has to be a text.
+priv fn run_in_tab(tab: Tab, mut chrome: Chrome, code: str) -> str needs { std.sys.Host } fails { Stop } {
+    let params = "{\"expression\":${quoted(code)},\"returnByValue\":true,\"awaitPromise\":true}"
+    let answer = ask(mut chrome, tab.session, "Runtime.evaluate", params)?
+    json_text(answer, ["result", "result", "value"]) ?? ""
+}
+
+/// Waits until a piece of JavaScript gives "yes", and says whether it did in time.
+priv fn await_in_tab(
+    tab: Tab,
+    mut chrome: Chrome,
+    condition: str,
+    seconds: u64,
+) -> bool needs { std.sys.Host } fails { Stop } {
+    let until = std.sys.Clock.now() + seconds * 1_000_000_000
+    loop {
+        if run_in_tab(tab, mut chrome, "($condition) ? 'yes' : 'no'")? == "yes" { return true }
+        if std.sys.Clock.now() > until { return false }
+        pause_ms(50)
+    }
+}
+
+/// Opens a page of the site, such as "docs/", and waits until it is all there.
+priv fn open_in_tab(tab: Tab, mut chrome: Chrome, path: str) needs { std.sys.Host } fails { Stop } {
+    let url = quoted("$LOCAL$path")
+    let _ = ask(mut chrome, tab.session, "Page.navigate", "{\"url\":$url}")?
+    let there = "location.href === $url && document.readyState === 'complete'"
+    if !await_in_tab(tab, mut chrome, there, 10)? {
+        fail Stop { why: "$path does not come to its end in Chrome" }
+    }
+}
+
+/// Presses a key and lets it go. `code` is the number that old pages know it by.
+priv fn press_in_tab(
+    tab: Tab,
+    mut chrome: Chrome,
+    key: str,
+    code: u64,
+    // A game takes a press in one frame, and its end in a later one, so it needs a wait.
+    held_ms: u64 = 0,
+) needs { std.sys.Host } fails { Stop } {
+    for kind in ["rawKeyDown", "keyUp"] {
+        pause_ms(held_ms)
+        let params = "{\"type\":\"$kind\",\"key\":\"$key\",\"code\":\"$key\",\"windowsVirtualKeyCode\":$code}"
+        let _ = ask(mut chrome, tab.session, "Input.dispatchKeyEvent", params)?
+    }
+}
+
+/// A click of the mouse at a place in the window.
+priv fn click_in_tab(
+    tab: Tab,
+    mut chrome: Chrome,
+    x: u64,
+    y: u64,
+) needs { std.sys.Host } fails { Stop } {
+    for kind in ["mousePressed", "mouseReleased"] {
+        let params = "{\"type\":\"$kind\",\"x\":$x,\"y\":$y,\"button\":\"left\",\"clickCount\":1}"
+        let _ = ask(mut chrome, tab.session, "Input.dispatchMouseEvent", params)?
+    }
+}
+
+/// A short touch of a finger.
+priv fn tap_in_tab(
+    tab: Tab,
+    mut chrome: Chrome,
+    x: u64,
+    y: u64,
+) needs { std.sys.Host } fails { Stop } {
+    let down = "{\"type\":\"touchStart\",\"touchPoints\":[{\"x\":$x,\"y\":$y}]}"
+    let _ = ask(mut chrome, tab.session, "Input.dispatchTouchEvent", down)?
+    let up = "{\"type\":\"touchEnd\",\"touchPoints\":[]}"
+    let _ = ask(mut chrome, tab.session, "Input.dispatchTouchEvent", up)?
+}
+
+/// A finger that moves up by `points`, from a place in the window, or the wheel of a mouse.
+priv fn scroll_in_tab(
+    tab: Tab,
+    mut chrome: Chrome,
+    x: u64,
+    y: u64,
+    points: u64,
+    is_finger: bool,
+) needs { std.sys.Host } fails { Stop } {
+    let source = if is_finger { "touch" } else { "mouse" }
+    let params = "{\"x\":$x,\"y\":$y,\"yDistance\":-$points,\"gestureSourceType\":\"$source\",\"speed\":4000}"
+    let _ = ask(mut chrome, tab.session, "Input.synthesizeScrollGesture", params)?
+}
+
+/// A picture of what the window shows, as a file of JPEG or PNG.
+priv fn picture_of_tab(
+    tab: Tab,
+    mut chrome: Chrome,
+    format: str,
+    quality: u64 = 80,
+) -> Vec<u8> needs { std.sys.Host } fails { Stop } {
+    let of = if format == "jpeg" { ",\"quality\":$quality" } else { "" }
+    let answer = ask(mut chrome, tab.session, "Page.captureScreenshot", "{\"format\":\"$format\"$of}")?
+    let data = json_text(answer, ["result", "data"]) ?? ""
+    std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard) catch {
+        _ => fail Stop { why: "Chrome sends no picture" }
+    }
+}

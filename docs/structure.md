@@ -29,13 +29,14 @@ rubra/
 │   └── rivals/          copies of their sources. Git ignores it
 ├── notes/               what only matters on one computer. Git ignores it
 ├── deps/*               fonts and other files made by others, each with its licence
-├── site/                templates, style sheet and script of the website, see [website.md](website.md)
+├── site/                templates, style sheet and scripts of the website, see [website.md](website.md)
+│   └── tower/           the game on its first page
 ├── docs/
 │   ├── structure.md     this page
 │   ├── style.md         how code is written
 │   ├── package-page.md  what the page of a package says
 │   ├── levels.md        how a level is written down
-│   ├── website.md       what the website will be
+│   ├── website.md       what the website is, and how it is made
 │   ├── guide/*          how to make a game, page by page
 │   └── api/*            the functions of each package, made from the comments
 └── dist/*               whatever is built, and in `share/` what is ready to be given away. Git ignores it
