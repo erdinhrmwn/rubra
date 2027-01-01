@@ -5,8 +5,16 @@ const [ball, again, stop] = [".throw", ".again", ".stop"].map((name) => scene.qu
 const count = scene.querySelector(".count");
 const looks = scene.querySelector(".looks");
 const standing = scene.querySelector(".stands b");
+const hint = scene.querySelector(".try");
+const said = document.getElementById("said");
 let isBegun = false;
 let isStopped = false;
+/** Whether the click that began the scene still has a ball to throw. */
+let isBallDue = false;
+/** What the game said last, and when it will be told to a screen reader. */
+let told;
+let telling;
+hint.hidden = false;
 
 const send = (name, detail) => canvas.dispatchEvent(new CustomEvent(name, { detail }));
 
@@ -21,7 +29,7 @@ function fail(why) {
     if (why?.detail) scene.querySelector(".failed").title = why.detail;
     scene.querySelector(".failed").hidden = false;
     count.textContent = "";
-    ball.hidden = again.hidden = stop.hidden = looks.hidden = true;
+    ball.hidden = again.hidden = stop.hidden = looks.hidden = hint.hidden = true;
 }
 
 function begin() {
@@ -44,8 +52,21 @@ canvas.addEventListener("rubra-title", (event) => {
     standing.textContent = left;
     scene.classList.toggle("is-fallen", left < Number(scene.dataset.boxes));
     ball.hidden = again.hidden = looks.hidden = false;
-    // The title comes just before the first picture does.
-    requestAnimationFrame(() => requestAnimationFrame(() => (scene.dataset.state = "running")));
+    // Said once it has held for a second, as boxes fall one after the other. The first count is no news.
+    clearTimeout(telling);
+    if (told !== undefined) telling = setTimeout(() => (said.textContent = event.detail), 1000);
+    told = event.detail;
+});
+canvas.addEventListener("rubra-drawn", () => {
+    scene.dataset.state = "running";
+    if (isBallDue) send("rubra-key", "KeyB");
+    isBallDue = false;
+});
+// Where the scene waits to be started, the first click on it starts it and throws.
+canvas.addEventListener("click", () => {
+    if (isBegun) return;
+    isBallDue = true;
+    stop.click();
 });
 canvas.addEventListener("rubra-failed", fail);
 

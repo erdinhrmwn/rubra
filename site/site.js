@@ -6,6 +6,7 @@ for (const button of document.querySelectorAll(".code button")) {
     button.onclick = async () => {
         await navigator.clipboard.writeText(button.previousElementSibling.textContent.trimEnd());
         button.textContent = "copied";
+        document.getElementById("said").textContent = "copied";
         setTimeout(() => (button.textContent = word), 2000);
     };
 }

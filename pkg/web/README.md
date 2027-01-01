@@ -62,7 +62,8 @@ page loads `rubra.js` from there. The page then keeps what is its own:
 | Dropped files, pasting, and holding the pointer | nowhere. Such a game is also silent, and keeps nothing |
 
 The two talk by events on the canvas. The page sends `rubra-key` with the code of a key, such as `KeyR`, and `rubra-stop` with `true` or `false`. The game sends
-`rubra-title` with what it gave to `set_title`, and `rubra-failed` when it cannot run, with why. A game rests while it is scrolled out of sight.
+`rubra-title` with what it gave to `set_title`, `rubra-drawn` once its first picture is there, and `rubra-failed` when it cannot run, with why. A page that has a game
+in a frame hears the last two on the canvas there, and finds `data-drawn` or `data-failed` on it when it came too late for them. A game rests while it is scrolled out of sight.
 
 ## How it works
 

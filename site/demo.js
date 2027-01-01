@@ -6,15 +6,18 @@ const players = [...document.querySelectorAll(".player")].map((player) => {
     const [end, leave] = [below.querySelector(".end"), below.querySelector(".leave")];
     const rests = player.querySelector(".rests");
     const before = [...player.childNodes];
+    const said = document.getElementById("said");
+    const note = document.createElement("span");
+    note.className = "waits";
     play.hidden = false;
-    const said = document.createElement("span");
-    said.className = "waits";
-    said.setAttribute("role", "status");
+
+    const tell = (words) => (said.textContent = note.textContent = words);
 
     const stop = () => {
-        if (!player.querySelector("iframe")) return;
+        if (!player.classList.contains("is-loading") && !player.querySelector("iframe")) return;
+        player.classList.remove("is-loading");
         player.replaceChildren(...before);
-        said.remove();
+        said.textContent = "";
         end.hidden = true;
         if (leave) leave.hidden = true;
         if (rests) rests.hidden = false;
@@ -30,11 +33,39 @@ const players = [...document.querySelectorAll(".player")].map((player) => {
         setTimeout(() => press(game, times - 1), 150);
     };
 
+    // The picture stays, with words over it, until the game has drawn its first one.
+    const shown = (frame) => {
+        if (frame.className !== "coming") return;
+        frame.className = "";
+        player.classList.remove("is-loading");
+        for (const one of [...before, note]) one.remove();
+        said.textContent = "";
+        press(frame.contentWindow, Number(player.dataset.keys || 0));
+    };
+
+    const failed = (frame, why) => {
+        frame.remove();
+        tell(`${player.dataset.title} did not start. ${why} Press "stop the game", and try again.`);
+    };
+
+    // The game says on its canvas that it has drawn, or why it cannot.
+    const watch = (frame) => {
+        const canvas = frame.contentWindow.document.getElementById("game");
+        if (!canvas) return failed(frame, "It did not come.");
+        const check = () => {
+            if ("drawn" in canvas.dataset) shown(frame);
+            else if (canvas.dataset.failed) failed(frame, canvas.dataset.failed);
+        };
+        for (const name of ["rubra-drawn", "rubra-failed"]) canvas.addEventListener(name, check);
+        check();
+    };
+
     play.onclick = () => {
         document.dispatchEvent(new CustomEvent("rubra-playing"));
         const frame = document.createElement("iframe");
         frame.title = player.dataset.title;
         frame.allow = "fullscreen; gamepad; clipboard-write";
+        frame.className = "coming";
         frame.width = 874;
         frame.height = 546;
         frame.src = player.dataset.play;
@@ -49,19 +80,11 @@ const players = [...document.querySelectorAll(".player")].map((player) => {
             };
             // Before the game hears of it, as it keeps every key.
             game.addEventListener("keydown", onKey, true);
-            // The game itself says in its page how far it is, and what went wrong.
-            const wait = () => {
-                const note = game.document.getElementById("note");
-                if (!note) said.textContent = "the game did not come. stop it and play it again.";
-                else if (note.textContent === "") {
-                    said.remove();
-                    press(game, Number(player.dataset.keys || 0));
-                } else if (frame.isConnected) setTimeout(wait, 200);
-            };
-            setTimeout(wait, 1000);
+            watch(frame);
         };
-        said.textContent = "loading the game";
-        player.replaceChildren(frame, said);
+        player.classList.add("is-loading");
+        tell(`loading ${player.dataset.title}…`);
+        player.append(frame, note);
         end.hidden = false;
         if (leave) leave.hidden = false;
     };

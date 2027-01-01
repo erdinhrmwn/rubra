@@ -24,6 +24,8 @@ const say = (name, detail) => canvas.dispatchEvent(new CustomEvent(name, { detai
 function tell(why) {
     hasFailed = true;
     note.textContent = why;
+    // Also on the canvas, for a page that begins to listen later.
+    canvas.dataset.failed = why;
     say("rubra-failed", why);
     console.error(why);
 }
@@ -41,10 +43,23 @@ async function mayGoOn() {
     while (isStopped || !isInSight) await new Promise((done) => (goOn = done));
 }
 
+/** How many frames the game has asked for. */
+let asked = 0;
+
+/** A page that has the game in it learns that there is something to see. */
+function drawn() {
+    if (hasFailed) return;
+    canvas.dataset.drawn = "";
+    say("rubra-drawn");
+}
+
 /** Waits for the next frame, and says what is new: the time, the size, and whether the page is seen. A page
     that is hidden gets one frame more, in which the game can save, and then none until it is seen again. */
 function frame(at) {
     if (!hasFailed) note.textContent = "";
+    // A game that asks for its second frame has drawn its first, which is on the screen with the next one.
+    asked += 1;
+    if (asked === 2) requestAnimationFrame(drawn);
     return new Promise((done) => {
         let isDone = false;
         const hide = () => document.hidden && begin(performance.now());

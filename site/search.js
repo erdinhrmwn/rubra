@@ -3,15 +3,19 @@ const box = document.querySelector(".search");
 const seek = document.querySelector(".seek");
 if (box && seek) {
     const root = document.body.dataset.root;
-    const [field, list] = box.children;
+    const field = box.querySelector("input");
+    const list = box.querySelector("ul");
     let entries;
     let at = -1;
+    const said = document.getElementById("said");
+    const none = box.querySelector(".none");
     seek.hidden = false;
 
     const open = (yes) => {
         box.hidden = !yes;
         seek.setAttribute("aria-expanded", yes);
         if (yes) field.focus();
+        else show(false);
     };
 
     const show = (yes) => {
@@ -30,17 +34,18 @@ if (box && seek) {
         field.setAttribute("aria-activedescendant", found[at].id);
     };
 
+    // The one status of the page says it, and the box shows it, outside of the list.
     const say = (words) => {
+        said.textContent = words;
+        none.querySelector("span").textContent = words;
+        none.hidden = false;
         list.textContent = "";
-        const item = list.appendChild(document.createElement("li"));
-        item.className = "none";
-        item.setAttribute("role", "status");
-        item.textContent = words;
-        show(true);
+        show(false);
     };
 
     const search = () => {
         const asked = field.value.trim().toLowerCase();
+        none.hidden = true;
         if (!asked || !entries) return show(false);
         const words = asked.split(/\s+/);
         const rank = ([title, , where]) => {
@@ -63,6 +68,7 @@ if (box && seek) {
             link.appendChild(document.createElement("small")).textContent = where;
         });
         if (!ranked.length) return say(`nothing found for "${asked}"`);
+        said.textContent = `${Math.min(ranked.length, 12)} found`;
         at = -1;
         show(true);
         mark(0);
@@ -91,7 +97,11 @@ if (box && seek) {
         else show(false);
         event.preventDefault();
     };
-    box.onfocusout = ({ relatedTarget: to }) => box.contains(to) || to === seek || open(false);
+    // Leaving it, by Tab or by a press beside it, closes it.
+    box.addEventListener("focusout", ({ relatedTarget: to }) => box.contains(to) || to === seek || open(false));
+    document.addEventListener("pointerdown", ({ target }) => {
+        if (!box.hidden && !box.contains(target) && !seek.contains(target)) open(false);
+    });
     // A press must not take the focus from the field before the link is followed.
     list.onmousedown = (event) => event.preventDefault();
     list.onclick = () => show(false);
