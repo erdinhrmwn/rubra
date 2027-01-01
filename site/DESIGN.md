@@ -37,7 +37,7 @@ Pages of text are for reading long: their text is the font of the system, `1.062
 
 ## Marks
 
-A **mark** is a red bar behind a few words in capitals, such as ` STEADY STACKS `. Its edges are a little torn, by one SVG filter or mask that all of them share, and never the same twice in a row. The words in it stay sharp. A sentence has at most two.
+A **mark** is a red bar behind a few words in capitals, such as ` STEADY STACKS `. Its edges are a little torn, by masks of the style sheet that all of them share, three shapes in turn, so that no two are the same in a row. The words in it stay sharp. A sentence has at most two.
 The line under the tab that is chosen is torn in the same way, and the others have a plain grey one. The sign is three boxes on top of each other, a little out of line, torn like the marks, in red.
 
 ## Halftone

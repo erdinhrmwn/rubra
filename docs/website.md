@@ -55,15 +55,19 @@ missing address, `404.html`, leads to the top of the host, as no relative link c
 
 | Part | Where |
 |---|---|
-| The pyramid, a game as any other, which also runs on the Mac | `site/pyramid/` |
-| The first page and its two scripts | `site/front.html`, `site/front.js`, `site/demo.js` |
-| Reading Markdown, links, colours of code, the rail, the search list | `tools/site_*.blood`, one subject in a file |
-| The first page, the demos, the games and their pictures | `tools/site_front.blood`, `tools/site_demos.blood`, `tools/site_pictures.blood` |
+| The pyramid, a game as any other, which also runs on the Mac, and the shader that draws it in dots | `site/pyramid/` |
+| The first page, the other pages, the style sheet | `site/front.html`, `site/page.html`, `site/style.css` |
+| The scripts: copying and the marked heading, search, tabs, the scene, a game to play | `site/site.js`, `search.js`, `tabs.js`, `front.js`, `demo.js` |
+| Where the repository is fetched from and the site is shown | `site/settings.json` |
+| Reading Markdown, links, colours of code, the rail and the headings beside a page, the search list | `tools/site_*.blood`, one subject in a file |
+| The first page: its bars, what there is to try, the demos, the games and their pictures, the dots | `tools/site_front.blood`, `site_bars.blood`, `site_things.blood`, `site_demos.blood`, `site_pictures.blood`, `site_dots.blood` |
 | Talking to a Chrome without a window | `tools/chrome.blood` |
 | What is checked in it | `tools/site_looks.blood` |
 
+A file of the repository that has a page is reached by a link to that page, and any other one by a link to the repository.
+
 The games are built and their pictures taken only when something that goes into them has changed; the pictures are kept in `dist/pictures`. The first time takes a few minutes. Without
-Chrome the site has no pictures, and says so.
+Chrome the site has no pictures, and says so. A picture is one of dots: Chrome takes the screenshot, and Blood makes of it what stands out from its background, close to what its section is about.
 
 **The pyramid in the page.** Its canvas is not in a frame of its own, as it is a part of the first screen. Keys, the wheel and a finger that scrolls stay with the page, and a tap or a click
 goes to the game: see [`rubra.web`](../pkg/web/README.md#in-a-page-with-words-of-its-own). It begins after the words are shown, not at all when the computer asks for less movement or less data,
@@ -82,4 +86,4 @@ and its scrolling, and less movement keeps the scene still. The demos are not pl
 Stage 12, after the review and the work on speed (stage 19), so that it shows numbers that stay. The browser (stage 7) is there already, as a site whose demos do not run would say little. The pages of the packages, the guide and the list of functions grow before that, so by then most of its
 words exist.
 
-Not decided yet, and for the user to say: the address, the host, and whether the site may be public before the first release.
+Not done yet, and for the user to say: putting it on its address, which `site/settings.json` has.
