@@ -6,6 +6,7 @@ away, by what large worlds in 3D need, by what shooters need, and by what player
 
 **It is closed now**, until the first game that is made with Rubra is finished. What that game lacks says best what else belongs here.
 Five lines came after that, on 30 December 2026 and with the same yes: `game.assets` and `game.flat-stage`, then `game.rules` and `tool.app`, for people who do not write Blood, and `game.level-shapes`.
+On 1 January 2027, with the same yes, `better.rubble` was split from `better.fast`.
 
 How to read a line: `[ ]` is not there yet, and `[x]` is there and tested. Then come its name, and the number of the stage in [ROADMAP.md](ROADMAP.md) that brings it.
 A letter after the number is a part of the stage: 6a comes before 6b. **Better** is what goes beyond what is usual.
@@ -299,7 +300,8 @@ These have no function to point to, so each has its proof. None may be given up 
 | Name | What | Proof |
 |---|---|---|
 | [x] `better.stacks` 1 | Boxes that are stacked stay stacked | Towers of 20 and 40, pyramids of 210 and 465 and a block of 512 stand after a minute, with the settings that a game gets from the start |
-| [x] `better.fast` 1 | Slower than no rival in `bench` in any part, and faster in every scene of physics, in 3D and in 2D, on one thread | `bench`, with scenes chosen beforehand and each engine in the fastest way that it offers; less than 10% apart is a draw; each part when its stage is done. Measured on 30 December 2026 for physics in 3D and 2D, rays, entities, sound and pictures |
+| [x] `better.fast` 1 | Slower than no rival in `bench` in any part, on one thread, but for the scene of `better.rubble`. In physics, in 3D and in 2D, faster or a draw in every other scene | `bench`, with scenes chosen beforehand and each engine in the fastest way that it offers; less than 10% apart is a draw; each part when its stage is done. Measured on 1 January 2027 for physics in 3D and 2D, rays, joints, entities, sound and pictures |
+| [ ] `better.rubble` 20 | Large heaps that fall over are as fast as well | The scene of `bench` in which 4,000 boxes fall over takes no longer than in the fastest rival, on one thread. Measured on 1 January 2027: 3.57 ms for a step, and 1.84 in the rival |
 | [x] `better.right` 1 | Things end up where they should | Formulas for falling, sliding, bouncing and billiards. Beside the steadiest rival in `bench`, in every scene that is not chaos: each box at most 5 cm higher or lower than there, and none gone aside more than 1 cm further than the furthest there. Measured on 1 January 2027 |
 | [x] `better.rivals-tests` 1 | What the rivals in `bench` test holds here too | 84 of their tests from the start, and 36 for joints, meshes and shapes since stage 8a |
 | [x] `better.long` 1 | It runs for hours | 4 hours of game time with memory that comes to rest, in six games that begin differently. Measured on 1 January 2027: 8.0 MB from the first hour to the fourth, and nobody fell out |

@@ -401,4 +401,4 @@ The pyramid of 210 cylinders is a wall one of them deep, which sways in both: af
 
 ## What is missing
 
-Nothing that is planned.
+No feature that is planned. Large heaps that fall over are still slower than in the fastest rival, which is for stage 20.

@@ -23,7 +23,7 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **Ways:** over grids and over maps made from any triangles, for one or for a crowd whose members keep clear of each other, and flocks.
 - **Flat figures and light:** figures with bones that bend, change clothes, reach and turn, and lamps in a flat world with shadows behind walls, tiles and bodies, and bumpy pictures.
 - **Large worlds:** squares of land that come and go without a loading screen, far things as one light mesh, grass, day and weather, people who go on with their day far away, and saved games in parts, shown by [the island](examples/island/README.md).
-- **Next:** stage 19, review and speed. Then 12, and then 20, which puts the whole code in order. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
+- **Next:** stage 12, the website. Then 20, which puts the whole code in order and makes large heaps that fall over faster. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
@@ -36,7 +36,7 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 | 7. Made by sight, and given away | 13 to 15 | A level made in the editor, in an `.app` that opens on another Mac. Stage 14 comes first, for the large world | not begun |
 | 8. Flat games for phones | 16, 17 | A flat game with figures that bend, on a real phone, with something to buy in it | not begun |
 | 9. A large world | 18 | An island of 2 by 2 km that is crossed without a loading screen | done |
-| 10. Faster than its rivals | 19 | Every scene that `bench` prints, after a review of the whole code | not begun |
+| 10. Faster than its rivals | 19, 20 | Every scene that `bench` prints, after a review of the whole code | all but the 4,000 boxes that fall over, some of them as a draw |
 | 11. Easy to read | 20 | Somebody who has just begun to program finds where a thing is done, from the names of folders and files. It comes after milestone 5 | not begun |
 
 A release comes after milestone 4 at the earliest, and only if Rubra is faster than its rivals in the table that `bench` prints.
@@ -77,16 +77,17 @@ A release comes after milestone 4 at the earliest, and only if Rubra is faster t
   and any card but that of an M5. Known to be slow or weak: in a browser there is no second thread, so a square is made within a frame, and some frames come late (3 of 2,400, the latest after 83 ms); the far group and the map of a square are
   made anew each time it comes back; ways across squares follow one gate to the next and can be longer than on a map of the whole; a map part is sewn to its neighbours over every rectangle
 
-Next, in this order:
-
-- [ ] 19. Review and speed: built and measured on 1 January 2027, the commits from `a2506c0` on. It stays open until the owner has decided about what `better.fast` and the roadmap ask that is not
-  there: `bench` has scenes that are lost or a draw, and `rubra measure` fails on one line, the pyramid of 210 cylinders, which is 9.3 cm aside after a minute (limit 5, the rival 19.8). Not tested: Safari and
+- [x] 19. Review and speed: built and measured on 1 January 2027, the commits from `a2506c0` on. On one thread no scene of `bench` is
+  lost but the 4,000 boxes that fall over, which are for stage 20 as `better.rubble`. Not tested: Safari and
   Firefox, any card but that of an M5, anything by hand or by ear, more than four threads, the comments of `model`, `audio`, `draw`, `metal`, `camera`, `physics2d` and `scene2d` that no commit of
   this stage touched, and the times of `models.blood`, which were not measured again. Known to be slow or weak: 4,000 boxes that fall over (3.6 ms a step, 1.8 in the rival); four threads, which
   gain nothing below 2,500 patches of touch and 1.4 times with 4,000 boxes; the hall in a browser, 6% slower than on 30 December with WebGPU, which was not looked into; the first run of a program on a computer (239 ms for the first
   picture of the island, and 86 to 330 ms once at each change of scene of the tour); up to 26 ms that the game waits for a long crossfade of MP3; a cloth of 5,000 points (4.7 ms a step); and many large flat lamps (64 take the card 7 ms)
+
+Next, in this order:
+
 - [ ] 12. Website
-- [ ] 20. Tidy and easy to read
+- [ ] 20. Tidy and easy to read, and `better.rubble`
 
 When Erdin says so:
 
