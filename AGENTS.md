@@ -23,7 +23,7 @@ When there is a folder `notes/`, read `notes/AGENTS.md` first. It has what only 
   Something slow that is noticed is written down in MILESTONES.md beside its stage, and mended at once only when a game no longer runs at 60 pictures a second.
 - One stage at a time. At the end of each: tick off PARITY.md, finish the pages, bring MILESTONES.md up to date, say what was not tested and what is known to be slow, and
   ask for the commit.
-- No release and no "alpha" label before Rubra is faster than its rivals.
+- The first release is `0.1.0-alpha.1`, with the website, under MIT or Apache-2.0. It comes although one scene of `bench` is still lost (`better.rubble`), and its notes say so. Settled on 1 January 2027.
 - One command in Blood does everything (build, check, measure), in place of scripts, a Makefile, Python, Node or Bun. Programs that drive a rival may be
   in the rival's language.
 - Speak Indonesian with the user. Everything in the repository and on the screen of a game is in English.

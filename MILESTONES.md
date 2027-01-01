@@ -39,7 +39,7 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 | 10. Faster than its rivals | 19, 20 | Every scene that `bench` prints, after a review of the whole code | all but the 4,000 boxes that fall over, some of them as a draw |
 | 11. Easy to read | 20 | Somebody who has just begun to program finds where a thing is done, from the names of folders and files. It comes after milestone 5 | not begun |
 
-A release comes after milestone 4 at the earliest, and only if Rubra is faster than its rivals in the table that `bench` prints.
+The first release, `0.1.0-alpha.1`, comes with the website in stage 12. One scene in the table that `bench` prints is still lost then, the 4,000 boxes that fall over, and its notes say so.
 
 ## Stages
 
