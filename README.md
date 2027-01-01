@@ -41,7 +41,7 @@ blood build tools.main -o rubra && ./rubra install
 | [PARITY.md](PARITY.md) | the features to cover, and which are there |
 | [ROADMAP.md, Packages](ROADMAP.md#packages) | the 26 packages, each with a page of its own in `pkg/` |
 | [docs/structure.md](docs/structure.md), [docs/style.md](docs/style.md) | where everything is, and how code is written |
-| [docs/website.md](docs/website.md) | what the website will be |
+| [docs/website.md](docs/website.md) | what the website is to be. `rubra site` writes its pages to `dist/site` and shows them |
 | [docs/package-page.md](docs/package-page.md) | what such a page has to say |
 | [docs/guide/](docs/guide/README.md) | how to make a game, page by page |
 | [examples/](examples/README.md) | what can be made with it, from which stage on |

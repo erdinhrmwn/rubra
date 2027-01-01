@@ -1,0 +1,269 @@
+/// Which pages the site has, and which files of the repository their words come from.
+namespace tools
+
+priv const GUIDE: str = "docs/guide"
+priv const BENCH_PAGE: str = "bench/README.md"
+/// The parts of ROADMAP.md that pages are made from.
+priv const PACKAGE_TABLE: str = "## Packages"
+priv const BEATING: str = "## What it has to beat"
+/// What stands in the table of benchmarks when it says when and where its numbers were measured.
+priv const DATED: str = "Measured on "
+
+/// The parts of the site, as the bar at the top names them.
+@derive(Copy, Eq)
+priv enum Part {
+    Front
+    Guide
+    Packages
+    Functions
+    Benchmarks
+    Progress
+}
+
+/// A file, or a piece of one, that stands on a page.
+priv struct Source {
+    path: str
+    text: str
+    /// The line of the file that line 1 of the text is.
+    first: u64
+    /// How far its headings move down, when it is not the first of its page.
+    shift: u64
+}
+
+priv struct Page {
+    /// Such as `packages/core/`, and nothing for the first page.
+    folder: str
+    part: Part
+    /// What the rail calls it.
+    name: str
+    title: str
+    description: str
+    sources: Vec<Source>
+    /// The files of the repository that a link means this page by.
+    of: Vec<str>
+    headings: Vec<Heading>
+}
+
+/// A package with its sentence, as the roadmap lists it.
+priv struct Listed {
+    name: str
+    about: str
+}
+
+/// All pages, those of each part in their order.
+priv fn pages_of_site() -> Vec<Page> needs { std.sys.Fs } fails { Stop } {
+    let all: Vec<Page> = [front_page()?]
+    all.append_move(guide_pages()?)
+    let roadmap = read("ROADMAP.md")?
+    let listed = listed_packages(roadmap)?
+    all.push(package_list(roadmap)?)
+    for package in listed {
+        let path = "pkg/${package.name}/README.md"
+        all.push(page("packages/${package.name}/", .Packages, package.name, path)?)
+        all[all.len() - 1].of.push("pkg/${package.name}")
+    }
+    let with_functions = [
+        Listed { name: one.name.clone(), about: one.about.clone() }
+        for one in listed
+        if exists("docs/api/${one.name}.md")
+    ]
+    all.push(function_list(with_functions))
+    for package in with_functions {
+        let path = "docs/api/${package.name}.md"
+        let made = page("api/${package.name}/", .Functions, package.name, path)?
+        made.title = "${made.title}: functions"
+        made.description = "The functions of rubra.${package.name}: ${package.about}."
+        all.push(made)
+    }
+    all.push(benchmark_page(roadmap)?)
+    all.push(progress_page()?)
+    for i in 0..all.len() {
+        let headings = headings_of_page(all[i])
+        all[i].headings = headings
+    }
+    all
+}
+
+/// The headings of all files of a page, each with a name of its own.
+priv fn headings_of_page(page: Page) -> Vec<Heading> {
+    let found: Vec<(u64, str)> = []
+    for source in page.sources { found.append_move(headings_of(source.text, source.shift)) }
+    named(found)
+}
+
+/// A page that is one file of the repository.
+priv fn page(folder: str, part: Part, name: str, path: str) -> Page needs { std.sys.Fs } fails { Stop } {
+    let text = read(path)?
+    let .Some(title) = title_of(text) else { fail Stop { why: "$path has no heading with one #" } }
+    let description = description_of(text)
+    Page {
+        folder: folder.clone()
+        part
+        name: name.clone()
+        title
+        description
+        sources: [Source { path: path.clone(), text, first: 1, shift: 0 }]
+        of: [path.clone()]
+        headings: []
+    }
+}
+
+priv fn title_of(text: str) -> Option<str> {
+    for (level, words) in headings_of(text, 0) {
+        if level == 1 { return .Some(words.clone()) }
+    }
+    .None
+}
+
+/// The first page. Part 2 draws it: until then it has the name, one sentence and the ways in.
+priv fn front_page() -> Page needs { std.sys.Fs } fails { Stop } {
+    let made = page("", .Front, "Rubra", "README.md")?
+    made.of.push("")
+    made
+}
+
+/// The guide, in the order of its own table, and after those any page that the table does not name yet.
+priv fn guide_pages() -> Vec<Page> needs { std.sys.Fs } fails { Stop } {
+    let overview = page("docs/", .Guide, "guide", "$GUIDE/README.md")?
+    overview.of.push(GUIDE.clone())
+    let table = overview.sources[0].text.clone()
+    let ordered: Vec<str> = []
+    let names: Vec<str> = []
+    for line in table.lines() {
+        if !line.starts_with("| [") { continue }
+        let rest = line[3..].clone()
+        let parts = rest.split("](")
+        if parts.len() < 2 { continue }
+        let file = parts[1].split(")")[0].clone()
+        if !exists("$GUIDE/$file") || ordered.contains(file) { continue }
+        ordered.push(file)
+        names.push(parts[0].clone())
+    }
+    for file in names_in(GUIDE) {
+        if file == "README.md" || !file.ends_with(".md") || ordered.contains(file) { continue }
+        ordered.push(file.clone())
+        names.push(file.replace(".md", "").replace("-", " "))
+    }
+    let all: Vec<Page> = [overview]
+    for i in 0..ordered.len() {
+        let small = ordered[i].replace(".md", "")
+        all.push(page("docs/$small/", .Guide, names[i], "$GUIDE/${ordered[i]}")?)
+    }
+    all
+}
+
+priv fn listed_packages(roadmap: str) -> Vec<Listed> needs { std.sys.Fs } fails { Stop } {
+    let listed: Vec<Listed> = []
+    for cells in table_below(roadmap, PACKAGE_TABLE) {
+        if cells.len() < 2 { continue }
+        let name = plain_words(cells[0]).replace("rubra.", "")
+        if !exists("pkg/$name/README.md") {
+            fail Stop { why: "ROADMAP.md lists rubra.$name, which has no page" }
+        }
+        listed.push(Listed { name, about: cells[1].clone() })
+    }
+    if listed.is_empty() { fail Stop { why: "ROADMAP.md has no table below \"$PACKAGE_TABLE\"" } }
+    for name in names_in("pkg") {
+        if !listed.any({ one => one.name == name }) {
+            fail Stop { why: "pkg/$name is not in the table of ROADMAP.md" }
+        }
+    }
+    listed
+}
+
+/// The packages, as the roadmap says what they are.
+priv fn package_list(roadmap: str) -> Page fails { Stop } {
+    let .Some((part, first)) = part_below(roadmap, PACKAGE_TABLE) else {
+        fail Stop { why: "ROADMAP.md has no \"$PACKAGE_TABLE\"" }
+    }
+    Page {
+        folder: "packages/"
+        part: .Packages
+        name: "all packages"
+        title: "Packages"
+        description: description_of(part)
+        // Its own heading says "Packages", and becomes that of the page.
+        sources: [Source { path: "ROADMAP.md", text: "#${part[2..]}", first, shift: 0 }]
+        of: []
+        headings: []
+    }
+}
+
+/// A list of the packages that have functions, with the sentence of each.
+priv fn function_list(listed: Vec<Listed>) -> Page {
+    let text = "# Functions\n\n| Package | What |\n|---|---|\n"
+    for one in listed { text.push("| [`rubra.${one.name}`](docs/api/${one.name}.md) | ${one.about} |\n") }
+    Page {
+        folder: "api/"
+        part: .Functions
+        name: "all functions"
+        title: "Functions"
+        description: "Everything that a game can use, package by package."
+        sources: [Source { path: "ROADMAP.md", text, first: 1, shift: 0 }]
+        of: ["docs/api"]
+        headings: []
+    }
+}
+
+/// The numbers of the roadmap, which have to be there with their date, and below them how `bench/` gets them.
+priv fn benchmark_page(roadmap: str) -> Page needs { std.sys.Fs } fails { Stop } {
+    let .Some((part, first)) = part_below(roadmap, BEATING) else {
+        fail Stop { why: "ROADMAP.md has no \"$BEATING\"" }
+    }
+    if !part.contains(DATED) || table_below(part, BEATING).is_empty() {
+        fail Stop { why: "ROADMAP.md has no dated table below \"$BEATING\"" }
+    }
+    let how = read(BENCH_PAGE)?
+    Page {
+        folder: "benchmarks/"
+        part: .Benchmarks
+        name: "benchmarks"
+        title: "Benchmarks"
+        description: description_of(how)
+        sources: [
+            Source { path: "ROADMAP.md", text: "# Benchmarks\n", first: 1, shift: 0 }
+            Source { path: "ROADMAP.md", text: part, first, shift: 0 }
+            Source { path: BENCH_PAGE, text: how, first: 1, shift: 1 }
+        ]
+        of: [BENCH_PAGE, "bench"]
+        headings: []
+    }
+}
+
+/// How many lines of PARITY.md are ticked, the milestones, and the list itself.
+priv fn progress_page() -> Page needs { std.sys.Fs } fails { Stop } {
+    let parity = read("PARITY.md")?
+    let features = features_of(parity)
+    let done: u64 = 0
+    for feature in features {
+        if feature.is_done { done += 1 }
+    }
+    let count = "# Progress\n\n$done of the ${features.len()} lines of [PARITY.md](PARITY.md) are ticked.\n"
+    let milestones = read("MILESTONES.md")?
+    Page {
+        folder: "progress/"
+        part: .Progress
+        name: "progress"
+        title: "Progress"
+        description: "$done of the ${features.len()} features that Rubra has to have are there."
+        sources: [
+            Source { path: "PARITY.md", text: count, first: 1, shift: 0 }
+            Source { path: "MILESTONES.md", text: milestones, first: 1, shift: 1 }
+            Source { path: "PARITY.md", text: parity, first: 1, shift: 1 }
+        ]
+        of: ["MILESTONES.md", "PARITY.md"]
+        headings: []
+    }
+}
+
+/// Which files have which page, and the headings of each.
+priv fn places_of(pages: Vec<Page>) -> Places {
+    let found = Places { pages: Map.new(), anchors: Map.new() }
+    for one in pages {
+        for path in one.of { found.pages.insert(path.clone(), one.folder.clone()) }
+        let names: Set<str> = Set.new()
+        for heading in one.headings { names.insert(heading.id.clone()) }
+        found.anchors.insert(one.folder.clone(), names)
+    }
+    found
+}

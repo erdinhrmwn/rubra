@@ -70,5 +70,5 @@ pub fn room_below(world: World, body: Body) -> Option<f32> {
 
 ## Other languages
 
-Only where Blood cannot be: JavaScript in `pkg/web/site/`, and programs that drive a rival in `bench/`. They follow the same rules as far as they can, with the formatter of their
+Only where Blood cannot be: JavaScript in `pkg/web/site/` and `site/`, and programs that drive a rival in `bench/`. They follow the same rules as far as they can, with the formatter of their
 language. Python scripts that make models with Blender lie beside the models.

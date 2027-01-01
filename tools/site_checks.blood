@@ -1,0 +1,180 @@
+/// What the site has to keep to, held against the files as they would be written: see docs/website.md.
+namespace tools
+
+/// The words, style, fonts and script of the first page, packed, may be this large.
+priv const HEAVIEST_FIRST_PAGE: u64 = 100_000
+/// The script of every page, as it is written.
+priv const LARGEST_SCRIPT: u64 = 4096
+/// What a browser fetches of the files for the first page, beside the fonts.
+priv const FIRST_PAGE: [str; 4] = ["index.html", "style.css", "site.js", "sign.svg"]
+/// Text has this contrast at least.
+priv const LEAST_CONTRAST: f64 = 4.5
+/// The colours of `site/style.css` that text is written in, each with what it is written on.
+priv const PAIRS: [(str, str); 7] = [
+    ("ink", "ground"), ("ink", "raised"), ("quiet", "ground"), ("quiet", "raised")
+    ("red-text", "ground"), ("red-text", "raised"), ("on-red", "red")
+]
+
+/// Links that lead nowhere, pages without what every page has, and what is loaded from elsewhere.
+priv fn problems_of_site(made: Vec<Made>, others: Vec<str>) -> Vec<str> {
+    let problems: Vec<str> = []
+    let files: Set<str> = Set.new()
+    for path in others { files.insert(path.clone()) }
+    let ids: std.Map<str, Set<str>> = Map.new()
+    for file in made {
+        files.insert(file.path.clone())
+        if file.path.ends_with(".html") { ids.insert(file.path.clone(), ids_of(file.text)) }
+    }
+    for file in made {
+        if file.path.ends_with(".html") {
+            problems.append_move(problems_of_page(file))
+            problems.append_move(dead_links(file, files, ids))
+        }
+        if file.path.ends_with(".css") {
+            problems.append_move(loads_from_elsewhere(file, ["url(http", "url(//", "@import"]))
+            problems.append_move(weak_colours(file.text))
+        }
+        if file.path.ends_with(".js") {
+            problems.append_move(loads_from_elsewhere(file, ["http"]))
+            if file.text.len() > LARGEST_SCRIPT {
+                problems.push("${file.path} has ${file.text.len()} bytes, and $LARGEST_SCRIPT is the most")
+            }
+        }
+    }
+    problems
+}
+
+priv fn problems_of_page(file: Made) -> Vec<str> {
+    let problems: Vec<str> = []
+    let path = file.path.clone()
+    let titles = file.text.split("<h1").len() - 1
+    if titles != 1 { problems.push("$path has $titles headings of the first level, and one belongs") }
+    if !file.text.contains("<html lang=\"") { problems.push("$path does not say its language") }
+    for (sign, what) in [("<title>", "title"), ("<meta name=\"description\" content=\"", "description")] {
+        let parts = file.text.split(sign)
+        let is_there = parts.len() == 2 && !parts[1].starts_with("<") && !parts[1].starts_with("\"")
+        if !is_there { problems.push("$path has no $what") }
+    }
+    problems.append_move(loads_from_elsewhere(file, ["src=\"http", "src=\"//", "url(http"]))
+    for line in file.text.lines() {
+        if line.contains("<link ") && (line.contains("href=\"http") || line.contains("href=\"//")) {
+            problems.push("$path loads from elsewhere: ${line.trim()}")
+        }
+    }
+    problems
+}
+
+priv fn loads_from_elsewhere(file: Made, signs: Vec<str>) -> Vec<str> {
+    [ "${file.path} loads from elsewhere: $sign" for sign in signs if file.text.contains(sign) ]
+}
+
+priv fn ids_of(html: str) -> Set<str> {
+    let found: Set<str> = Set.new()
+    let parts = html.split(" id=\"")
+    for i in 1..parts.len() { found.insert(parts[i].split("\"")[0].clone()) }
+    found
+}
+
+/// Every `href` and `src` of a page that leads to no file of the site, or to no place on a page.
+priv fn dead_links(file: Made, files: Set<str>, ids: std.Map<str, Set<str>>) -> Vec<str> {
+    let problems: Vec<str> = []
+    for sign in [" href=\"", " src=\""] {
+        let parts = file.text.split(sign)
+        for i in 1..parts.len() {
+            let address = parts[i].split("\"")[0].clone()
+            if is_elsewhere(address) { continue }
+            if !leads_somewhere(file.path, address, files, ids) {
+                problems.push("${file.path} links to $address, which is not there")
+            }
+        }
+    }
+    problems
+}
+
+/// Not a file of the site: another place, an address of mail, or what is in the address itself.
+priv fn is_elsewhere(address: str) -> bool {
+    address.contains("://") || address.starts_with("mailto:") || address.starts_with("data:")
+}
+
+priv fn leads_somewhere(
+    from: str,
+    address: str,
+    files: Set<str>,
+    ids: std.Map<str, Set<str>>,
+) -> bool {
+    let parts = address.split("#")
+    let way = parts[0].clone()
+    let target = from.clone()
+    if !way.is_empty() {
+        target = joined(from, way)
+        if way.ends_with("/") || target.is_empty() {
+            target = if target.is_empty() { "index.html" } else { "$target/index.html" }
+        }
+    }
+    if !files.contains(target) { return false }
+    if parts.len() < 2 { return true }
+    let .Some(known) = ids.get_view(target) else { return false }
+    known.contains(parts[1])
+}
+
+/// The pairs of colours of the style sheet that are too near each other to be read.
+priv fn weak_colours(style: str) -> Vec<str> {
+    let problems: Vec<str> = []
+    for (text, ground) in PAIRS {
+        let (above, below) = (colour_of(style, text), colour_of(style, ground))
+        let (.Some(a), .Some(b)) = (above, below) else {
+            problems.push("style.css has no colour --$text or --$ground")
+            continue
+        }
+        let found = contrast(a, b)
+        if found < LEAST_CONTRAST { problems.push("--$text on --$ground has too little contrast") }
+    }
+    problems
+}
+
+/// The value of a line such as `--ground: #0a0a0a;`, as how bright it is.
+priv fn colour_of(style: str, name: str) -> Option<f64> {
+    let parts = style.split("--$name: #")
+    if parts.len() < 2 || parts[1].len() < 6 { return .None }
+    let digits: str = parts[1][0..6]
+    let light: f64 = 0.0
+    // How much of the brightness the eye takes from red, green and blue.
+    let weights: [(u64, f64); 3] = [(0, 0.2126), (1, 0.7152), (2, 0.0722)]
+    for (i, weight) in weights {
+        let value = hex(digits.byte(i * 2)) * 16 + hex(digits.byte(i * 2 + 1))
+        let share = value.to_f64() / 255.0
+        let curved = std.f64.pow((share + 0.055) / 1.055, 2.4)
+        let straight = if share <= 0.04045 { share / 12.92 } else { curved }
+        light += weight * straight
+    }
+    .Some(light)
+}
+
+priv fn hex(c: u8) -> u64 {
+    if is_digit(c) { return (c - '0').to_u64() }
+    (c.to_u64() | 32) - 87
+}
+
+/// As WCAG counts it, from 1 to 21.
+priv fn contrast(a: f64, b: f64) -> f64 {
+    let (high, low) = if a > b { (a, b) } else { (b, a) }
+    (high + 0.05) / (low + 0.05)
+}
+
+/// What a browser fetches for the first page, as a host sends it.
+priv fn problems_of_weight(made: Vec<Made>) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
+    let weight: u64 = 0
+    for file in made {
+        if !FIRST_PAGE.any({ name => name == file.path }) { continue }
+        weight += std.compress.gzip.compress(std.bytes.of_str(file.text).view_of()).len()
+    }
+    for name in names_in("$SITE_FILES/$FONTS") {
+        if !name.ends_with(".woff2") { continue }
+        let bytes = std.sys.Fs.read("$SITE_FILES/$FONTS/$name") catch {
+            why => fail Stop { why: "cannot read $name: $why" }
+        }
+        weight += bytes.len()
+    }
+    if weight <= HEAVIEST_FIRST_PAGE { return [] }
+    ["the first page has $weight bytes, and $HEAVIEST_FIRST_PAGE is the most"]
+}

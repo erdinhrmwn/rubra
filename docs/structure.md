@@ -29,7 +29,7 @@ rubra/
 │   └── rivals/          copies of their sources. Git ignores it
 ├── notes/               what only matters on one computer. Git ignores it
 ├── deps/*               fonts and other files made by others, each with its licence
-├── site/*               the website, see [website.md](website.md)
+├── site/                templates, style sheet and script of the website, see [website.md](website.md)
 ├── docs/
 │   ├── structure.md     this page
 │   ├── style.md         how code is written

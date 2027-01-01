@@ -1,0 +1,263 @@
+/// The one place that decides where a link of the repository leads on the site. A file that has a page
+/// leads to it. A file without one, such as code, becomes its path as text, as the repository is private.
+/// A link to nothing stops the build.
+namespace tools
+
+/// The mark of a piece of code that was taken out of a text, to be coloured and put back.
+priv const HOLE: str = "\u{E000}"
+
+/// A link as the site writes it.
+priv enum Target {
+    /// Where to, from the page that has the link.
+    Page(str)
+    /// There is no page: the path in the repository.
+    Path(str)
+}
+
+/// Which page each file of the repository has, and what a page can be pointed into.
+priv struct Places {
+    /// From a path in the repository to the folder of its page, such as `packages/core/`.
+    pages: std.Map<str, str>
+    /// From the folder of a page to the names of its headings.
+    anchors: std.Map<str, Set<str>>
+}
+
+/// A piece of code from a page, and the word behind its first backticks.
+priv struct Code {
+    language: str
+    text: str
+}
+
+/// A file as it goes onto one page.
+priv struct Reading {
+    /// The file in the repository.
+    path: str
+    /// The folder of the page.
+    at: str
+    /// As Markdown for agents, where links lead to `index.md` and code stays where it is.
+    is_markdown: bool
+}
+
+/// A text with its links made into those of the site, and without its comments. In a page the pieces of
+/// code are taken out into `codes`. Line 1 of the text is line `first` of its file.
+priv fn rewritten(
+    text: str,
+    first: u64,
+    reading: Reading,
+    places: Places,
+    mut codes: Vec<Code>,
+) -> str needs { std.sys.Fs } fails { Stop } {
+    let out = ""
+    let lines = text.lines()
+    let words = ""
+    let at: u64 = 0
+    let begun = first
+    while at < lines.len() {
+        let line = lines[at].clone()
+        let bare = line.trim()
+        if !bare.starts_with("```") {
+            if words.is_empty() { begun = first + at }
+            words.push(line)
+            words.push("\n")
+            at += 1
+            continue
+        }
+        out.push(words_rewritten(words, begun, reading, places)?)
+        words = ""
+        let end = at + 1
+        while end < lines.len() && lines[end].trim() != "```" { end += 1 }
+        let indent: str = line[0..line.find("```") ?? 0]
+        if reading.is_markdown {
+            for i in at..std.num.min(end + 1, lines.len()) {
+                out.push(lines[i])
+                out.push("\n")
+            }
+        } else {
+            // A heading ends a paragraph, as the piece of code did.
+            out.push("$indent###### $HOLE${codes.len()}\n")
+            codes.push(Code { language: bare[3..].clone(), text: code_between(lines, at, end, indent.len()) })
+        }
+        at = end + 1
+    }
+    out.push(words_rewritten(words, begun, reading, places)?)
+    out
+}
+
+/// The lines of a piece of code, without the indent that the list around them gave them.
+priv fn code_between(lines: Vec<str>, begin: u64, end: u64, indent: u64) -> str {
+    let code = ""
+    for i in begin + 1..std.num.min(end, lines.len()) {
+        let line = lines[i].clone()
+        let cut: u64 = 0
+        while cut < indent && cut < line.len() && line.byte(cut) == ' ' { cut += 1 }
+        code.push(line[cut..])
+        code.push("\n")
+    }
+    code
+}
+
+/// Links and comments in words. What stands between backticks is left as it is.
+priv fn words_rewritten(
+    text: str,
+    first: u64,
+    reading: Reading,
+    places: Places,
+) -> str needs { std.sys.Fs } fails { Stop } {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    let line = first
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\n' { line += 1 }
+        if c == '`' {
+            i = past_code(text, i)
+            continue
+        }
+        if c == '<' && text[i..].starts_with("<!--") {
+            out.push(text[from..i])
+            let end = text.find_from("-->", i) ?? text.len()
+            i = std.num.min(end + 3, text.len())
+            from = i
+            continue
+        }
+        if c == '[' && link_at(text, i) is .Some((middle, end)) {
+            out.push(text[from..i])
+            let label = words_rewritten(text[i + 1..middle], line, reading, places)?
+            let address = text[middle + 2..end].clone()
+            let found = target_of(address, reading, places) catch {
+                Stop { why } => fail Stop { why: "${reading.path}:$line: $why" }
+            }
+            out.push(link_as_text(label, found))
+            i = end + 1
+            from = i
+            continue
+        }
+        i += 1
+    }
+    if from < text.len() { out.push(text[from..]) }
+    out
+}
+
+/// Behind the code that begins at a backtick, or behind the backticks when nothing closes them.
+priv fn past_code(text: str, at: u64) -> u64 {
+    let run = at
+    while run < text.len() && text.byte(run) == '`' { run += 1 }
+    let sign: str = text[at..run]
+    let end = text.find_from(sign, run) ?? text.len()
+    if end == text.len() { run } else { end + sign.len() }
+}
+
+/// When a link begins at a `[`: where its `](` is, and where its `)` is.
+priv fn link_at(text: str, at: u64) -> Option<(u64, u64)> {
+    let depth: u64 = 0
+    let i = at
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '`' {
+            i = past_code(text, i)
+            continue
+        }
+        if c == '[' { depth += 1 }
+        if c == ']' {
+            depth -= 1
+            if depth == 0 { break }
+        }
+        i += 1
+    }
+    if i + 1 >= text.len() || text.byte(i + 1) != '(' { return .None }
+    let end = i + 2
+    while end < text.len() && text.byte(end) != ')' && text.byte(end) != '\n' { end += 1 }
+    if end >= text.len() || text.byte(end) != ')' { return .None }
+    .Some((i, end))
+}
+
+priv fn link_as_text(label: str, target: Target) -> str {
+    match target {
+        .Page(address) => "[$label]($address)"
+        .Path(path) => {
+            let bare = label.replace("`", "")
+            if bare == path || bare == "$path/" { "`$path`" } else { "$label (`$path`)" }
+        }
+    }
+}
+
+/// Where a link in a file leads.
+priv fn target_of(
+    address: str,
+    reading: Reading,
+    places: Places,
+) -> Target needs { std.sys.Fs } fails { Stop } {
+    if address.contains("://") || address.starts_with("mailto:") { return .Page(address.clone()) }
+    let parts = address.split("#")
+    let named_file = parts[0].clone()
+    let anchor = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let path = if named_file.is_empty() { reading.path.clone() } else { joined(reading.path, named_file) }
+    if named_file.is_empty() && anchor.is_empty() { fail Stop { why: "an empty link" } }
+
+    // Two parts of the roadmap have pages of their own.
+    let page: Option<str> = if path == "ROADMAP.md" && anchor == "packages" {
+        .Some("packages/")
+    } else if path == "ROADMAP.md" && anchor == "what-it-has-to-beat" {
+        .Some("benchmarks/")
+    } else {
+        places.pages.lookup(path)
+    }
+    let .Some(folder) = page else {
+        if !exists(path) { fail Stop { why: "the link $address leads nowhere" } }
+        if !anchor.is_empty() && path.ends_with(".md") && !has_anchor(read(path)?, anchor) {
+            fail Stop { why: "$path has no heading for #$anchor" }
+        }
+        return .Path(path)
+    }
+    // The page of the packages is the part of the roadmap itself.
+    let is_whole = path == "ROADMAP.md" && anchor == "packages"
+    if !anchor.is_empty() && !is_whole {
+        let .Some(known) = places.anchors.get_view(folder) else { fail Stop { why: "no page $folder" } }
+        if !known.contains(anchor) { fail Stop { why: "$path has no heading for #$anchor" } }
+    }
+    let end = if anchor.is_empty() || is_whole { "" } else { "#$anchor" }
+    if folder == reading.at && !end.is_empty() && !reading.is_markdown { return .Page(end) }
+    .Page("${way_to(reading.at, folder, reading.is_markdown)}$end")
+}
+
+priv fn has_anchor(text: str, anchor: str) -> bool {
+    named(headings_of(text, 0)).any({ heading => heading.id == anchor })
+}
+
+/// The way from one folder of the site to another, as every address of the site is relative.
+priv fn way_to(from: str, to: str, is_markdown: bool) -> str {
+    let way = "${root_of(from)}$to"
+    if is_markdown { return "${way}index.md" }
+    if way.is_empty() { "./" } else { way }
+}
+
+/// The way from a folder to the top of the site, such as `../../` from `packages/core/`.
+priv fn root_of(folder: str) -> str {
+    let root = ""
+    for i in 0..folder.len() {
+        if folder.byte(i) == '/' { root.push("../") }
+    }
+    root
+}
+
+/// The path that a link in a file means.
+priv fn joined(file: str, address: str) -> str {
+    let parts = file.split("/")
+    let kept: Vec<str> = []
+    for i in 0..parts.len() - 1 { kept.push(parts[i].clone()) }
+    for part in address.split("/") {
+        if part == "." || part.is_empty() { continue }
+        if part == ".." {
+            // Above the repository there is nothing, and such a link finds no file.
+            if kept.is_empty() {
+                kept.push("..")
+            } else {
+                let _ = try kept.pop()
+            }
+            continue
+        }
+        kept.push(part.clone())
+    }
+    std.text.join(kept, "/")
+}

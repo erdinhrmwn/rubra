@@ -1,0 +1,235 @@
+/// A page of text as HTML: its words, the rail beside them, and what stands at its foot.
+namespace tools
+
+/// A cell with more letters than this holds a sentence.
+priv const LONG_CELL: u64 = 60
+/// The column of a table whose numbers are ours, by its head.
+priv const OURS: str = "Rubra"
+
+/// The words of a page as HTML. Headings get their names, and wide things scroll by themselves.
+priv fn body_of(page: Page, places: Places) -> str needs { std.sys.Fs } fails { Stop } {
+    let out = ""
+    let at: u64 = 0
+    for source in page.sources {
+        let reading = Reading { path: source.path.clone(), at: page.folder.clone(), is_markdown: false }
+        let codes: Vec<Code> = []
+        let text = rewritten(source.text, source.first, reading, places, mut codes)?
+        let options = md.Options { flavor: .Document, heading_ids: false }
+        let html = md.to_html_with(text, options)
+        let table = Table { heads: [], row: [] }
+        for line in html.lines() {
+            if line.starts_with("<table") { table = Table { heads: [], row: [] } }
+            let done = table_line(mut table, line)
+            if done.is_empty() { continue }
+            let placed = headed(done, page, mut at)?
+            out.push(with_code(placed, codes))
+            out.push("\n")
+        }
+    }
+    if at != page.headings.len() {
+        fail Stop { why: "${page.folder}: a heading, such as one in a quote, that gets no name" }
+    }
+    with_ticks(out)
+}
+
+/// What a table has so far, as the bars of one row need all of it.
+priv struct Table {
+    heads: Vec<str>
+    row: Vec<str>
+}
+
+/// A line of HTML on its way out. Nothing comes while a row of numbers is not complete.
+priv fn table_line(mut table: Table, line: str) -> str {
+    if line.starts_with("<table") { return "<div class=\"wide\" tabindex=\"0\">$line" }
+    if line == "</table>" { return "</table></div>" }
+    // Not `<thead>`, which begins the same.
+    if line.starts_with("<th ") || line.starts_with("<th>") { table.heads.push(inner_of(line)) }
+    let is_barred = table.heads.len() > 1 && table.heads[1] == OURS
+    if !is_barred {
+        let is_long = line.starts_with("<td") && inner_of(line).len() > LONG_CELL
+        return if is_long { line.replace("<td", "<td class=\"long\"") } else { line.clone() }
+    }
+    if line.starts_with("<td") {
+        table.row.push(line.clone())
+        return ""
+    }
+    if line != "</tr>" || table.row.is_empty() { return line.clone() }
+    let cells = barred(table.row, table.heads)
+    table.row.clear()
+    "${std.text.join(cells, "\n")}\n</tr>"
+}
+
+/// A row of times, each with a bar as long as it is beside the longest.
+priv fn barred(row: Vec<str>, heads: Vec<str>) -> Vec<str> {
+    let longest: u64 = 0
+    for cell in row {
+        if thousandths(inner_of(cell)) is .Some(value) { longest = std.num.max(longest, value) }
+    }
+    let out: Vec<str> = []
+    for i in 0..row.len() {
+        let cell = row[i].clone()
+        let .Some(value) = thousandths(inner_of(cell)) else {
+            out.push(cell)
+            continue
+        }
+        if i == 0 || longest == 0 {
+            out.push(cell)
+            continue
+        }
+        let kind = if i < heads.len() && heads[i] == OURS { "bar ours" } else { "bar" }
+        let share = value * 100 / longest
+        out.push(cell.replace("style=\"", "class=\"$kind\" style=\"--share: $share%; "))
+    }
+    out
+}
+
+/// What stands between the tags of an element that is on one line.
+priv fn inner_of(line: str) -> str {
+    let begin = line.find(">") ?? 0
+    let end = line.find_from("</", begin) ?? line.len()
+    if begin + 1 > end { return "" }
+    line[begin + 1..end].clone()
+}
+
+/// A number such as `3.565` as 3565, when a text begins with one.
+priv fn thousandths(text: str) -> Option<u64> {
+    let value: u64 = 0
+    let digits: u64 = 0
+    let places: u64 = 0
+    let has_point = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '.' && !has_point {
+            has_point = true
+            continue
+        }
+        if !is_digit(c) { break }
+        if has_point && places == 3 { break }
+        value = value * 10 + (c - '0').to_u64()
+        digits += 1
+        if has_point { places += 1 }
+    }
+    if digits == 0 { return .None }
+    for _ in places..3 { value *= 10 }
+    .Some(value)
+}
+
+/// Gives a heading its name and its place, and on a page of functions a link to itself.
+priv fn headed(line: str, page: Page, mut at: u64) -> str fails { Stop } {
+    for level in 1..6 {
+        let open = "<h$level>"
+        if !line.contains(open) || line.contains("$open$HOLE") { continue }
+        if at >= page.headings.len() {
+            fail Stop { why: "${page.folder}: more headings than its Markdown has" }
+        }
+        let heading = page.headings[at]
+        at += 1
+        let id = heading.id.clone()
+        let now = "h${heading.level}"
+        let has_link = page.part == .Functions && heading.level > 1
+        let before = if has_link { "<a href=\"#$id\">" } else { "" }
+        let after = if has_link { "</a>" } else { "" }
+        let begun = line.replace(open, "<$now id=\"$id\">$before")
+        return begun.replace("</h$level>", "$after</$now>")
+    }
+    line.clone()
+}
+
+/// Puts the pieces of code back into their holes.
+priv fn with_code(line: str, codes: Vec<Code>) -> str {
+    if !line.contains(HOLE) { return line.clone() }
+    let out = line.clone()
+    for i in 0..codes.len() { out = out.replace("<h6>$HOLE$i</h6>", code_html(codes[i])) }
+    out
+}
+
+/// The boxes of a list of things that are done or not, as signs that can not be pressed.
+priv fn with_ticks(html: str) -> str {
+    let done = "<span class=\"tick done\" role=\"img\" aria-label=\"done\"></span>"
+    let open = "<span class=\"tick\" role=\"img\" aria-label=\"not done\"></span>"
+    html.replace("<input type=\"checkbox\" disabled checked>", done)
+        .replace("<input type=\"checkbox\" disabled>", open)
+}
+
+/// The pages of a part with the headings of the one that is read. On a narrow window it is one button.
+priv fn rail_of(page: Page, pages: Vec<Page>) -> str {
+    if page.part == .Front { return "" }
+    let wide = ""
+    let narrow = ""
+    let count: u64 = 0
+    for other in pages {
+        if other.part != page.part { continue }
+        count += 1
+        let is_this = other.folder == page.folder
+        let current = if is_this { " aria-current=\"page\"" } else { "" }
+        let address = way_to(page.folder, other.folder, false)
+        let link = "<li><a href=\"$address\"$current>${escaped(other.name)}</a>"
+        wide.push(link)
+        narrow.push("$link</li>\n")
+        if is_this { wide.push(headings_in_rail(page)) }
+        wide.push("</li>\n")
+    }
+    // Names of packages are set as code is.
+    let is_of_names = page.part == .Functions || page.part == .Packages
+    let class = if is_of_names { "rail names" } else { "rail" }
+    let inner = if page.part == .Functions { " functions" } else { "" }
+    let out = "<nav class=\"$class$inner\" aria-label=\"Pages\">\n<ul class=\"all\">\n$wide</ul>\n"
+    if count > 1 { out.push("<details><summary>Pages</summary>\n<ul>\n$narrow</ul>\n</details>\n") }
+    "$out</nav>"
+}
+
+priv fn headings_in_rail(page: Page) -> str {
+    let out = ""
+    for heading in page.headings {
+        if heading.level != 2 { continue }
+        out.push("<li><a href=\"#${heading.id}\">${escaped(heading.text)}</a></li>\n")
+    }
+    if out.is_empty() { return "" }
+    "\n<ul>\n$out</ul>\n"
+}
+
+/// The page before and after, and where the words lie.
+priv fn foot_of(page: Page, pages: Vec<Page>) -> str {
+    if page.part == .Front { return "" }
+    let part = [ p.folder.clone() for p in pages if p.part == page.part ]
+    let names = [ p.name.clone() for p in pages if p.part == page.part ]
+    let at: u64 = 0
+    while at < part.len() && part[at] != page.folder { at += 1 }
+    let out = ""
+    if part.len() > 1 {
+        out.push("<nav class=\"turn\" aria-label=\"Before and after\">\n")
+        if at > 0 { out.push(turn(page, part[at - 1], names[at - 1], "prev", "Before")) }
+        if at + 1 < part.len() { out.push(turn(page, part[at + 1], names[at + 1], "next", "Next")) }
+        out.push("</nav>\n")
+    }
+    let files: Vec<str> = []
+    for source in page.sources {
+        let named_file = "<code>${source.path}</code>"
+        if !files.contains(named_file) { files.push(named_file) }
+    }
+    "$out<p class=\"source\">Its words lie in ${std.text.join(files, ", ")}.</p>\n"
+}
+
+priv fn turn(page: Page, folder: str, name: str, relation: str, word: str) -> str {
+    let address = way_to(page.folder, folder, false)
+    "<a rel=\"$relation\" href=\"$address\"><small>$word</small> ${escaped(name)}</a>\n"
+}
+
+/// A page in its template, `site/page.html`.
+priv fn filled(template: str, page: Page, rail: str, body: str) -> str {
+    let title = if page.part == .Front { page.title.clone() } else { "${page.title} - Rubra" }
+    let out = template.replace("{{title}}", escaped(title))
+        .replace("{{description}}", escaped(page.description))
+        .replace("{{root}}", root_of(page.folder))
+    for (part, word) in [
+        (Part.Guide, "guide"), (Part.Packages, "packages"), (Part.Functions, "functions")
+        (Part.Benchmarks, "benchmarks"), (Part.Progress, "progress")
+    ] {
+        let current = if page.part == part { " aria-current=\"true\"" } else { "" }
+        out = out.replace("{{at-$word}}", current)
+    }
+    let kind = if page.part == .Front { "front" } else { "text" }
+    // The words go in last, so that nothing in them is taken for a hole of the template.
+    let halves = out.replace("{{kind}}", kind).replace("{{rail}}", rail).split("{{body}}")
+    "${halves[0]}$body${halves[1]}"
+}
