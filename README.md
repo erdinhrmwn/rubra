@@ -36,6 +36,8 @@ Apple's tools come with `xcode-select --install`. The last command makes a link 
 | `rubra share first` | makes one file of it for others. [This page](docs/guide/share.md) says what macOS asks of them |
 | `rubra serve first` | plays the same game in a browser. `rubra share first --web` packs [that page](pkg/web/README.md) for a host of games |
 
+For a browser, `serve` and `share --web` also need `wasm-ld`: `brew install lld` brings it, and whoever has Rust has it already.
+
 [The guide](docs/guide/README.md) goes on from there, page by page. `rubra bench` times Rubra beside the engines that it has to beat, and needs [some things more](bench/README.md).
 
 ## Where things are
