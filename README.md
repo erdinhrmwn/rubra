@@ -20,8 +20,10 @@ You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.28, and A
 ```bash
 git clone https://github.com/erdinhrmwn/rubra
 cd rubra
-blood build tools.main -o rubra && ./rubra install
+BLOOD_TOOLCHAIN=0.0.28 blood build tools.main -o rubra && ./rubra install
 ```
+
+Rubra is made for Blood 0.0.28, and a newer Blood refuses it. `BLOOD_TOOLCHAIN=0.0.28` in front says to take that version, and `rubra` does the same from then on. When you do not have it yet, get it with `blood toolchain install 0.0.28`.
 
 Apple's tools come with `xcode-select --install`. The last command makes a link to `rubra` in `~/.local/bin`. When your shell does not look there, write `./rubra` in the folder `rubra` instead.
 
