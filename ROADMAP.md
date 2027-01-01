@@ -6,34 +6,33 @@ A complete game engine of modular packages in pure Blood. A game takes only the 
 
 ## What it has to beat
 
-Measured on 1 January 2027 on a MacBook with an M5, with Blood 0.0.28, one thread and nothing asleep. Milliseconds for a step, each the middle of three runs:
+Measured on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30, one thread and nothing asleep. Milliseconds for a step, each the middle of three runs, and of five in physics:
 
 | Scene | Rubra | Rapier 0.36.1 | Jolt 5.7.0 | Jolt, 2 parts |
 |---|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.074 | 0.116 | 0.174 | 0.330 |
-| Pyramid of 465 boxes | 0.169 | 0.269 | 0.474, falls | 0.831 |
-| Block of 512 boxes | 0.105 | 0.213 | 0.271 | 0.531 |
+| Pyramid of 210 boxes | 0.073 | 0.116 | 0.174 | 0.333 |
+| Pyramid of 465 boxes | 0.170 | 0.272 | 0.480, falls | 0.833 |
+| Block of 512 boxes | 0.106 | 0.214 | 0.271 | 0.533 |
 | Tower of 20 boxes | 0.004 | 0.008 | 0.011, falls | 0.017 |
 | Tower of 40 boxes | 0.008 | 0.014 | 0.022, falls | 0.034, falls |
-| Heap of 1,000 boxes | 0.216 | 0.352 | 0.773 | 1.171 |
-| 4,000 boxes that fall over | 3.565 | 1.843 | 7.428 | 8.947 |
-| 1,000 balls in a pit | 0.480 | 0.533 | 1.029 | 1.961 |
-| 1,000 capsules in a pit | 0.577 | 0.670 | 1.357 | 2.374 |
-| 1,000 of all three in a pit | 0.567 | 0.767 | 1.311 | 2.249 |
-| Pyramid of 210 cylinders | 0.073 | 0.119 | 0.173 | 0.339 |
-| 1,000 cylinders in a pit | 1.135 | 1.392 | 2.080 | 3.888 |
-| 1,000 hulls of 16 corners in a pit | 0.768 | 0.990 | 1.827 | 3.471 |
-| 1,000 compounds of two boxes in a pit | 0.993 | 1.154 | 1.751 | 3.216 |
-| 1,000 of all three on a mesh | 0.985 | 1.076 | 1.532 | 2.858 |
-| 1,000 of all three on uneven ground | 0.988 | 1.100 | 1.565 | 2.903 |
+| Heap of 1,000 boxes | 0.217 | 0.356 | 0.781 | 1.178 |
+| 4,000 boxes that fall over | 3.667 | 1.936 | 7.541 | 9.126 |
+| 1,000 balls in a pit | 0.479 | 0.539 | 1.050 | 1.995 |
+| 1,000 capsules in a pit | 0.588 | 0.689 | 1.408 | 2.506 |
+| 1,000 of all three in a pit | 0.613 | 0.782 | 1.342 | 2.310 |
+| Pyramid of 210 cylinders | 0.074 | 0.120 | 0.176 | 0.343 |
+| 1,000 cylinders in a pit | 1.139 | 1.429 | 2.099 | 3.931 |
+| 1,000 hulls of 16 corners in a pit | 0.789 | 1.030 | 1.858 | 3.565 |
+| 1,000 compounds of two boxes in a pit | 1.009 | 1.189 | 1.781 | 3.270 |
+| 1,000 of all three on a mesh | 0.949 | 1.104 | 1.565 | 2.895 |
+| 1,000 of all three on uneven ground | 0.955 | 1.128 | 1.588 | 2.954 |
 
-The 4,000 boxes were added on 31 December 2026, and there Rubra is behind Rapier. With the three kinds on a mesh the two are less than 10% apart, which is a
-draw. On four threads Rubra loses to Rapier with the pit and with the net of joints, and draws the heap.
+The 4,000 boxes were added on 31 December 2026, and there Rubra is behind Rapier. On four threads Rubra loses to Rapier with the pit and with the net of joints, and draws the heap.
 
 "Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
 about large scenes on all cores.
 
-Bevy has no physics of its own, so it is measured by its entities and by its pictures, of which one takes 4.13 ms in the hall of `bench` at its fastest, and 2.34 ms in Rubra, with figures that bones bend. In Chrome the same takes 4.30 ms and 2.99 ms. Times change by some percent from run to run, so a delta below 10% is close to a draw. [bench](bench/README.md)
+Bevy has no physics of its own, so it is measured by its entities and by its pictures, of which one takes 4.20 ms in the hall of `bench` at its fastest, and 2.38 ms in Rubra, with figures that bones bend. In Chrome the same takes 4.37 ms and 3.10 ms. Times change by some percent from run to run, so a delta below 10% is close to a draw. [bench](bench/README.md)
 measures this again.
 
 ## Rules

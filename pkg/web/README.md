@@ -117,11 +117,11 @@ The hall of [`bench`](../../bench/README.md) in Chrome 159, in 2560 by 1440 dots
 
 | Engine | figures of stiff parts | figures that bones bend |
 |---|---:|---:|
-| Rubra, WebGPU | 2.77 | 2.99 |
-| Rubra, WebGL 2 | 5.68 | 7.55 |
-| Bevy 0.20.1 at its fastest, WebGPU | 4.37 (+58%) | 4.30 (+44%) |
+| Rubra, WebGPU | 2.78 | 3.10 |
+| Rubra, WebGL 2 | 5.74 | 7.85 |
+| Bevy 0.20.1 at its fastest, WebGPU | 4.44 (+60%) | 4.37 (+41%) |
 
-Milliseconds for each frame, the middle of three runs on 1 January 2027 on a MacBook with an M5. On the Mac itself, without a browser, Rubra takes 2.06 and 2.34. Bevy with WebGL 2 was not built. `rubra bench web` measures it again.
+Milliseconds for each frame, the middle of three runs on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30. On the Mac itself, without a browser, Rubra takes 2.09 and 2.38. Bevy with WebGL 2 was not built. `rubra bench web` measures it again.
 
 ## How it is tested
 

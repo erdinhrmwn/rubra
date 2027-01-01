@@ -412,19 +412,19 @@ These are fields of `World` and may be changed at any time. The usual values sui
 
 ## How fast it is
 
-Milliseconds for a step with nothing asleep, on 1 January 2027 on a MacBook with an M5, with Blood 0.0.28 and one thread. Each is the middle of three runs of `rubra bench physics2d`, which measures it
+Milliseconds for a step with nothing asleep, on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30 and one thread. Each is the middle of three runs of `rubra bench physics2d`, which measures it
 again. The delta is how much longer the rival takes; below 10% it is close to a draw.
 
 | Scene | Rubra | Rapier 0.36.1, in 2D | Delta |
 |---|---:|---:|---:|
-| Pyramid of 210 boxes | 0.026 | 0.044 | +68% |
-| Pyramid of 5,050 boxes | 0.822 | 1.252, falls | +52% |
-| Wall of 900 boxes | 0.063 | 0.130 | +109% |
-| Tower of 20 boxes | 0.001 | 0.003 | +128% |
-| Tower of 40 boxes | 0.003 | 0.005, falls | +95% |
-| 2,000 boxes, balls, capsules and hexagons in a pit | 0.449 | 0.489 | +9% |
-| Net of 900 balls on 1,740 hinges | 0.102 | 0.129 | +27% |
-| A ray at the things in the pit, in nanoseconds | 224 | 305 | +35% |
+| Pyramid of 210 boxes | 0.026 | 0.043 | +70% |
+| Pyramid of 5,050 boxes | 0.819 | 1.281, falls | +56% |
+| Wall of 900 boxes | 0.063 | 0.132 | +110% |
+| Tower of 20 boxes | 0.001 | 0.003 | +117% |
+| Tower of 40 boxes | 0.003 | 0.005, falls | +94% |
+| 2,000 boxes, balls, capsules and hexagons in a pit | 0.463 | 0.494 | +7% |
+| Net of 900 balls on 1,740 hinges | 0.103 | 0.132 | +28% |
+| A ray at the things in the pit, in nanoseconds | 237 | 303 | +28% |
 
 What was not compared: runners, and many threads, which Rubra does not use yet.
 

@@ -10,12 +10,12 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
   and a window, sound and files on a Mac with `rubra.macos`. Games come together with `rubra.scene` and `rubra.scene2d`, levels from files, menus and widgets with `rubra.ui`, saves with `rubra.saves`, and
   settings, models by their name and tools for developers with `rubra.game`. `rubra new`, `rubra play` and `rubra share` begin, play and give away a game.
 - **To play:** [Collect the Balls](examples/balls/README.md), [Coins](examples/coins/README.md), [Breakout](examples/breakout/README.md), the [Shooting range](examples/range/README.md), and [a tour](examples/tour/README.md) with a scene for each thing that there is, and [the island](examples/island/README.md).
-- **Measured:** on one thread, faster than every rival in 14 of 16 scenes of physics, a draw on a mesh, and behind with 4,000 boxes that fall over, which the rival steps in
+- **Measured:** on one thread, faster than every rival in 15 of 16 scenes of physics, and behind with 4,000 boxes that fall over, which the rival steps in
   half the time. Rays are a draw. On four threads the rival is faster with the pit and the net of joints, and the heap is a draw. Making, finding and changing entities is faster, but for making
-  them in columns, which is a draw, and moving many of them is a draw or slower. The hall in `bench/` with 100 figures that bones bend takes 2.34 ms for a picture, and 4.13 ms in the rival at its fastest. Flat physics is faster in six of
-  seven scenes, and the pit is a draw. 20,000 sprites with 200 texts take 1.61 ms, and 1.85 ms in the rival at its fastest, which draws them without smooth edges. The numbers are on the pages
+  them in columns, which is a draw, and moving many of them is a draw or slower. The hall in `bench/` with 100 figures that bones bend takes 2.38 ms for a picture, and 4.20 ms in the rival at its fastest. Flat physics is faster in six of
+  seven scenes, and the pit is a draw. 20,000 sprites with 200 texts take 1.63 ms, and 1.99 ms in the rival at its fastest, which draws them without smooth edges. The numbers are on the pages
   of the packages.
-- **In a browser:** the same games with [`rubra.web`](pkg/web/README.md), through WebGPU or WebGL 2. `rubra serve` shows one on this computer, and `rubra share NAME --web` packs it for a host of games. The hall takes 2.99 ms there, and 4.30 ms in the rival.
+- **In a browser:** the same games with [`rubra.web`](pkg/web/README.md), through WebGPU or WebGL 2. `rubra serve` shows one on this computer, and `rubra share NAME --web` packs it for a host of games. The hall takes 3.10 ms there, and 4.37 ms in the rival.
 - **Physics in 3D** also has every shape, ground from meshes and heights, joints, going back to an earlier moment, and steps on several threads.
 - **On that stand** ragdolls that fall and get up, shots that know the limb they met, cars, cloth and rope, and feet on slopes and stairs.
 - **Land and light:** land from heights or a picture with trees and stones on it, lamps that throw shadows, and mirrors that show what stands around them.

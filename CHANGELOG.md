@@ -33,7 +33,7 @@ The first release. Rubra is a game engine for 2D and 3D, made of small packages 
 
 Measured on 1 January 2027 on a MacBook with an M5.
 
-- 4,000 boxes that fall over take 3.6 ms a step, and 1.8 ms in the fastest rival.
+- 4,000 boxes that fall over take 3.7 ms a step, and 1.9 ms in the fastest rival.
 - On four threads the rival is faster with the pit and with the net of joints. More threads gain nothing in small scenes.
 - A cloth of 5,000 points takes 4.7 ms a step.
 - Somebody who falls as a ragdoll comes to rest in nearly every case. In about 3 falls of 1,000 a hand or foot goes on moving a little.

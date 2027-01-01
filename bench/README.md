@@ -17,7 +17,7 @@ after a minute, drops every heap from twelve beginnings to see that nothing goes
 games begin in another way each, as a single one may just be lucky. It fails when a box is more than 5 cm higher
 or lower than in the rival, when one went aside more than 1 cm further than the furthest there, when one goes aside more than 5 cm in a minute and further than in the rival, when in a heap the middle of anything gets below the ground or anything is a quarter faster than it can have become by falling, when somebody falls out of the world, or when the memory still
 grows in the second half. How far apart a box is in both is shown and does not count, as a stack may lean either way. Only the pyramid of 210 cylinders
-goes further than those 5 cm: 9.3 cm after a minute, and in Rapier 19.8.
+goes further than those 5 cm: 9.1 cm after a minute, and in Rapier 19.8.
 
 | Rival | What is measured | Where |
 |---|---|---|
@@ -30,8 +30,8 @@ goes further than those 5 cm: 9.3 cm after a minute, and in Rapier 19.8.
 
 **What is the same for all:** the things in `scenes.blood`, 500 kg for each cubic metre, friction 0.5, no bounce, 60 steps a second, 60 steps before the clock starts and 600 that count, nothing
 asleep, one thread, and the best of three runs. The rivals are built for this processor. Rubra is built as games are, for every Mac with Apple silicon; building it for this
-processor changes its times in physics by less than 1.5%. The tables on this page are of 1 January 2027, on a MacBook with an M5 and Blood 0.0.28, each number the middle of three
-rounds, but for models, which were not measured again.
+processor changes its times in physics by less than 1.5%. The tables on this page are of 1 January 2027, on a MacBook with an M5 and Blood 0.0.30, each number the middle of three
+rounds, and of five for physics, threads and both kinds of pictures, where times of rivals moved more than usual. Not so for models, which were not measured again.
 
 **Rubble** is the scene `4000 boxes that fall over`: made as the heap of 1,000 is, with 40 layers. It leans and falls while the clock runs, so that most of what touches has gaps
 and keeps changing. It was added because no other scene shows that, and its times are in the table of [ROADMAP.md](../ROADMAP.md).
@@ -48,14 +48,14 @@ began, as nothing pushes.
 
 | Scene | Engine | ms for a step | Delta | Apart, mm | Afterwards |
 |---|---|---:|---:|---:|---|
-| Net of 900 balls on 1,740 joints | Rubra | 0.386 | | 372.5 | holds |
-| | Rapier 0.36.1 | 0.404 | +4% | 548.9 | **broke and flew** |
-| | Jolt 5.7.0 | 0.515 | +34% | 642.8 | **broke** |
-| | Jolt 5.7.0, 2 parts | 1.023 | +166% | 199.4 | holds |
-| 20 chains with weights | Rubra | 0.134 | | 35.8 | holds |
-| | Rapier 0.36.1 | 0.199 | +49% | 37.0 | holds |
-| | Jolt 5.7.0 | 0.253 | +89% | 46.4 | holds |
-| | Jolt 5.7.0, 2 parts | 0.496 | +271% | 17.4 | holds |
+| Net of 900 balls on 1,740 joints | Rubra | 0.388 | | 372.5 | holds |
+| | Rapier 0.36.1 | 0.407 | +5% | 548.9 | **broke and flew** |
+| | Jolt 5.7.0 | 0.515 | +33% | 642.8 | **broke** |
+| | Jolt 5.7.0, 2 parts | 1.023 | +164% | 199.4 | holds |
+| 20 chains with weights | Rubra | 0.135 | | 35.8 | holds |
+| | Rapier 0.36.1 | 0.201 | +49% | 37.0 | holds |
+| | Jolt 5.7.0 | 0.251 | +86% | 46.4 | holds |
+| | Jolt 5.7.0, 2 parts | 0.501 | +271% | 17.4 | holds |
 
 The net is close to a draw with Rapier, which there lets joints come half a metre apart. Jolt with two parts
 takes much longer and keeps both scenes tighter: the net to 199 mm and the chains to 17 mm. Rapier has a second kind of joint, which cannot come apart and cannot make a loop, so that it could
@@ -68,24 +68,24 @@ as that order costs more there than threads give back. Of these three only the n
 
 | Scene | Engine | 1 thread | 4 threads | Times as fast |
 |---|---|---:|---:|---:|
-| Heap of 1,000 boxes | Rubra | 0.216 | 0.216 | 1.0 |
-| | Rapier 0.36.1 | 0.351 | 0.222 | 1.6 |
-| | Jolt 5.7.0 | 0.774 | 0.322 | 2.4 |
-| | Jolt 5.7.0, 2 parts | 1.173 | 0.562 | 2.1 |
-| 1,000 boxes, balls and capsules in a pit | Rubra | 0.566 | 0.586 | 1.0 |
-| | Rapier 0.36.1 | 0.767 | 0.429 | 1.8 |
-| | Jolt 5.7.0 | 1.311 | 0.797 | 1.6 |
-| | Jolt 5.7.0, 2 parts | 2.246 | 1.452 | 1.5 |
-| Net of 900 balls on 1,740 joints | Rubra | 0.385 | 0.370 | 1.0 |
-| | Rapier 0.36.1 | 0.403 | 0.244 | 1.7 |
-| | Jolt 5.7.0 | 0.523 | 0.302 | 1.7 |
-| | Jolt 5.7.0, 2 parts | 1.025 | 0.606 | 1.7 |
+| Heap of 1,000 boxes | Rubra | 0.217 | 0.216 | 1.0 |
+| | Rapier 0.36.1 | 0.351 | 0.233 | 1.5 |
+| | Jolt 5.7.0 | 0.761 | 0.325 | 2.3 |
+| | Jolt 5.7.0, 2 parts | 1.168 | 0.569 | 2.0 |
+| 1,000 boxes, balls and capsules in a pit | Rubra | 0.608 | 0.632 | 1.0 |
+| | Rapier 0.36.1 | 0.781 | 0.439 | 1.8 |
+| | Jolt 5.7.0 | 1.330 | 0.815 | 1.6 |
+| | Jolt 5.7.0, 2 parts | 2.311 | 1.489 | 1.5 |
+| Net of 900 balls on 1,740 joints | Rubra | 0.389 | 0.367 | 1.1 |
+| | Rapier 0.36.1 | 0.406 | 0.246 | 1.7 |
+| | Jolt 5.7.0 | 0.523 | 0.308 | 1.7 |
+| | Jolt 5.7.0, 2 parts | 1.035 | 0.619 | 1.7 |
 
 Milliseconds for a step. **On four threads Rubra loses the pit and the net to Rapier**, and draws the heap. It gains from threads only in larger worlds: a heap of 4,000
-boxes takes it 3.78 ms on one thread and 2.63 ms on four. How far the joints of the net came apart is as in the table of joints, but in Rubra on four threads, where it is 390.2 mm.
+boxes takes it 3.76 ms on one thread and 2.62 ms on four. How far the joints of the net came apart is as in the table of joints, but in Rubra on four threads, where it is 390.2 mm.
 
 **Flat figures** are of `flat_figures.blood`: 100 paper people of 10 pieces on bones that walk, 16 lamps that go around of which 4 throw shadows, and 50 walls, in 2560 by 1440 dots. The pieces
-are stiff, so nothing bends. **Rubra is alone here:** the sprites of Bevy 0.20.1 have neither bones nor lamps, and no other rival here draws flat pictures. A frame takes 1.55 ms.
+are stiff, so nothing bends. **Rubra is alone here:** the sprites of Bevy 0.20.1 have neither bones nor lamps, and no other rival here draws flat pictures. A frame takes 1.59 ms.
 
 **Rays** are 20,000 from all sides, sixty times over and the best of those, at the heap of 1,000 boxes, right after a step in which all of them moved. Rubra and Rapier also tell which way is out where a ray hits, and Jolt only
 how far it is. That all three hit as often and as far away on average shows that they did the same work.
@@ -101,9 +101,9 @@ parts here.
 
 | Engine | ms for a frame |
 |---|---:|
-| Rubra | 2.06 |
-| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, one thread | 4.25 (+106%) |
-| Bevy 0.20.1 as it comes, on one thread | 4.44 (+116%) |
+| Rubra | 2.09 |
+| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, one thread | 4.28 (+105%) |
+| Bevy 0.20.1 as it comes, on one thread | 4.57 (+119%) |
 
 Rubra draws on one thread. The two pictures are nearly the same: one dot in 800 differs by more than a tenth of
 the whole range, most of them at the edges of shadows. Rubra also sorts all sparks by distance, which one mesh does not.
@@ -115,10 +115,10 @@ the canvas of the page and Bevy onto a picture of the same size, as in its progr
 
 | Engine | stiff parts | skins |
 |---|---:|---:|
-| Rubra, WebGPU | 2.77 | 2.99 |
-| Rubra, WebGL 2 | 5.68 | 7.55 |
-| Bevy 0.20.1, WebGPU, as it comes | 4.37 (+58%) | 4.30 (+44%) |
-| Bevy 0.20.1, WebGPU, orders straight from the processor | 4.49 (+62%) | 4.36 (+46%) |
+| Rubra, WebGPU | 2.78 | 3.10 |
+| Rubra, WebGL 2 | 5.74 | 7.85 |
+| Bevy 0.20.1, WebGPU, as it comes | 4.44 (+60%) | 4.37 (+41%) |
+| Bevy 0.20.1, WebGPU, orders straight from the processor | 4.65 (+67%) | 4.64 (+50%) |
 
 Milliseconds for a frame, each the middle of three runs on 1 January 2027 in Chrome 159. How both look was compared by eye. For this `rubra bench build` needs
 `wasm-bindgen`, once: `cargo install wasm-bindgen-cli --version 0.2.131`.
@@ -131,9 +131,9 @@ of `figures.blood`, and the program for Bevy draws it when its last word is `sti
 
 | Engine | ms for a frame |
 |---|---:|
-| Rubra | 2.34 |
-| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, all threads | 4.13 (+76%) |
-| Bevy 0.20.1 as it comes, on one thread | 4.17 (+78%) |
+| Rubra | 2.38 |
+| Bevy 0.20.1 at its fastest: orders straight from the processor, sparks in one mesh, all threads | 4.20 (+76%) |
+| Bevy 0.20.1 as it comes, on one thread | 4.30 (+81%) |
 
 One dot in 1,000 differs by more than a tenth of the whole range. Skins take 14% longer than stiff parts in Rubra, and no longer in Bevy.
 
@@ -156,16 +156,16 @@ half a centimetre apart, and what comes down by closing these gaps does not coun
 
 | Scene | Rubra | Rapier 0.36.1, in 2D | Delta |
 |---|---:|---:|---:|
-| Pyramid of 210 boxes | 0.026 | 0.044 | +68% |
-| Pyramid of 5,050 boxes | 0.822 | 1.252, falls | +52% |
-| Wall of 900 boxes | 0.063 | 0.130 | +109% |
-| Tower of 20 boxes | 0.001 | 0.003 | +128% |
-| Tower of 40 boxes | 0.003 | 0.005, falls | +95% |
-| 2,000 boxes, balls, capsules and hexagons in a pit | 0.449 | 0.489 | +9% |
-| Net of 900 balls on 1,740 hinges | 0.102 | 0.129 | +27% |
-| A ray at the things in the pit, in nanoseconds | 224 | 305 | +35% |
+| Pyramid of 210 boxes | 0.026 | 0.043 | +70% |
+| Pyramid of 5,050 boxes | 0.819 | 1.281, falls | +56% |
+| Wall of 900 boxes | 0.063 | 0.132 | +110% |
+| Tower of 20 boxes | 0.001 | 0.003 | +117% |
+| Tower of 40 boxes | 0.003 | 0.005, falls | +94% |
+| 2,000 boxes, balls, capsules and hexagons in a pit | 0.463 | 0.494 | +7% |
+| Net of 900 balls on 1,740 hinges | 0.103 | 0.132 | +28% |
+| A ray at the things in the pit, in nanoseconds | 237 | 303 | +28% |
 
-Milliseconds for a step. The pit is close to a draw, with 9 or 10% in each of the runs. All 20,000 rays hit the same in both, and are as long together.
+Milliseconds for a step. The pit is close to a draw, with 7% in each of the runs. All 20,000 rays hit the same in both, and are as long together.
 
 **Flat pictures** are of the scene in `flat.blood`, which was written before Rubra had letters: 20,000 sprites that go around and turn, each with a colour of its own and one of 16 frames of one sheet, and
 200 texts whose numbers change in each frame, in 2560 by 1440 dots. Both engines read the same scene, the same picture and the same font, which is the one that comes with Bevy. Bevy has an
@@ -173,11 +173,11 @@ entity for each sprite and each text, as in its own tests of many sprites and ma
 
 | Engine | ms for a frame |
 |---|---:|
-| Rubra, on one thread | 1.61 |
-| Bevy 0.20.1 at its fastest: without smooth edges, on all threads | 1.85 (+15%) |
-| Bevy 0.20.1 with smooth edges as in Rubra, on all threads | 3.29 (+104%) |
-| Bevy 0.20.1 without smooth edges, on one thread | 3.36 (+109%) |
-| Bevy 0.20.1 with smooth edges, on one thread | 3.46 (+115%) |
+| Rubra, on one thread | 1.63 |
+| Bevy 0.20.1 at its fastest: without smooth edges, on all threads | 1.99 (+22%) |
+| Bevy 0.20.1 with smooth edges as in Rubra, on all threads | 3.34 (+105%) |
+| Bevy 0.20.1 without smooth edges, on one thread | 3.57 (+119%) |
+| Bevy 0.20.1 with smooth edges, on one thread | 3.67 (+125%) |
 
 Without smooth edges Bevy does less work, and still takes longer. Rubra draws the sprites from smaller sizes of their picture as well, which
 Bevy does not.
@@ -188,9 +188,9 @@ printed as well, and is the same in both, but for the places: there each engine 
 
 | How they play | Rubra | Kira 0.12.6 |
 |---|---:|---:|
-| As they are | 0.49 | 4.30 (+776%) |
-| Each at a speed of its own | 3.11 | 4.82 (+55%) |
-| Each also at a place in the world | 3.64 | 20.66 (+468%) |
+| As they are | 0.51 | 4.34 (+757%) |
+| Each at a speed of its own | 3.17 | 4.87 (+53%) |
+| Each also at a place in the world | 3.70 | 20.81 (+462%) |
 
 Nanoseconds for each sample of each sound.
 

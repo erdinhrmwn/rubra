@@ -194,14 +194,14 @@ How close the decoders are to the reference ones is on [the page of the test fil
 
 ## How fast it is
 
-Nanoseconds for each sample of each of 64 sounds that play at once, on 1 January 2027 on a MacBook with an M5, with Blood 0.0.28. Each is the middle of three runs of `rubra bench sound`, which
+Nanoseconds for each sample of each of 64 sounds that play at once, on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30. Each is the middle of three runs of `rubra bench sound`, which
 measures it again. The delta is how much longer the rival takes.
 
 | How they play | Rubra | Kira 0.12.6 | Delta |
 |---|---:|---:|---:|
-| As they are | 0.49 | 4.30 | +776% |
-| Each at a speed of its own | 3.11 | 4.82 | +55% |
-| Each also at a place in the world | 3.64 | 20.66 | +468% |
+| As they are | 0.51 | 4.34 | +757% |
+| Each at a speed of its own | 3.17 | 4.87 | +53% |
+| Each also at a place in the world | 3.70 | 20.81 | +462% |
 
 So 64 sounds in the world take a hundredth of one core. In the first two ways both mixes are equally loud to four digits.
 

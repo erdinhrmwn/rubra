@@ -445,10 +445,10 @@ one mesh that 12 bones bend, or 12 stiff parts.
 
 | Engine | ms for a frame, with bones | with stiff parts |
 |---|---:|---:|
-| Rubra, one thread | 2.34 | 2.06 |
-| Bevy 0.20.1 at its fastest | 4.13 (+76%) | 4.25 (+106%) |
+| Rubra, one thread | 2.38 | 2.09 |
+| Bevy 0.20.1 at its fastest | 4.20 (+76%) | 4.28 (+105%) |
 
-Each is the middle of three runs on 1 January 2027 on a MacBook with an M5. The pictures of both are nearly the same. Laying out a picture that shows as much as the one before asks for no
+Each is the middle of five runs on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30. The pictures of both are nearly the same. Laying out a picture that shows as much as the one before asks for no
 memory. Water, trails, picking and pictures for reflection and coat were not measured.
 
 ## What it needs
