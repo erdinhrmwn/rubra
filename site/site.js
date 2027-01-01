@@ -11,6 +11,23 @@ for (const button of document.querySelectorAll(".code button")) {
     };
 }
 
+// On a phone the search stands first in the corner, where it is always seen, and on a desk before the last link.
+const nav = document.querySelector(".top nav");
+const seeker = nav?.querySelector(".seek");
+if (seeker) {
+    const narrow = matchMedia("(max-width: 600px)");
+    const place = () => (narrow.matches ? nav.prepend(seeker) : nav.insertBefore(seeker, nav.lastElementChild));
+    narrow.addEventListener("change", place);
+    place();
+}
+
+// What goes on to the right, such as that row or a long line of code, says so with a fade.
+for (const box of document.querySelectorAll(".top nav, pre")) {
+    const look = () => box.classList.toggle("has-more", box.scrollWidth - box.clientWidth - box.scrollLeft > 1);
+    new ResizeObserver(look).observe(box);
+    box.addEventListener("scroll", look, { passive: true });
+}
+
 // Which heading of the page is read is red in the list beside it.
 const listed = [...document.querySelectorAll(".toc a")];
 if (listed.length) {
