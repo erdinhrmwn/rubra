@@ -10,7 +10,7 @@ namespace rubra.physics
 priv const BATCHES_IN_PIECE: u64 = 32
 priv const BODIES_IN_PIECE: u64 = 64
 priv const JOINT_ROUNDS_IN_PIECE: u64 = 16
-priv const LINKS_IN_PIECE: u64 = 32
+priv const PAIRS_IN_PIECE: u64 = 32
 /// With fewer pairs to look at, or fewer batches and joints together, than this, threads would only wait for
 /// each other, also in a world that is large enough for them.
 priv const WORTH_WAKING: u64 = 250
@@ -20,13 +20,19 @@ priv const WORTH_WAKING: u64 = 250
 priv struct Shared { parts: [std.sync.Atomic<u64>; 10] }
 
 /// Some batches of one colour.
-priv struct Block { seats: Vec<Seats>, batches: Vec<Batch>, grips: Vec<Grip>, is_apart: bool, bounces: bool }
+priv struct Block {
+    seats: Vec<Seats>
+    contact_batches: Vec<ContactBatch>
+    grips: Vec<Grip>
+    is_apart: bool
+    bounces: bool
+}
 
 /// Some bodies that move.
 priv struct Crowd { slots: Vec<u32>, bases: Vec<Base> }
 
-/// Some joints of one colour: those that push alone, which of `World.holdings` they are, and the fours.
-priv struct Held { alone: Vec<Holding>, at: Vec<u32>, fours: Vec<Four> }
+/// Some joints of one colour: those that push alone, which of `World.joint_pushes` they are, and the fours.
+priv struct Held { alone: Vec<JointPush>, at: Vec<u32>, fours: Vec<Four> }
 
 /// What has to be done with a piece.
 @derive(Copy, Eq)
@@ -92,7 +98,7 @@ pub fn World.step_on_threads(
     let least = std.num.min(world.worth_threads, WORTH_WAKING)
     if !world.is_coloured || world.looked < least {
         world.looked = 0
-        for i in 0..world.links.len() {
+        for i in 0..world.pairs.len() {
             if meet(mut world, i, seconds) { world.looked += 1 }
         }
     } else {
@@ -100,14 +106,14 @@ pub fn World.step_on_threads(
     }
     let h = seconds / SUBSTEPS.to_f32()
     get_ready(mut world, seconds, h)
-    if !world.is_coloured || world.seats.len() + world.holdings.len() < least {
+    if !world.is_coloured || world.seats.len() + world.joint_pushes.len() < least {
         lay_out_all(mut world, h)
         solve_all(
-            mut world.batches,
+            mut world.contact_batches,
             mut world.grips,
             mut world.motions,
             mut world.bases,
-            mut world.holdings,
+            mut world.joint_pushes,
             mut world.fours,
             world.rounds,
             mut world.turns,
@@ -124,12 +130,12 @@ pub fn World.step_on_threads(
     end_all(mut world, seconds)
 }
 
-/// How two of a link touch, found out ahead of time.
+/// How two of a pair touch, found out ahead of time.
 priv struct Glance { at: u64, found: Touch, when: f32, pieces: Vec<PieceTouch>, apart: f32 }
 
 /// Looks at all pairs at the same time, and takes in what was seen one after the other.
 priv fn meet_on_threads(mut world: World, seconds: f32, threads: u64) needs { std.tasks.Tasks } {
-    let count = (world.links.len() + LINKS_IN_PIECE - 1) / LINKS_IN_PIECE
+    let count = (world.pairs.len() + PAIRS_IN_PIECE - 1) / PAIRS_IN_PIECE
     let seen: Vec<std.sync.Mutex<Vec<Glance>>> = Vec.new_linear()
     for _ in 0..count {
         let nothing: Vec<Glance> = []
@@ -147,7 +153,7 @@ priv fn meet_on_threads(mut world: World, seconds: f32, threads: u64) needs { st
                 let _ = meet(mut world, next, seconds)
                 next += 1
             }
-            if world.links[next].has_pieces {
+            if world.pairs[next].has_pieces {
                 take_in_pieces(mut world, next, glance.pieces, glance.apart)
             } else {
                 take_in_touch(mut world, next, glance.found, glance.when)
@@ -155,7 +161,7 @@ priv fn meet_on_threads(mut world: World, seconds: f32, threads: u64) needs { st
             next += 1
         }
     })
-    while next < world.links.len() {
+    while next < world.pairs.len() {
         let _ = meet(mut world, next, seconds)
         next += 1
     }
@@ -168,19 +174,19 @@ priv fn look_at_all(
     threads: u64,
 ) needs { std.tasks.Tasks } {
     std.tasks.for_n_unordered(seen.len(), threads, { which =>
-        let first = which * LINKS_IN_PIECE
-        let end = std.num.min(first + LINKS_IN_PIECE, world.links.len())
+        let first = which * PAIRS_IN_PIECE
+        let end = std.num.min(first + PAIRS_IN_PIECE, world.pairs.len())
         let glances: Vec<Glance> = []
         let (poses, rests): (Vec<Pose>, Vec<Rest>) = ([], [])
         for at in first..end {
-            let link = world.links[at]
-            if !may_have_changed(world, link, seconds) || still_holds(world, link) { continue }
+            let pair = world.pairs[at]
+            if !may_have_changed(world, pair, seconds) || still_holds(world, pair) { continue }
             let pieces: Vec<PieceTouch> = []
-            if link.has_pieces {
-                let apart = look_at_pieces(mut pieces, mut poses, mut rests, world, link, seconds)
+            if pair.has_pieces {
+                let apart = look_at_pieces(mut pieces, mut poses, mut rests, world, pair, seconds)
                 glances.push(Glance { at, found: no_touch(0.0), when: 0.0, pieces: move pieces, apart })
             } else {
-                let (found, when) = look_closely(world, link, seconds)
+                let (found, when) = look_closely(world, pair, seconds)
                 glances.push(Glance { at, found, when, pieces: move pieces, apart: 0.0 })
             }
         }
@@ -226,13 +232,17 @@ priv fn solve_on_threads(mut world: World, h: f32, threads: u64) needs { std.tas
     moved.drain_with({ move one => let _ = std.sync.Mutex.into_inner(move one) })
     held.drain_with({ move one =>
         let some = std.sync.Mutex.into_inner(move one)
-        for i in 0..some.at.len() { world.holdings[some.at[i].to_u64()] = some.alone[i] }
-        for joints in some.fours { keep_four(mut world.holdings, joints) }
+        for i in 0..some.at.len() { world.joint_pushes[some.at[i].to_u64()] = some.alone[i] }
+        for joints in some.fours { keep_four(mut world.joint_pushes, joints) }
     })
     move_all(mut world)
     worked.drain_with({ move one =>
         let block = std.sync.Mutex.into_inner(move one)
-        for i in 0..block.batches.len() { carry_batch(mut world, block.batches[i], block.grips) }
+        for i in 0..block.contact_batches.len() { carry_batch(
+            mut world,
+            block.contact_batches[i],
+            block.grips,
+        ) }
     })
 }
 
@@ -266,7 +276,7 @@ priv fn blocks_of(world: World) -> Vec<std.sync.Mutex<Block>> {
         let seats = [ world.seats[i] for i in from..until ]
         // Room for all of it at once, as a list that grows copies what it holds again and again.
         let block = Block {
-            batches: Vec.with_capacity(seats.len())
+            contact_batches: Vec.with_capacity(seats.len())
             grips: Vec.with_capacity(seats.len() * 4)
             seats: move seats
             is_apart: false
@@ -297,7 +307,7 @@ priv fn joints_of(world: World) -> Vec<std.sync.Mutex<Held>> {
             if one >= IS_FOUR {
                 some.fours.push(world.fours[(one - IS_FOUR).to_u64()])
             } else {
-                some.alone.push(world.holdings[one.to_u64()])
+                some.alone.push(world.joint_pushes[one.to_u64()])
                 some.at.push(one)
             }
         }
@@ -373,8 +383,8 @@ priv fn do_job(world: World, shop: Shop, job: Job, h: f32) {
         .Warm | .Spring | .PushCalmly | .Rub | .Rebound => {
             shop.blocks[which].with { mut block =>
                 if job.task != .Rebound || block.bounces {
-                    for i in 0..block.batches.len() {
-                        push_batch(mut block.batches[i], mut block.grips, shop, job, h)
+                    for i in 0..block.contact_batches.len() {
+                        push_batch(mut block.contact_batches[i], mut block.grips, shop, job, h)
                     }
                 }
             }
@@ -384,14 +394,14 @@ priv fn do_job(world: World, shop: Shop, job: Job, h: f32) {
 
 priv fn lay_out_block(mut block: Block, world: World, h: f32) {
     let (soft, firm) = (spring_of(CONTACT_HERTZ, h), spring_of(CONTACT_HERTZ * 2.0, h))
-    for seats in block.seats { lay_out(mut block.batches, mut block.grips, world, seats, soft, firm) }
-    for i in 0..block.batches.len() {
-        if block.batches[i].is_apart { block.is_apart = true }
-        if block.batches[i].bounces { block.bounces = true }
+    for seats in block.seats { lay_out(mut block.contact_batches, mut block.grips, world, seats, soft, firm) }
+    for i in 0..block.contact_batches.len() {
+        if block.contact_batches[i].is_apart { block.is_apart = true }
+        if block.contact_batches[i].bounces { block.bounces = true }
     }
 }
 
-priv fn push_batch(mut batch: Batch, mut grips: [Grip], shop: Shop, job: Job, h: f32) {
+priv fn push_batch(mut batch: ContactBatch, mut grips: [Grip], shop: Shop, job: Job, h: f32) {
     let task = job.task
     let (motions, is_loose): (view Vec<Shared>, view Vec<bool>) = (shop.motions, shop.is_loose)
     if task == .Rebound && !batch.bounces { return }
@@ -419,16 +429,16 @@ priv fn stop_all(shop: Shop, h: f32) {
         for which in 0..shop.blocks.len() {
             shop.blocks[which].with { mut block =>
                 if block.is_apart {
-                    for i in 0..block.batches.len() {
-                        if !block.batches[i].is_apart { continue }
-                        let batch: view Batch = block.batches[i]
+                    for i in 0..block.contact_batches.len() {
+                        if !block.contact_batches[i].is_apart { continue }
+                        let batch: view ContactBatch = block.contact_batches[i]
                         let (a, b) = (
                             shared_speeds(shop.motions, batch.a),
                             shared_speeds(shop.motions, batch.b),
                         )
                         if !runs_on(batch, block.grips, a, b, h) { continue }
                         let again = Job { task: .Spring, which: 0, after: 0 }
-                        push_batch(mut block.batches[i], mut block.grips, shop, again, h)
+                        push_batch(mut block.contact_batches[i], mut block.grips, shop, again, h)
                         is_done = false
                     }
                 }
@@ -488,12 +498,12 @@ priv fn shared_turns(motions: Vec<Shared>, slots: [u32; 4]) -> Turned {
     )
 }
 
-priv fn hold_shared(mut hold: Holding, shop: Shop, task: Task, h: f32) {
+priv fn hold_shared(mut hold: JointPush, shop: Shop, task: Task, h: f32) {
     let (slot_a, slot_b) = (hold.a.to_u64(), hold.b.to_u64())
     let (a, b) = (motion_in(shop.motions[slot_a]), motion_in(shop.motions[slot_b]))
     let qa = turn_of(four_in(shop.motions[slot_a], 8))
     let qb = turn_of(four_in(shop.motions[slot_b], 8))
-    solve_holding(mut hold, qa, qb, mut a, mut b, h, task == .HoldCalmly, task == .HoldFirst)
+    solve_joint_push(mut hold, qa, qb, mut a, mut b, h, task == .HoldCalmly, task == .HoldFirst)
     if shop.is_loose[slot_a] { share_speed(shop.motions[slot_a], a.velocity, a.spin) }
     if shop.is_loose[slot_b] { share_speed(shop.motions[slot_b], b.velocity, b.spin) }
 }
@@ -551,7 +561,7 @@ priv fn share_speed(one: Shared, velocity: simd<f32, 4>, spin: simd<f32, 4>) {
 }
 
 @inline(always)
-priv fn shared_fours(motions: Vec<Shared>, slots: [u32; 4], first: u64) -> Wide {
+priv fn shared_fours(motions: Vec<Shared>, slots: [u32; 4], first: u64) -> Vec3x4 {
     beside(
         four_in(motions[slots[0].to_u64()], first),
         four_in(motions[slots[1].to_u64()], first),

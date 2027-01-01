@@ -1,0 +1,213 @@
+/// Writes numbers one after the other, and reads them back in the same order. Each thing says only once what
+/// it consists of, for both directions, so that none can be forgotten in one of them.
+namespace rubra.physics
+
+/// Bytes that are written, or read again.
+priv struct SnapshotBytes {
+    bytes: Vec<u8>
+    at: u64
+    is_reading: bool
+    /// The first thing that was wrong with what was read. After that only zeros come.
+    why: Option<str>
+}
+
+priv fn empty_snapshot() -> SnapshotBytes { SnapshotBytes {
+    bytes: []
+    at: 0
+    is_reading: false
+    why: .None
+} }
+
+priv fn snapshot_of(bytes: [u8]) -> SnapshotBytes { SnapshotBytes {
+    bytes: bytes.to_vec()
+    at: 0
+    is_reading: true
+    why: .None
+} }
+
+/// Notes that what was read cannot be. The first reason counts.
+priv fn refuse(mut snapshot: SnapshotBytes, why: str) {
+    if snapshot.why.is_none() { snapshot.why = .Some(why.clone()) }
+}
+
+/// Refuses what was read unless something about it is so.
+priv fn expect_that(mut snapshot: SnapshotBytes, is_so: bool, why: str) {
+    if snapshot.is_reading && !is_so { refuse(mut snapshot, why) }
+}
+
+priv fn is_good(snapshot: SnapshotBytes) -> bool { snapshot.why.is_none() }
+
+priv fn snapshot_u32(mut snapshot: SnapshotBytes, mut x: u32) {
+    if !snapshot.is_reading {
+        snapshot.bytes.push_u32_le(x)
+        return
+    }
+    x = 0
+    if snapshot.why.is_some() { return }
+    if snapshot.at + 4 > snapshot.bytes.len() {
+        refuse(mut snapshot, "it ends too early")
+        return
+    }
+    x = std.bytes.load_u32_le(snapshot.bytes.view_of(), snapshot.at)
+    snapshot.at += 4
+}
+
+priv fn snapshot_u64(mut snapshot: SnapshotBytes, mut x: u64) {
+    let (low, high) = ((x & 0xFFFF_FFFF).to_u32(), (x >> 32).to_u32())
+    snapshot_u32(mut snapshot, mut low)
+    snapshot_u32(mut snapshot, mut high)
+    x = high.to_u64() << 32 | low.to_u64()
+}
+
+priv fn snapshot_f32(mut snapshot: SnapshotBytes, mut x: f32) {
+    let bits = x.to_bits()
+    snapshot_u32(mut snapshot, mut bits)
+    x = std.f32.from_bits(bits)
+}
+
+priv fn snapshot_f64(mut snapshot: SnapshotBytes, mut x: f64) {
+    let bits = x.to_bits()
+    snapshot_u64(mut snapshot, mut bits)
+    x = std.f64.from_bits(bits)
+}
+
+priv fn snapshot_bool(mut snapshot: SnapshotBytes, mut x: bool) {
+    let number: u32 = if x { 1 } else { 0 }
+    snapshot_u32(mut snapshot, mut number)
+    expect_that(mut snapshot, number < 2, "a yes or no is neither")
+    x = number == 1
+}
+
+priv fn snapshot_vec3(mut snapshot: SnapshotBytes, mut v: math.Vec3) {
+    snapshot_f32(mut snapshot, mut v.x)
+    snapshot_f32(mut snapshot, mut v.y)
+    snapshot_f32(mut snapshot, mut v.z)
+}
+
+priv fn snapshot_dvec3(mut snapshot: SnapshotBytes, mut v: math.DVec3) {
+    snapshot_f64(mut snapshot, mut v.x)
+    snapshot_f64(mut snapshot, mut v.y)
+    snapshot_f64(mut snapshot, mut v.z)
+}
+
+priv fn snapshot_quat(mut snapshot: SnapshotBytes, mut q: math.Quat) {
+    snapshot_f32(mut snapshot, mut q.x)
+    snapshot_f32(mut snapshot, mut q.y)
+    snapshot_f32(mut snapshot, mut q.z)
+    snapshot_f32(mut snapshot, mut q.w)
+}
+
+priv fn snapshot_box(mut snapshot: SnapshotBytes, mut box: math.Aabb) {
+    snapshot_vec3(mut snapshot, mut box.min)
+    snapshot_vec3(mut snapshot, mut box.max)
+}
+
+priv fn snapshot_four(mut snapshot: SnapshotBytes, mut v: simd<f32, 4>) {
+    let all = std.simd.f32x4.to_array(v)
+    for i in 0..4 { snapshot_f32(mut snapshot, mut all[i]) }
+    v = std.simd.f32x4.from_array(all)
+}
+
+/// How many of something follow, each of which takes `least` bytes or more. More than can be there are none.
+priv fn snapshot_count(mut snapshot: SnapshotBytes, count: u64, least: u64) -> u64 {
+    let number = count
+    snapshot_u64(mut snapshot, mut number)
+    if !snapshot.is_reading { return number }
+    let room = (snapshot.bytes.len() - snapshot.at) / least
+    expect_that(mut snapshot, number <= room, "it ends before all of a list is there")
+    if is_good(snapshot) { number } else { 0 }
+}
+
+/// Which of several kinds something is.
+priv fn snapshot_kind(mut snapshot: SnapshotBytes, kind: u32, count: u32) -> u32 {
+    let number = kind
+    snapshot_u32(mut snapshot, mut number)
+    expect_that(mut snapshot, number < count, "something is of a kind that there is not")
+    if number < count { number } else { 0 }
+}
+
+priv fn snapshot_entity(mut snapshot: SnapshotBytes, mut entity: rubra.core.Entity) {
+    snapshot_u32(mut snapshot, mut entity.index)
+    snapshot_u32(mut snapshot, mut entity.generation)
+}
+
+priv fn snapshot_maybe_entity(mut snapshot: SnapshotBytes, mut entity: Option<rubra.core.Entity>) {
+    let is_there = entity.is_some()
+    let known = entity ?? NOBODY
+    snapshot_bool(mut snapshot, mut is_there)
+    snapshot_entity(mut snapshot, mut known)
+    entity = if is_there { .Some(known) } else { .None }
+}
+
+priv fn snapshot_material(mut snapshot: SnapshotBytes, mut material: Material) {
+    let number = material.number.to_u32()
+    snapshot_u32(mut snapshot, mut number)
+    expect_that(mut snapshot, number <= MOST_SURFACES.to_u32(), "a material has too high a number")
+    material = Material { number: (number & 0xFFFF).to_u16() }
+}
+
+priv fn snapshot_maybe_material(mut snapshot: SnapshotBytes, mut material: Option<Material>) {
+    let is_there = material.is_some()
+    let known = material ?? Material.PLAIN
+    snapshot_bool(mut snapshot, mut is_there)
+    snapshot_material(mut snapshot, mut known)
+    material = if is_there { .Some(known) } else { .None }
+}
+
+priv fn snapshot_u16(mut snapshot: SnapshotBytes, mut x: u16) {
+    let number = x.to_u32()
+    snapshot_u32(mut snapshot, mut number)
+    x = (number & 0xFFFF).to_u16()
+}
+
+priv fn snapshot_surface(mut snapshot: SnapshotBytes, mut s: Surface) {
+    snapshot_f32(mut snapshot, mut s.friction)
+    snapshot_f32(mut snapshot, mut s.bounce)
+    snapshot_f32(mut snapshot, mut s.density)
+    snapshot_f32(mut snapshot, mut s.drag)
+    snapshot_f32(mut snapshot, mut s.softness)
+    snapshot_bool(mut snapshot, mut s.is_climbable)
+    snapshot_bool(mut snapshot, mut s.is_slippery)
+    snapshot_bool(mut snapshot, mut s.is_liquid)
+    snapshot_bool(mut snapshot, mut s.is_breakable)
+    snapshot_bool(mut snapshot, mut s.keeps_marks)
+    snapshot_bool(mut snapshot, mut s.is_drawn)
+    snapshot_u16(mut snapshot, mut s.hit_sound)
+    snapshot_u16(mut snapshot, mut s.scrape_sound)
+    snapshot_u16(mut snapshot, mut s.step_sound)
+    snapshot_u16(mut snapshot, mut s.mark)
+    snapshot_u16(mut snapshot, mut s.dust)
+    let c = s.mark_colour
+    let packed = c.r.to_u32() << 24 | c.g.to_u32() << 16 | c.b.to_u32() << 8 | c.a.to_u32()
+    snapshot_u32(mut snapshot, mut packed)
+    s.mark_colour = rubra.core.Colour.new(
+        (packed >> 24).to_u8(),
+        (packed >> 16 & 255).to_u8(),
+        (packed >> 8 & 255).to_u8(),
+        (packed & 255).to_u8(),
+    )
+}
+
+priv fn snapshot_points(mut snapshot: SnapshotBytes, mut points: Vec<math.Vec3>) {
+    let count = snapshot_count(mut snapshot, points.len(), 12)
+    for i in 0..count {
+        if snapshot.is_reading { points.push(math.Vec3.ZERO) }
+        snapshot_vec3(mut snapshot, mut points[i])
+    }
+}
+
+priv fn snapshot_numbers(mut snapshot: SnapshotBytes, mut numbers: Vec<u32>) {
+    let count = snapshot_count(mut snapshot, numbers.len(), 4)
+    for i in 0..count {
+        if snapshot.is_reading { numbers.push(0) }
+        snapshot_u32(mut snapshot, mut numbers[i])
+    }
+}
+
+priv fn snapshot_materials(mut snapshot: SnapshotBytes, mut materials: Vec<Material>) {
+    let count = snapshot_count(mut snapshot, materials.len(), 4)
+    for i in 0..count {
+        if snapshot.is_reading { materials.push(Material.PLAIN) }
+        snapshot_material(mut snapshot, mut materials[i])
+    }
+}

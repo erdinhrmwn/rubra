@@ -97,8 +97,8 @@ pub struct World {
     /// Slots whose boxes in the tree have changed, so that they may be near somebody else.
     priv changed: Vec<u32>
     priv is_changed: Vec<bool>
-    priv links: Vec<Link>
-    priv spare_links: Vec<Link>
+    priv pairs: Vec<Pair>
+    priv spare_pairs: Vec<Pair>
     priv memories: Vec<Memory>
     priv free_memories: Vec<u32>
     /// Of pairs with several pieces: what touches, in which order, and what parted in this step.
@@ -109,8 +109,8 @@ pub struct World {
     priv partings: Vec<Meeting>
     priv found: Vec<u64>
     /// What touches. The first is nobody's and has no spots.
-    priv patches: Vec<Patch>
-    priv free_patches: Vec<u32>
+    priv contact_patches: Vec<ContactPatch>
+    priv free_contact_patches: Vec<u32>
     /// Who has to wake up as somebody ran into them.
     priv poked: Vec<u32>
 
@@ -127,19 +127,19 @@ pub struct World {
     priv worth_threads: u64
     /// How many pairs the last step on threads had to look at.
     priv looked: u64
-    priv batches: Vec<Batch>
+    priv contact_batches: Vec<ContactBatch>
     priv grips: Vec<Grip>
     priv group: Vec<u32>
     priv marks: Vec<bool>
-    priv bonds: Vec<Bond>
-    priv free_bonds: Vec<u32>
+    priv joint_records: Vec<JointRecord>
+    priv free_joint_records: Vec<u32>
     /// By the index of an entity.
-    priv bond_at: Vec<u32>
+    priv record_at: Vec<u32>
     /// Pairs of bodies that go through each other because of a joint.
     priv apart_pairs: Vec<u64>
     priv is_apart_old: bool
     /// What the joints are in the step that is made right now.
-    priv holdings: Vec<Holding>
+    priv joint_pushes: Vec<JointPush>
     /// The bodies that they hold, and by slot how those have turned in the small steps so far.
     priv held: Vec<u32>
     /// By slot: whether a joint holds the body and can move it. Only filled while `held` has something.
@@ -155,11 +155,11 @@ pub struct World {
     priv visits: Vec<Visit>
     /// Those of them that were there a step ago and have not been seen again, while a step looks.
     priv were_in: Set<Visit>
-    /// Which links and which joints name each body, for taking bodies out.
-    priv link_mentions: Mentions
-    priv bond_mentions: Mentions
-    /// How many links only wait to be dropped.
-    priv gone_links: u64
+    /// Which pairs and which joints name each body, for taking bodies out.
+    priv pair_mentions: Mentions
+    priv record_mentions: Mentions
+    /// How many pairs only wait to be dropped.
+    priv gone_pairs: u64
     priv trips: Vec<Trip>
     /// Where the trip of each body is among these, by slot, or `NONE`.
     priv trip_at: Vec<u32>
@@ -201,8 +201,8 @@ pub fn World.new() -> World {
         tree: no_boxes()
         changed: []
         is_changed: []
-        links: []
-        spare_links: []
+        pairs: []
+        spare_pairs: []
         memories: []
         free_memories: []
         touching: []
@@ -211,8 +211,8 @@ pub fn World.new() -> World {
         chain: []
         partings: []
         found: []
-        patches: [NO_PATCH]
-        free_patches: []
+        contact_patches: [NO_CONTACT_PATCH]
+        free_contact_patches: []
         poked: []
         seats: []
         is_seated: false
@@ -223,16 +223,16 @@ pub fn World.new() -> World {
         is_coloured: false
         worth_threads: WORTH_THREADS
         looked: 0
-        batches: []
+        contact_batches: []
         grips: []
         group: []
         marks: []
-        bonds: []
-        free_bonds: []
-        bond_at: []
+        joint_records: []
+        free_joint_records: []
+        record_at: []
         apart_pairs: []
         is_apart_old: false
-        holdings: []
+        joint_pushes: []
         held: []
         jointed: []
         turns: []
@@ -243,9 +243,9 @@ pub fn World.new() -> World {
         one_by_one: false
         visits: []
         were_in: Set.new()
-        link_mentions: no_mentions()
-        bond_mentions: no_mentions()
-        gone_links: 0
+        pair_mentions: no_mentions()
+        record_mentions: no_mentions()
+        gone_pairs: 0
         trips: []
         trip_at: []
         pulls: []
@@ -303,9 +303,9 @@ priv fn is_complete(body: Body) -> bool {
 pub fn World.remove(mut world: World, entity: rubra.core.Entity) -> bool {
     let .Some(slot) = slot_in(world, entity) else { return false }
     wake_neighbours(mut world, slot)
-    drop_links(mut world, slot)
+    drop_pairs(mut world, slot)
     drop_trip(mut world, slot)
-    take_bonds_of(mut world, slot)
+    take_records_of(mut world, slot)
     take_box(mut world.tree, slot.to_u32())
     // Who comes into the slot next is not pulled at.
     world.pulls.retain({ pull => pull.slot.to_u64() != slot })
@@ -326,7 +326,7 @@ pub fn World.clear(mut world: World) {
     for slot in 1..world.bodies.len() {
         if world.states[slot].is_there { let _ = world.remove(world.owners[slot]) }
     }
-    drop_gone_links(mut world)
+    drop_gone_pairs(mut world)
 }
 
 /// Changes the body of `entity`, such as its speed or its place, and wakes it and what leans on it. Returns
@@ -346,7 +346,7 @@ pub fn World.edit(mut world: World, entity: rubra.core.Entity, change: (mut Body
     if !(now.kind is .Driven) { let _ = drop_trip(mut world, slot) }
     if !is_same_thing {
         wake_neighbours(mut world, slot)
-        drop_links(mut world, slot)
+        drop_pairs(mut world, slot)
         settle_in(mut world, slot)
         return true
     }
@@ -390,13 +390,13 @@ priv fn without_shape(body: Body) -> Body {
 priv fn change_surface(mut world: World, slot: u64) {
     if !world.pieces[slot].is_empty() { make_pieces(mut world, slot) }
     let me = slot.to_u32()
-    for i in 1..world.patches.len() {
-        let patch = world.patches[i]
+    for i in 1..world.contact_patches.len() {
+        let patch = world.contact_patches[i]
         if patch.a != me && patch.b != me { continue }
         let (_, one_hold, one_bounce) = surface_at(world, patch.a.to_u64(), patch.piece_a)
         let (_, other_hold, other_bounce) = surface_at(world, patch.b.to_u64(), patch.piece_b)
-        world.patches[i].friction = held(one_hold, other_hold)
-        world.patches[i].bounce = std.num.min(std.num.max(one_bounce, other_bounce), MOST_HOLD)
+        world.contact_patches[i].friction = held(one_hold, other_hold)
+        world.contact_patches[i].bounce = std.num.min(std.num.max(one_bounce, other_bounce), MOST_HOLD)
     }
 }
 
@@ -536,16 +536,16 @@ pub fn World.step(mut world: World, seconds: f32) requires seconds > 0.0 {
     // A step without an end would leave no body anywhere.
     if seconds == std.f32.INFINITY { return }
     begin_all(mut world, seconds)
-    for i in 0..world.links.len() { let _ = meet(mut world, i, seconds) }
+    for i in 0..world.pairs.len() { let _ = meet(mut world, i, seconds) }
     let h = seconds / SUBSTEPS.to_f32()
     get_ready(mut world, seconds, h)
     lay_out_all(mut world, h)
     solve_all(
-        mut world.batches,
+        mut world.contact_batches,
         mut world.grips,
         mut world.motions,
         mut world.bases,
-        mut world.holdings,
+        mut world.joint_pushes,
         mut world.fours,
         world.rounds,
         mut world.turns,
@@ -575,8 +575,8 @@ priv fn begin_all(mut world: World, seconds: f32) {
     take_out_lost(mut world)
     for i in 0..world.moving.len() { begin_step(mut world, world.moving[i].to_u64(), seconds) }
     poke_joined(mut world)
-    drop_gone_links(mut world)
-    find_near(mut world)
+    drop_gone_pairs(mut world)
+    find_pairs(mut world)
 }
 
 /// Everything after that and before the small steps of `h` seconds.

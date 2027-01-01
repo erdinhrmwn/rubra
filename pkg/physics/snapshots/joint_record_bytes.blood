@@ -1,0 +1,143 @@
+/// Joints in a snapshot, and reading them back out of bytes that may be broken.
+namespace rubra.physics
+
+priv fn write_joint_records(mut snapshot: SnapshotBytes, world: World) {
+    let _ = snapshot_count(mut snapshot, world.joint_records.len(), 4)
+    for i in 0..world.joint_records.len() {
+        let record = world.joint_records[i]
+        snapshot_joint_record(mut snapshot, mut record)
+    }
+    write_slots(mut snapshot, world.free_joint_records)
+}
+
+priv fn snapshot_joint_record(mut snapshot: SnapshotBytes, mut record: JointRecord) {
+    snapshot_bool(mut snapshot, mut record.is_there)
+    if !record.is_there { return }
+    snapshot_entity(mut snapshot, mut record.owner)
+    snapshot_joint(mut snapshot, mut record.joint)
+    snapshot_vec3(mut snapshot, mut record.on_a)
+    snapshot_vec3(mut snapshot, mut record.on_b)
+    snapshot_quat(mut snapshot, mut record.frame_a)
+    snapshot_quat(mut snapshot, mut record.frame_b)
+    snapshot_f32(mut snapshot, mut record.long)
+    for i in 0..record.pushes.len() { snapshot_f32(mut snapshot, mut record.pushes[i]) }
+    snapshot_vec3(mut snapshot, mut record.load.force)
+    snapshot_vec3(mut snapshot, mut record.load.twist)
+}
+
+priv const JOINT_KINDS: [JointKind; 11] = [
+    .Rod,
+    .Spring,
+    .Rope,
+    .Ball,
+    .Hinge,
+    .Slider,
+    .Weld,
+    .Shoulder,
+    .Free,
+    .Hold,
+    .Apart,
+]
+
+priv fn number_of_kind(kind: JointKind) -> u32 {
+    let at: u64 = 0
+    while JOINT_KINDS[at] != kind { at += 1 }
+    at.to_u32()
+}
+
+priv fn snapshot_joint(mut snapshot: SnapshotBytes, mut joint: Joint) {
+    let kind = snapshot_kind(mut snapshot, number_of_kind(joint.kind), JOINT_KINDS.len().to_u32())
+    joint.kind = JOINT_KINDS[kind.to_u64()]
+    snapshot_entity(mut snapshot, mut joint.one)
+    snapshot_entity(mut snapshot, mut joint.other)
+    snapshot_vec3(mut snapshot, mut joint.at)
+    snapshot_vec3(mut snapshot, mut joint.other_at)
+    snapshot_maybe_vec3(mut snapshot, mut joint.on_one)
+    snapshot_maybe_vec3(mut snapshot, mut joint.on_other)
+    snapshot_vec3(mut snapshot, mut joint.along)
+    snapshot_maybe_vec3(mut snapshot, mut joint.across)
+    snapshot_maybe_f32(mut snapshot, mut joint.long)
+    snapshot_maybe_quat(mut snapshot, mut joint.turn)
+    snapshot_f32(mut snapshot, mut joint.least)
+    snapshot_f32(mut snapshot, mut joint.most)
+    snapshot_f32(mut snapshot, mut joint.leans.x)
+    snapshot_f32(mut snapshot, mut joint.leans.y)
+    for i in 0..3 {
+        snapshot_f32(mut snapshot, mut joint.moves[i].least)
+        snapshot_f32(mut snapshot, mut joint.moves[i].most)
+        snapshot_f32(mut snapshot, mut joint.turns[i].least)
+        snapshot_f32(mut snapshot, mut joint.turns[i].most)
+    }
+    snapshot_f32(mut snapshot, mut joint.motor_speed)
+    snapshot_f32(mut snapshot, mut joint.motor_strength)
+    snapshot_f32(mut snapshot, mut joint.hertz)
+    snapshot_f32(mut snapshot, mut joint.damping)
+    snapshot_f32(mut snapshot, mut joint.goal)
+    snapshot_vec3(mut snapshot, mut joint.place)
+    snapshot_f32(mut snapshot, mut joint.strength)
+    snapshot_f32(mut snapshot, mut joint.twist)
+    snapshot_f32(mut snapshot, mut joint.breaks_at)
+    snapshot_f32(mut snapshot, mut joint.twists_off_at)
+    snapshot_bool(mut snapshot, mut joint.do_meet)
+}
+
+priv fn snapshot_maybe_f32(mut snapshot: SnapshotBytes, mut x: Option<f32>) {
+    let is_there = x.is_some()
+    let known = x ?? 0.0
+    snapshot_bool(mut snapshot, mut is_there)
+    snapshot_f32(mut snapshot, mut known)
+    x = if is_there { .Some(known) } else { .None }
+}
+
+priv fn snapshot_maybe_vec3(mut snapshot: SnapshotBytes, mut v: Option<math.Vec3>) {
+    let is_there = v.is_some()
+    let known = v ?? math.Vec3.ZERO
+    snapshot_bool(mut snapshot, mut is_there)
+    snapshot_vec3(mut snapshot, mut known)
+    v = if is_there { .Some(known) } else { .None }
+}
+
+priv fn snapshot_maybe_quat(mut snapshot: SnapshotBytes, mut q: Option<math.Quat>) {
+    let is_there = q.is_some()
+    let known = q ?? math.Quat.IDENTITY
+    snapshot_bool(mut snapshot, mut is_there)
+    snapshot_quat(mut snapshot, mut known)
+    q = if is_there { .Some(known) } else { .None }
+}
+
+priv fn read_joint_records(mut snapshot: SnapshotBytes, mut world: World) {
+    let count = snapshot_count(mut snapshot, 0, 4)
+    let taken: Vec<bool> = Vec.filled(count, false)
+    for i in 0..count {
+        let record = NO_JOINT_RECORD
+        snapshot_joint_record(mut snapshot, mut record)
+        if record.is_there { settle_record(mut snapshot, mut world, mut record, i) }
+        if !is_good(snapshot) { return }
+        taken[i] = record.is_there
+        world.joint_records.push(record)
+    }
+    read_free(mut snapshot, mut world.free_joint_records, mut taken, "a joint")
+    world.is_apart_old = true
+}
+
+/// Finds the bodies of a joint that was read, and whether all about it can be.
+priv fn settle_record(mut snapshot: SnapshotBytes, mut world: World, mut record: JointRecord, at: u64) {
+    let is_owner = record.owner.index < MOST_ENTITIES
+    expect_that(mut snapshot, is_owner, "a joint belongs to an entity with too high a number")
+    let is_right = record.joint.is_sound() && record.on_a.is_finite() && record.on_b.is_finite()
+        && is_whole_turn(record.frame_a) && is_whole_turn(record.frame_b) && std.f32.is_finite(record.long)
+        && !record.pushes.any({ push => !std.f32.is_finite(push) })
+    expect_that(mut snapshot, is_right, "a joint holds as nothing can")
+    let (a, b) = (slot_in(world, record.joint.one), slot_in(world, record.joint.other))
+    expect_that(mut snapshot, a.is_some() && b.is_some(), "a joint holds a body that is not there")
+    if !is_good(snapshot) { return }
+    record.a = (a ?? 0).to_u32()
+    record.b = (b ?? 0).to_u32()
+    let index = record.owner.index.to_u64()
+    while world.record_at.len() <= index { world.record_at.push(NONE) }
+    expect_that(mut snapshot, world.record_at[index] == NONE, "an entity has two joints")
+    world.record_at[index] = at.to_u32()
+}
+
+/// Whether something is a turn, and not one that would make things larger as well.
+priv fn is_whole_turn(q: math.Quat) -> bool { q.is_finite() && std.f32.abs(q.length() - 1.0) < 0.001 }

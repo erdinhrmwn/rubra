@@ -14,9 +14,9 @@ priv const SLOW_CLOSING: f32 = 0.1
 
 /// Up to four patches that share no loose body.
 @derive(Copy)
-priv struct Seats { patches: [u32; 4], count: u64 }
+priv struct Seats { contact_patches: [u32; 4], count: u64 }
 
-priv const NO_SEATS: Seats = Seats { patches: [0; 4], count: 0 }
+priv const NO_SEATS: Seats = Seats { contact_patches: [0; 4], count: 0 }
 
 /// How easily a body moves, in the directions of the world.
 @derive(Copy)
@@ -35,32 +35,32 @@ priv struct Stand {
 
 /// One over the inertia and the mass of four bodies.
 @derive(Copy)
-priv struct Ease { own: Wide, mixed: Wide, give: Wide }
+priv struct Ease { own: Vec3x4, mixed: Vec3x4, give: Vec3x4 }
 
 /// Four patches that share no loose body, with everything that stays the same during a step.
 @derive(Copy)
-priv struct Batch {
+priv struct ContactBatch {
     a: [u32; 4]
     b: [u32; 4]
-    patches: [u32; 4]
+    contact_patches: [u32; 4]
     first: u64
     count: u64
-    normal: Wide
-    across: Wide
-    side: Wide
-    give_a: Wide
-    give_b: Wide
-    arm_a: Wide
-    arm_b: Wide
+    normal: Vec3x4
+    across: Vec3x4
+    side: Vec3x4
+    give_a: Vec3x4
+    give_b: Vec3x4
+    arm_a: Vec3x4
+    arm_b: Vec3x4
     // How a turn of each body shows along the normal, across and to the side.
-    lever_a: (Wide, Wide, Wide)
-    lever_b: (Wide, Wide, Wide)
+    lever_a: (Vec3x4, Vec3x4, Vec3x4)
+    lever_b: (Vec3x4, Vec3x4, Vec3x4)
     // How each body turns under a push along the normal, across and to the side in the middle of the patch.
-    turn_a: (Wide, Wide, Wide)
-    turn_b: (Wide, Wide, Wide)
+    turn_a: (Vec3x4, Vec3x4, Vec3x4)
+    turn_b: (Vec3x4, Vec3x4, Vec3x4)
     // The same for turning it around each of the three directions.
-    twist_a: (Wide, Wide, Wide)
-    twist_b: (Wide, Wide, Wide)
+    twist_a: (Vec3x4, Vec3x4, Vec3x4)
+    twist_b: (Vec3x4, Vec3x4, Vec3x4)
     /// How heavy the two feel when they slide, in both directions, and when they turn.
     slide_mass: (simd<f32, 4>, simd<f32, 4>)
     twist_mass: simd<f32, 4>
@@ -152,7 +152,7 @@ priv fn seat_all(mut world: World) {
 }
 
 /// Each goes into the first open batch in which neither of its loose bodies sits. A batch that is full is
-/// closed, and another one opens in its place. So patches stay nearly in the order of their links.
+/// closed, and another one opens in its place. So patches stay nearly in the order of their pairs.
 priv fn seat_in_order(mut world: World) {
     world.is_seated = true
     world.seats.clear()
@@ -160,16 +160,16 @@ priv fn seat_in_order(mut world: World) {
     for _ in 0..world.bodies.len() { world.taken.push(0) }
     let open: [Seats; 64] = [NO_SEATS; 64]
     let used: u64 = 0
-    for link in world.links {
-        if link.patch == NONE { continue }
-        let (a, b) = (link.a.to_u64(), link.b.to_u64())
+    for pair in world.pairs {
+        if pair.patch == NONE { continue }
+        let (a, b) = (pair.a.to_u64(), pair.b.to_u64())
         let (a_goes, b_goes) = (world.states[a].is_loose, world.states[b].is_loose)
         // Two that sleep, or one that sleeps on the ground.
         if !(a_goes && world.moves[a]) && !(b_goes && world.moves[b]) { continue }
-        let walk = link.patch
+        let walk = pair.patch
         while walk != NONE {
             seat(mut world, mut open, mut used, walk, a_goes, b_goes)
-            walk = if link.has_pieces { world.patches[walk.to_u64()].next } else { NONE }
+            walk = if pair.has_pieces { world.contact_patches[walk.to_u64()].next } else { NONE }
         }
     }
     for at in 0..used {
@@ -179,23 +179,26 @@ priv fn seat_in_order(mut world: World) {
 
 @inline
 priv fn seat(mut world: World, mut open: [Seats; 64], mut used: u64, patch: u32, a_goes: bool, b_goes: bool) {
-    let (a, b) = (world.patches[patch.to_u64()].a.to_u64(), world.patches[patch.to_u64()].b.to_u64())
+    let (a, b) = (
+        world.contact_patches[patch.to_u64()].a.to_u64(),
+        world.contact_patches[patch.to_u64()].b.to_u64(),
+    )
     let barred = (if a_goes { world.taken[a] } else { 0 }) | (if b_goes { world.taken[b] } else { 0 })
     let at = std.u64.trailing_zeros(~barred)
     if at >= MOST_OPEN {
-        world.seats.push(Seats { patches: [patch, 0, 0, 0], count: 1 })
+        world.seats.push(Seats { contact_patches: [patch, 0, 0, 0], count: 1 })
         return
     }
     let bit = 1u64 << at
     if a_goes { world.taken[a] = world.taken[a] | bit }
     if b_goes { world.taken[b] = world.taken[b] | bit }
     used = std.num.max(used, at + 1)
-    open[at].patches[open[at].count] = patch
+    open[at].contact_patches[open[at].count] = patch
     open[at].count += 1
     if open[at].count < 4 { return }
     world.seats.push(open[at])
-    for other in open[at].patches {
-        let done: view Patch = world.patches[other.to_u64()]
+    for other in open[at].contact_patches {
+        let done: view ContactPatch = world.contact_patches[other.to_u64()]
         world.taken[done.a.to_u64()] = world.taken[done.a.to_u64()] & ~bit
         world.taken[done.b.to_u64()] = world.taken[done.b.to_u64()] & ~bit
     }
@@ -203,14 +206,21 @@ priv fn seat(mut world: World, mut open: [Seats; 64], mut used: u64, patch: u32,
 }
 
 priv fn lay_out_all(mut world: World, h: f32) {
-    let (batches, grips) = (std.mem.take(mut world.batches), std.mem.take(mut world.grips))
-    batches.clear()
+    let (contact_batches, grips) = (std.mem.take(mut world.contact_batches), std.mem.take(mut world.grips))
+    contact_batches.clear()
     grips.clear()
     let soft = spring_of(CONTACT_HERTZ, h)
     // Against something that never moves contacts can be twice as stiff.
     let firm = spring_of(CONTACT_HERTZ * 2.0, h)
-    for i in 0..world.seats.len() { lay_out(mut batches, mut grips, world, world.seats[i], soft, firm) }
-    world.batches = move batches
+    for i in 0..world.seats.len() { lay_out(
+        mut contact_batches,
+        mut grips,
+        world,
+        world.seats[i],
+        soft,
+        firm,
+    ) }
+    world.contact_batches = move contact_batches
     world.grips = move grips
 }
 
@@ -229,8 +239,8 @@ priv fn ease_of(stands: [Stand], slots: [u32; 4]) -> Ease {
 
 /// How four bodies turn under these turns.
 @inline(always)
-priv fn turned_with(ease: Ease, v: Wide) -> Wide {
-    Wide {
+priv fn turned_with(ease: Ease, v: Vec3x4) -> Vec3x4 {
+    Vec3x4 {
         x: fma(ease.own.x, v.x, fma(ease.mixed.x, v.y, ease.mixed.y * v.z))
         y: fma(ease.mixed.x, v.x, fma(ease.own.y, v.y, ease.mixed.z * v.z))
         z: fma(ease.mixed.y, v.x, fma(ease.mixed.z, v.y, ease.own.z * v.z))
@@ -238,13 +248,13 @@ priv fn turned_with(ease: Ease, v: Wide) -> Wide {
 }
 
 @inline(always)
-priv fn each_turned(ease: Ease, v: (Wide, Wide, Wide)) -> (Wide, Wide, Wide) {
+priv fn each_turned(ease: Ease, v: (Vec3x4, Vec3x4, Vec3x4)) -> (Vec3x4, Vec3x4, Vec3x4) {
     (turned_with(ease, v.0), turned_with(ease, v.1), turned_with(ease, v.2))
 }
 
 /// How three directions of the world and the places of four bodies look from these.
 @derive(Copy)
-priv struct Axes { x: Wide, y: Wide, z: Wide, place: Wide }
+priv struct Axes { x: Vec3x4, y: Vec3x4, z: Vec3x4, place: Vec3x4 }
 
 @inline(always)
 priv fn axes_of(stands: [Stand], slots: [u32; 4]) -> Axes {
@@ -262,8 +272,8 @@ priv fn axes_of(stands: [Stand], slots: [u32; 4]) -> Axes {
 
 /// A direction of the world as each of four bodies sees it.
 @inline(always)
-priv fn seen_by(axes: Axes, v: Wide) -> Wide {
-    Wide { x: dot(axes.x, v), y: dot(axes.y, v), z: dot(axes.z, v) }
+priv fn seen_by(axes: Axes, v: Vec3x4) -> Vec3x4 {
+    Vec3x4 { x: dot(axes.x, v), y: dot(axes.y, v), z: dot(axes.z, v) }
 }
 
 @inline(always)
@@ -287,18 +297,18 @@ priv fn has_jointed(world: World, a: [u32; 4], b: [u32; 4]) -> bool {
 
 /// Turns up to four patches into a batch.
 priv fn lay_out(
-    mut batches: Vec<Batch>,
+    mut contact_batches: Vec<ContactBatch>,
     mut grips: Vec<Grip>,
     world: World,
     seats: Seats,
     soft: Spring,
     firm: Spring,
 ) {
-    let at = seats.patches
-    let p: view Patch = world.patches[at[0].to_u64()]
-    let q: view Patch = world.patches[at[1].to_u64()]
-    let r: view Patch = world.patches[at[2].to_u64()]
-    let s: view Patch = world.patches[at[3].to_u64()]
+    let at = seats.contact_patches
+    let p: view ContactPatch = world.contact_patches[at[0].to_u64()]
+    let q: view ContactPatch = world.contact_patches[at[1].to_u64()]
+    let r: view ContactPatch = world.contact_patches[at[2].to_u64()]
+    let s: view ContactPatch = world.contact_patches[at[3].to_u64()]
     let (a, b) = ([p.a, q.a, r.a, s.a], [p.b, q.b, r.b, s.b])
     let ease_a = ease_of(world.stands, a)
     let ease_b = ease_of(world.stands, b)
@@ -389,10 +399,10 @@ priv fn lay_out(
         across,
     ) + dot(lever_a.1, turn_a.1) + dot(lever_b.1, turn_b.1)
     let slides_v = dot(each_times(gives, side), side) + dot(lever_a.2, turn_a.2) + dot(lever_b.2, turn_b.2)
-    batches.push(Batch {
+    contact_batches.push(ContactBatch {
         a
         b
-        patches: at
+        contact_patches: at
         first
         count
         normal
@@ -429,14 +439,14 @@ priv fn lay_out(
 
 /// Carries the pushes back to the patches for the next step, and tells who began to touch.
 priv fn carry_back(mut world: World) {
-    let (batches, grips) = (std.mem.take(mut world.batches), std.mem.take(mut world.grips))
-    for i in 0..batches.len() { carry_batch(mut world, batches[i], grips) }
-    world.batches = move batches
+    let (contact_batches, grips) = (std.mem.take(mut world.contact_batches), std.mem.take(mut world.grips))
+    for i in 0..contact_batches.len() { carry_batch(mut world, contact_batches[i], grips) }
+    world.contact_batches = move contact_batches
     world.grips = move grips
 }
 
-priv fn carry_batch(mut world: World, batch: Batch, grips: [Grip]) {
-    let (rub, total, patches) = (batch.rub, batch.total, batch.patches)
+priv fn carry_batch(mut world: World, batch: ContactBatch, grips: [Grip]) {
+    let (rub, total, contact_patches) = (batch.rub, batch.total, batch.contact_patches)
     let (hardest, fastest) = (same(0.0), same(0.0))
     let pushes: [simd<f32, 4>; 4] = [ZEROS; 4]
     for k in 0..batch.count {
@@ -452,18 +462,18 @@ priv fn carry_batch(mut world: World, batch: Batch, grips: [Grip]) {
         [rubs.0, rubs.1, rubs.2, rubs.3],
     )
     for lane in 0..4 {
-        let at = patches[lane].to_u64()
+        let at = contact_patches[lane].to_u64()
         if at == 0 { continue }
-        world.patches[at].push = all_pushes[lane]
-        world.patches[at].rub = all_rubs[lane]
-        world.patches[at].total = std.simd.f32x4.lane(total, lane)
-        if world.patches[at].touches || std.simd.f32x4.lane(hardest, lane) <= 0.0 { continue }
-        world.patches[at].touches = true
+        world.contact_patches[at].push = all_pushes[lane]
+        world.contact_patches[at].rub = all_rubs[lane]
+        world.contact_patches[at].total = std.simd.f32x4.lane(total, lane)
+        if world.contact_patches[at].touches || std.simd.f32x4.lane(hardest, lane) <= 0.0 { continue }
+        world.contact_patches[at].touches = true
         let speed = std.simd.f32x4.lane(fastest, lane)
-        if is_whole_pair(world.patches[at]) {
+        if is_whole_pair(world.contact_patches[at]) {
             tell_began(mut world, at, speed)
         } else {
-            world.patches[at].met_at = std.num.max(speed, HARDLY)
+            world.contact_patches[at].met_at = std.num.max(speed, HARDLY)
         }
     }
 }
