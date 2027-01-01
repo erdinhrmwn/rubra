@@ -2505,6 +2505,67 @@ pub fn Shot.compare(
 
 Compares two pictures dot by dot. A dot counts when one of its parts differs by more than `allowed`.
 
+## NUMBERS_OF_RICH_CORNER
+
+```blood
+pub const NUMBERS_OF_RICH_CORNER: u64 = 12
+```
+
+How many whole numbers lie on the card for what a corner has besides its place, its normal and its place
+in pictures: a tint, how strongly four bones hold it, a second place in pictures, and which bones those
+are.
+
+## RichCorners
+
+```blood
+pub struct RichCorners {
+    /// `NUMBERS_OF_RICH_CORNER` for each corner. Fractions lie there by their bits.
+    pub corners: Vec<u32>
+    /// For each shape and in it for each corner, how far its place and its normal go.
+    pub changes: Vec<f32>
+}
+```
+
+What bends a mesh, as it lies on the card. All of it is empty for a mesh that is plain.
+
+## Picture.bones_of
+
+```blood
+pub fn Picture.bones_of(picture: Picture, id: MeshId) -> u64
+```
+
+How many bones a kept mesh follows: as many matrices belong into `bent`. 0 for a stiff one.
+
+## Picture.bent
+
+```blood
+pub fn Picture.bent(
+    mut picture: Picture,
+    id: MeshId,
+    placing: math.Mat4,
+    bones: [math.Mat4],
+    shapes: [f32] = [],
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    material: MaterialId = PLAIN,
+    level: u64 = 0,
+) -> bool requires material.index.to_u64() < picture.materials.len()
+```
+
+Draws a kept mesh in this frame in a pose of its own. Many with the same mesh are still drawn at once.
+
+`bones` takes the corners from where they are at rest to where the bones are now, one for each bone, see
+`Figure.bone_matrices`. `shapes` says how strongly each shape of the mesh shows. What is missing in either
+stays as it is at rest. Returns whether the mesh is there.
+
+## Picture.kept_poses
+
+```blood
+pub fn Picture.kept_poses(picture: Picture) -> [f32] from { picture }
+```
+
+All poses of this frame one after the other, for the package that draws. `Batch.poses` says where that of
+each thing begins, in fours.
+
 ## Picture.begin_hand
 
 ```blood
@@ -3181,67 +3242,6 @@ pub fn Picture.keep_rock(
 
 Keeps rock as a material. Its layers go through everything that is made of it, as they lie in the world
 and not on a mesh, so parts of a cliff fit together.
-
-## NUMBERS_OF_RICH_CORNER
-
-```blood
-pub const NUMBERS_OF_RICH_CORNER: u64 = 12
-```
-
-How many whole numbers lie on the card for what a corner has besides its place, its normal and its place
-in pictures: a tint, how strongly four bones hold it, a second place in pictures, and which bones those
-are.
-
-## RichCorners
-
-```blood
-pub struct RichCorners {
-    /// `NUMBERS_OF_RICH_CORNER` for each corner. Fractions lie there by their bits.
-    pub corners: Vec<u32>
-    /// For each shape and in it for each corner, how far its place and its normal go.
-    pub changes: Vec<f32>
-}
-```
-
-What bends a mesh, as it lies on the card. All of it is empty for a mesh that is plain.
-
-## Picture.bones_of
-
-```blood
-pub fn Picture.bones_of(picture: Picture, id: MeshId) -> u64
-```
-
-How many bones a kept mesh follows: as many matrices belong into `bent`. 0 for a stiff one.
-
-## Picture.bent
-
-```blood
-pub fn Picture.bent(
-    mut picture: Picture,
-    id: MeshId,
-    placing: math.Mat4,
-    bones: [math.Mat4],
-    shapes: [f32] = [],
-    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
-    material: MaterialId = PLAIN,
-    level: u64 = 0,
-) -> bool requires material.index.to_u64() < picture.materials.len()
-```
-
-Draws a kept mesh in this frame in a pose of its own. Many with the same mesh are still drawn at once.
-
-`bones` takes the corners from where they are at rest to where the bones are now, one for each bone, see
-`Figure.bone_matrices`. `shapes` says how strongly each shape of the mesh shows. What is missing in either
-stays as it is at rest. Returns whether the mesh is there.
-
-## Picture.kept_poses
-
-```blood
-pub fn Picture.kept_poses(picture: Picture) -> [f32] from { picture }
-```
-
-All poses of this frame one after the other, for the package that draws. `Batch.poses` says where that of
-each thing begins, in fours.
 
 ## cube_mesh
 
