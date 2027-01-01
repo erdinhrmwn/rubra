@@ -45,6 +45,13 @@ if (box && seek) {
         show(false);
     };
 
+    // What stands between backticks is code.
+    const written = (node, text) => {
+        text.split("`").forEach((piece, i) => {
+            node.append(i % 2 ? Object.assign(document.createElement("code"), { textContent: piece }) : piece);
+        });
+    };
+
     const search = () => {
         const asked = field.value.trim().toLowerCase();
         none.hidden = true;
@@ -71,9 +78,9 @@ if (box && seek) {
             const link = item.appendChild(document.createElement("a"));
             link.href = root + address || "./";
             link.tabIndex = -1;
-            link.textContent = title;
-            link.appendChild(document.createElement("small")).textContent = where;
-            if (says) link.appendChild(document.createElement("small")).textContent = says;
+            written(link, title);
+            written(link.appendChild(document.createElement("small")), where);
+            if (says) written(link.appendChild(document.createElement("small")), says);
         });
         if (!ranked.length) return say(`nothing found for "${asked}".`, true);
         said.textContent = `${Math.min(ranked.length, 12)} found`;

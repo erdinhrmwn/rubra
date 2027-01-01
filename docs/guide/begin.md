@@ -6,9 +6,11 @@ You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.28, and A
 
 ## Begin a game
 
-In the folder of Rubra, once:
+Fetch Rubra and build its command, once:
 
 ```bash
+git clone https://github.com/erdinhrmwn/rubra
+cd rubra
 blood build tools.main -o rubra && ./rubra install
 ```
 

@@ -15,11 +15,15 @@ A complete game engine for 2D and 3D, made of small packages in pure [Blood](htt
 
 ## Begin
 
-You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.28, and Apple's command line tools. In this folder, once:
+You need a Mac with an Apple chip, [Blood](https://blood-lang.org) 0.0.28, and Apple's command line tools. In a terminal, once:
 
 ```bash
+git clone https://github.com/erdinhrmwn/rubra
+cd rubra
 blood build tools.main -o rubra && ./rubra install
 ```
+
+Apple's tools come with `xcode-select --install`. The last command makes a link to `rubra` in `~/.local/bin`. When your shell does not look there, write `./rubra` in the folder `rubra` instead.
 
 | | |
 |---|---|
@@ -36,6 +40,7 @@ blood build tools.main -o rubra && ./rubra install
 
 | | |
 |---|---|
+| [CHANGELOG.md](CHANGELOG.md) | what changed, version by version |
 | [MILESTONES.md](MILESTONES.md) | what is done, and what comes next |
 | [ROADMAP.md](ROADMAP.md) | why, the rules, the packages, the stages and the risks |
 | [PARITY.md](PARITY.md) | the features to cover, and which are there |
@@ -49,4 +54,6 @@ blood build tools.main -o rubra && ./rubra install
 
 ## Licence
 
-Not chosen yet. Until then all rights are reserved.
+MIT or Apache-2.0, whichever you choose.
+
+The texts are [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). [LICENSES.md](LICENSES.md) lists what others made that is in the repository.

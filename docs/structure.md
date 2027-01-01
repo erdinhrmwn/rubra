@@ -9,8 +9,11 @@ rubra/
 ├── MILESTONES.md        how far it is
 ├── PARITY.md            what it has to have, line by line
 ├── AGENTS.md            for coding agents. CLAUDE.md only loads it
-├── CHANGELOG.md*        what changed for games, from the first version on
-├── LICENSE*             not chosen yet
+├── CHANGELOG.md         what changed for games, from the first version on
+├── LICENSE-MIT          the licence of Rubra, one of two that may be chosen
+├── LICENSE-APACHE       and the other
+├── LICENSE-UNICODE      that of the lists of Unicode
+├── LICENSES.md          what others made, and under what
 ├── workspace.blood      names all packages, and the version of Blood
 │
 ├── pkg/                 the engine: 26 packages, each in a folder of its own

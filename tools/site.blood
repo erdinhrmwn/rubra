@@ -18,11 +18,7 @@ priv struct Made {
 
 /// Builds the site, refuses it when something is wrong with it, writes it, and shows it until it is stopped.
 priv fn make_site(is_shown: bool) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
-    build_games()?
-    write_site(checked_site()?, SITE_OUT)?
-    // The pictures are taken of the site itself, which then has them on its pages.
-    if take_pictures()? { write_site(checked_site()?, SITE_OUT)? }
-    say("The site is in $SITE_OUT.")
+    build_site()?
     if !is_shown { return }
     let (listener, address) = open_door()?
     say("It is at $address until you press Control and C")
@@ -30,6 +26,15 @@ priv fn make_site(is_shown: bool) needs { std.sys.Host, std.tasks.Tasks } fails 
     let is_served = serve_until(SITE_OUT, listener) { false }
     std.sys.Net.close_quiet(move listener)
     if !is_served { fail Stop { why: "the site cannot be shown any more" } }
+}
+
+/// Builds the games and the site, and writes it.
+priv fn build_site() needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    build_games()?
+    write_site(checked_site()?, SITE_OUT)?
+    // The pictures are taken of the site itself, which then has them on its pages.
+    if take_pictures()? { write_site(checked_site()?, SITE_OUT)? }
+    say("The site is in $SITE_OUT.")
 }
 
 /// Writes the files of the site into an empty folder, with the games and the pictures that there are.
@@ -58,7 +63,9 @@ priv fn checked_site() -> Vec<Made> needs { std.sys.Host } fails { Stop } {
     for (name, place) in picture_places() {
         if exists(picture_of(name)) { copied.push(place.clone()) }
     }
-    let problems = problems_of_site(made, copied)
+    let settled = settings()?
+    let problems = problems_of_site(made, copied, settled.address)
+    problems.append_move(dead_outside(made, settled.repository))
     problems.append_move(problems_of_weight(made)?)
     for problem in problems { say("site: $problem") }
     if !problems.is_empty() { fail Stop { why: "${problems.len()} things wrong with the site" } }
@@ -68,7 +75,8 @@ priv fn checked_site() -> Vec<Made> needs { std.sys.Host } fails { Stop } {
 /// Every file of the site but the fonts, which are copied.
 priv fn site_files() -> Vec<Made> needs { std.sys.Fs } fails { Stop } {
     let pages = pages_of_site()?
-    let places = places_of(pages, settings()?.repository)
+    let settled = settings()?
+    let places = places_of(pages, settled.repository)
     let template = read("$SITE_FILES/page.html")?
     let made: Vec<Made> = []
     for page in pages {
@@ -80,15 +88,20 @@ priv fn site_files() -> Vec<Made> needs { std.sys.Fs } fails { Stop } {
             "${body_of(page, places)?}${foot_of(page, pages, places.repository)}"
         }
         let placed = "${crumb_of(page)}${barred(page, body)?}"
-        let html = filled(template, page, rail_of(page, pages), placed)
+        let named_template = template.replace("{{canonical}}", "${settled.address}${page.folder}")
+        let html = filled(named_template, page, rail_of(page, pages), placed)
             .replace("{{repository}}", places.repository)
         made.push(Made { path: "${page.folder}index.html", text: html })
         made.push(Made { path: "${page.folder}index.md", text: markdown_of(page, places)? })
     }
     made.push(Made { path: "search.json", text: search_list(pages) })
-    made.push(Made { path: "llms.txt", text: llms_list(pages, places)? })
+    let listed = made_whole(llms_list(pages, places)?, settled.address)
+    made.push(Made { path: "llms.txt", text: listed })
+    made.push(Made { path: "sitemap.xml", text: sitemap_of(pages, settled.address) })
+    // A host of GitHub leaves some files out unless this one is there.
+    made.push(Made { path: ".nojekyll", text: "" })
     made.push(Made { path: "llms-full.txt", text: llms_full(pages, places)? })
-    made.push(Made { path: MISSING.clone(), text: missing_page()? })
+    made.push(Made { path: MISSING.clone(), text: missing_page(settled.address)? })
     for name in AS_THEY_ARE { made.push(Made { path: name.clone(), text: read("$SITE_FILES/$name")? }) }
     made
 }
@@ -105,13 +118,13 @@ priv fn barred(page: Page, body: str) -> str needs { std.sys.Fs } fails { Stop }
 }
 
 /// The page for a missing one has its style within, without the fonts, as it cannot know where they are,
-/// and its one link leads to the top of the host.
-priv fn missing_page() -> str needs { std.sys.Fs } fails { Stop } {
+/// and its one link begins at the top of the host, with the folder of the site in front.
+priv fn missing_page(address: str) -> str needs { std.sys.Fs } fails { Stop } {
     let parts = read("$SITE_FILES/style.css")?.split("@font-face {")
     let style = parts[0].clone()
     for i in 1..parts.len() {
         let after = parts[i].split("}\n")
         style.push(std.text.join(after[1..].to_vec(), "}\n"))
     }
-    read("$SITE_FILES/$MISSING")?.replace("{{style}}", style)
+    read("$SITE_FILES/$MISSING")?.replace("{{base}}", base_of(address)).replace("{{style}}", style)
 }
