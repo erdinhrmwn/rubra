@@ -16,8 +16,9 @@ function rest(yes) {
     send("rubra-stop", yes);
 }
 
-function fail() {
+function fail(why) {
     scene.dataset.state = "failed";
+    if (why?.detail) scene.querySelector(".failed").title = why.detail;
     scene.querySelector(".failed").hidden = false;
     count.textContent = "";
     push.hidden = again.hidden = stop.hidden = looks.hidden = true;
@@ -54,7 +55,17 @@ for (const [button, key] of [[push, "KeyP"], [again, "KeyR"]]) {
         send("rubra-key", key);
     };
 }
-stop.onclick = () => (isBegun ? rest(!isStopped) : begin());
+stop.onclick = () => {
+    if (!isBegun || isStopped) document.dispatchEvent(new CustomEvent("tower-playing"));
+    if (isBegun) rest(!isStopped);
+    else begin();
+};
+// Only one scene runs at a time: a game that is played puts the tower to rest.
+document.addEventListener("rubra-playing", () => {
+    if (!isBegun || isStopped) return;
+    rest(true);
+    count.textContent += ", at rest";
+});
 stop.hidden = false;
 
 // In halftone, or with its colours: two tabs, which arrows go between.

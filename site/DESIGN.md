@@ -5,6 +5,14 @@ It begins from [docs/website.md](../docs/website.md), which says what the site i
 Rubra is written in Blood, and its site belongs to the family of sites about Blood: a nearly black page, one red, one monospaced face, words in lower case, red marks as if stamped by hand, a column of headings to the left, and
 things to try to the right. The name, the sign, the words, the scenes and every line of its style and code are its own.
 
+Dial: ENERGY 2 / RHYTHM 2 / MOTION 1
+
+- Colour: one red on a nearly black page, so that what is red is what to look at.
+- Type: one monospaced face for words and code, as the site is about a language and its code.
+- Layout: a name to the left and the thing to the right, so that every section is read the same way.
+- Halftone: pictures of dots stand for scenes, so that a picture is not taken for a game that runs.
+- Arrows: a link that leads on to another page has one, and a button that does something here has none.
+
 ## Colours
 
 | Name | Value | For |
@@ -16,6 +24,7 @@ things to try to the right. The name, the sign, the words, the scenes and every 
 | `--quiet` | `#8f8d88` | words around them. Nothing darker is ever text |
 | `--red` | `#e84252` | the name, marks, links that lead on, bars of Rubra, words of the language in code |
 | `--sand` | `#c9b78a` | text in quotation marks in code, and nothing else |
+| `--edge` | `#6d6b67` | edges that say something: below a tab, around the search |
 
 On a red mark the words are `--ground`. There is one look, a dark one, and `color-scheme: dark` says so.
 
@@ -33,8 +42,8 @@ The line under the tab that is chosen is torn in the same way, and the others ha
 
 ## Halftone
 
-Pictures are of dots: black and off-white, and red for what is talked about, in a fixed pattern of 4 by 4 (an ordered dither) with dots of 2 by 2 points. The scene at the top is drawn that way by Rubra itself, with an effect of its own in WGSL, and so are the pictures that stand for
-scenes until they run. Bars of Rubra are red with that pattern at their end, and lie on a track of thin slanted lines. A game that is being played looks as it is, with its colours.
+Pictures are of dots: black and off-white, and red for the one thing that is talked about, in a fixed pattern of 4 by 4 (an ordered dither) with dots of 2 by 2 points. The scene at the top is drawn that way by Rubra itself, with an effect of its own in WGSL, and so are the pictures that stand for
+scenes until they run. Bars of Rubra are red with that pattern at their end, and lie on a track of thin slanted lines. A picture of a game is taken without what the game writes over it, close to what its section is about, and what is like the rest of its row, such as sky and floor, stays black. A game that is being played looks as it is, with its colours.
 
 ## The first page
 

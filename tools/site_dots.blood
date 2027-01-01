@@ -1,47 +1,146 @@
 /// Pictures of dots, as the scene of the first page draws itself: black, off-white and red in a pattern of 4
-/// by 4, see `site/tower/halftone.blood`. A picture is kept with one pixel for each dot, and a page shows it
-/// twice as large.
+/// by 4. A picture is kept with one pixel for each dot, and a page shows it twice as large.
+///
+/// A picture of a game is not made of how bright it is, as its sky and floor would fill it with a pattern.
+/// What is like the rest of its row is the ground and stays black, and only what stands out from it is drawn.
 namespace tools
 
 /// `--ground`, `--ink` and `--red` of the style sheet.
 priv const DOT_GROUND: [u8; 4] = [10, 10, 10, 255]
 priv const DOT_INK: [u8; 4] = [232, 230, 225, 255]
 priv const DOT_RED: [u8; 4] = [232, 66, 82, 255]
+/// Less than this beside the ground of its row is the ground: a soft shadow, or a floor that fades.
+priv const LEAST_APART: f32 = 0.055
 
-/// A file of PNG as one of dots, each for `across` by `across` pixels of it. With `is_dotted` the picture is
-/// one of dots already, and one pixel of each stands for all.
-priv fn dots_of(file: [u8], across: u64, is_dotted: bool) -> Vec<u8> fails { Stop } {
+/// The one thing of a picture that is talked about, by its colour, which is drawn red.
+@derive(Copy, Eq)
+priv enum Accent {
+    Red
+    Gold
+    Blue
+}
+
+/// Which part of a screenshot is taken, and how. Places are parts of its width and height.
+priv struct Framing {
+    left: f32
+    top: f32
+    /// The part of the width and of the height, so that the shape stays.
+    size: f32
+    accent: Accent
+    /// What a game writes over its picture, and which is left out: left, top, right and bottom.
+    erased: [f32; 4] = [0.0; 4]
+    /// So far a colour has to stand out. More, where a floor is not even.
+    least: f32 = LEAST_APART
+    /// A flat game may fill a row from side to side, so the ground of each row is what is at its left edge.
+    is_flat: bool = false
+}
+
+priv struct Shot { wide: u64, high: u64, pixels: Vec<u8> }
+
+priv fn shot_in(file: [u8]) -> Shot fails { Stop } {
     let read = image.decode(file, image.Caps {}) catch {
         _ => fail Stop { why: "no picture to make dots of" }
     }
     let (wide, high) = (read.w.to_u64(), read.h.to_u64())
-    let (columns, rows) = (wide / across, high / across)
-    let out: Vec<u8> = Vec.with_capacity(columns * rows * 4)
-    for row in 0..rows {
-        for column in 0..columns {
-            let first = (row * across * wide + column * across) * 4
-            let dot: [u8; 4] = if is_dotted {
-                [read.pixels[first], read.pixels[first + 1], read.pixels[first + 2], 255]
-            } else {
-                dot_for(average_of(read.pixels.view_of(), first, wide, across), column, row)
-            }
-            for part in dot { out.push(part) }
-        }
-    }
-    let picture = image.Image { w: columns.to_u32(), h: rows.to_u32(), pixels: out }
+    let image.Image { pixels, .. } = move read
+    Shot { wide, high, pixels }
+}
+
+priv fn png_of(columns: u64, rows: u64, move pixels: Vec<u8>) -> Vec<u8> fails { Stop } {
+    let picture = image.Image { w: columns.to_u32(), h: rows.to_u32(), pixels }
     image.png_encode(picture) catch { _ => fail Stop { why: "cannot write a picture of dots" } }
 }
 
-/// Red, green and blue of a square of pixels, each from 0 to 1.
-priv fn average_of(pixels: [u8], first: u64, wide: u64, across: u64) -> [f32; 3] {
-    let sums: [u64; 3] = [0, 0, 0]
-    for y in 0..across {
-        for x in 0..across {
-            let at = first + (y * wide + x) * 4
-            for i in 0..3 { sums[i] += pixels[at + i].to_u64() }
+/// A picture that is one of dots already, with squares of `across` pixels, as one pixel for each.
+priv fn dots_taken(file: [u8], across: u64) -> Vec<u8> fails { Stop } {
+    let shot = shot_in(file)?
+    let (columns, rows) = (shot.wide / across, shot.high / across)
+    let out: Vec<u8> = Vec.with_capacity(columns * rows * 4)
+    for row in 0..rows {
+        for column in 0..columns {
+            let first = (row * across * shot.wide + column * across) * 4
+            for i in 0..3u64 { out.push(shot.pixels[first + i]) }
+            out.push(255)
         }
     }
-    let count = (across * across * 255).to_f64().to_f32()
+    png_of(columns, rows, move out)?
+}
+
+/// A screenshot of a game as a picture of `columns` by `rows` dots.
+priv fn dots_of_game(
+    file: [u8],
+    framing: Framing,
+    columns: u64,
+    rows: u64,
+) -> Vec<u8> fails { Stop } {
+    let shot = shot_in(file)?
+    let grounds = grounds_of(shot, framing.is_flat)
+    let (wide, high) = (shot.wide.to_f64().to_f32(), shot.high.to_f64().to_f32())
+    let step_x = wide * framing.size / columns.to_f64().to_f32()
+    let step_y = high * framing.size / rows.to_f64().to_f32()
+    let out: Vec<u8> = Vec.with_capacity(columns * rows * 4)
+    for row in 0..rows {
+        let y = framing.top * high + row.to_f64().to_f32() * step_y
+        for column in 0..columns {
+            let x = framing.left * wide + column.to_f64().to_f32() * step_x
+            let own = average_of(shot, x, y, step_x, step_y)
+            let ground = grounds[whole(y, shot.high - 1)]
+            let is_erased = is_within(framing.erased, x / wide, y / high)
+            let dot = if is_erased { DOT_GROUND } else { dot_for(own, ground, framing, column, row) }
+            for part in dot { out.push(part) }
+        }
+    }
+    png_of(columns, rows, move out)?
+}
+
+priv fn whole(value: f32, most: u64) -> u64 { std.num.min(std.f32.max(value, 0.0).to_u64(), most) }
+
+priv fn is_within(area: [f32; 4], x: f32, y: f32) -> bool {
+    x >= area[0] && y >= area[1] && x < area[2] && y < area[3]
+}
+
+/// The colour of the ground of each row of pixels: the middle one of each of red, green and blue.
+priv fn grounds_of(shot: Shot, is_flat: bool) -> Vec<[f32; 3]> {
+    let found: Vec<[f32; 3]> = []
+    for y in 0..shot.high {
+        if is_flat {
+            found.push(average_of(shot, 2.0, y.to_f64().to_f32(), 1.0, 1.0))
+            continue
+        }
+        let counts: Vec<u64> = Vec.filled(768, 0u64)
+        for x in 0..shot.wide {
+            let at = (y * shot.wide + x) * 4
+            for i in 0..3u64 { counts[i * 256 + shot.pixels[at + i].to_u64()] += 1 }
+        }
+        let middle: [f32; 3] = [0.0; 3]
+        for i in 0..3u64 {
+            let seen: u64 = 0
+            let value: u64 = 0
+            while value < 255 {
+                seen += counts[i * 256 + value]
+                if seen * 2 >= shot.wide { break }
+                value += 1
+            }
+            middle[i] = value.to_f64().to_f32() / 255.0
+        }
+        found.push(middle)
+    }
+    found
+}
+
+/// Red, green and blue of a piece of the screenshot, each from 0 to 1.
+priv fn average_of(shot: Shot, x: f32, y: f32, wide: f32, high: f32) -> [f32; 3] {
+    let (left, top) = (whole(x, shot.wide - 1), whole(y, shot.high - 1))
+    let right = std.num.max(whole(x + wide, shot.wide), left + 1)
+    let bottom = std.num.max(whole(y + high, shot.high), top + 1)
+    let sums: [u64; 3] = [0, 0, 0]
+    for row in top..bottom {
+        for column in left..right {
+            let at = (row * shot.wide + column) * 4
+            for i in 0..3u64 { sums[i] += shot.pixels[at + i].to_u64() }
+        }
+    }
+    let count = ((right - left) * (bottom - top) * 255).to_f64().to_f32()
     [sums[0].to_f64().to_f32() / count, sums[1].to_f64().to_f32() / count, sums[2].to_f64().to_f32() / count]
 }
 
@@ -51,29 +150,69 @@ priv fn threshold(column: u64, row: u64) -> f32 {
     (order[row % 4 * 4 + column % 4].to_u64().to_f64().to_f32() + 0.5) / 16.0
 }
 
-priv fn dot_for(colour: [f32; 3], column: u64, row: u64) -> [u8; 4] {
+priv fn brightness(colour: [f32; 3]) -> f32 { colour[0] * 0.3 + colour[1] * 0.59 + colour[2] * 0.11 }
+
+priv fn is_accent(colour: [f32; 3], accent: Accent) -> bool {
     let (red, green, blue) = (colour[0], colour[1], colour[2])
-    let limit = threshold(column, row)
-    if red > green * 1.7 + 0.02 {
-        return if red * 0.7 > limit { DOT_RED } else { DOT_GROUND }
+    match accent {
+        .Red => red > green * 1.8 && red > blue * 1.6 && red > 0.3
+        .Gold => red > 0.55 && green > 0.4 && blue < green * 0.6
+        .Blue => blue > red * 1.5 && blue > green * 1.2 && blue > 0.35
     }
-    let bright = (red * 0.3 + green * 0.59 + blue * 0.11 - 0.07) / 0.72
-    if bright > limit { DOT_INK } else { DOT_GROUND }
 }
 
-test "tool.site: a picture of dots has three colours, and one dot for each square" {
+/// How far a colour stands out from the ground: in brightness, where lighter counts more than darker, or in
+/// its hue.
+priv fn apart(own: [f32; 3], ground: [f32; 3]) -> f32 {
+    let lighter = brightness(own) - brightness(ground)
+    let by_light = if lighter > 0.0 { lighter * 1.6 } else { -lighter * 1.2 }
+    let by_hue: f32 = 0.0
+    for i in 0..3u64 { by_hue = std.f32.max(by_hue, std.f32.abs(own[i] - ground[i] - lighter)) }
+    std.f32.max(by_light, by_hue * 1.8)
+}
+
+priv fn dot_for(
+    own: [f32; 3],
+    ground: [f32; 3],
+    framing: Framing,
+    column: u64,
+    row: u64,
+) -> [u8; 4] {
+    let found = apart(own, ground)
+    if found < framing.least { return DOT_GROUND }
+    let limit = threshold(column, row)
+    if is_accent(own, framing.accent) {
+        return if 0.45 + brightness(own) * 1.2 > limit { DOT_RED } else { DOT_GROUND }
+    }
+    // What stands out is drawn as dense as it is light, so that its sides can still be told apart.
+    let dense = std.f32.min(found * 3.0, 1.0) * std.f32.min(0.12 + brightness(own) * 1.35, 1.0)
+    if dense > limit { DOT_INK } else { DOT_GROUND }
+}
+
+test "tool.site: a picture of a game is black where it is like its row, and red for one thing" {
     let pixels: Vec<u8> = []
     for y in 0..8u64 {
-        for x in 0..8u64 {
-            let colour: [u8; 4] = if x < 4 { [128, 128, 128, 255] } else { [200, 30, 30, 255] }
+        for x in 0..16u64 {
+            // A sky, a floor, a light box on both, and a red one.
+            let ground: [u8; 4] = if y < 4 { [150, 190, 230, 255] } else { [90, 120, 80, 255] }
+            let colour: [u8; 4] = if x >= 4 && x < 6 {
+                [250, 250, 250, 255]
+            } else if x >= 10 && x < 12 {
+                [230, 30, 40, 255]
+            } else {
+                ground
+            }
             for part in colour { pixels.push(part) }
         }
     }
-    let file = image.png_encode(image.Image { w: 8, h: 8, pixels })?
-    let made = image.decode(dots_of(file.view_of(), 2, false)?.view_of(), image.Caps {})?
-    assert made.w == 4 && made.h == 4
-    let colours: Set<str> = Set.new()
-    for i in 0..16u64 { colours.insert("${made.pixels[i * 4]} ${made.pixels[i * 4 + 1]}") }
-    // Grey is some off-white dots on black, and red some red ones.
-    assert colours.len() == 3
+    let file = png_of(16, 8, move pixels)?
+    let framing = Framing { left: 0.0, top: 0.0, size: 1.0, accent: .Red }
+    let made = shot_in(dots_of_game(file.view_of(), framing, 8, 4)?.view_of())?
+    assert made.wide == 8 && made.high == 4
+    for row in 0..4u64 {
+        // The ground is black, and the red box is drawn in the red of the site.
+        assert made.pixels[row * 32] == 10 && made.pixels[row * 32 + 28] == 10
+        assert made.pixels[row * 32 + 20] == 232 && made.pixels[row * 32 + 21] == 66
+    }
+    assert dots_taken(file.view_of(), 2)?.len() > 0
 }
