@@ -19,8 +19,9 @@ What the website of Rubra is.
 | `/demos/` | games and scenes that run in the page, each with its source | `examples/`, built for the web |
 | `/benchmarks/` | all numbers, also where Rubra loses, with how to repeat them | `bench/README.md`, and the tables in `ROADMAP.md` |
 | `/progress/` | how far it is | `MILESTONES.md` and `PARITY.md` |
-| `/changelog/` | what changed. It comes with the first version, as `CHANGELOG.md` does | `CHANGELOG.md` |
+| `/changelog/` | what changed in each version | `CHANGELOG.md` |
 | `/llms.txt`, `/llms-full.txt` | the same for agents | made from all of the above |
+| `/sitemap.xml` | every page, for search engines | made from all of the above |
 
 **What is for those who work on the repository stays away**, such as the stage from which something is there. One file, `tools/site_left_out.blood`, says what that is.
 
@@ -50,19 +51,22 @@ As one of the family of sites about Blood, with a name, a sign, words, scenes an
 ## How it is made
 
 Plain files, written into `dist/site` by the one command from Markdown and a few templates in `site/`. That keeps to the rule that everything is Blood; `md` and `html` are packages of Blood. The
-scene and the demos are the games that `rubra.web` builds. It can lie on any host for plain files, in any folder of it. Only the page for a
-missing address, `404.html`, leads to the top of the host, as no relative link can be right there: a site that lies in a folder needs its own.
+scene and the demos are the games that `rubra.web` builds.
+
+**Where it is shown** is one line in `site/settings.json`. Links inside are relative, so the files work in any folder of any host. Only canonical links, `sitemap.xml`, `llms.txt`, links into
+the repository and the page for a missing address, `404.html`, have whole addresses or begin at the top of the host, as the setting says.
 
 | Part | Where |
 |---|---|
 | The pyramid, a game as any other, which also runs on the Mac, and the shader that draws it in dots | `site/pyramid/` |
 | The first page, the other pages, the style sheet | `site/front.html`, `site/page.html`, `site/style.css` |
 | The scripts: copying and the marked heading, search, tabs, the scene, a game to play | `site/site.js`, `search.js`, `tabs.js`, `front.js`, `demo.js` |
-| Where the repository is fetched from and the site is shown | `site/settings.json` |
+| Where the repository is fetched from, where the site is shown, and the remote that it is sent to | `site/settings.json` |
 | Reading Markdown, links, colours of code, the rail and the headings beside a page, the search list | `tools/site_*.blood`, one subject in a file |
 | The first page: its bars, what there is to try, the demos, the games and their pictures, the dots | `tools/site_front.blood`, `site_bars.blood`, `site_things.blood`, `site_demos.blood`, `site_pictures.blood`, `site_dots.blood` |
 | Talking to a Chrome without a window | `tools/chrome.blood` |
-| What is checked in it | `tools/site_looks.blood` |
+| What is checked in it | `tools/site_checks.blood`, `site_addresses.blood`, `site_looks.blood` |
+| Sending it to where it is shown | `tools/site_publish.blood` |
 
 A file of the repository that has a page is reached by a link to that page, and any other one by a link to the repository.
 
@@ -76,7 +80,7 @@ back.
 
 ## How it is checked
 
-`rubra lint` builds the pages without writing them: every link and anchor, one `h1`, a language, title and description on each, nothing loaded from elsewhere, the contrast of the colours, and the
+`rubra lint` builds the pages without writing them: every link and anchor, also the whole ones of the site and those into the repository, one `h1`, a language, title and description on each, nothing loaded from elsewhere, the contrast of the colours, and the
 weight of the first page. `rubra check` also looks at the site in a Chrome without a window, which `rubra site --looked` does alone: no page is wider than a window of 360, 768 or 1280 dots, Tab reaches
 all that can be pressed in order and with an outline, no message in the console, the pyramid stands for 10 seconds and falls, by a mouse and by fingers, with WebGPU and WebGL 2, the page keeps its keys
 and its scrolling, and less movement keeps the scene still. The demos are not played there.
@@ -86,4 +90,8 @@ and its scrolling, and less movement keeps the scene still. The demos are not pl
 Stage 12, after the review and the work on speed (stage 19), so that it shows numbers that stay. The browser (stage 7) is there already, as a site whose demos do not run would say little. The pages of the packages, the guide and the list of functions grow before that, so by then most of its
 words exist.
 
-Not done yet, and for the user to say: putting it on its address, which `site/settings.json` has.
+## How it is published
+
+`rubra site --publish` builds the site and sends it to the branch `gh-pages` of the remote that `site/settings.json` names, which GitHub Pages shows. It does so only from a `main` that
+has nothing uncommitted and is the same as `main` there. It says how many files and bytes go out and to where, and asks; `--yes` answers for you, and `--to` names another remote. Each time it adds
+one commit to `gh-pages`, never by force, and it touches no other branch.

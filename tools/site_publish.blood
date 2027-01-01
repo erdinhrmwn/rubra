@@ -1,0 +1,136 @@
+/// `rubra site --publish`: what was built goes to the branch `gh-pages` of a remote, as one more commit on
+/// those before it. It writes to that branch alone, without a working copy of it, and never by force.
+namespace tools
+
+priv const PAGES_BRANCH: str = "gh-pages"
+/// The index of Git in which the files of the site are put together, beside that of the repository.
+priv const PAGES_INDEX: str = "dist/publish.index"
+/// A line that is typed as an answer is shorter than this.
+priv const LONGEST_ANSWER: u64 = 64
+
+/// What goes out, and from which commit.
+priv struct Sending {
+    /// The tree of Git that holds the files.
+    tree: str
+    files: u64
+    bytes: u64
+    /// The commit of `main` that the site was built from, shortened.
+    from: str
+}
+
+/// Builds the site and sends it to `to`, or to the remote of `site/settings.json` when that is empty.
+priv fn publish_site(yes: bool, to: str) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    let settled = settings()?
+    let remote = if to.is_empty() { settled.remote.clone() } else { to.clone() }
+    ready_to_publish(".", remote)?
+    build_site()?
+    // Building may have changed a file that Git has, and then the site is not that of a commit.
+    ready_to_publish(".", remote)?
+    let sending = put_together(".", SITE_OUT)?
+    let size = shown_size(sending.bytes)
+    say("To be sent: ${sending.files} files, $size, built from main at ${sending.from}")
+    say("To: the branch $PAGES_BRANCH of $remote, shown at ${settled.address}")
+    if !yes && !agreed()? {
+        say("Nothing was sent.")
+        return
+    }
+    if send(".", remote, sending)? {
+        say("Sent. A host may take a few minutes to show it.")
+    } else {
+        say("$PAGES_BRANCH has exactly this already. Nothing was sent.")
+    }
+}
+
+/// Only what is on `main`, with nothing beside it, and on the remote as well, is published.
+priv fn ready_to_publish(repo: str, remote: str) needs { std.sys.Process } fails { Stop } {
+    let branch = git(repo, ["rev-parse", "--abbrev-ref", "HEAD"])?
+    if branch != "main" { fail Stop { why: "publish from main, not from $branch" } }
+    let beside = git(repo, ["status", "--porcelain"])?
+    if !beside.is_empty() { fail Stop { why: "there is something that is not committed:\n$beside" } }
+    let head = git(repo, ["rev-parse", "HEAD"])?
+    if tip_of(repo, remote, "main")? != .Some(head) {
+        fail Stop { why: "main of $remote is not the same as main here: push first" }
+    }
+}
+
+/// The commit at the end of a branch of a remote, if it has that branch.
+priv fn tip_of(repo: str, remote: str, branch: str) -> Option<str> needs { std.sys.Process } fails { Stop } {
+    let found = git(repo, ["ls-remote", remote.clone(), "refs/heads/$branch"])?
+    if found.is_empty() { return .None }
+    .Some(found.split("\t")[0].clone())
+}
+
+/// Puts the files of a folder into a tree of Git, and counts them.
+priv fn put_together(repo: str, folder: str) -> Sending needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+    let top = std.sys.Fs.resolve(repo) catch { _ => fail Stop { why: "cannot find $repo" } }
+    let index = "$top/$PAGES_INDEX"
+    make_folder(std.path.parent(index) ?? ".")?
+    if exists(index) {
+        std.sys.Fs.remove(index) catch { _ => fail Stop { why: "cannot take the old $index away" } }
+    }
+    let own_index: Vec<str> = ["/usr/bin/env", "GIT_INDEX_FILE=$index", "git", "-C", top.clone()]
+    let add = own_index.clone()
+    for word in ["--work-tree", "$top/$folder", "add", "--all", "--force"] { add.push(word.clone()) }
+    said(add)?
+    let write_tree = own_index.clone()
+    write_tree.push("write-tree")
+    let tree = said(write_tree)?
+
+    let (files, bytes): (u64, u64) = (0, 0)
+    for line in git(repo, ["ls-tree", "-r", "-l", tree.clone()])?.lines() {
+        // Mode, kind, name of the object, size, and after a tab the path.
+        let words = [ w.clone() for w in line.split("\t")[0].split(" ") if !w.is_empty() ]
+        files += 1
+        bytes += std.num.parse_u64(words[words.len() - 1]) ?? 0
+    }
+    if files == 0 { fail Stop { why: "$folder has no files" } }
+    Sending { tree, files, bytes, from: git(repo, ["rev-parse", "--short", "HEAD"])? }
+}
+
+/// One commit on top of what the branch has. Nothing when it has exactly these files. The push is refused by
+/// Git when somebody else sent something in between.
+priv fn send(repo: str, remote: str, sending: Sending) -> bool needs { std.sys.Process } fails { Stop } {
+    let words: Vec<str> = ["commit-tree", sending.tree.clone(), "-m", "site: main at ${sending.from}"]
+    if tip_of(repo, remote, PAGES_BRANCH)? is .Some(tip) {
+        git(repo, ["fetch", "--quiet", remote.clone(), "refs/heads/$PAGES_BRANCH"])?
+        if git(repo, ["rev-parse", "$tip^{tree}"])? == sending.tree { return false }
+        words.push("-p")
+        words.push(tip)
+    }
+    let commit = git(repo, words)?
+    git(repo, ["push", "--quiet", remote.clone(), "$commit:refs/heads/$PAGES_BRANCH"])?
+    true
+}
+
+/// Asks, and takes nothing but a yes for a yes.
+priv fn agreed() -> bool needs { std.sys.Stdio } fails { Stop } {
+    say("Publish it? Type y and press Return:")
+    let typed = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in_max(mut typed, LONGEST_ANSWER) catch {
+        _ => fail Stop { why: "cannot read an answer. With --yes nothing is asked" }
+    }
+    is_yes(std.text.from_utf8_lossy(typed.view_of()))
+}
+
+priv fn is_yes(answer: str) -> bool {
+    let word = std.text.lower(answer.trim())
+    word == "y" || word == "yes"
+}
+
+/// What Git says when it is asked so in a folder.
+priv fn git(repo: str, words: Vec<str>) -> str needs { std.sys.Process } fails { Stop } {
+    let all: Vec<str> = ["git", "-C", repo.clone()]
+    for word in words { all.push(word.clone()) }
+    said(all)?
+}
+
+/// What a program writes, without the line break at its end.
+priv fn said(words: Vec<str>) -> str needs { std.sys.Process } fails { Stop } {
+    let done = std.sys.Process.run_status(command_of(words)) catch {
+        why => fail Stop { why: "cannot run ${words[0]}: $why" }
+    }
+    if !(done.status is .Code(0)) {
+        fail Stop { why: "${std.text.join(words, " ")} failed: ${"${done.stderr}".trim()}" }
+    }
+    "${done.stdout}".trim().clone()
+}
