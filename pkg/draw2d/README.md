@@ -316,6 +316,26 @@ A frame with 20,000 sprites that go around and turn, and 200 texts whose numbers
 
 Below 10% it is close to a draw.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`sheet.blood`](sheet.blood): the sheet, and what a game draws on it.
+2. [`sheet_orders.blood`](sheet_orders.blood): what of that goes to the card.
+3. [`camera.blood`](camera.blood): how a place in the world of a game becomes one on the sheet.
+4. [`paths/pen.blood`](paths/pen.blood): how shapes with bends are filled and traced.
+5. [`fonts/layout/layout.blood`](fonts/layout/layout.blood): how a text becomes letters at their places.
+6. [`bones/figure.blood`](bones/figure.blood): figures of pieces on bones.
+
+The folders:
+
+- [`bones/`](bones/): flat figures, as code, from a model or from a file.
+- [`effects/`](effects/): what is done with the whole picture, and the shaders for it.
+- [`fonts/`](fonts/): fonts from files and the built-in one, and how a text is laid out.
+- [`light/`](light/): lamps, walls and shadows on a sheet.
+- [`made/`](made/): pictures that a game makes dot by dot.
+- [`paths/`](paths/): lines and shapes with bends.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.model`](../model/README.md) and [`rubra.shader`](../shader/README.md). Of Blood's own packages: `image`, `math`, `noise` and `toml`.

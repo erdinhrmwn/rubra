@@ -1,0 +1,143 @@
+/// Taking the TOML of a figure apart: its tables, and the numbers, texts and names in them, with the line
+/// of each for what is refused. `reading.blood` uses this, and so do the files for pieces and movements.
+namespace rubra.draw2d
+
+/// A value under a name, and the line it stands on.
+priv struct FigureField { key: str, line: u64, value: toml.Value }
+
+/// A table of the file, such as one `[[bone]]`. The one before the first has no name.
+priv struct FigureTable { name: str, line: u64, fields: Vec<FigureField> = [] }
+
+priv fn refused(line: u64, why: str) -> BadFigure { BadFigure { line, why: why.clone() } }
+
+/// Takes the text apart into its tables, with the line of each value.
+priv fn tables_of(text: str) -> Vec<FigureTable> fails { BadFigure } {
+    if text.len() > MOST_BYTES_OF_FIGURE { fail refused(0, "the text is larger than a figure may be") }
+    let doc = toml.parse_cst_bytes_with(std.bytes.of_str(text), .V1_0) catch {
+        toml.Error { line, msg, .. } => fail refused(line, msg)
+    }
+    let starts = starts_of_lines(text)
+    let sections: Vec<FigureTable> = []
+    for part in doc.sections {
+        let name = std.text.join([ key.name.clone() for key in part.header_keys ], ".")
+        let section = FigureTable { name, line: line_holding(starts, part.start_offset) }
+        for item in part.items {
+            if item is .Entry(entry) {
+                let line = line_holding(starts, entry.key_span.start)
+                if entry.keys.len() != 1 { fail refused(line, "names with dots are not used here") }
+                let written: view str = text[entry.value_span.start..entry.value_span.end]
+                let value = value_written(written, line)?
+                section.fields.push(FigureField { key: entry.keys[0].name.clone(), line, value })
+            }
+        }
+        sections.push(move section)
+    }
+    sections
+}
+
+/// The value that is written like this.
+priv fn value_written(written: str, line: u64) -> toml.Value fails { BadFigure } {
+    let table = toml.parse("v = $written") catch {
+        toml.Error { msg, .. } => fail refused(line, msg)
+    }
+    let .Some(value) = table.get("v") else { fail refused(line, "this is no value") }
+    value
+}
+
+/// Where each line begins, in bytes.
+priv fn starts_of_lines(text: str) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { starts.push(i + 1) }
+    }
+    starts
+}
+
+priv fn line_holding(starts: Vec<u64>, place: u64) -> u64 {
+    let (low, high) = (0u64, starts.len())
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if starts[middle] <= place { low = middle } else { high = middle }
+    }
+    low + 1
+}
+
+/// Refuses names that are not known, so that a slip of the hand is noticed.
+priv fn only_keys(section: FigureTable, names: [str]) -> () fails { BadFigure } {
+    for field in section.fields {
+        let is_known = false
+        for name in names { is_known = is_known || name == field.key }
+        if !is_known { fail refused(field.line, "there is no \"${field.key}\" here") }
+    }
+}
+
+priv fn find_key(section: FigureTable, key: str) -> Option<u64> {
+    section.fields.find_index({ field => field.key == key })
+}
+
+priv fn number_from(value: toml.Value, line: u64) -> f32 fails { BadFigure } {
+    let number = match value {
+        .Int(v) => v.to_f64()
+        .Float(v) => v
+        _ => fail refused(line, "a number was expected")
+    }
+    if !(std.f64.abs(number) <= FURTHEST_NUMBER) { fail refused(line, "this number is too large") }
+    number.to_f32()
+}
+
+priv fn figure_number(section: FigureTable, key: str, usual: f32) -> f32 fails { BadFigure } {
+    let .Some(at) = find_key(section, key) else { return usual }
+    number_from(section.fields[at].value.clone(), section.fields[at].line)?
+}
+
+/// A list of exactly so many numbers.
+priv fn written_numbers(value: toml.Value, count: u64, line: u64) -> Vec<f32> fails { BadFigure } {
+    let items = written_items(value, line)?
+    if items.len() != count { fail refused(line, "a list of $count numbers was expected") }
+    let numbers: Vec<f32> = []
+    for item in items { numbers.push(number_from(item.clone(), line)?) }
+    numbers
+}
+
+priv fn written_items(value: toml.Value, line: u64) -> Vec<toml.Value> fails { BadFigure } {
+    let .Array(items) = value else { fail refused(line, "a list was expected") }
+    items.clone()
+}
+
+priv fn written_pair(section: FigureTable, key: str, usual: math.Vec2) -> math.Vec2 fails { BadFigure } {
+    let .Some(at) = find_key(section, key) else { return usual }
+    let numbers = written_numbers(section.fields[at].value.clone(), 2, section.fields[at].line)?
+    math.Vec2.new(numbers[0], numbers[1])
+}
+
+priv fn written_text(value: toml.Value, line: u64) -> str fails { BadFigure } {
+    let .Str(text) = value else { fail refused(line, "a text in quotes was expected") }
+    text.clone()
+}
+
+priv fn text_of_key(section: FigureTable, key: str) -> Option<str> fails { BadFigure } {
+    let .Some(at) = find_key(section, key) else { return .None }
+    .Some(written_text(section.fields[at].value.clone(), section.fields[at].line)?)
+}
+
+/// The line of a value, or of the table when it is not there.
+priv fn line_at_key(section: FigureTable, key: str) -> u64 {
+    if find_key(section, key) is .Some(at) { section.fields[at].line } else { section.line }
+}
+
+priv fn name_of_section(section: FigureTable) -> str fails { BadFigure } {
+    let name = text_of_key(section, "name")? ?? ""
+    if name.is_empty() { fail refused(section.line, "this table needs a \"name\"") }
+    name
+}
+
+priv fn written_texts(section: FigureTable, key: str) -> Vec<str> fails { BadFigure } {
+    let .Some(at) = find_key(section, key) else { return [] }
+    let line = section.fields[at].line
+    let texts: Vec<str> = []
+    for item in written_items(
+        section.fields[at].value.clone(),
+        line,
+    )? { texts.push(written_text(item.clone(), line)?) }
+    texts
+}

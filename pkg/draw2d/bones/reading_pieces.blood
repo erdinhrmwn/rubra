@@ -1,0 +1,149 @@
+/// The `[[piece]]` tables of a figure: a rectangle that hangs on one bone, or a mesh that several hold.
+/// They are read after the bones, which they name.
+namespace rubra.draw2d
+
+priv fn colour_of_piece(section: FigureTable) -> rubra.core.Colour fails { BadFigure } {
+    let .Some(text) = text_of_key(section, "colour")? else { return rubra.core.Colour.WHITE }
+    let line = line_at_key(section, "colour")
+    let is_right_long = text.len() == 7 || text.len() == 9
+    if !is_right_long || text.byte(0) != '#' { fail refused(line, "a colour is written as \"#RRGGBB\"") }
+    let parts: [u8; 4] = [255, 255, 255, 255]
+    for i in 0..(text.len() - 1) / 2 {
+        parts[i] = hex_digit(text.byte(1 + i * 2), line)? * 16 + hex_digit(text.byte(2 + i * 2), line)?
+    }
+    rubra.core.Colour.new(parts[0], parts[1], parts[2], parts[3])
+}
+
+priv fn hex_digit(byte: u8, line: u64) -> u8 fails { BadFigure } {
+    if byte >= '0' && byte <= '9' { return byte - '0' }
+    if byte >= 'a' && byte <= 'f' { return byte - 'a' + 10 }
+    if byte >= 'A' && byte <= 'F' { return byte - 'A' + 10 }
+    fail refused(line, "a colour is written as \"#RRGGBB\"")
+}
+
+priv fn picture_of_piece(reading: FigureReading, section: FigureTable) -> Option<u64> fails { BadFigure } {
+    let .Some(name) = text_of_key(section, "picture")? else { return .None }
+    let .Some(number) = reading.pictures.find_index({ own => own == name }) else {
+        fail refused(line_at_key(section, "picture"), "\"$name\" is not in \"pictures\" at the top")
+    }
+    .Some(number)
+}
+
+priv fn read_flat_piece(mut reading: FigureReading, section: FigureTable) -> () fails { BadFigure } {
+    only_keys(section, [
+        "name", "bone", "picture", "colour", "area", "at", "turn", "size", "order", "slot",
+        "corners", "triangles"
+    ])?
+    let name = name_of_section(section)?
+    if reading.pieces.any({ piece => piece.name == name }) {
+        fail refused(line_at_key(section, "name"), "there are two pieces \"$name\"")
+    }
+    if reading.pieces.len() == MOST_FLAT_PIECES {
+        fail refused(section.line, "a figure has $MOST_FLAT_PIECES pieces at most")
+    }
+    let picture = picture_of_piece(reading, section)?
+    let colour = colour_of_piece(section)?
+    let slot = text_of_key(section, "slot")? ?? ""
+    let parent: Option<u64> = .None
+    let shape: FlatShape = if find_key(section, "corners") is .Some(at) {
+        read_flat_mesh(mut reading, section, at)?
+    } else {
+        let bone = text_of_key(section, "bone")? ?? ""
+        parent = .Some(bone_named(reading, bone, line_at_key(section, "bone"))?)
+        read_rectangle(section)?
+    }
+    let at = written_pair(section, "at", math.Vec2.ZERO)?
+    let turn = figure_number(section, "turn", 0.0)?
+    let node = reading.nodes.len()
+    reading.nodes.push(rubra.model.Node {
+        name: name.clone()
+        parent
+        rest: flat_placing(at, turn, math.Vec2.ONE)
+        first_shape: reading.shapes.len()
+        shape_count: 1
+    })
+    reading.shapes.push(figure_number(section, "order", reading.pieces.len().to_f32())?)
+    reading.pieces.push(FlatPiece { name: move name, node, slot: move slot, picture, colour, shape })
+}
+
+priv fn read_rectangle(section: FigureTable) -> FlatShape fails { BadFigure } {
+    let size = written_pair(section, "size", math.Vec2.ZERO)?
+    if !(size.x > 0.0 && size.y > 0.0) {
+        fail refused(line_at_key(section, "size"), "a piece needs a \"size\" above 0")
+    }
+    let area: Option<Area> = .None
+    if find_key(section, "area") is .Some(at) {
+        let line = section.fields[at].line
+        let n = written_numbers(section.fields[at].value.clone(), 4, line)?
+        if !(n[2] > 0.0 && n[3] > 0.0) { fail refused(line, "an area is [x, y, wide, high]") }
+        area = .Some(Area.new(n[0], n[1], n[2], n[3]))
+    }
+    .Part { area, size }
+}
+
+priv fn read_flat_mesh(
+    mut reading: FigureReading,
+    section: FigureTable,
+    at: u64,
+) -> FlatShape fails { BadFigure } {
+    let line = section.fields[at].line
+    let corners: Vec<FlatCorner> = []
+    for item in written_items(section.fields[at].value.clone(), line)? {
+        if reading.corners == MOST_MESH_CORNERS { fail refused(
+            line,
+            "a figure has $MOST_MESH_CORNERS corners at most",
+        ) }
+        corners.push(read_flat_corner(reading, item.clone(), line)?)
+        reading.corners += 1
+    }
+    let .Some(list) = find_key(section, "triangles") else { fail refused(line, "a mesh needs \"triangles\"") }
+    let line = section.fields[list].line
+    let triangles: Vec<u32> = []
+    for item in written_items(section.fields[list].value.clone(), line)? {
+        if triangles.len() >= MOST_MESH_CORNERS * 6 { fail refused(line, "there are too many triangles") }
+        for number in written_numbers(item.clone(), 3, line)? {
+            let is_whole = number >= 0.0 && number == std.f32.floor(number)
+            if !is_whole || number >= corners.len().to_f32() { fail refused(line, "there is no such corner") }
+            triangles.push(number.to_u32())
+        }
+    }
+    .Mesh { corners, triangles, is_in_dots: true }
+}
+
+priv fn read_flat_corner(
+    reading: FigureReading,
+    value: toml.Value,
+    line: u64,
+) -> FlatCorner fails { BadFigure } {
+    let .Table(entries) = value else { fail refused(line, "a corner is { at, uv, bones, weights }") }
+    let inner = FigureTable { name: "corner", line, fields: [] }
+    for entry in entries {
+        inner.fields.push(FigureField { key: entry.key.clone(), line, value: entry.value.clone() })
+    }
+    only_keys(inner, ["at", "uv", "bones", "weights"])?
+    let names = written_texts(inner, "bones")?
+    if names.is_empty() || names.len() > BONES_OF_CORNER {
+        fail refused(line, "a corner has 1 to $BONES_OF_CORNER bones")
+    }
+    let weights: Vec<f32> = [1.0]
+    if find_key(inner, "weights") is .Some(at) {
+        weights = written_numbers(inner.fields[at].value.clone(), names.len(), line)?
+    }
+    if weights.len() != names.len() { fail refused(line, "each bone of a corner needs a weight") }
+    let bones: [u16; 4] = [0, 0, 0, 0]
+    let shares: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let sum: f32 = 0.0
+    for i in 0..names.len() {
+        if !(weights[i] >= 0.0) { fail refused(line, "a weight is 0 or more") }
+        bones[i] = bone_named(reading, names[i], line)?.to_u16()
+        shares[i] = weights[i]
+        sum += weights[i]
+    }
+    if !(sum > 0.0) { fail refused(line, "the weights of a corner are all 0") }
+    FlatCorner {
+        at: written_pair(inner, "at", math.Vec2.ZERO)?
+        uv: written_pair(inner, "uv", math.Vec2.ZERO)?
+        bones
+        weights: math.Vec4.new(shares[0] / sum, shares[1] / sum, shares[2] / sum, shares[3] / sum)
+    }
+}

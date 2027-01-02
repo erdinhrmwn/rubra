@@ -3649,45 +3649,6 @@ pub enum Mixing {
 
 How a colour is mixed with what is below it.
 
-## CornerOnCard
-
-```blood
-@derive(Copy)
-pub struct CornerOnCard {
-    /// The place on the sheet in points, and the place in the picture from 0 to 1.
-    pub place_and_uv: simd<f32, 4>
-    /// Light, made less by how solid it is.
-    pub light: simd<f32, 4>
-    /// The place in the box from its middle, and half of the size of that. Without a box half is 0.
-    pub in_box: simd<f32, 4>
-    /// How round the box is, how thick its edge is, and how much of a dot is covered.
-    pub shape: simd<f32, 4>
-}
-```
-
-A corner as the card gets it, in four registers of four numbers. They are written at once, which takes a
-tenth of the time that sixteen numbers one after the other do.
-
-## Order
-
-```blood
-@derive(Copy, Eq)
-pub struct Order {
-    /// The first of its corners in `Sheet.kept_triangles`, and how many it has.
-    pub first: u64
-    pub count: u64
-    /// The picture that they look into, or none.
-    pub image: Option<ImageId>
-    pub mixing: Mixing
-    /// Nothing is drawn outside of this, in dots.
-    pub cut: Option<Area>
-    /// A shader of the game, a mask, or an effect in the place of triangles.
-    pub more: More = More {}
-}
-```
-
-Triangles that are drawn at once, as they look into the same picture and are mixed in the same way.
-
 ## Sheet
 
 ```blood
@@ -3855,6 +3816,45 @@ pub fn Sheet.triangles(
 
 Draws triangles with a colour for each corner. `uvs` say where in the picture each corner lies, from 0 to
 1, and may be left out without one.
+
+## CornerOnCard
+
+```blood
+@derive(Copy)
+pub struct CornerOnCard {
+    /// The place on the sheet in points, and the place in the picture from 0 to 1.
+    pub place_and_uv: simd<f32, 4>
+    /// Light, made less by how solid it is.
+    pub light: simd<f32, 4>
+    /// The place in the box from its middle, and half of the size of that. Without a box half is 0.
+    pub in_box: simd<f32, 4>
+    /// How round the box is, how thick its edge is, and how much of a dot is covered.
+    pub shape: simd<f32, 4>
+}
+```
+
+A corner as the card gets it, in four registers of four numbers. They are written at once, which takes a
+tenth of the time that sixteen numbers one after the other do.
+
+## Order
+
+```blood
+@derive(Copy, Eq)
+pub struct Order {
+    /// The first of its corners in `Sheet.kept_triangles`, and how many it has.
+    pub first: u64
+    pub count: u64
+    /// The picture that they look into, or none.
+    pub image: Option<ImageId>
+    pub mixing: Mixing
+    /// Nothing is drawn outside of this, in dots.
+    pub cut: Option<Area>
+    /// A shader of the game, a mask, or an effect in the place of triangles.
+    pub more: More = More {}
+}
+```
+
+Triangles that are drawn at once, as they look into the same picture and are mixed in the same way.
 
 ## Sheet.is_plain
 

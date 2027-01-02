@@ -1,0 +1,137 @@
+/// The `[[movement]]` tables of a figure and their keys, which become one track for each node and thing
+/// that they change. They are read after the bones and pieces, which the keys name.
+namespace rubra.draw2d
+
+/// What one `[[movement.key]]` says about one node.
+@derive(Copy)
+priv struct FigureKey { node: u64, moved: rubra.model.Moved, at: f32, values: [f32; 4], line: u64 }
+
+priv fn read_movement(
+    mut reading: FigureReading,
+    section: FigureTable,
+    keys: [FigureTable],
+) -> () fails { BadFigure } {
+    only_keys(section, ["name", "seconds", "stride"])?
+    let name = name_of_section(section)?
+    if reading.movements.any({ movement => movement.name == name }) {
+        fail refused(line_at_key(section, "name"), "there are two movements \"$name\"")
+    }
+    if reading.movements.len() == MOST_FIGURE_MOVEMENTS {
+        fail refused(section.line, "a figure has $MOST_FIGURE_MOVEMENTS movements at most")
+    }
+    let seconds = figure_number(section, "seconds", 0.0)?
+    if !(seconds > 0.0) { fail refused(
+        line_at_key(section, "seconds"),
+        "a movement needs \"seconds\" above 0",
+    ) }
+    let all: Vec<FigureKey> = []
+    for one in keys {
+        if reading.keys == MOST_FIGURE_KEYS { fail refused(
+            one.line,
+            "a figure has $MOST_FIGURE_KEYS keys at most",
+        ) }
+        read_figure_key(reading, one, seconds, mut all)?
+        reading.keys += 1
+    }
+    let tracks = tracks_from_keys(mut all)?
+    reading.movements.push(rubra.model.Movement { name: move name, seconds, tracks: move tracks })
+    reading.strides.push(figure_number(section, "stride", 0.0)?)
+}
+
+/// Adds what a key says, one entry for each thing that it changes.
+priv fn read_figure_key(
+    reading: FigureReading,
+    section: FigureTable,
+    seconds: f32,
+    mut all: Vec<FigureKey>,
+) -> () fails { BadFigure } {
+    only_keys(section, ["bone", "piece", "at", "turn", "place", "size", "order"])?
+    let node = node_of_key(reading, section)?
+    let at = figure_number(section, "at", -1.0)?
+    if !(at >= 0.0 && at <= seconds) {
+        fail refused(line_at_key(section, "at"), "\"at\" of a key is from 0 to the seconds of its movement")
+    }
+    let before = all.len()
+    if find_key(section, "turn").is_some() {
+        let angle = figure_number(section, "turn", 0.0)? * std.f32.PI / 180.0
+        let turn = math.Quat.from_rotation_z(angle)
+        let values: [f32; 4] = [turn.x, turn.y, turn.z, turn.w]
+        all.push(FigureKey { node, moved: .Rotation, at, values, line: section.line })
+    }
+    if find_key(section, "place").is_some() {
+        let place = written_pair(section, "place", math.Vec2.ZERO)?
+        let values: [f32; 4] = [place.x, place.y, 0.0, 0.0]
+        all.push(FigureKey { node, moved: .Position, at, values, line: section.line })
+    }
+    if find_key(section, "size").is_some() {
+        let size = written_pair(section, "size", math.Vec2.ONE)?
+        let values: [f32; 4] = [size.x, size.y, 1.0, 0.0]
+        all.push(FigureKey { node, moved: .Scale, at, values, line: section.line })
+    }
+    if find_key(section, "order").is_some() {
+        if is_bone(reading, node) { fail refused(line_at_key(section, "order"), "only a piece has an order") }
+        let values: [f32; 4] = [figure_number(section, "order", 0.0)?, 0.0, 0.0, 0.0]
+        all.push(FigureKey { node, moved: .Shapes, at, values, line: section.line })
+    }
+    if all.len() == before { fail refused(section.line, "this key changes nothing") }
+}
+
+priv fn node_of_key(reading: FigureReading, section: FigureTable) -> u64 fails { BadFigure } {
+    if text_of_key(section, "bone")? is .Some(bone) {
+        return bone_named(reading, bone, line_at_key(section, "bone"))?
+    }
+    let .Some(name) = text_of_key(section, "piece")? else {
+        fail refused(section.line, "a key needs a \"bone\" or a \"piece\"")
+    }
+    let .Some(number) = reading.pieces.find_index({ piece => piece.name == name }) else {
+        fail refused(line_at_key(section, "piece"), "there is no piece \"$name\" above this line")
+    }
+    reading.pieces[number].node
+}
+
+priv fn kind_of_track(moved: rubra.model.Moved) -> u64 {
+    match moved {
+        .Position => 0
+        .Rotation => 1
+        .Scale => 2
+        .Shapes => 3
+    }
+}
+
+/// How many numbers a track has for each moment.
+priv fn numbers_of_moved(moved: rubra.model.Moved) -> u64 {
+    match moved {
+        .Position => 3
+        .Rotation => 4
+        .Scale => 3
+        .Shapes => 1
+    }
+}
+
+/// One track for each node and thing that keys change, with its moments in order.
+priv fn tracks_from_keys(mut all: Vec<FigureKey>) -> Vec<rubra.model.Track> fails { BadFigure } {
+    all.sort_unstable_by { a, b =>
+        let first = (a.node * 4 + kind_of_track(a.moved)).cmp(b.node * 4 + kind_of_track(b.moved))
+        if !(first is .Equal) { return first }
+        if a.at < b.at { Ordering.Less } else if a.at > b.at { Ordering.Greater } else { Ordering.Equal }
+    }
+    let tracks: Vec<rubra.model.Track> = []
+    let from: u64 = 0
+    while from < all.len() {
+        let (node, moved) = (all[from].node, all[from].moved)
+        let times: Vec<f32> = []
+        let values: Vec<f32> = []
+        while from < all.len() && all[from].node == node && all[from].moved == moved {
+            let key = all[from]
+            if !times.is_empty() && times[times.len() - 1] == key.at {
+                fail refused(key.line, "two keys change the same at the same time")
+            }
+            times.push(key.at)
+            for i in 0..numbers_of_moved(moved) { values.push(key.values[i]) }
+            from += 1
+        }
+        let between: rubra.model.Between = if moved == .Shapes { .Steps } else { .Straight }
+        tracks.push(rubra.model.Track { node, moved, between, times: move times, values: move values })
+    }
+    tracks
+}
