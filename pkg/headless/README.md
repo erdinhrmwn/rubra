@@ -145,6 +145,15 @@ assert shot.compare(before, 2).dots < 5
 By hand, on 29 December 2026 on an Apple M5 in a release build: ground, a ball and a cube in 128 by 128 dots take 4 ms, and 11 ms with the usual shadows of 2048 by 2048 dots in
 two layers. In a test, which is built for finding mistakes, it is ten times as much. Fewer dots for shadows make tests faster.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`painter.blood`](painter.blood): what draws on the processor, and what it keeps.
+2. [`whole.blood`](whole.blood): the order in which a whole picture comes to be.
+3. [`seen.blood`](seen.blood): shadows, things and the sky.
+4. [`triangles.blood`](triangles.blood): which dots a triangle covers.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.draw`](../draw/README.md), [`rubra.audio`](../audio/README.md), and for the shaders

@@ -132,6 +132,17 @@ that only some browsers have besides. The last one keeps depths less exactly, so
 
 Before that, on 30 December 2026 with Blood 0.0.26, 210 boxes that fall for 300 steps ended at the same places as on the Mac, to the last bit. So a replay from the Mac should end the same way in a browser.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`window.blood`](window.blood): a page with a game on it.
+2. [`browser.blood`](browser.blood): what the browser is asked for.
+3. [`card.blood`](card.blood): the graphics card of the browser.
+4. [`whole.blood`](whole.blood): the order in which a whole picture comes to be.
+
+Most other files have the names of those in `rubra.metal` that do the same on a Mac.
+
 ## What it needs
 
 [`rubra.shader`](../shader/README.md), [`rubra.draw`](../draw/README.md), [`rubra.draw2d`](../draw2d/README.md), [`rubra.model`](../model/README.md), [`rubra.input`](../input/README.md), [`rubra.audio`](../audio/README.md). To build a page also `wasm-ld`, which `brew install lld` brings, or Rust, which brings it along.

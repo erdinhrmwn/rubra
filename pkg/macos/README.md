@@ -152,6 +152,15 @@ cannot be dropped, only files and folders, and `read` refuses folders.
 One window for each game. Sound is mixed on a thread of macOS, 21 milliseconds ahead, whatever the game does meanwhile. It follows the player to other loudspeakers, and one that stopped is opened again within half a second. Without any the game goes on in silence, and looks for one every two seconds. A window that nobody sees draws nothing and rests. Gamepads are read, but shaking one was never tried on a real
 one. It was tried on macOS 27 with an M5 alone.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`window.blood`](window.blood): a window with a game in it, frame by frame.
+2. [`view.blood`](view.blood): the inside of the window, which macOS calls back.
+3. [`events.blood`](events.blood): what happens in it becomes what the player did.
+4. [`speaker.blood`](speaker.blood): the loudspeaker.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.metal`](../metal/README.md), [`rubra.input`](../input/README.md), [`rubra.audio`](../audio/README.md), and what those need. Of Blood's own packages: `math`.

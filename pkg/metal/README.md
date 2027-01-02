@@ -57,6 +57,18 @@ alone, which takes all three.
 The hall of [`bench`](../../bench/README.md), with 400 boxes, 100 figures with bones, 30 lamps, two layers of shadows and 5,000 sparks in 2560 by 1440 dots, takes 2.38 ms for each frame.
 Bevy 0.20.1 takes 4.20 ms at its fastest. Measured on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`card.blood`](card.blood): the graphics card, and what is kept for it.
+2. [`whole.blood`](whole.blood): the order in which a whole picture comes to be.
+3. [`seen.blood`](seen.blood): what the eye sees.
+4. [`flat.blood`](flat.blood): what lies on the sheet.
+5. [`pipelines.blood`](pipelines.blood): the shaders, one for each way of drawing.
+
+`rubra.web` and `rubra.headless` have files of the same names for the same jobs.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.shader`](../shader/README.md) and [`rubra.draw`](../draw/README.md). Of Blood's own packages: `math`, and `image` for PNG files.

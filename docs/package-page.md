@@ -42,8 +42,8 @@ The table that `bench` prints for this package, with the date, the machine and t
 
 ## Where to begin reading
 
-For those who read the code, in a package with folders: three to six files in order, each with a link and one sentence, then one line for each
-folder.
+For those who read the code: three to six files in order, each with a link and one sentence, then one line for each folder. Two or three files
+are enough in a small package.
 
 ## What it needs
 

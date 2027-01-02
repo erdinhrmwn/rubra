@@ -1,0 +1,98 @@
+/// What the card keeps from one picture to the next: a mesh is handed over once, and what a game no longer
+/// uses goes after a while. `card.blood` calls this.
+namespace rubra.metal
+
+/// A mesh on the card, and the number of the picture that it was last drawn in.
+@derive(Copy)
+priv struct Loaded {
+    corners: Obj
+    triangles: Obj
+    /// What bends it, for a mesh that is rich.
+    rich: Option<(Obj, Obj)>
+    used: u64
+}
+
+priv fn release_mesh(mesh: Loaded) needs { Metal } {
+    Metal.release(mesh.corners)
+    Metal.release(mesh.triangles)
+    if mesh.rich is .Some((corners, changes)) {
+        Metal.release(corners)
+        Metal.release(changes)
+    }
+}
+
+/// What a picture has dropped goes as soon as a mesh does, and what it still keeps stays longer.
+priv fn forget_old(
+    mut card: Card,
+    picture: Option<view rubra.draw.Picture>,
+    sheet: Option<view rubra.draw2d.Sheet>,
+) needs { Metal } {
+    let old = [
+        mark for mark in card.meshes.keys_view() if is_old(card.meshes.lookup(mark), card.shots)
+    ]
+    for mark in old {
+        let .Some(mesh) = card.meshes.remove(mark) else { continue }
+        release_mesh(mesh)
+    }
+    let unused = [
+        key for key in card.images.keys_view()
+        if is_unused(card.images.lookup(key), card.shots, picture, sheet, key.mark)
+    ]
+    for key in unused {
+        if card.images.remove(key) is .Some(image) { Metal.release(image.texture) }
+    }
+    if picture is .Some(seen) { forget_shaders(mut card, seen) }
+    forget_papers(mut card)
+}
+
+priv fn is_unused(
+    image: Option<LoadedImage>,
+    shots: u64,
+    picture: Option<view rubra.draw.Picture>,
+    sheet: Option<view rubra.draw2d.Sheet>,
+    mark: u64,
+) -> bool {
+    let .Some(one) = image else { return false }
+    if one.used + PICTURES_KEPT_FOR_IMAGES < shots { return true }
+    if one.used + PICTURES_KEPT >= shots { return false }
+    let .Some(seen) = picture else { return false }
+    let is_on_sheet = sheet is .Some(flat) && flat.kept_images().any({ kept => kept.mark == mark })
+    !is_on_sheet && !seen.needs_image(mark)
+}
+
+/// Lets go of the pipelines of a shader that its game has dropped.
+priv fn forget_shaders(mut card: Card, picture: rubra.draw.Picture) needs { Metal } {
+    let gone = [
+        mark for mark in card.shaders.keys_view()
+        if (card.shaders.lookup(mark) ?? 0) + PICTURES_KEPT < card.shots && !picture.needs_shader(mark)
+    ]
+    for mark in gone {
+        let _ = card.shaders.remove(mark)
+        for key in [ key for key in card.pipelines.keys_view() if key.shader == mark ] {
+            if card.pipelines.remove(key) is .Some(pipeline) { Metal.release(pipeline) }
+        }
+    }
+}
+
+priv fn is_old(mesh: Option<Loaded>, shots: u64) -> bool {
+    mesh is .Some(m) && m.used + PICTURES_KEPT < shots
+}
+
+/// A mesh on the card, which is handed over when it is new.
+priv fn load_mesh(mut card: Card, kept: rubra.draw.KeptMesh) -> Loaded needs { Metal } fails { Problem } {
+    if card.meshes.lookup(kept.mark) is .Some(known) {
+        let again = Loaded { used: card.shots, ..known }
+        card.meshes.insert(kept.mark, again)
+        return again
+    }
+    let corners = numbers_on(card, kept.corners)?
+    let triangles = whole_numbers_on(card, kept.triangles)?
+    let rich: Option<(Obj, Obj)> = if kept.rich.corners.is_empty() {
+        .None
+    } else {
+        .Some((whole_numbers_on(card, kept.rich.corners)?, numbers_on(card, kept.rich.changes)?))
+    }
+    let mesh = Loaded { corners, triangles, rich, used: card.shots }
+    card.meshes.insert(kept.mark, mesh)
+    mesh
+}
