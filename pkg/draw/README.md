@@ -451,6 +451,25 @@ one mesh that 12 bones bend, or 12 stiff parts.
 Each is the middle of five runs on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30. The pictures of both are nearly the same. Laying out a picture that shows as much as the one before asks for no
 memory. Water, trails, picking and pictures for reflection and coat were not measured.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`picture.blood`](picture.blood): what a game puts into a frame.
+2. [`things/meshes.blood`](things/meshes.blood): how meshes are kept, and drawn as often as wanted.
+3. [`frame.blood`](frame.blood): how a picture is laid out for the card.
+4. [`frame_batches.blood`](frame_batches.blood): which things are drawn, and in what order.
+5. [`light/lighting.blood`](light/lighting.blood): how light falls on things, in the shaders.
+6. [`looking/eye.blood`](looking/eye.blood): how a place in the world becomes one on the screen.
+
+The folders:
+
+- [`things/`](things/): meshes, materials, pictures and whole models.
+- [`light/`](light/): the sun, lamps, shadows, the sky and the weather.
+- [`looking/`](looking/): the eye, what is hidden, and what the mouse points at.
+- [`land/`](land/): hills, grass, and what stands far away.
+- [`flying/`](flying/): particles, trails, marks and lines.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.shader`](../shader/README.md), and [`rubra.model`](../model/README.md) for meshes and materials. Of Blood's own packages: `image` and `math`.
