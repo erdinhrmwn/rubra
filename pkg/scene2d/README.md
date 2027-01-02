@@ -322,6 +322,20 @@ a lift.
 
 Not measured yet. A frame that goes on as before asks for no memory.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`stage.blood`](stage.blood): who is on the stage, and what they are like.
+2. [`time.blood`](time.blood): how it goes on, step by step.
+3. [`maps.blood`](maps.blood): maps of tiles.
+4. [`drawing.blood`](drawing.blood): how all of it is drawn.
+5. [`levels/building.blood`](levels/building.blood): a stage out of a level.
+
+The folders:
+
+- [`levels/`](levels/): what a flat level can say, and how it becomes a stage.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.physics2d`](../physics2d/README.md), [`rubra.draw2d`](../draw2d/README.md) and [`rubra.model`](../model/README.md), and `math` of Blood's own packages. Nothing for 3D comes along.

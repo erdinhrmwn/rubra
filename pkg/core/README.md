@@ -472,6 +472,23 @@ that takes than the way of Rubra beside it, and below 0 it is shorter. Below 10%
 Moving many is a draw for a `Store`, and a `Vec3Store` is slower there. A loop of one's own over the rows of a `Store` took 0.31 on 29 December 2026. What Bevy keeps so that it changes quickly
 takes it 1.00 to go through, in place of 0.13.
 
+## Where to begin reading
+
+For those who read the code of this package. Each subject has a file of its own, and these come first:
+
+1. [`entities/entities.blood`](entities/entities.blood): what a thing of a game is.
+2. [`entities/stores.blood`](entities/stores.blood): what things are like, one store for each kind.
+3. [`entities/systems.blood`](entities/systems.blood): what a game does with them, and in which order.
+4. [`levels/reader.blood`](levels/reader.blood): what a game calls to read a level.
+5. [`levels/loading.blood`](levels/loading.blood): from the name of a level to all its files, and from those to a level.
+6. [`time.blood`](time.blood): how long a frame took, and how many steps are due.
+
+The folders:
+
+- [`entities/`](entities/): things, their components, events, systems, and what hangs on what.
+- [`levels/`](levels/): reading a level. It works in this order: `loading` finds the files; `written`, `scalars` and `json` read them into trees; `tops`, `prefabs`, `squares`, `things` and `maps` (with `rows` and the three `tiled` files) make things of them; `hanging` ties them; `level` is what comes out. `describing`, `properties`, `checks` and `ranges` say what a component may hold, and `mistakes`, `sources` and `telling` where something is wrong.
+- [`moving/`](moving/): easing, springs, splines, drawing between steps, and things that fly.
+
 ## What it needs
 
 No other package of Rubra. Of Blood's own packages: `math` and `toml`.
