@@ -1,0 +1,253 @@
+/// Finding the line through the colours of a block that comes closest: its axis, the ends as they can be
+/// written and the step of each dot. `bc7_write.blood` calls `fit` for each part of a block, and writes the
+/// bits.
+namespace rubra.model
+
+/// How an end of a line is written.
+@derive(Copy, Eq)
+priv enum EndForm {
+    /// 7 bits and one of its own below them.
+    SevenAndBit
+    /// 6 bits and one below them that both ends share, which make 7.
+    SixAndShared
+    /// 7 bits.
+    Seven
+    /// All 8.
+    Eight
+}
+
+/// The ends of one line, the bits below them and the step of each dot on it.
+@derive(Copy)
+priv struct BlockLine {
+    ends: [[u32; 4]; 2]
+    bits: [u32; 2]
+    steps: [u64; 16]
+    error: f32
+}
+
+/// The number of 8 bits that a card makes of a written end.
+priv fn expanded(form: EndForm, number: u32, bit: u32) -> u32 {
+    match form {
+        .SevenAndBit => number << 1 | bit
+        .SixAndShared => to_eight_bits(number << 1 | bit, 7)
+        .Seven => to_eight_bits(number, 7)
+        .Eight => number
+    }
+}
+
+/// The written number that comes closest to `wanted`.
+priv fn closest(form: EndForm, wanted: f32, bit: u32) -> u32 {
+    let (most, step): (u32, f32) = match form {
+        .SevenAndBit => (127, 2.0)
+        .SixAndShared => (63, 4.0)
+        .Seven => (127, 2.0)
+        .Eight => (255, 1.0)
+    }
+    let guess = std.f32.max(wanted / step, 0.0).to_u32()
+    let (best, off) = (0u32, 1000000.0f32)
+    for number in std.num.min(guess, most).saturating_sub(1)..std.num.min(guess + 2, most + 1) {
+        let far = std.f32.abs(expanded(form, number, bit).to_f32() - wanted)
+        if far < off {
+            best = number
+            off = far
+        }
+    }
+    best
+}
+
+/// The line through the dots that `which` names, for the numbers `from` to `to` of each, as close as it can
+/// be written. Numbers outside of that range do not count.
+priv fn fit(
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+    form: EndForm,
+    weights: [u32],
+) -> BlockLine {
+    let (start, end) = ends_along_axis(dots, which, from, to)
+    let best = quantized(dots, which, from, to, form, weights, start, end)
+    for _ in 0..REFITS {
+        let .Some((low, high)) = refitted(dots, which, from, to, weights, best.steps) else { break }
+        let next = quantized(dots, which, from, to, form, weights, low, high)
+        if next.error >= best.error { break }
+        best = next
+    }
+    best
+}
+
+/// The main axis of the dots, and how far they reach along it in both directions.
+priv fn ends_along_axis(
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+) -> ([f32; 4], [f32; 4]) {
+    let (mean, axis, _) = main_axis(dots, which, from, to, 8)
+    let (low, high) = (0.0f32, 0.0f32)
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 0 { continue }
+        let far = 0.0f32
+        for k in from..to { far += (dots[i][k] - mean[k]) * axis[k] }
+        low = std.f32.min(low, far)
+        high = std.f32.max(high, far)
+    }
+    let start: [f32; 4] = [0.0; 4]
+    let end: [f32; 4] = [0.0; 4]
+    for k in from..to {
+        start[k] = std.f32.max(std.f32.min(mean[k] + axis[k] * low, 255.0), 0.0)
+        end[k] = std.f32.max(std.f32.min(mean[k] + axis[k] * high, 255.0), 0.0)
+    }
+    (start, end)
+}
+
+/// The mean, the direction in which the dots spread the most, and how much they spread beside it.
+priv fn main_axis(
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+    rounds: u64,
+) -> ([f32; 4], [f32; 4], f32) {
+    let mean: [f32; 4] = [0.0; 4]
+    let count = 0.0f32
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 0 { continue }
+        count += 1.0
+        for k in from..to { mean[k] += dots[i][k] }
+    }
+    for k in from..to { mean[k] /= count }
+    let spread: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 0 { continue }
+        for a in from..to {
+            for b in from..to { spread[a][b] += (dots[i][a] - mean[a]) * (dots[i][b] - mean[b]) }
+        }
+    }
+    // The row of the widest number points near the axis, and multiplying turns it onto it.
+    let widest = from
+    let total = 0.0f32
+    for k in from..to {
+        total += spread[k][k]
+        if spread[k][k] > spread[widest][widest] { widest = k }
+    }
+    let axis = spread[widest]
+    let length = 0.0f32
+    for _ in 0..rounds {
+        let next: [f32; 4] = [0.0; 4]
+        for a in from..to {
+            for b in from..to { next[a] += spread[a][b] * axis[b] }
+        }
+        let square = 0.0f32
+        for k in from..to { square += next[k] * next[k] }
+        let long = std.f32.sqrt(square)
+        if long < 0.0001 { break }
+        for k in from..to { axis[k] = next[k] / long }
+        length = long
+    }
+    if length == 0.0 { return (mean, [0.0; 4], total) }
+    (mean, axis, std.f32.max(total - length, 0.0))
+}
+
+/// The ends as they can be written, with every way of rounding them, and the step of each dot.
+priv fn quantized(
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+    form: EndForm,
+    weights: [u32],
+    start: [f32; 4],
+    end: [f32; 4],
+) -> BlockLine {
+    let ways: u32 = match form {
+        .SevenAndBit => 4
+        .SixAndShared => 2
+        .Seven | .Eight => 1
+    }
+    let best = BlockLine { ends: [[0; 4]; 2], bits: [0, 0], steps: [0; 16], error: std.f32.MAX }
+    for way in 0..ways {
+        let bits: [u32; 2] = if form == .SixAndShared { [way, way] } else { [way & 1, way >> 1] }
+        let line = BlockLine { ends: [[0; 4]; 2], bits, steps: [0; 16], error: 0.0 }
+        let full: [[u32; 4]; 2] = [[0; 4]; 2]
+        for k in from..to {
+            line.ends[0][k] = closest(form, start[k], bits[0])
+            line.ends[1][k] = closest(form, end[k], bits[1])
+            full[0][k] = expanded(form, line.ends[0][k], bits[0])
+            full[1][k] = expanded(form, line.ends[1][k], bits[1])
+        }
+        nearest_steps(mut line, dots, which, from, to, full, weights)
+        if line.error < best.error { best = line }
+    }
+    best
+}
+
+/// For each dot the step whose colour is closest to it.
+priv fn nearest_steps(
+    mut line: BlockLine,
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+    full: [[u32; 4]; 2],
+    weights: [u32],
+) {
+    let colours: [[f32; 4]; 16] = [[0.0; 4]; 16]
+    for step in 0..weights.len() {
+        let far = weights[step]
+        for k in from..to {
+            colours[step][k] = ((full[0][k] * (64 - far) + full[1][k] * far + 32) >> 6).to_f32()
+        }
+    }
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 0 { continue }
+        let off = std.f32.MAX
+        for step in 0..weights.len() {
+            let square = 0.0f32
+            for k in from..to {
+                let far = colours[step][k] - dots[i][k]
+                square += far * far
+            }
+            if square < off {
+                off = square
+                line.steps[i] = step
+            }
+        }
+        line.error += off
+    }
+}
+
+/// The ends that fit these steps with the least squared error.
+priv fn refitted(
+    dots: [[f32; 4]; 16],
+    which: u32,
+    from: u64,
+    to: u64,
+    weights: [u32],
+    steps: [u64; 16],
+) -> Option<([f32; 4], [f32; 4])> {
+    let (aa, ab, bb) = (0.0f32, 0.0f32, 0.0f32)
+    let x: [f32; 4] = [0.0; 4]
+    let y: [f32; 4] = [0.0; 4]
+    for i in 0..16u64 {
+        if which >> i.to_u32() & 1 == 0 { continue }
+        let far = weights[steps[i]].to_f32() / 64.0
+        let near = 1.0 - far
+        aa += near * near
+        ab += near * far
+        bb += far * far
+        for k in from..to {
+            x[k] += near * dots[i][k]
+            y[k] += far * dots[i][k]
+        }
+    }
+    let det = aa * bb - ab * ab
+    if det < 0.001 { return .None }
+    let start: [f32; 4] = [0.0; 4]
+    let end: [f32; 4] = [0.0; 4]
+    for k in from..to {
+        start[k] = std.f32.max(std.f32.min((bb * x[k] - ab * y[k]) / det, 255.0), 0.0)
+        end[k] = std.f32.max(std.f32.min((aa * y[k] - ab * x[k]) / det, 255.0), 0.0)
+    }
+    .Some((start, end))
+}

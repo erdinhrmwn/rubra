@@ -378,6 +378,25 @@ The middle of three runs of `rubra bench models` on 29 December 2026, on one thr
 
 Standing a figure, going through states, holding, bending a mesh again and reaching ask for no memory. Reading files and going through states were not measured.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`model.blood`](model.blood): what was in one file, and how it is read.
+2. [`mesh.blood`](mesh.blood): the surface of a thing, as corners and triangles.
+3. [`figure.blood`](figure.blood): the tree of places and the bones of a model.
+4. [`glb/read.blood`](glb/read.blood): how a glTF file becomes all of these.
+5. [`player.blood`](player.blood): how its movements are played and faded.
+
+The folders:
+
+- [`glb/`](glb/) and [`obj/`](obj/): reading the two formats of models.
+- [`packed/`](packed/): meshes in fewer bytes.
+- [`pictures/`](pictures/): pictures that a card reads as they are, read and written.
+- [`detail/`](detail/): simpler versions of a mesh for far away.
+- [`reaching/`](reaching/): arms and heads that reach for places, and things held.
+- [`states/`](states/): movements as states of a figure.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md) of Rubra, for `Placing`. Of Blood's own packages: `math`.
