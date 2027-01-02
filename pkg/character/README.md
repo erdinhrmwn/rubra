@@ -145,6 +145,15 @@ world.add(child, build.body_at(math.Vec3.ZERO))
 About 1.9 microseconds for each of 1,000 people in a step of `walk`, and 0.1 for `gait`, on a floor with 400 low blocks. It is the middle of three runs of `rubra bench models` on 29 December
 2026 on a MacBook with an M5, with Blood 0.0.26. The step of the world comes on top. No rival was measured beside it.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`walker.blood`](walker.blood): what is kept of somebody who walks, and what a game tells them.
+2. [`walk.blood`](walk.blood): one step of everyone who walks.
+3. [`around.blood`](around.blood): what they find around them.
+4. [`gait.blood`](gait.blood): what their legs are to show.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md) and [`rubra.physics`](../physics/README.md), and `math` of Blood's own packages.
