@@ -71,6 +71,7 @@ A function of more than 60 lines is divided into steps, but for these:
 | `hold_wheel` in `physics` | the forces on one wheel, each from the one before |
 | `patch_of` in `physics2d` | most of it says what each field of a new patch is |
 | `widest_edges` in `physics` | one loop over all pairs of edges, which is on the way of every two hulls that touch |
+| `Finder.find` in `nav` | one search, from where it begins to the way that it writes |
 | `Effect.pass` in `draw2d` | one branch for each effect, which gives its numbers |
 | `plural_form` in `ui` | one branch for each rule of a language |
 

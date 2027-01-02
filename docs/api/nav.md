@@ -266,22 +266,6 @@ pub fn Map.each_rect(map: Map, visit: ([math.Vec3; 4], u8) -> ())
 
 Shows every rectangle for drawing: its four corners in order, and its kind.
 
-## Map.height_at
-
-```blood
-pub fn Map.height_at(map: Map, place: math.Vec3) -> Option<f32>
-```
-
-How high the floor is under or over a place, the one closest to its height. Nothing where nobody can walk.
-
-## Map.nearest
-
-```blood
-pub fn Map.nearest(map: Map, place: math.Vec3) -> Option<math.Vec3>
-```
-
-The closest place on the map. Nothing when there is nowhere to walk.
-
 ## Map.set_kind
 
 ```blood
@@ -306,6 +290,22 @@ pub fn Map.unblock(mut map: Map, area: math.Aabb)
 ```
 
 Opens what `block` closed.
+
+## Map.height_at
+
+```blood
+pub fn Map.height_at(map: Map, place: math.Vec3) -> Option<f32>
+```
+
+How high the floor is under or over a place, the one closest to its height. Nothing where nobody can walk.
+
+## Map.nearest
+
+```blood
+pub fn Map.nearest(map: Map, place: math.Vec3) -> Option<math.Vec3>
+```
+
+The closest place on the map. Nothing when there is nowhere to walk.
 
 ## Part
 

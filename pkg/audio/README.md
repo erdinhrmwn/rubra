@@ -216,6 +216,23 @@ Music that is read as it plays, for a minute with two sides at 48,000 samples a 
 
 A loop with a crossfade of 5 seconds takes up to 9 milliseconds to make.
 
+## Where to begin reading
+
+For those who read the code of this package. This is the way of a sound from its file to the loudspeaker:
+
+1. [`mixer.blood`](mixer.blood): what a game tells its sounds.
+2. [`playing/clips.blood`](playing/clips.blood) and [`playing/streams.blood`](playing/streams.blood): a file is read into memory as a whole, or while it plays.
+3. [`playing/core.blood`](playing/core.blood): all that plays is mixed into one stream, block by block.
+4. [`playing/strips.blood`](playing/strips.blood): what each sound goes through on the way.
+5. [`playing/rings.blood`](playing/rings.blood): from the thread that mixes to the loudspeaker.
+
+The folders:
+
+- [`playing/`](playing/): voices, music, places, and the mixing itself.
+- [`effects/`](effects/): filters, echoes and rooms, and one bus that steps back for another.
+- [`files/`](files/): what all formats share, with WAV and QOA.
+- [`flac/`](flac/), [`mp3/`](mp3/) and [`ogg/`](ogg/): one format each.
+
 ## What it needs
 
 No other package of Rubra. Of Blood's own packages: `math`. Its `flac` is as fast as the reader here and reads the same files, but only as a whole or in pieces whose ends are known. Music

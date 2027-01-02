@@ -129,6 +129,21 @@ priv fn take_in(mut map: rubra.nav.Map, points: [math.Vec3], triangles: [u32]) f
 - Inside of a closed solid that reaches below the ground there is floor, which nobody can get to from outside.
 - Everything goes from one thread.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`making/map.blood`](making/map.blood): where one can walk, and how it is made from triangles.
+2. [`ways.blood`](ways.blood): a way over a map.
+3. [`corners.blood`](corners.blood): how its corners are cut.
+4. [`walking/crowd.blood`](walking/crowd.blood): people who walk their ways and keep clear of each other.
+
+The folders:
+
+- [`making/`](making/): the three steps to a map (`building`, `floors`, `rects`), maps in parts, and what a game changes on a map.
+- [`cells/`](cells/): worlds of square cells, and one map of ways for many walkers.
+- [`walking/`](walking/): crowds, flocks and steering.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md).
