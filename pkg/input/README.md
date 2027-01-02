@@ -172,6 +172,14 @@ has no touch screen.
 An hour at 120 frames a second takes 1.8 MB in a recording when somebody plays with keys and mouse, and 4.1 MB with two sticks that move half of the time. Most of the first is how long each frame took. More than 128 MB before they are packed
 are not recorded, which is more than half a day.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`input.blood`](input.blood): what the player did since the last frame, and what is held down.
+2. [`controls.blood`](controls.blood): what a player wants to do, in place of the keys for it.
+3. [`replays.blood`](replays.blood): input that is written down and played again.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md). Of Blood's own packages: `math`.

@@ -325,6 +325,15 @@ developer.end(mut window.sheet)
 
 Not measured yet. While a game is played, its menus ask for no memory.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`play.blood`](play.blood): the menus around a game.
+2. [`pages.blood`](pages.blood): the ready pages of these menus.
+3. [`assets.blood`](assets.blood): what a game loads, each by its name.
+4. [`levels.blood`](levels.blood): levels that are read again while the game runs.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.ui`](../ui/README.md), [`rubra.saves`](../saves/README.md), [`rubra.audio`](../audio/README.md), [`rubra.draw`](../draw/README.md),

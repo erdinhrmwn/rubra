@@ -211,6 +211,14 @@ Set any of these at any time. Lengths are metres and angles radians.
   centimetres that the camera keeps from a wall.
 - It reads the right stick only of the gamepad that `look` is told, the first one without that.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`camera.blood`](camera.blood): where the player sees from.
+2. [`walls.blood`](walls.blood): keeping it out of walls.
+3. [`view.blood`](view.blood): what it sees, and which way is ahead.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md), [`rubra.physics`](../physics/README.md) for the walls, and [`rubra.draw`](../draw/README.md) for `Eye`. Of Blood's own packages: `math`.

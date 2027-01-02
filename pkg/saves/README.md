@@ -187,6 +187,14 @@ priv fn keep_coins(taken: Vec<str>) needs { rubra.core.Files } fails { rubra.sav
 
 Not measured yet.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`saves.blood`](saves.blood): what a game remembers as bytes, and codes to share.
+2. [`body.blood`](body.blood): what saves and codes are made of.
+3. [`slots.blood`](slots.blood): saved games by their name.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md).
