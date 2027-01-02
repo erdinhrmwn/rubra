@@ -152,27 +152,33 @@ priv fn model_ready(bytes: [u8], own: Settings) -> std.Result<Vec<u8>, str> {
     let meanings = meanings_of(model)
 
     let new_views: Map<u64, Vec<u8>> = Map.new()
+    let changed = match pack_pictures(mut images, views, parts.bin, meanings, own, mut new_views) {
+        .Ok(changed) => changed
+        .Err(why) => return .Err(why.clone())
+    }
+    if !changed { return .Ok(bytes.to_vec()) }
+    .Ok(written_again(description, images, views, parts, new_views))
+}
+
+/// Packs each picture that a material uses. Those in the numbers of a GLB go into `new_views`, and those
+/// written into the description are changed in `images`. Says whether any was packed.
+priv fn pack_pictures(
+    mut images: Vec<std.json.Value>,
+    views: Vec<std.json.Value>,
+    bin: [u8],
+    meanings: Map<u64, rubra.model.PictureMeaning>,
+    own: Settings,
+    mut new_views: Map<u64, Vec<u8>>,
+) -> std.Result<bool, str> {
     let changed = false
     for i in 0..images.len() {
         let .Some(meaning) = meanings.lookup(i) else { continue }
         let image = images[i].clone()
         let view = number_in(image, "bufferView")
-        let address = address_of(image)
-        let inside = if view is .Some(at) {
-            let .Some(one) = views.get_cloned(at) else { continue }
-            let from = number_in(one, "byteOffset") ?? 0
-            let long = number_in(one, "byteLength") ?? 0
-            if from > parts.bin.len() || long > parts.bin.len() - from { continue }
-            parts.bin[from..from + long].to_vec()
-        } else if address.starts_with(DATA_ADDRESS) && address.contains(IN_BASE64) {
-            let at = address.find(IN_BASE64) ?? 0
-            let text: str = address[at + IN_BASE64.len()..]
-            match try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) {
-                .Ok(one) => move one
-                .Err(_) => return .Err("a picture written into the file is damaged")
-            }
-        } else {
-            continue
+        let inside = match picture_inside(image, views, bin) {
+            .Ok(.Some(one)) => move one
+            .Ok(.None) => continue
+            .Err(why) => return .Err(why.clone())
         }
         let packed = picture_ready(inside, own, meaning)?
         let typed = with_field(image, "mimeType", .Str(PACKED_TYPE.clone()))
@@ -185,8 +191,41 @@ priv fn model_ready(bytes: [u8], own: Settings) -> std.Result<Vec<u8>, str> {
         }
         changed = true
     }
-    if !changed { return .Ok(bytes.to_vec()) }
+    .Ok(changed)
+}
 
+/// The bytes of a picture that lies in the model itself. Nothing for one in a file beside it, or whose place
+/// in the numbers is not there.
+priv fn picture_inside(
+    image: std.json.Value,
+    views: Vec<std.json.Value>,
+    bin: [u8],
+) -> std.Result<Option<Vec<u8>>, str> {
+    if number_in(image, "bufferView") is .Some(at) {
+        let .Some(one) = views.get_cloned(at) else { return .Ok(.None) }
+        let from = number_in(one, "byteOffset") ?? 0
+        let long = number_in(one, "byteLength") ?? 0
+        if from > bin.len() || long > bin.len() - from { return .Ok(.None) }
+        return .Ok(.Some(bin[from..from + long].to_vec()))
+    }
+    let address = address_of(image)
+    if !address.starts_with(DATA_ADDRESS) || !address.contains(IN_BASE64) { return .Ok(.None) }
+    let at = address.find(IN_BASE64) ?? 0
+    let text: str = address[at + IN_BASE64.len()..]
+    match try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) {
+        .Ok(one) => .Ok(.Some(move one))
+        .Err(_) => .Err("a picture written into the file is damaged")
+    }
+}
+
+/// The file with the packed pictures in it.
+priv fn written_again(
+    description: std.json.Value,
+    images: [std.json.Value],
+    views: [std.json.Value],
+    parts: Parts,
+    new_views: Map<u64, Vec<u8>>,
+) -> Vec<u8> {
     let out = with_field(description, "images", list_value(images))
     let bin: Vec<u8> = []
     if parts.is_glb && !parts.bin.is_empty() {
@@ -199,7 +238,7 @@ priv fn model_ready(bytes: [u8], own: Settings) -> std.Result<Vec<u8>, str> {
         }
     }
     let json = std.bytes.of_str(out.encode())
-    .Ok(if parts.is_glb { glb_of(json, bin) } else { json })
+    if parts.is_glb { glb_of(json, bin) } else { json }
 }
 
 /// Puts all views one after another into `bin`, with the new bytes of those that were replaced.

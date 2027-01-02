@@ -45,6 +45,48 @@ priv fn make_ready(
     let old = noted_in(out)
     let noted: Map<str, str> = Map.new()
     let wanted: Set<str> = Set.new<str>()
+    let due = due_files(
+        place,
+        out,
+        only_foreign,
+        all,
+        settings,
+        meanings,
+        old,
+        mut noted,
+        mut wanted,
+        mut report,
+    )?
+
+    let from = 0u64
+    while from < due.len() {
+        let to = std.num.min(from + AT_ONCE, due.len())
+        make_some(place, out, due[from..to], mut noted, mut report)?
+        from = to
+    }
+    if !only_foreign {
+        pack_together(place, out, all, settings, meanings, old, mut noted, mut wanted, mut report)?
+    }
+    report.removed = remove_others(out, wanted)?
+    note_down(out, noted)?
+    say_done(out, report)
+    report
+}
+
+/// Goes through the sources, and returns those whose ready file is not there or is of something else. What is
+/// wanted in the end is put into `wanted`, and what stays as it was into `noted`.
+priv fn due_files(
+    place: str,
+    out: str,
+    only_foreign: bool,
+    all: Vec<str>,
+    settings: Map<str, Settings>,
+    meanings: Map<str, rubra.model.PictureMeaning>,
+    old: Map<str, str>,
+    mut noted: Map<str, str>,
+    mut wanted: Set<str>,
+    mut report: Report,
+) -> Vec<Due> needs { std.sys.Fs } fails { Stop } {
     let due: Vec<Due> = []
     for source in all {
         if is_settings(source, all) { continue }
@@ -74,27 +116,31 @@ priv fn make_ready(
         }
         due.push(Due { source: source.clone(), name, key, own, meaning, sort })
     }
+    due
+}
 
-    let from = 0u64
-    while from < due.len() {
-        let to = std.num.min(from + AT_ONCE, due.len())
-        make_some(place, out, due[from..to], mut noted, mut report)?
-        from = to
+/// Packs the small flat pictures into large ones, unless the game does that itself.
+priv fn pack_together(
+    place: str,
+    out: str,
+    all: Vec<str>,
+    settings: Map<str, Settings>,
+    meanings: Map<str, rubra.model.PictureMeaning>,
+    old: Map<str, str>,
+    mut noted: Map<str, str>,
+    mut wanted: Set<str>,
+    mut report: Report,
+) needs { std.sys.Host, std.tasks.Tasks } fails { Stop } {
+    if all.contains(ATLAS_LIST) {
+        report.told.push("$ATLAS_LIST: the game has one of its own, so no pictures are packed together")
+        return
     }
-    if !only_foreign {
-        if all.contains(ATLAS_LIST) {
-            report.told.push("$ATLAS_LIST: the game has one of its own, so no pictures are packed together")
-        } else if all.find({ name => is_sheet_name(name) }) is .Some(taken) {
-            report.told.push("$taken: has the name of a sheet, so no pictures are packed together")
-        } else {
-            let candidates = atlas_candidates(place, all, settings, meanings)
-            for name in make_atlas(out, candidates, old, mut noted)? { wanted.insert(name.clone()) }
-        }
+    if all.find({ name => is_sheet_name(name) }) is .Some(taken) {
+        report.told.push("$taken: has the name of a sheet, so no pictures are packed together")
+        return
     }
-    report.removed = remove_others(out, wanted)?
-    note_down(out, noted)?
-    say_done(out, report)
-    report
+    let candidates = atlas_candidates(place, all, settings, meanings)
+    for name in make_atlas(out, candidates, old, mut noted)? { wanted.insert(name.clone()) }
 }
 
 /// A file that has to be made.
@@ -136,17 +182,7 @@ priv fn make_some(
     let jobs: Vec<Job> = []
     for one in due {
         let path = "$place/${one.source}"
-        let bytes = if one.sort == .Foreign {
-            match try through_blender(path, one.own) {
-                .Ok(glb) => move glb
-                .Err(why) => {
-                    report.told.push("${one.source}: ${why.why}")
-                    continue
-                }
-            }
-        } else {
-            std.sys.Fs.read(path) catch { _ => fail Stop { why: "cannot read $path" } }
-        }
+        let .Some(bytes) = source_bytes(path, one, mut report)? else { continue }
         let size = std.sys.Fs.stat(path) catch { _ => fail Stop { why: "cannot look at $path" } }
         jobs.push(Job {
             source: one.source.clone()
@@ -173,6 +209,26 @@ priv fn make_some(
             report.after += result.bytes.len()
         } else {
             report.told.push("${result.source}: ${result.why}")
+        }
+    }
+}
+
+/// The bytes to make a file from, which of what no game reads come from Blender. Nothing when Blender could
+/// not, which is noted.
+priv fn source_bytes(
+    path: str,
+    one: Due,
+    mut report: Report,
+) -> Option<Vec<u8>> needs { std.sys.Host } fails { Stop } {
+    if one.sort != .Foreign {
+        let bytes = std.sys.Fs.read(path) catch { _ => fail Stop { why: "cannot read $path" } }
+        return .Some(move bytes)
+    }
+    match try through_blender(path, one.own) {
+        .Ok(glb) => .Some(move glb)
+        .Err(why) => {
+            report.told.push("${one.source}: ${why.why}")
+            .None
         }
     }
 }

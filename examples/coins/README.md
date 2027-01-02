@@ -31,6 +31,11 @@ A code is a short text such as `coins-…`. In it are the number of the meadow, 
 - It comes from a stranger. Whatever is no code, is damaged or too long is refused with a sentence, and the game goes on as it was.
 - A time can be made up. The game says so nowhere, and gives nothing for it.
 
+## Where to begin reading
+
+Nearly all is in [`main.blood`](main.blood), from top to bottom: what is remembered between two frames, the loop of the window, how a meadow begins, one frame, and at the end the drawing. Begin with `main`, which says what is
+called in which order. [`main_tests.blood`](main_tests.blood) plays it without a window.
+
 ## What it proves
 
 | Part of the game | Lines of [PARITY.md](../../PARITY.md) |

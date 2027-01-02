@@ -76,8 +76,24 @@ A function of more than 60 lines is divided into steps, but for these:
 | `Finder.find` in `nav` | one search, from where it begins to the way that it writes |
 | `Effect.pass` in `draw2d` | one branch for each effect, which gives its numbers |
 | `plural_form` in `ui` | one branch for each rule of a language |
+| `hall` in `bench` | one scene, thing by thing |
+| `tabs_of` in `tools` | one entry for each tab of bars on the first page |
 
 A file over 400 lines stays whole when it is one table: `draw2d/fonts/unicode/joined_marks.blood`.
+
+## The command
+
+`tools/` is `rubra` itself. [`main.blood`](../tools/main.blood) says what it can be asked, and each subject has a file or a folder.
+
+| Where | What is done there |
+|---|---|
+| `main.blood` | the commands and their options, and `check` |
+| `programs.blood` | running other programs, and reading and writing files |
+| `api.blood`, `pages.blood`, `parity.blood`, `style.blood` | what `check` holds the repository to: `docs/api`, the code of the pages, PARITY.md, and the layout of files |
+| `games.blood`, `starters.blood`, `share.blood` | beginning a game, playing it, and giving it to others |
+| `ready/` | making the files of a game ready, begin at `ready.blood` |
+| `site/` | the website, begin at `site.blood` |
+| `web/` | games as pages for browsers, and a Chrome without a window, begin at `web.blood` |
 
 ## One package cannot hand on another
 

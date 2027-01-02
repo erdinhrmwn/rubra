@@ -71,6 +71,8 @@ which and in what line, and goes on with the last good one. The field is 14 metr
 | [`main.blood`](main.blood) | The window of the Mac |
 | `rules_tests.blood`, `breakout_tests.blood` | Somebody who plays: by the rules alone, and in a window that nobody sees |
 
+Read [`rules.blood`](rules.blood) first, where `new_field` builds a level and `go_on` is one step of the game. Then `frame` in [`breakout.blood`](breakout.blood), and last [`seen.blood`](seen.blood), which only draws.
+
 **Bricks are things from prefabs, and not tiles.** Each has points, hits and a colour of its own, is found by its entity when the ball meets it, and may turn or go somewhere. All tiles of a map are one body, so a tile that breaks would make
 the ground of the whole map anew, and the ball would not know which one it met.
 

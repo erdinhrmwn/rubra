@@ -45,7 +45,9 @@ What a scene needs is let go of when the next one begins. A test goes through al
 | File | |
 |---|---|
 | `tour.blood` | Which scene is shown, what all of them share, and what they are called |
-| `falling_things.blood` | What falls, swings, drives and walks |
+| `words.blood` | What each scene is called, and what is written over it |
+| `falling_things.blood` | What falls, swings and hangs |
+| `on_the_move.blood` | The car, people who walk, and the crowd |
 | `light.blood` | Light, and what it falls on |
 | `land.blood` | The wide land, and the village under its weather |
 | `flat_things.blood` | Flat pictures, menus, sound and loading |
@@ -54,6 +56,14 @@ What a scene needs is let go of when the next one begins. A test goes through al
 | `models/hero.glb` | The figure from [Collect the Balls](../balls/README.md) |
 
 Each scene has a function that begins it, and where it needs them one that lets a frame pass and one that draws. To add one, give it a name in `Scene` and in `SCENES`, and write those.
+
+## Where to begin reading
+
+1. [`main.blood`](main.blood) opens the window and goes round its loop.
+2. [`tour.blood`](tour.blood) holds what all scenes share: `Tour.go_to` begins a scene, `Tour.frame` lets a frame pass and `Tour.draw` draws it.
+3. [`falling_things.blood`](falling_things.blood) begins with Stacks, the shortest scene: ground, boxes and a place to look at.
+
+Then read the file of whichever scene you want to see the code of. [`tour_tests.blood`](tour_tests.blood) plays all of them without a window.
 
 ## In a browser
 

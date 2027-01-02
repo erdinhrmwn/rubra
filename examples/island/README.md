@@ -16,6 +16,13 @@ Hills and woods, a shore with rocks, a road across and one around, and a village
 The land, the woods, the roads and the coins are made from numbers, square by square, and the village is a level in [levels/village](levels/village). A day passes in ten minutes. The game is kept every ten seconds and when it is left:
 which coins were taken, and what lies elsewhere. A part of the save that cannot be read is told on the screen and left as it is: the rest is played and saved.
 
+## Where to begin reading
+
+1. [`land.blood`](land.blood) says how high the island is and what grows where, as plain numbers.
+2. [`squares.blood`](squares.blood) puts trees, rocks, roads and coins into each square of it.
+3. [`game.blood`](game.blood) is the game: `Island.new` sets it up and `Island.frame` is one step.
+4. [`main.blood`](main.blood) opens the window, and [`measure.blood`](measure.blood) crosses the island without one.
+
 ## How it is measured
 
 `rubra measure island` crosses it from end to end without a window, on a canvas of 1920 by 1200 dots, once running and three times driving. It counts every frame with its steps, laying out and waiting for the card, three times over, and then once more as a program that was just built, whose shaders Metal has not seen.

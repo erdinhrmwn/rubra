@@ -19,6 +19,18 @@ No game is said to be possible before 6a, even when all of its parts are there: 
 | [A tour](tour/README.md) (done) | One scene for each thing that Rubra can do, twenty-three in all: `show.features` | 8c |
 | [The island](island/README.md) (done) | Walk and drive over 2 by 2 km, through day and night, without a loading screen: `better.large` | 18 |
 
+## In which order to read them
+
+Each needs a little more than the one before.
+
+1. [The smallest ones](smallest): `picture`, `window`, `physics` and `flat`, each in one short file.
+2. [Coins](coins/README.md): a whole game in one file.
+3. [Collect the Balls](balls/README.md): the same kind of game with rules, levels and menus apart.
+4. [Breakout](breakout/README.md): a flat game.
+5. [Shooting range](range/README.md): first person, and a round that can be watched again.
+6. [A tour](tour/README.md): one scene for each thing that Rubra can do. Read only those that you are after.
+7. [The island](island/README.md): a large world that comes and goes around whoever walks.
+
 ## Flat games
 
 | | What one does | What it shows | From stage |

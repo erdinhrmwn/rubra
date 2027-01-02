@@ -50,6 +50,14 @@ The game exists already, made without Rubra. Here it is made anew, with the same
 
 What a level has to have is asked for once, when it is read: a thing `hero` that is a walker, at least one ball, and `seconds`. Without one of them the message says which, and in which file.
 
+## Where to begin reading
+
+1. [`levels/meadow.toml`](levels/meadow.toml) is the first level, in words that the game reads.
+2. [`rules.blood`](rules.blood) is the game itself: `Round.new` starts a level and `Round.advance` lets it go on.
+3. [`balls.blood`](balls.blood) puts levels, pages, sounds and words around the rules, and [`main.blood`](main.blood) gives it a window.
+
+[`rules_tests.blood`](rules_tests.blood) shows how somebody made of code plays the levels.
+
 ## What it proves
 
 Each part stands for lines of [PARITY.md](../../PARITY.md). When the game needs a detour around one of them, the package is changed and not the game.

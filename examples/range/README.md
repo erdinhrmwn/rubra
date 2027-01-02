@@ -43,6 +43,8 @@ At the end "Watch again" plays the whole round again from its recording, with th
 | `main.blood` | The window of the Mac |
 | `levels/range.toml` | The yard, in [the format of Rubra](../../docs/levels.md). Saved while the game runs, the round begins anew in it |
 
+Read [`rules.blood`](rules.blood) first, where `Round.new` sets up the yard and `Round.frame` is one step of a round. Then `Game.frame` in [`range.blood`](range.blood), and last [`seen.blood`](seen.blood), which only draws.
+
 **What is recorded** are not the keys of the player but the orders that came of them: walk, look, shoot, aim, load, as an `Input` of the game's own. So it does not matter which keys somebody has chosen, which menu was open meanwhile, or how fast
 their mouse is.
 
