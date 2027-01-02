@@ -479,6 +479,23 @@ A stage needs no window. A test calls `step`, or `advance` with any time, and lo
 
 Not measured yet. A frame that goes on as before asks for no memory.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`stage.blood`](stage.blood): what a stage keeps, and how things come onto it and leave it.
+2. [`steps.blood`](steps.blood): what happens in one step.
+3. [`looks.blood`](looks.blood): how things look, and how all of them are drawn.
+4. [`figures/figures.blood`](figures/figures.blood): models that move.
+5. [`levels/levels.blood`](levels/levels.blood): how a level becomes things on a stage.
+6. [`region/region.blood`](region/region.blood): a large world that comes and goes.
+
+The folders:
+
+- [`figures/`](figures/): figures of bones, and those who walk, fall or hold something.
+- [`levels/`](levels/): reading a level, and building it.
+- [`region/`](region/): the squares of a large world, and the people in it.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.physics`](../physics/README.md), [`rubra.character`](../character/README.md), [`rubra.camera`](../camera/README.md), [`rubra.draw`](../draw/README.md) and
