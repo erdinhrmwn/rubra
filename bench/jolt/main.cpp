@@ -86,6 +86,8 @@ public:
 struct Thing {
 	int kind;
 	Vec3 at, size;
+	// Around this line, by as many radians as it is long.
+	Vec3 turn = Vec3::sZero();
 	bool IsWall() const { return kind == 0 || kind == 7 || kind == 8 || kind == 9; }
 };
 
@@ -158,6 +160,8 @@ static BodyID add(BodyInterface &bodies, std::vector<BodyID> *loose, const Thing
 	ObjectLayer layer = loose ? Layers::LOOSE : Layers::FIXED;
 	// The third number of a capsule is how far it is turned around z.
 	Quat turned = thing.kind == 3 ? Quat::sRotation(Vec3::sAxisZ(), thing.size.GetZ()) : Quat::sIdentity();
+	float angle = thing.turn.Length();
+	if (angle > 0.0f) turned = Quat::sRotation(thing.turn / angle, angle);
 	BodyCreationSettings body(shape->Create().Get(), thing.at, turned, kind, layer);
 	body.mCollisionGroup = group;
 	body.mFriction = FRICTION;
@@ -236,7 +240,13 @@ int main(int count, char **words)
 	std::ifstream scene(words[only_rays ? 2 : 1]);
 	std::vector<Thing> things;
 	int kind;
+	// A line of kind 16 says how the thing after it is turned.
+	Vec3 next_turn = Vec3::sZero();
 	for (float x, y, z, a, b, c; scene >> kind >> x >> y >> z >> a >> b >> c;) {
+		if (kind == 16) {
+			next_turn = Vec3(x, y, z);
+			continue;
+		}
 		if (kind == 10) {
 			stone_corners.push_back(Vec3(x, y, z));
 			continue;
@@ -257,7 +267,8 @@ int main(int count, char **words)
 			std::fprintf(stderr, "%d is a kind that is not known\n", kind);
 			return 1;
 		}
-		things.push_back({kind, Vec3(x, y, z), Vec3(a, b, c)});
+		things.push_back({kind, Vec3(x, y, z), Vec3(a, b, c), next_turn});
+		next_turn = Vec3::sZero();
 	}
 	if (things.empty()) {
 		std::fprintf(stderr, "nothing in %s\n", words[only_rays ? 2 : 1]);

@@ -26,6 +26,8 @@ struct Forms {
     /// The heights of hills, a metre apart and across along x first.
     heights: Vec<f32>,
     joints: Vec<Thing>,
+    /// How each thing is turned at the beginning, in the order of the things.
+    turns: Vec<Vector>,
 }
 
 /// Takes the lines that say what stones and hammers look like out of a scene.
@@ -39,8 +41,19 @@ fn split_scene(lines: Vec<Thing>) -> (Forms, Vec<Thing>) {
         .collect();
     let heights = lines.iter().filter(|t| t[0] == 12.0).map(|t| t[2]).collect();
     let joints = lines.iter().filter(|t| is_joint(t)).copied().collect();
+    // A line `16` says how the thing after it is turned.
+    let mut turns = Vec::new();
+    let mut next = Vector::ZERO;
+    for line in &lines {
+        if line[0] == 16.0 {
+            next = place(line);
+        } else if line[0] < 10.0 {
+            turns.push(next);
+            next = Vector::ZERO;
+        }
+    }
     let things = lines.into_iter().filter(|t| t[0] < 10.0).collect();
-    (Forms { corners, boxes, heights, joints }, things)
+    (Forms { corners, boxes, heights, joints, turns }, things)
 }
 
 fn is_wall(thing: &Thing) -> bool {
@@ -48,7 +61,7 @@ fn is_wall(thing: &Thing) -> bool {
 }
 
 fn is_joint(thing: &Thing) -> bool {
-    thing[0] >= 13.0
+    (13.0..=15.0).contains(&thing[0])
 }
 
 fn is_land(thing: &Thing) -> bool {
@@ -180,7 +193,7 @@ fn build(things: &[Thing], forms: &Forms) -> (PhysicsWorld, Vec<RigidBodyHandle>
             let body = world.bodies.insert(
                 RigidBodyBuilder::dynamic()
                     .translation(Vector::new(p[1], p[2], p[3]))
-                    .rotation(Vector::new(0.0, 0.0, turned))
+                    .rotation(Vector::new(0.0, 0.0, turned) + forms.turns[number])
                     .can_sleep(false),
             );
             handles[number] = body;

@@ -423,4 +423,6 @@ The folders:
 
 ## What is missing
 
-No feature that is planned. Large heaps that fall over are still slower than in the fastest rival, which is for stage 20.
+No feature that is planned. A tall column of loose boxes slowly leans and falls where it should stand, as the springs of contacts are too soft for so
+much weight above them: of 100 columns of 20 that are dropped, fewer than 10 still stand after 11 seconds. A tower of thousands of loose boxes comes
+down for the same reason.

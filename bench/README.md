@@ -19,6 +19,9 @@ or lower than in the rival, when one went aside more than 1 cm further than the 
 grows in the second half. How far apart a box is in both is shown and does not count, as a stack may lean either way. Only the pyramid of 210 cylinders
 goes further than those 5 cm: 9.1 cm after a minute, and in Rapier 19.8.
 
+It also drops 100 columns of 20 loose boxes and counts those that still stand after 11 seconds, and fails when that is more than five fewer than in the rival. **It fails there now:** in Rubra
+most of them lean more and more until they fall, as the springs of its contacts are too soft for so much weight above them.
+
 | Rival | What is measured | Where |
 |---|---|---|
 | Rapier 0.36.1 | physics, joints and rays | `rapier/`, a program in Rust |
@@ -35,6 +38,9 @@ rounds, and of five for physics, threads and both kinds of pictures, where times
 
 **Rubble** is the scene `4000 boxes that fall over`: made as the heap of 1,000 is, with 40 layers. It leans and falls while the clock runs, so that most of what touches has gaps
 and keeps changing. It was added because no other scene shows that, and its times are in the table of [ROADMAP.md](../ROADMAP.md).
+Its times compare two different things, though: in Rubra the tower is down after 5 to 8 seconds, and in Rapier it still stands at its full height after 11. So there is a second scene, `4000 tipped
+boxes that fall`, in which each box begins turned, the same way for every engine, and the heap falls in all. Its boxes begin further apart, so that no two begin inside each other.
+It has no times yet.
 
 **What is not:** how often an engine goes over its contacts. Each keeps what it comes with. Jolt is shown a second time with each step in two parts, as its tall towers fall otherwise. They
 also fell with its own damping, with sharp edges and, from 40 boxes on, with four times as many rounds. So the last column counts as much as the
