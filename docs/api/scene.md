@@ -199,20 +199,6 @@ pub fn Stage.seen_from(stage: Stage, entity: rubra.core.Entity, place: math.Vec3
 
 A place in the world as seen from the model of a thing, for `edit_pose`. Nothing when it is not there.
 
-## Shot
-
-```blood
-@derive(Copy)
-pub struct Shot {
-    /// With the thing itself in `entity`, also when a limb was met.
-    pub hit: rubra.physics.Hit
-    /// Its number in `Stage.limbs`, when the thing has any.
-    pub limb: Option<u64>
-}
-```
-
-What `Stage.shoot` met.
-
 ## Stage.give_limbs
 
 ```blood
@@ -299,22 +285,6 @@ pub fn Stage.has_fallen(stage: Stage, entity: rubra.core.Entity) -> bool
 ```
 
 Whether somebody lies there, or is still falling.
-
-## Stage.shoot
-
-```blood
-pub fn Stage.shoot(
-    mut stage: Stage,
-    from: math.Vec3,
-    direction: math.Vec3,
-    far: f32 = rubra.physics.FAR,
-    search: rubra.physics.Search = rubra.physics.Search.SHOT,
-) -> Option<Shot>
-```
-
-What a shot from `from` in `direction` meets first within `far` metres. Of those with limbs it is the
-limbs that count, as they are shown right now, and not the body with which they walk. That is only looked
-at here, so limbs take no time while nobody shoots.
 
 ## Stage.give_feet
 
@@ -451,6 +421,36 @@ after `draw`, and draw it there. Nothing for a thing without a figure.
 stage.draw(camera, mut picture)
 if stage.place_held(hero, sword) is .Some(placing) { picture.mesh(blade, placing) }
 ```
+
+## Shot
+
+```blood
+@derive(Copy)
+pub struct Shot {
+    /// With the thing itself in `entity`, also when a limb was met.
+    pub hit: rubra.physics.Hit
+    /// Its number in `Stage.limbs`, when the thing has any.
+    pub limb: Option<u64>
+}
+```
+
+What `Stage.shoot` met.
+
+## Stage.shoot
+
+```blood
+pub fn Stage.shoot(
+    mut stage: Stage,
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = rubra.physics.FAR,
+    search: rubra.physics.Search = rubra.physics.Search.SHOT,
+) -> Option<Shot>
+```
+
+What a shot from `from` in `direction` meets first within `far` metres. Of those with limbs it is the
+limbs that count, as they are shown right now, and not the body with which they walk. That is only looked
+at here, so limbs take no time while nobody shoots.
 
 ## Stage.add_walker
 
