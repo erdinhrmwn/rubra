@@ -6,28 +6,30 @@ A complete game engine of modular packages in pure Blood. A game takes only the 
 
 ## What it has to beat
 
-Measured on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30, one thread and nothing asleep. Milliseconds for a step, each the middle of three runs, and of five in physics:
+Measured on 2 January 2027 on a MacBook with an M5, with Blood 0.0.30, one thread and nothing asleep. Milliseconds for a step, each the middle of three runs, and of five in physics:
 
 | Scene | Rubra | Rapier 0.36.1 | Jolt 5.7.0 | Jolt, 2 parts |
 |---|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.073 | 0.116 | 0.174 | 0.333 |
-| Pyramid of 465 boxes | 0.170 | 0.272 | 0.480, falls | 0.833 |
-| Block of 512 boxes | 0.106 | 0.214 | 0.271 | 0.533 |
+| Pyramid of 210 boxes | 0.075 | 0.116 | 0.176 | 0.332 |
+| Pyramid of 465 boxes | 0.170 | 0.270 | 0.476, falls | 0.835 |
+| Block of 512 boxes | 0.106 | 0.214 | 0.272 | 0.532 |
 | Tower of 20 boxes | 0.004 | 0.008 | 0.011, falls | 0.017 |
-| Tower of 40 boxes | 0.008 | 0.014 | 0.022, falls | 0.034, falls |
-| Heap of 1,000 boxes | 0.217 | 0.356 | 0.781 | 1.178 |
-| 4,000 boxes that fall over | 3.667 | 1.936 | 7.541 | 9.126 |
-| 1,000 balls in a pit | 0.479 | 0.539 | 1.050 | 1.995 |
-| 1,000 capsules in a pit | 0.588 | 0.689 | 1.408 | 2.506 |
-| 1,000 of all three in a pit | 0.613 | 0.782 | 1.342 | 2.310 |
-| Pyramid of 210 cylinders | 0.074 | 0.120 | 0.176 | 0.343 |
-| 1,000 cylinders in a pit | 1.139 | 1.429 | 2.099 | 3.931 |
-| 1,000 hulls of 16 corners in a pit | 0.789 | 1.030 | 1.858 | 3.565 |
-| 1,000 compounds of two boxes in a pit | 1.009 | 1.189 | 1.781 | 3.270 |
-| 1,000 of all three on a mesh | 0.949 | 1.104 | 1.565 | 2.895 |
-| 1,000 of all three on uneven ground | 0.955 | 1.128 | 1.588 | 2.954 |
+| Tower of 40 boxes | 0.008 | 0.014 | 0.022, falls | 0.035, falls |
+| Heap of 1,000 boxes | 0.217 | 0.352 | 0.773 | 1.168 |
+| 4,000 tipped boxes that fall | 3.237 | 3.791 | 7.605 | 12.108 |
+| 4,000 loose boxes, which stand in Rapier | 3.704 | 1.853 | 7.452 | 8.955 |
+| 1,000 balls in a pit | 0.479 | 0.533 | 1.026 | 1.953 |
+| 1,000 capsules in a pit | 0.588 | 0.672 | 1.350 | 2.369 |
+| 1,000 of all three in a pit | 0.607 | 0.770 | 1.304 | 2.235 |
+| Pyramid of 210 cylinders | 0.075 | 0.119 | 0.181 | 0.339 |
+| 1,000 cylinders in a pit | 1.134 | 1.396 | 2.083 | 3.990 |
+| 1,000 hulls of 16 corners in a pit | 0.784 | 0.992 | 1.831 | 3.469 |
+| 1,000 compounds of two boxes in a pit | 1.021 | 1.167 | 1.840 | 3.240 |
+| 1,000 of all three on a mesh | 0.943 | 1.075 | 1.532 | 2.860 |
+| 1,000 of all three on uneven ground | 0.950 | 1.102 | 1.567 | 2.907 |
 
-The 4,000 boxes were added on 31 December 2026, and there Rubra is behind Rapier. On four threads Rubra loses to Rapier with the pit and with the net of joints, and draws the heap.
+The 4,000 tipped boxes fall in every engine. Begun level, the same boxes are a loose tower that comes down in Rubra and stands in Rapier, so that those two times are of different work. That it
+does not stand here is a weakness, which `better.columns` in [PARITY.md](PARITY.md) is about. On four threads Rubra loses to Rapier with the pit and with the net of joints, and draws the heap.
 
 "Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
 about large scenes on all cores.

@@ -40,7 +40,7 @@ rounds, and of five for physics, threads and both kinds of pictures, where times
 and keeps changing. It was added because no other scene shows that, and its times are in the table of [ROADMAP.md](../ROADMAP.md).
 Its times compare two different things, though: in Rubra the tower is down after 5 to 8 seconds, and in Rapier it still stands at its full height after 11. So there is a second scene, `4000 tipped
 boxes that fall`, in which each box begins turned, the same way for every engine, and the heap falls in all. Its boxes begin further apart, so that no two begin inside each other.
-It has no times yet.
+There Rubra takes 3.24 ms for a step and Rapier 3.79. One round of five gave 6.16 for Rubra, where the others gave 3.22 to 3.58; alone, in turns with Rapier, six runs lay within 2%.
 
 **What is not:** how often an engine goes over its contacts. Each keeps what it comes with. Jolt is shown a second time with each step in two parts, as its tall towers fall otherwise. They
 also fell with its own damping, with sharp edges and, from 40 boxes on, with four times as many rounds. So the last column counts as much as the

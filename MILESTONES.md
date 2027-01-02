@@ -10,8 +10,8 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
   and a window, sound and files on a Mac with `rubra.macos`. Games come together with `rubra.scene` and `rubra.scene2d`, levels from files, menus and widgets with `rubra.ui`, saves with `rubra.saves`, and
   settings, models by their name and tools for developers with `rubra.game`. `rubra new`, `rubra play` and `rubra share` begin, play and give away a game.
 - **To play:** [Collect the Balls](examples/balls/README.md), [Coins](examples/coins/README.md), [Breakout](examples/breakout/README.md), the [Shooting range](examples/range/README.md), and [a tour](examples/tour/README.md) with a scene for each thing that there is, and [the island](examples/island/README.md).
-- **Measured:** on one thread, faster than every rival in 15 of 16 scenes of physics, and behind with 4,000 boxes that fall over, which the rival steps in
-  half the time. Rays are a draw. On four threads the rival is faster with the pit and the net of joints, and the heap is a draw. Making, finding and changing entities is faster, but for making
+- **Measured:** on one thread, faster than every rival in 16 of 17 scenes of physics, and ahead by 17% with 4,000 boxes that fall. A loose tower of as many
+  comes down here and stands in the rival, which then has half the work. Rays are a draw. On four threads the rival is faster with the pit and the net of joints, and the heap is a draw. Making, finding and changing entities is faster, but for making
   them in columns, which is a draw, and moving many of them is a draw or slower. The hall in `bench/` with 100 figures that bones bend takes 2.38 ms for a picture, and 4.20 ms in the rival at its fastest. Flat physics is faster in six of
   seven scenes, and the pit is a draw. 20,000 sprites with 200 texts take 1.63 ms, and 1.99 ms in the rival at its fastest, which draws them without smooth edges. The numbers are on the pages
   of the packages.
@@ -23,7 +23,7 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 - **Ways:** over grids and over maps made from any triangles, for one or for a crowd whose members keep clear of each other, and flocks.
 - **Flat figures and light:** figures with bones that bend, change clothes, reach and turn, and lamps in a flat world with shadows behind walls, tiles and bodies, and bumpy pictures.
 - **Large worlds:** squares of land that come and go without a loading screen, far things as one light mesh, grass, day and weather, people who go on with their day far away, and saved games in parts, shown by [the island](examples/island/README.md).
-- **Next:** stage 20, which puts the whole code in order and makes large heaps that fall over faster. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
+- **Next:** the last piece of stage 20, loose columns that stay up. The others need the editor, other machines, phones or paid accounts, see [ROADMAP.md](ROADMAP.md).
 
 | Milestone | Stages | Proof | State |
 |---|---|---|---|
@@ -36,8 +36,8 @@ What Rubra can be used for, and when. Each milestone is made of stages, whose co
 | 7. Made by sight, and given away | 13 to 15 | A level made in the editor, in an `.app` that opens on another Mac. Stage 14 comes first, for the large world | not begun |
 | 8. Flat games for phones | 16, 17 | A flat game with figures that bend, on a real phone, with something to buy in it | not begun |
 | 9. A large world | 18 | An island of 2 by 2 km that is crossed without a loading screen | done |
-| 10. Faster than its rivals | 19, 20 | Every scene that `bench` prints, after a review of the whole code | all but the 4,000 boxes that fall over, some of them as a draw |
-| 11. Easy to read | 20 | Somebody who has just begun to program finds where a thing is done, from the names of folders and files. It comes after milestone 5 | not begun |
+| 10. Faster than its rivals | 19, 20 | Every scene that `bench` prints, after a review of the whole code | all but the loose tower of 4,000 boxes, which stands only in the rival, some of them as a draw |
+| 11. Easy to read | 20 | Somebody who has just begun to program finds where a thing is done, from the names of folders and files. It comes after milestone 5 | done |
 
 The first release, `0.1.0-alpha.1`, comes with the website in stage 12. One scene in the table that `bench` prints is still lost then, the 4,000 boxes that fall over, and its notes say so.
 
@@ -89,7 +89,9 @@ The first release, `0.1.0-alpha.1`, comes with the website in stage 12. One scen
 
 Next, in this order:
 
-- [ ] 20. Tidy and easy to read, and `better.rubble`
+- [ ] 20. Tidy and easy to read: the code is in order since 2 January 2027, the commits from `e6f31dd` on. Folders by subject, no file over 400 lines but for one table, long functions divided but for those in
+  [docs/structure.md](docs/structure.md), where to begin reading on the page of each package, and what was there twice kept once. Worlds, pictures, sounds and ways came out as before, to the last bit. `better.rubble` is done. Open is `better.columns`:
+  columns of loose boxes lean until they fall, as contacts give way too much under so much weight. Six cures were tried, and none left everything else as it was
 
 When Erdin says so:
 
