@@ -81,6 +81,22 @@ A function of more than 60 lines is divided into steps, but for these:
 
 A file over 400 lines stays whole when it is one table: `draw2d/fonts/unicode/joined_marks.blood`.
 
+## A way through the whole engine
+
+For somebody who wants to see how it all hangs together. Each step calls into the next, and the page beside it says what its package is for.
+
+| Step | Read | Beside it |
+|---:|---|---|
+| 1 | [`examples/smallest/window/main.blood`](../examples/smallest/window/main.blood): a whole game. Each frame reads the keys, puts things into a picture and shows it | [macos](../pkg/macos/README.md) |
+| 2 | [`pkg/scene/stage.blood`](../pkg/scene/stage.blood): the stage of a larger game, and what is a thing on it | [scene](../pkg/scene/README.md) |
+| 3 | [`pkg/scene/steps.blood`](../pkg/scene/steps.blood): `Stage.advance` goes on by the time of a frame, and lets the physics take its steps | |
+| 4 | [`pkg/physics/world.blood`](../pkg/physics/world.blood): the world of bodies, and `World.step` | [physics](../pkg/physics/README.md) |
+| 5 | [`pkg/physics/steps.blood`](../pkg/physics/steps.blood): what one step does: who touches whom, the pushes, and the new places | |
+| 6 | [`pkg/scene/looks.blood`](../pkg/scene/looks.blood): `Stage.draw` puts every thing with a look into a picture | |
+| 7 | [`pkg/draw/picture.blood`](../pkg/draw/picture.blood): what a picture keeps of one frame | [draw](../pkg/draw/README.md) |
+| 8 | [`pkg/draw/frame.blood`](../pkg/draw/frame.blood): how it is laid out for a card, leaving out what nobody sees | |
+| 9 | [`pkg/metal/whole.blood`](../pkg/metal/whole.blood): the card draws it, pass after pass | [metal](../pkg/metal/README.md) |
+
 ## The command
 
 `tools/` is `rubra` itself. [`main.blood`](../tools/main.blood) says what it can be asked, and each subject has a file or a folder.

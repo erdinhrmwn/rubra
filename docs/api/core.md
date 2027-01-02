@@ -1958,6 +1958,47 @@ Whether a window opens this address: `https://` or `http://` with the name of a 
 `mailto:` with somebody's. Signs outside of ASCII have to be written with `%`, and a name before an `@`,
 which makes a page look like another one, is refused.
 
+## Mentions
+
+```blood
+pub struct Mentions {
+    pub is_current: bool
+    /// Where the places of each slot begin among `places`, and at last where those of the last one end.
+    pub first: Vec<u32>
+    /// Places in the list, those of each slot in the order of the list.
+    pub places: Vec<u32>
+}
+```
+
+Made when it is first asked for, and good until something comes into the list or moves in it. For packages
+that keep lists which name bodies.
+
+## Mentions.new
+
+```blood
+pub fn Mentions.new() -> Mentions
+```
+
+None yet, so that they are written down when first asked for. For packages that keep such lists.
+
+## Mentions.note
+
+```blood
+pub fn Mentions.note(mut mentions: Mentions, slots: u64, count: u64, ends: u64 -> (u64, u64))
+```
+
+Writes down which of `count` things name which of `slots` bodies. `ends` says which two a thing names, and
+slot 0, which is nobody, for one that is not there. For packages that keep such lists.
+
+## Mentions.of
+
+```blood
+pub fn Mentions.of(mentions: Mentions, slot: u64) -> (u64, u64)
+```
+
+Which of `places` belong to a slot. A slot that came after they were written down has none. For packages
+that keep such lists.
+
 ## Mix
 
 ```blood
@@ -2603,6 +2644,153 @@ pub fn WholeRect.to_rect(r: WholeRect) -> Rect
 ```
 
 The same in broken numbers.
+
+## SnapshotBytes
+
+```blood
+pub struct SnapshotBytes {
+    /// What has been written, or what is read.
+    pub bytes: Vec<u8>
+    /// Where the next number is read.
+    pub at: u64
+    pub is_reading: bool
+    /// The first thing that was wrong with what was read. After that only zeros come.
+    pub why: Option<str>
+}
+```
+
+Bytes that are written, or read again. For packages that keep a world as bytes.
+
+## SnapshotBytes.new
+
+```blood
+pub fn SnapshotBytes.new() -> SnapshotBytes { SnapshotBytes
+```
+
+An empty one, to write into. For packages that keep a world as bytes.
+
+## SnapshotBytes.reading
+
+```blood
+pub fn SnapshotBytes.reading(bytes: [u8]) -> SnapshotBytes { SnapshotBytes
+```
+
+One that reads these bytes. For packages that keep a world as bytes.
+
+## SnapshotBytes.refuse
+
+```blood
+pub fn SnapshotBytes.refuse(mut snapshot: SnapshotBytes, why: str)
+```
+
+Notes that what was read cannot be. The first reason counts. For packages that keep a world as bytes.
+
+## SnapshotBytes.expect
+
+```blood
+pub fn SnapshotBytes.expect(mut snapshot: SnapshotBytes, is_so: bool, why: str)
+```
+
+Refuses what was read unless something about it is so. For packages that keep a world as bytes.
+
+## SnapshotBytes.is_good
+
+```blood
+pub fn SnapshotBytes.is_good(snapshot: SnapshotBytes) -> bool
+```
+
+Whether nothing was wrong with what was read. For packages that keep a world as bytes.
+
+## SnapshotBytes.u32
+
+```blood
+pub fn SnapshotBytes.u32(mut snapshot: SnapshotBytes, mut x: u32)
+```
+
+Writes or reads a whole number of 32 bits. For packages that keep a world as bytes.
+
+## SnapshotBytes.u64
+
+```blood
+pub fn SnapshotBytes.u64(mut snapshot: SnapshotBytes, mut x: u64)
+```
+
+Writes or reads a whole number of 64 bits. For packages that keep a world as bytes.
+
+## SnapshotBytes.u16
+
+```blood
+pub fn SnapshotBytes.u16(mut snapshot: SnapshotBytes, mut x: u16)
+```
+
+Writes or reads a whole number of 16 bits, in as many bytes as one of 32. For packages that keep a world
+as bytes.
+
+## SnapshotBytes.f32
+
+```blood
+pub fn SnapshotBytes.f32(mut snapshot: SnapshotBytes, mut x: f32)
+```
+
+Writes or reads a number, to its last bit. For packages that keep a world as bytes.
+
+## SnapshotBytes.f64
+
+```blood
+pub fn SnapshotBytes.f64(mut snapshot: SnapshotBytes, mut x: f64)
+```
+
+Writes or reads a number of twice the size, to its last bit. For packages that keep a world as bytes.
+
+## SnapshotBytes.bool
+
+```blood
+pub fn SnapshotBytes.bool(mut snapshot: SnapshotBytes, mut x: bool)
+```
+
+Writes or reads yes or no. For packages that keep a world as bytes.
+
+## SnapshotBytes.four
+
+```blood
+pub fn SnapshotBytes.four(mut snapshot: SnapshotBytes, mut v: simd<f32, 4>)
+```
+
+Writes or reads four numbers that are worked out together. For packages that keep a world as bytes.
+
+## SnapshotBytes.count
+
+```blood
+pub fn SnapshotBytes.count(mut snapshot: SnapshotBytes, count: u64, least: u64) -> u64
+```
+
+How many of something follow, each of which takes `least` bytes or more. More than can be there are none.
+For packages that keep a world as bytes.
+
+## SnapshotBytes.kind
+
+```blood
+pub fn SnapshotBytes.kind(mut snapshot: SnapshotBytes, kind: u32, count: u32) -> u32
+```
+
+Which of `count` kinds something is. For packages that keep a world as bytes.
+
+## SnapshotBytes.entity
+
+```blood
+pub fn SnapshotBytes.entity(mut snapshot: SnapshotBytes, mut entity: Entity)
+```
+
+Writes or reads which entity is meant. For packages that keep a world as bytes.
+
+## SnapshotBytes.maybe_entity
+
+```blood
+pub fn SnapshotBytes.maybe_entity(mut snapshot: SnapshotBytes, mut entity: Option<Entity>, nobody: Entity)
+```
+
+Writes or reads an entity that may not be there, which takes as many bytes either way: `nobody` stands
+for one that is not. For packages that keep a world as bytes.
 
 ## Clock
 

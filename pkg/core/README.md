@@ -489,6 +489,8 @@ The folders:
 - [`levels/`](levels/): reading a level. It works in this order: `loading` finds the files; `written`, `scalars` and `json` read them into trees; `tops`, `prefabs`, `squares`, `things` and `maps` (with `rows` and the three `tiled` files) make things of them; `hanging` ties them; `level` is what comes out. `describing`, `properties`, `checks` and `ranges` say what a component may hold, and `mistakes`, `sources` and `telling` where something is wrong.
 - [`moving/`](moving/): easing, springs, splines, drawing between steps, and things that fly.
 
+[`snapshot_bytes.blood`](snapshot_bytes.blood) and [`mentions.blood`](mentions.blood) are for the packages that keep a world as bytes, or long lists that name bodies. A game needs neither.
+
 ## What it needs
 
 No other package of Rubra. Of Blood's own packages: `math` and `toml`.
