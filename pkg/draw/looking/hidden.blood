@@ -1,6 +1,8 @@
 /// What is behind hills and houses is left out. It is worked out on the CPU, so it is the same everywhere and
 /// never a picture late: what can hide is drawn into a small picture of depths, and what would be drawn is
 /// looked up in it.
+///
+/// depths.blood draws that picture.
 namespace rubra.draw
 
 /// Dots of the picture of depths.
@@ -8,19 +10,6 @@ priv const DOTS_ACROSS: u64 = 256
 priv const DOTS_DOWN: u64 = 128
 /// How many squares of a terrain go into one of its coarse form.
 priv const SQUARES_OF_COARSE: u64 = 8
-/// A triangle also covers what lies this much outside of it, as a share, so that no seam opens between two.
-priv const EDGE_ROOM: f32 = 0.0001
-/// More points than the outline of a box has, cut off at the near side or not.
-priv const MOST_OF_OUTLINE: u64 = 24
-
-/// The corners of a box, one bit for each axis, and its six sides by four of them each.
-priv const EDGES_OF_BOX: [(u64, u64); 12] = [
-    (0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)
-]
-/// Three corners of each side and, behind them, one corner across from it.
-priv const SIDES_OF_BOX: [(u64, u64, u64, u64); 6] = [
-    (0, 2, 4, 1), (1, 3, 5, 0), (0, 1, 4, 2), (2, 3, 6, 0), (0, 1, 2, 4), (4, 5, 6, 0)
-]
 
 /// Where a coarse form of land lies in `Picture.hide_land`.
 @derive(Copy)
@@ -132,19 +121,28 @@ priv fn coarsen(mut terrain: Terrain, x0: u64, x1: u64, z0: u64, z1: u64) {
             let from_z = std.num.max(k, 1) * SQUARES_OF_COARSE - SQUARES_OF_COARSE
             let to_x = std.num.min((i + 1) * SQUARES_OF_COARSE, last_x)
             let to_z = std.num.min((k + 1) * SQUARES_OF_COARSE, last_z)
-            let lowest = std.f32.INFINITY
-            for z in std.num.min(from_z, last_z)..=to_z {
-                for x in std.num.min(from_x, last_x)..=to_x {
-                    let height = terrain.heights[z * terrain.across + x]
-                    // A hole can be seen through, and no number stays no number.
-                    if std.f32.is_nan(height) || height < lowest { lowest = height }
-                    if std.f32.is_nan(lowest) { break }
-                }
-                if std.f32.is_nan(lowest) { break }
-            }
+            let lowest = lowest_within(
+                terrain,
+                (std.num.min(from_x, last_x), to_x),
+                (std.num.min(from_z, last_z), to_z),
+            )
             terrain.coarse[k * across + i] = lowest
         }
     }
+}
+
+/// The lowest height between these points, each stretch with both its ends.
+priv fn lowest_within(terrain: Terrain, along_x: (u64, u64), along_z: (u64, u64)) -> f32 {
+    let lowest = std.f32.INFINITY
+    for z in along_z.0..=along_z.1 {
+        for x in along_x.0..=along_x.1 {
+            let height = terrain.heights[z * terrain.across + x]
+            // A hole can be seen through, and no number stays no number.
+            if std.f32.is_nan(height) || height < lowest { lowest = height }
+            if std.f32.is_nan(lowest) { return lowest }
+        }
+    }
+    lowest
 }
 
 /// Draws what hides into the picture of depths.
@@ -183,230 +181,6 @@ priv fn seen_from(looking: Looking, at: math.Vec3) -> Seen {
         x: (x + 1.0) * 0.5 * DOTS_ACROSS.to_f32()
         y: (1.0 - y) * 0.5 * DOTS_DOWN.to_f32()
         deep: if sight.is_flat { -at.z } else { 1.0 / at.z }
-    }
-}
-
-/// How near the side of a box is that goes through `point` and looks along `normal`, as numbers for `x` and
-/// `y` of a dot: `deep = a + b * x + c * y`.
-priv fn plane_on_screen(looking: Looking, normal: math.Vec3, point: math.Vec3) -> Option<(f32, f32, f32)> {
-    let sight = looking.sight
-    let (across, up) = (normal.dot(sight.right) * sight.wide, normal.dot(sight.up) * sight.high)
-    let ahead = normal.dot(sight.way)
-    let apart = normal.dot(point.sub(sight.place))
-    // From dots to -1 to 1: `sx = x * to_x - 1`, `sy = 1 - y * to_y`.
-    let (to_x, to_y) = (2.0 / DOTS_ACROSS.to_f32(), 2.0 / DOTS_DOWN.to_f32())
-    if sight.is_flat {
-        // `depth = (apart - across * sx - up * sy) / ahead`, and near is the less of it.
-        if std.f32.abs(ahead) < 0.000001 { return .None }
-        let a = (-apart - across + up) / ahead
-        return .Some((a, across * to_x / ahead, -up * to_y / ahead))
-    }
-    if std.f32.abs(apart) < 0.000001 { return .None }
-    // `1 / depth = (ahead + across * sx + up * sy) / apart`.
-    let a = (ahead - across + up) / apart
-    .Some((a, across * to_x / apart, -up * to_y / apart))
-}
-
-/// A box hides the dots that lie wholly within its outline, each as far as its sides in front are there.
-priv fn draw_box(mut depths: Depths, looking: Looking, corners: [math.Vec3; 8]) {
-    let sight = looking.sight
-    // The sides that look at the eye. With none the eye is within, and nothing is hidden by it.
-    let planes: [(f32, f32, f32); 6] = [(0.0f32, 0.0f32, 0.0f32); 6]
-    let count: u64 = 0
-    for (a, b, c, across) in SIDES_OF_BOX {
-        let normal = corners[b].sub(corners[a]).cross(corners[c].sub(corners[a]))
-        if normal.dot(corners[across].sub(corners[a])) > 0.0 { normal = normal.neg() }
-        let towards = if sight.is_flat { sight.way.neg() } else { sight.place.sub(corners[a]) }
-        if !(normal.dot(towards) > 0.0) { continue }
-        let .Some(plane) = plane_on_screen(looking, normal, corners[a]) else { return }
-        planes[count] = plane
-        count += 1
-    }
-    if count == 0 { return }
-
-    let points: [(f32, f32); 24] = [(0.0f32, 0.0f32); 24]
-    let found: u64 = 0
-    for (a, b) in EDGES_OF_BOX {
-        let (one, other) = (camera_of(looking, corners[a]), camera_of(looking, corners[b]))
-        let (near_one, near_other) = (one.z >= looking.near, other.z >= looking.near)
-        if near_one {
-            let at = seen_from(looking, one)
-            points[found] = (at.x, at.y)
-            found += 1
-        }
-        if near_one == near_other { continue }
-        let part = (looking.near - one.z) / (other.z - one.z)
-        let at = seen_from(looking, one.lerp(other, part))
-        points[found] = (at.x, at.y)
-        found += 1
-    }
-    let (hull, sides) = outline_of(mut points, found)
-    if sides < 3 { return }
-    fill_box(mut depths, looking, hull, sides, planes, count)
-}
-
-/// The outline around some points, against the clock or with it, and how many it has.
-priv fn outline_of(mut points: [(f32, f32); 24], count: u64) -> ([(f32, f32); 24], u64) {
-    // Sorted by hand, as there are few.
-    for i in 1..count {
-        let one = points[i]
-        let k = i
-        while k > 0 && (points[k - 1].0 > one.0 || points[k - 1].0 == one.0 && points[k - 1].1 > one.1) {
-            points[k] = points[k - 1]
-            k -= 1
-        }
-        points[k] = one
-    }
-    let hull: [(f32, f32); 24] = [(0.0f32, 0.0f32); 24]
-    let size: u64 = 0
-    for i in 0..count {
-        while size >= 2 && turns(hull[size - 2], hull[size - 1], points[i]) <= 0.0 { size -= 1 }
-        hull[size] = points[i]
-        size += 1
-    }
-    let lower = size
-    let i = count
-    while i > 0 {
-        i -= 1
-        while size > lower && turns(hull[size - 2], hull[size - 1], points[i]) <= 0.0 { size -= 1 }
-        if size < MOST_OF_OUTLINE {
-            hull[size] = points[i]
-            size += 1
-        }
-    }
-    // The last is the first again.
-    (hull, if size > 0 { size - 1 } else { 0 })
-}
-
-priv fn turns(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
-    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
-}
-
-priv fn is_inside(hull: [(f32, f32); 24], sides: u64, x: f32, y: f32) -> bool {
-    for i in 0..sides {
-        let next = if i + 1 == sides { 0 } else { i + 1 }
-        if turns(hull[i], hull[next], (x, y)) < 0.0 { return false }
-    }
-    true
-}
-
-priv fn fill_box(
-    mut depths: Depths,
-    looking: Looking,
-    hull: [(f32, f32); 24],
-    sides: u64,
-    planes: [(f32, f32, f32); 6],
-    count: u64,
-) {
-    let (low_x, low_y, high_x, high_y) = (hull[0].0, hull[0].1, hull[0].0, hull[0].1)
-    for i in 1..sides {
-        low_x = std.f32.min(low_x, hull[i].0)
-        low_y = std.f32.min(low_y, hull[i].1)
-        high_x = std.f32.max(high_x, hull[i].0)
-        high_y = std.f32.max(high_y, hull[i].1)
-    }
-    // What is nearer than the near side is cut away, and seen through.
-    let nearest: f32 = if looking.sight.is_flat { -looking.near } else { 1.0 / looking.near }
-    for row in whole_dot(low_y, DOTS_DOWN)..whole_dot(std.f32.ceil(high_y), DOTS_DOWN) {
-        let y = row.to_f32()
-        for column in whole_dot(low_x, DOTS_ACROSS)..whole_dot(std.f32.ceil(high_x), DOTS_ACROSS) {
-            let x = column.to_f32()
-            if !is_inside(hull, sides, x, y) || !is_inside(hull, sides, x + 1.0, y) { continue }
-            if !is_inside(hull, sides, x, y + 1.0) || !is_inside(hull, sides, x + 1.0, y + 1.0) { continue }
-            let deep = std.f32.INFINITY
-            for i in 0..count {
-                let (a, b, c) = planes[i]
-                let furthest = a + b * (if b < 0.0 { x + 1.0 } else { x })
-                    + c * (if c < 0.0 { y + 1.0 } else { y })
-                deep = std.f32.min(deep, furthest)
-            }
-            if deep > nearest { continue }
-            let at = row * DOTS_ACROSS + column
-            depths.dots[at] = std.f32.max(depths.dots[at], deep)
-        }
-    }
-}
-
-priv fn whole_dot(at: f32, most: u64) -> u64 { std.f32.clamp(at, 0.0, most.to_f32()).to_u64() }
-
-/// Land hides the dots at whose four corners it is, each as far as the furthest of them.
-priv fn draw_land(mut depths: Depths, picture: Picture, looking: Looking, land: LandHider) {
-    for i in 0..depths.corners.len() { depths.corners[i] = std.f32.NEG_INFINITY }
-    for k in 0..land.down - 1 {
-        for i in 0..land.across - 1 {
-            let at = land.first + k * land.across + i
-            let a = picture.hide_land[at]
-            let b = picture.hide_land[at + 1]
-            let c = picture.hide_land[at + land.across]
-            let d = picture.hide_land[at + land.across + 1]
-            // The same halves as `half_of_square` has.
-            draw_land_triangle(mut depths, looking, [a, c, b])
-            draw_land_triangle(mut depths, looking, [b, c, d])
-        }
-    }
-    let wide = DOTS_ACROSS + 1
-    for row in 0..DOTS_DOWN {
-        for column in 0..DOTS_ACROSS {
-            let at = row * wide + column
-            let deep = std.f32.min(
-                std.f32.min(depths.corners[at], depths.corners[at + 1]),
-                std.f32.min(depths.corners[at + wide], depths.corners[at + wide + 1]),
-            )
-            let dot = row * DOTS_ACROSS + column
-            depths.dots[dot] = std.f32.max(depths.dots[dot], deep)
-        }
-    }
-}
-
-priv fn draw_land_triangle(mut depths: Depths, looking: Looking, triangle: [math.Vec3; 3]) {
-    let (a, b, c) = (triangle[0], triangle[1], triangle[2])
-    // A hole.
-    if !a.is_finite() || !b.is_finite() || !c.is_finite() { return }
-    // Seen from below it is not drawn, and hides nothing.
-    let normal = b.sub(a).cross(c.sub(a))
-    let normal = if normal.y < 0.0 { normal.neg() } else { normal }
-    let towards = if looking.sight.is_flat { looking.sight.way.neg() } else { looking.sight.place.sub(a) }
-    if !(normal.dot(towards) > 0.0) { return }
-
-    let around = [camera_of(looking, a), camera_of(looking, b), camera_of(looking, c)]
-    let cut: [Seen; 4] = [Seen { x: 0.0, y: 0.0, deep: 0.0 }; 4]
-    let count: u64 = 0
-    for i in 0..3u64 {
-        let (one, other) = (around[i], around[(i + 1) % 3])
-        if one.z >= looking.near {
-            cut[count] = seen_from(looking, one)
-            count += 1
-        }
-        if (one.z >= looking.near) == (other.z >= looking.near) { continue }
-        let part = (looking.near - one.z) / (other.z - one.z)
-        cut[count] = seen_from(looking, one.lerp(other, part))
-        count += 1
-    }
-    if count >= 3 { fill_corners(mut depths, cut[0], cut[1], cut[2]) }
-    if count == 4 { fill_corners(mut depths, cut[0], cut[2], cut[3]) }
-}
-
-/// Writes how near a triangle is at every corner of a dot that it holds.
-priv fn fill_corners(mut depths: Depths, a: Seen, b: Seen, c: Seen) {
-    let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-    if !(std.f32.abs(area) > 0.000001) { return }
-    let low_x = std.f32.ceil(std.f32.min(a.x, std.f32.min(b.x, c.x)) - 0.001)
-    let low_y = std.f32.ceil(std.f32.min(a.y, std.f32.min(b.y, c.y)) - 0.001)
-    let high_x = std.f32.floor(std.f32.max(a.x, std.f32.max(b.x, c.x)) + 0.001)
-    let high_y = std.f32.floor(std.f32.max(a.y, std.f32.max(b.y, c.y)) + 0.001)
-    if !(high_x >= 0.0) || !(high_y >= 0.0) { return }
-    if low_x > DOTS_ACROSS.to_f32() || low_y > DOTS_DOWN.to_f32() { return }
-    for row in whole_dot(low_y, DOTS_DOWN)..=whole_dot(high_y, DOTS_DOWN) {
-        let y = row.to_f32()
-        for column in whole_dot(low_x, DOTS_ACROSS)..=whole_dot(high_x, DOTS_ACROSS) {
-            let x = column.to_f32()
-            let of_b = ((x - a.x) * (c.y - a.y) - (y - a.y) * (c.x - a.x)) / area
-            let of_c = ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) / area
-            if of_b < -EDGE_ROOM || of_c < -EDGE_ROOM || of_b + of_c > 1.0 + EDGE_ROOM { continue }
-            let deep = a.deep + of_b * (b.deep - a.deep) + of_c * (c.deep - a.deep)
-            let at = row * (DOTS_ACROSS + 1) + column
-            depths.corners[at] = std.f32.max(depths.corners[at], deep)
-        }
     }
 }
 

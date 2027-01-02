@@ -2178,34 +2178,6 @@ pub const NUMBERS_OF_THING: u64 = 16
 
 The same for a thing: three rows that take a corner to its place in the world, and its colour.
 
-## MeshId
-
-```blood
-@derive(Copy, Eq)
-pub struct MeshId { index: u32, generation: u32 }
-```
-
-A mesh that was given to a picture with `keep`, and stays there until `drop`.
-
-## KeptMesh
-
-```blood
-pub struct KeptMesh {
-    /// `NUMBERS_OF_CORNER` for each corner.
-    pub corners: Vec<f32>
-    /// Those of the fullest version first, and behind them those of simpler ones, see `levels`.
-    pub triangles: Vec<u32>
-    /// Which of `triangles` each version has: the first of them, and how many.
-    pub levels: Vec<(u64, u64)>
-    /// What bends it, if anything does.
-    pub rich: RichCorners
-    /// Two with the same number look the same, so a card needs only one of them.
-    pub mark: u64
-}
-```
-
-A mesh as it lies on the card.
-
 ## Sun
 
 ```blood
@@ -2284,93 +2256,6 @@ pub fn Picture.sun(
 
 Lets the sun shine this way.
 
-## Picture.keep
-
-```blood
-pub fn Picture.keep(mut picture: Picture, mesh: rubra.model.Mesh) -> MeshId
-```
-
-Keeps a mesh, so that it can be drawn in every frame without being handed over again.
-
-```blood
-let rock = picture.keep(model.meshes[0])
-picture.mesh(rock, rubra.core.Placing.at(place))
-```
-
-## Picture.keep_versions
-
-```blood
-pub fn Picture.keep_versions(mut picture: Picture, mesh: rubra.model.Mesh, simpler: [Vec<u32>]) -> MeshId
-```
-
-The same with simpler versions of the mesh for far away, from `rubra.model.make_levels`: for each the
-triangles that are left. `level` says which of them is drawn, and 0 is the mesh itself.
-
-## Picture.change
-
-```blood
-pub fn Picture.change(mut picture: Picture, id: MeshId, mesh: rubra.model.Mesh) -> bool
-```
-
-Puts another mesh in the place of one that is kept, such as water that moves. Returns whether it was
-there.
-
-## Picture.drop
-
-```blood
-pub fn Picture.drop(mut picture: Picture, id: MeshId) -> bool
-```
-
-Forgets a mesh. Its number is of no use from then on. Returns whether it was there.
-
-## Picture.has
-
-```blood
-pub fn Picture.has(picture: Picture, id: MeshId) -> bool
-```
-
-Whether a mesh is still kept.
-
-## Picture.mark
-
-```blood
-pub fn Picture.mark(picture: Picture, id: MeshId) -> Option<u64>
-```
-
-A number that is the same for all meshes that look the same, or nothing when it is not kept. With it one
-can tell that a picture is not another one with a mesh in the same place.
-
-## Picture.mesh
-
-```blood
-pub fn Picture.mesh(
-    mut picture: Picture,
-    id: MeshId,
-    placing: rubra.core.Placing,
-    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
-    material: MaterialId = PLAIN,
-) -> bool requires material.index.to_u64() < picture.materials.len()
-```
-
-Draws a kept mesh in this frame, as often as it is called. Those with the same mesh are drawn at once by
-themselves. Returns whether the mesh is there.
-
-## Picture.placed
-
-```blood
-pub fn Picture.placed(
-    mut picture: Picture,
-    id: MeshId,
-    placing: math.Mat4,
-    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
-    material: MaterialId = PLAIN,
-    level: u64 = 0,
-) -> bool requires material.index.to_u64() < picture.materials.len()
-```
-
-The same for something that is placed by a matrix, as the parts of a model are, or that is far away and
-shown in a simpler version, see `keep_versions`.
-
 ## Picture.cube
 
 ```blood
@@ -2427,23 +2312,6 @@ pub fn Picture.pillar(
 ```
 
 An upright pillar.
-
-## Picture.kept
-
-```blood
-pub fn Picture.kept(picture: Picture) -> [KeptMesh] from { picture }
-```
-
-All meshes, for the package that draws.
-
-## Picture.kept_change
-
-```blood
-pub fn Picture.kept_change(picture: Picture) -> u64
-```
-
-A number that grows whenever a mesh, a material or a shader is kept, so that the package that draws can
-tell whether there is something new to make ready.
 
 ## Shot
 
@@ -2986,6 +2854,138 @@ pub fn Picture.kept_materials(picture: Picture) -> [KeptMaterial] from { picture
 ```
 
 All materials that are kept, for the package that draws.
+
+## MeshId
+
+```blood
+@derive(Copy, Eq)
+pub struct MeshId { index: u32, generation: u32 }
+```
+
+A mesh that was given to a picture with `keep`, and stays there until `drop`.
+
+## KeptMesh
+
+```blood
+pub struct KeptMesh {
+    /// `NUMBERS_OF_CORNER` for each corner.
+    pub corners: Vec<f32>
+    /// Those of the fullest version first, and behind them those of simpler ones, see `levels`.
+    pub triangles: Vec<u32>
+    /// Which of `triangles` each version has: the first of them, and how many.
+    pub levels: Vec<(u64, u64)>
+    /// What bends it, if anything does.
+    pub rich: RichCorners
+    /// Two with the same number look the same, so a card needs only one of them.
+    pub mark: u64
+}
+```
+
+A mesh as it lies on the card.
+
+## Picture.keep
+
+```blood
+pub fn Picture.keep(mut picture: Picture, mesh: rubra.model.Mesh) -> MeshId
+```
+
+Keeps a mesh, so that it can be drawn in every frame without being handed over again.
+
+```blood
+let rock = picture.keep(model.meshes[0])
+picture.mesh(rock, rubra.core.Placing.at(place))
+```
+
+## Picture.keep_versions
+
+```blood
+pub fn Picture.keep_versions(mut picture: Picture, mesh: rubra.model.Mesh, simpler: [Vec<u32>]) -> MeshId
+```
+
+The same with simpler versions of the mesh for far away, from `rubra.model.make_levels`: for each the
+triangles that are left. `level` says which of them is drawn, and 0 is the mesh itself.
+
+## Picture.change
+
+```blood
+pub fn Picture.change(mut picture: Picture, id: MeshId, mesh: rubra.model.Mesh) -> bool
+```
+
+Puts another mesh in the place of one that is kept, such as water that moves. Returns whether it was
+there.
+
+## Picture.drop
+
+```blood
+pub fn Picture.drop(mut picture: Picture, id: MeshId) -> bool
+```
+
+Forgets a mesh. Its number is of no use from then on. Returns whether it was there.
+
+## Picture.has
+
+```blood
+pub fn Picture.has(picture: Picture, id: MeshId) -> bool
+```
+
+Whether a mesh is still kept.
+
+## Picture.mark
+
+```blood
+pub fn Picture.mark(picture: Picture, id: MeshId) -> Option<u64>
+```
+
+A number that is the same for all meshes that look the same, or nothing when it is not kept. With it one
+can tell that a picture is not another one with a mesh in the same place.
+
+## Picture.mesh
+
+```blood
+pub fn Picture.mesh(
+    mut picture: Picture,
+    id: MeshId,
+    placing: rubra.core.Placing,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    material: MaterialId = PLAIN,
+) -> bool requires material.index.to_u64() < picture.materials.len()
+```
+
+Draws a kept mesh in this frame, as often as it is called. Those with the same mesh are drawn at once by
+themselves. Returns whether the mesh is there.
+
+## Picture.placed
+
+```blood
+pub fn Picture.placed(
+    mut picture: Picture,
+    id: MeshId,
+    placing: math.Mat4,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    material: MaterialId = PLAIN,
+    level: u64 = 0,
+) -> bool requires material.index.to_u64() < picture.materials.len()
+```
+
+The same for something that is placed by a matrix, as the parts of a model are, or that is far away and
+shown in a simpler version, see `keep_versions`.
+
+## Picture.kept
+
+```blood
+pub fn Picture.kept(picture: Picture) -> [KeptMesh] from { picture }
+```
+
+All meshes, for the package that draws.
+
+## Picture.kept_change
+
+```blood
+pub fn Picture.kept_change(picture: Picture) -> u64
+```
+
+A number that grows whenever a mesh, a material or a shader is kept, so that the package that draws can
+tell whether there is something new to make ready.
 
 ## ModelId
 

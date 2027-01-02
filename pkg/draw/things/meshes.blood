@@ -1,0 +1,274 @@
+/// The meshes that a picture keeps, and putting one into a frame. Things of a mesh that are made of one
+/// material are gathered, as they are drawn at once.
+namespace rubra.draw
+
+/// So many crowds of a mesh are looked through, and more are found by their material.
+priv const FEW_CROWDS: u64 = 12
+
+/// A mesh that was given to a picture with `keep`, and stays there until `drop`.
+@derive(Copy, Eq)
+pub struct MeshId { index: u32, generation: u32 }
+
+/// A mesh as it lies on the card.
+pub struct KeptMesh {
+    /// `NUMBERS_OF_CORNER` for each corner.
+    pub corners: Vec<f32>
+    /// Those of the fullest version first, and behind them those of simpler ones, see `levels`.
+    pub triangles: Vec<u32>
+    /// Which of `triangles` each version has: the first of them, and how many.
+    pub levels: Vec<(u64, u64)>
+    /// What bends it, if anything does.
+    pub rich: RichCorners
+    /// Two with the same number look the same, so a card needs only one of them.
+    pub mark: u64
+    /// What is to be drawn with it in this frame, by what it is made of.
+    priv crowds: Vec<Crowd>
+    /// By the number of a material, which of `crowds` was found for it, plus one, or 0.
+    priv crowd_places: Vec<u32>
+    /// A ball around it.
+    priv middle: math.Vec3
+    priv radius: f32
+    priv generation: u32
+    priv is_there: bool
+}
+
+/// Things in a frame that have the same mesh in the same version, and the same material.
+priv struct Crowd {
+    material: u32
+    level: u64
+    /// `NUMBERS_OF_THING` for each.
+    things: Vec<f32>
+    /// For a mesh that bends, where in `Picture.poses` the pose of each is, and the ball around each.
+    poses: Vec<u32>
+    balls: Vec<math.Vec4>
+}
+
+/// Keeps a mesh, so that it can be drawn in every frame without being handed over again.
+///
+///     let rock = picture.keep(model.meshes[0])
+///     picture.mesh(rock, rubra.core.Placing.at(place))
+pub fn Picture.keep(mut picture: Picture, mesh: rubra.model.Mesh) -> MeshId {
+    picture.keep_versions(mesh, [])
+}
+
+/// The same with simpler versions of the mesh for far away, from `rubra.model.make_levels`: for each the
+/// triangles that are left. `level` says which of them is drawn, and 0 is the mesh itself.
+pub fn Picture.keep_versions(mut picture: Picture, mesh: rubra.model.Mesh, simpler: [Vec<u32>]) -> MeshId {
+    keep_mesh(mut picture, kept_mesh(mesh, simpler))
+}
+
+priv fn keep_mesh(mut picture: Picture, move kept: KeptMesh) -> MeshId {
+    picture.kept_so_far += 1
+    if picture.free.try_pop() is .Some(index) {
+        kept.generation = picture.meshes[index.to_u64()].generation
+        picture.meshes[index.to_u64()] = move kept
+        return MeshId { index, generation: picture.meshes[index.to_u64()].generation }
+    }
+    picture.meshes.push(move kept)
+    MeshId { index: (picture.meshes.len() - 1).to_u32(), generation: 0 }
+}
+
+priv fn kept_mesh(mesh: rubra.model.Mesh, simpler: [Vec<u32>]) -> KeptMesh {
+    // Neither the card nor the CPU may be sent to a corner that is not there.
+    let count = mesh.positions.len()
+    if !are_there(mesh.triangles, count) || simpler.any({ one => !are_there(one, count) }) {
+        let mended = mesh.clone()
+        mended.triangles = whole_of(mesh.triangles, count)
+        let versions = [ whole_of(one, count) for one in simpler ]
+        return kept_mesh(mended, versions)
+    }
+    // One without normals gets flat ones, and with them every triangle has corners of its own, so that
+    // simpler versions do not fit any more.
+    if mesh.normals.len() != mesh.positions.len() { return kept_mesh(mesh.with_flat_normals(), []) }
+    let corners = numbers_of(mesh)
+    let triangles = mesh.triangles.clone()
+    let levels: Vec<(u64, u64)> = [(0, triangles.len())]
+    for one in simpler {
+        levels.push((triangles.len(), one.len()))
+        triangles.append_copy(one)
+    }
+    let rich = rich_corners_of(mesh)
+    let (middle, radius) = ball_around_mesh(mesh)
+    KeptMesh {
+        mark: mark_of(corners, triangles, rich)
+        corners
+        triangles
+        levels
+        rich
+        crowds: []
+        crowd_places: []
+        middle
+        radius
+        generation: 0
+        is_there: true
+    }
+}
+
+priv fn are_there(corners: [u32], count: u64) -> bool { !corners.any({ one => one.to_u64() >= count }) }
+
+/// The triangles all of whose corners are there.
+priv fn whole_of(triangles: [u32], count: u64) -> Vec<u32> {
+    let whole: Vec<u32> = []
+    for t in 0..triangles.len() / 3 {
+        let three = triangles[t * 3..t * 3 + 3]
+        if !are_there(three, count) { continue }
+        for corner in three { whole.push(corner) }
+    }
+    whole
+}
+
+/// Puts another mesh in the place of one that is kept, such as water that moves. Returns whether it was
+/// there.
+pub fn Picture.change(mut picture: Picture, id: MeshId, mesh: rubra.model.Mesh) -> bool {
+    if !picture.has(id) { return false }
+    let at = id.index.to_u64()
+    let kept = kept_mesh(mesh, [])
+    kept.generation = id.generation
+    // What was put into this frame already shows the new one.
+    kept.crowds = std.mem.take(mut picture.meshes[at].crowds)
+    // It has no simpler versions.
+    for i in 0..kept.crowds.len() { kept.crowds[i].level = 0 }
+    picture.meshes[at] = move kept
+    true
+}
+
+/// Forgets a mesh. Its number is of no use from then on. Returns whether it was there.
+pub fn Picture.drop(mut picture: Picture, id: MeshId) -> bool {
+    if !picture.has(id) { return false }
+    let at = id.index.to_u64()
+    let generation = picture.meshes[at].generation.wrapping_add(1)
+    let nothing = kept_mesh(no_mesh(), [])
+    nothing.generation = generation
+    nothing.is_there = false
+    picture.meshes[at] = move nothing
+    picture.free.push(id.index)
+    true
+}
+
+/// Whether a mesh is still kept.
+pub fn Picture.has(picture: Picture, id: MeshId) -> bool {
+    let .Some(kept) = picture.meshes.get_view(id.index.to_u64()) else { return false }
+    kept.is_there && kept.generation == id.generation
+}
+
+/// A number that is the same for all meshes that look the same, or nothing when it is not kept. With it one
+/// can tell that a picture is not another one with a mesh in the same place.
+pub fn Picture.mark(picture: Picture, id: MeshId) -> Option<u64> {
+    if picture.has(id) { .Some(picture.meshes[id.index.to_u64()].mark) } else { .None }
+}
+
+/// Draws a kept mesh in this frame, as often as it is called. Those with the same mesh are drawn at once by
+/// themselves. Returns whether the mesh is there.
+pub fn Picture.mesh(
+    mut picture: Picture,
+    id: MeshId,
+    placing: rubra.core.Placing,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    material: MaterialId = PLAIN,
+) -> bool requires material.index.to_u64() < picture.materials.len() {
+    picture.placed(id, placing.to_mat4(), colour, material)
+}
+
+/// The same for something that is placed by a matrix, as the parts of a model are, or that is far away and
+/// shown in a simpler version, see `keep_versions`.
+pub fn Picture.placed(
+    mut picture: Picture,
+    id: MeshId,
+    placing: math.Mat4,
+    colour: rubra.core.Colour = rubra.core.Colour.WHITE,
+    material: MaterialId = PLAIN,
+    level: u64 = 0,
+) -> bool requires material.index.to_u64() < picture.materials.len() {
+    if !picture.has(id) { return false }
+    let at = id.index.to_u64()
+    let ball = picture.meshes[at].middle.extend(picture.meshes[at].radius)
+    let (place, light) = held(picture.hand, placing, colour.to_light())
+    let paint = place_of(picture, material)
+    push_thing(mut picture.meshes[at], place, light, paint, level, 0, ball)
+    true
+}
+
+priv fn push_thing(
+    mut kept: KeptMesh,
+    placing: math.Mat4,
+    light: math.Vec4,
+    material: u32,
+    level: u64,
+    pose: u32,
+    ball: math.Vec4,
+) {
+    let (x, y, z, at) = (placing.x_axis, placing.y_axis, placing.z_axis, placing.w_axis)
+    let numbers: [f32; 16] = [
+        x.x, y.x, z.x, at.x
+        x.y, y.y, z.y, at.y
+        x.z, y.z, z.z, at.z
+        light.x, light.y, light.z, light.w
+    ]
+    let crowd = crowd_of(mut kept, material, std.num.min(level, kept.levels.len() - 1))
+    push_all(mut kept.crowds[crowd].things, numbers)
+    if kept.rich.corners.is_empty() { return }
+    kept.crowds[crowd].poses.push(pose)
+    kept.crowds[crowd].balls.push(ball)
+}
+
+/// The place of those of a mesh that are made of one material and shown in one version. A game may have
+/// hundreds of materials on one mesh, so where each was found is noted. A few are looked through as fast.
+priv fn crowd_of(mut kept: KeptMesh, material: u32, level: u64 = 0) -> u64 {
+    if kept.crowds.len() <= FEW_CROWDS { return look_for_crowd(mut kept, material, level) }
+    let slot = material.to_u64()
+    while kept.crowd_places.len() <= slot { kept.crowd_places.push(0) }
+    let noted = kept.crowd_places[slot].to_u64()
+    if noted > 0 && noted <= kept.crowds.len() {
+        let i = noted - 1
+        if kept.crowds[i].material == material && kept.crowds[i].level == level { return i }
+    }
+    let found = look_for_crowd(mut kept, material, level)
+    kept.crowd_places[slot] = (found + 1).to_u32()
+    found
+}
+
+priv fn look_for_crowd(mut kept: KeptMesh, material: u32, level: u64) -> u64 {
+    for i in 0..kept.crowds.len() {
+        if kept.crowds[i].material == material && kept.crowds[i].level == level { return i }
+    }
+    kept.crowds.push(Crowd { material, level, things: [], poses: [], balls: [] })
+    kept.crowds.len() - 1
+}
+
+/// A ball around a mesh, from the middle of its box to the corner that is furthest away.
+priv fn ball_around_mesh(mesh: rubra.model.Mesh) -> (math.Vec3, f32) {
+    let extent = mesh.extent()
+    let middle = extent.low.add(extent.high).scale(0.5)
+    let furthest: f32 = 0.0
+    for place in mesh.positions { furthest = std.f32.max(furthest, place.distance_sq(middle)) }
+    (middle, std.f32.sqrt(furthest))
+}
+
+/// All meshes, for the package that draws.
+pub fn Picture.kept(picture: Picture) -> [KeptMesh] from { picture } { picture.meshes.view_of() }
+
+/// A number that grows whenever a mesh, a material or a shader is kept, so that the package that draws can
+/// tell whether there is something new to make ready.
+pub fn Picture.kept_change(picture: Picture) -> u64 { picture.kept_so_far }
+
+/// The corners of a mesh as they lie on the card.
+priv fn numbers_of(mesh: rubra.model.Mesh) -> Vec<f32> {
+    let numbers: Vec<f32> = Vec.with_capacity(mesh.positions.len() * NUMBERS_OF_CORNER)
+    for i in 0..mesh.positions.len() {
+        let place = mesh.positions[i]
+        let normal = mesh.normals[i]
+        let uv = if i < mesh.uvs.len() { mesh.uvs[i] } else { math.Vec2.ZERO }
+        push_all(mut numbers, [place.x, place.y, place.z, normal.x, normal.y, normal.z, uv.x, uv.y])
+    }
+    numbers
+}
+
+priv fn mark_of(corners: Vec<f32>, triangles: Vec<u32>, rich: RichCorners) -> u64 {
+    let count = corners.len() + triangles.len() + rich.corners.len() + rich.changes.len()
+    let bytes = std.bytes.Bytes.with_capacity(count * 4)
+    for number in corners { bytes.push_u32_le(number.to_bits()) }
+    for corner in triangles { bytes.push_u32_le(corner) }
+    for number in rich.corners { bytes.push_u32_le(number) }
+    for number in rich.changes { bytes.push_u32_le(number.to_bits()) }
+    std.hash.xxh64(bytes.view_of(), corners.len())
+}
