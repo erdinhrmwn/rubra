@@ -88,6 +88,23 @@ numbers below 16, and textures below 32.
 So that no text of a game ends the program, more than 256 values within each other, more than 32 functions that call each other, more than 64 structs within each other and a value of more
 than 1,048,576 numbers are refused; a list without a length in `var<storage>` may be longer. It writes for Metal and for WebGL 2. The other systems come with stage 10.
 
+## Where to begin reading
+
+For those who read the code of this package, in the order in which a shader goes through it:
+
+1. [`reading/words.blood`](reading/words.blood): its words, one after the other.
+2. [`reading/declarations.blood`](reading/declarations.blood): what it declares, which gives a tree.
+3. [`checking/look.blood`](checking/look.blood): the types of all values, and what is wrong.
+4. [`writing/metal.blood`](writing/metal.blood) and [`writing/glsl.blood`](writing/glsl.blood): the tree as a text for a card.
+5. [`running/run.blood`](running/run.blood): the same on the CPU.
+
+The folders:
+
+- [`reading/`](reading/): from the text to a tree.
+- [`checking/`](checking/): what is wrong in it, and of which type each value is.
+- [`writing/`](writing/): the languages of Metal and of WebGL 2.
+- [`running/`](running/): the steps that a shader becomes for the CPU, four dots at once.
+
 ## What it needs
 
 No other package of Rubra. Of Blood's own packages: `shader`, which splits the text into words.
