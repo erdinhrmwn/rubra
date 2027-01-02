@@ -356,6 +356,22 @@ ui.draw(mut sheet)
 
 Not measured yet. A frame that goes on as before asks for no memory.
 
+## Where to begin reading
+
+For those who read the code of this package, in this order:
+
+1. [`ui.blood`](ui.blood): what a game holds, and a frame from its beginning to its end.
+2. [`widgets.blood`](widgets.blood): the simple widgets, and how a game asks for one.
+3. [`items.blood`](items.blood): what is kept of each widget from one frame to the next.
+4. [`laying.blood`](laying.blood): where everything stands.
+5. [`pointer.blood`](pointer.blood): what the mouse and fingers do to them.
+6. [`drawing.blood`](drawing.blood): how they are drawn on the sheet.
+
+The folders:
+
+- [`writing/`](writing/): boxes of text and what is typed into them.
+- [`languages/`](languages/): texts in other languages, and their plurals.
+
 ## What it needs
 
 [`rubra.core`](../core/README.md), [`rubra.input`](../input/README.md) and [`rubra.draw2d`](../draw2d/README.md), with [`rubra.shader`](../shader/README.md) below that. Of Blood's own packages: `math`.

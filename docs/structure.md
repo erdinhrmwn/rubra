@@ -71,6 +71,10 @@ A function of more than 60 lines is divided into steps, but for these:
 | `hold_wheel` in `physics` | the forces on one wheel, each from the one before |
 | `patch_of` in `physics2d` | most of it says what each field of a new patch is |
 | `widest_edges` in `physics` | one loop over all pairs of edges, which is on the way of every two hulls that touch |
+| `Effect.pass` in `draw2d` | one branch for each effect, which gives its numbers |
+| `plural_form` in `ui` | one branch for each rule of a language |
+
+A file over 400 lines stays whole when it is one table: `draw2d/fonts/unicode/joined_marks.blood`.
 
 ## One package cannot hand on another
 
