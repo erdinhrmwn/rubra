@@ -88,6 +88,23 @@ numbers below 16, and textures below 32.
 So that no text of a game ends the program, more than 256 values within each other, more than 32 functions that call each other, more than 64 structs within each other and a value of more
 than 1,048,576 numbers are refused; a list without a length in `var<storage>` may be longer. It writes for Metal and for WebGL 2. The other systems come with stage 10.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 No other package of Rubra. Of Blood's own packages: `shader`, which splits the text into words.

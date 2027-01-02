@@ -145,6 +145,15 @@ world.add(child, build.body_at(math.Vec3.ZERO))
 About 1.9 microseconds for each of 1,000 people in a step of `walk`, and 0.1 for `gait`, on a floor with 400 low blocks. It is the middle of three runs of `rubra bench models` on 29 December
 2026 on a MacBook with an M5, with Blood 0.0.26. The step of the world comes on top. No rival was measured beside it.
 
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md) and [`rubra.physics`](../../packages/physics/index.md), and `math` of Blood's own packages.

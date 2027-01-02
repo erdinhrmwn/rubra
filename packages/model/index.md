@@ -378,6 +378,25 @@ The middle of three runs of `rubra bench models` on 29 December 2026, on one thr
 
 Standing a figure, going through states, holding, bending a mesh again and reaching ask for no memory. Reading files and going through states were not measured.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md) of Rubra, for `Placing`. Of Blood's own packages: `math`.

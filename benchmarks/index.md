@@ -1,31 +1,33 @@
 # Benchmarks
 
-On one thread, of the 16 scenes of physics in the first table, Rubra is faster than the fastest rival in 15, and 0 are draws, with less than 10% between the two. It loses 1: 4,000 boxes that fall over.
+On one thread, of the 17 scenes of physics in the first table, Rubra is faster than the fastest rival in 16, and 0 are draws, with less than 10% between the two. It loses 1: 4,000 loose boxes, which stand in Rapier.
 
 ## What it has to beat
 
-Measured on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30, one thread and nothing asleep. Milliseconds for a step, each the middle of three runs, and of five in physics:
+Measured on 2 January 2027 on a MacBook with an M5, with Blood 0.0.30, one thread and nothing asleep. Milliseconds for a step, each the middle of three runs, and of five in physics:
 
 | Scene | Rubra | Rapier 0.36.1 | Jolt 5.7.0 | Jolt, 2 parts |
 |---|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.073 | 0.116 | 0.174 | 0.333 |
-| Pyramid of 465 boxes | 0.170 | 0.272 | 0.480, falls | 0.833 |
-| Block of 512 boxes | 0.106 | 0.214 | 0.271 | 0.533 |
+| Pyramid of 210 boxes | 0.075 | 0.116 | 0.176 | 0.332 |
+| Pyramid of 465 boxes | 0.170 | 0.270 | 0.476, falls | 0.835 |
+| Block of 512 boxes | 0.106 | 0.214 | 0.272 | 0.532 |
 | Tower of 20 boxes | 0.004 | 0.008 | 0.011, falls | 0.017 |
-| Tower of 40 boxes | 0.008 | 0.014 | 0.022, falls | 0.034, falls |
-| Heap of 1,000 boxes | 0.217 | 0.356 | 0.781 | 1.178 |
-| 4,000 boxes that fall over | 3.667 | 1.936 | 7.541 | 9.126 |
-| 1,000 balls in a pit | 0.479 | 0.539 | 1.050 | 1.995 |
-| 1,000 capsules in a pit | 0.588 | 0.689 | 1.408 | 2.506 |
-| 1,000 of all three in a pit | 0.613 | 0.782 | 1.342 | 2.310 |
-| Pyramid of 210 cylinders | 0.074 | 0.120 | 0.176 | 0.343 |
-| 1,000 cylinders in a pit | 1.139 | 1.429 | 2.099 | 3.931 |
-| 1,000 hulls of 16 corners in a pit | 0.789 | 1.030 | 1.858 | 3.565 |
-| 1,000 compounds of two boxes in a pit | 1.009 | 1.189 | 1.781 | 3.270 |
-| 1,000 of all three on a mesh | 0.949 | 1.104 | 1.565 | 2.895 |
-| 1,000 of all three on uneven ground | 0.955 | 1.128 | 1.588 | 2.954 |
+| Tower of 40 boxes | 0.008 | 0.014 | 0.022, falls | 0.035, falls |
+| Heap of 1,000 boxes | 0.217 | 0.352 | 0.773 | 1.168 |
+| 4,000 tipped boxes that fall | 3.237 | 3.791 | 7.605 | 12.108 |
+| 4,000 loose boxes, which stand in Rapier | 3.704 | 1.853 | 7.452 | 8.955 |
+| 1,000 balls in a pit | 0.479 | 0.533 | 1.026 | 1.953 |
+| 1,000 capsules in a pit | 0.588 | 0.672 | 1.350 | 2.369 |
+| 1,000 of all three in a pit | 0.607 | 0.770 | 1.304 | 2.235 |
+| Pyramid of 210 cylinders | 0.075 | 0.119 | 0.181 | 0.339 |
+| 1,000 cylinders in a pit | 1.134 | 1.396 | 2.083 | 3.990 |
+| 1,000 hulls of 16 corners in a pit | 0.784 | 0.992 | 1.831 | 3.469 |
+| 1,000 compounds of two boxes in a pit | 1.021 | 1.167 | 1.840 | 3.240 |
+| 1,000 of all three on a mesh | 0.943 | 1.075 | 1.532 | 2.860 |
+| 1,000 of all three on uneven ground | 0.950 | 1.102 | 1.567 | 2.907 |
 
-The 4,000 boxes were added on 31 December 2026, and there Rubra is behind Rapier. On four threads Rubra loses to Rapier with the pit and with the net of joints, and draws the heap.
+The 4,000 tipped boxes fall in every engine. Begun level, the same boxes are a loose tower that comes down in Rubra and stands in Rapier, so that those two times are of different work. That it
+does not stand here is a weakness, which `better.columns` in [PARITY.md](../progress/index.md) is about. On four threads Rubra loses to Rapier with the pit and with the net of joints, and draws the heap.
 
 "Falls" is after 11 seconds. Jolt is shown as it comes and with two smaller steps in each, which hold up more. Jolt is made for many threads and Rapier can use them, so this says nothing
 about large scenes on all cores.
@@ -55,6 +57,9 @@ or lower than in the rival, when one went aside more than 1 cm further than the 
 grows in the second half. How far apart a box is in both is shown and does not count, as a stack may lean either way. Only the pyramid of 210 cylinders
 goes further than those 5 cm: 9.1 cm after a minute, and in Rapier 19.8.
 
+It also drops 100 columns of 20 loose boxes and counts those that still stand after 11 seconds, and fails when that is more than five fewer than in the rival. **It fails there now:** in Rubra
+most of them lean more and more until they fall, as the springs of its contacts are too soft for so much weight above them.
+
 | Rival | What is measured | Where |
 |---|---|---|
 | Rapier 0.36.1 | physics, joints and rays | `rapier/`, a program in Rust |
@@ -71,6 +76,9 @@ rounds, and of five for physics, threads and both kinds of pictures, where times
 
 **Rubble** is the scene `4000 boxes that fall over`: made as the heap of 1,000 is, with 40 layers. It leans and falls while the clock runs, so that most of what touches has gaps
 and keeps changing. It was added because no other scene shows that, and its times are in the table of [ROADMAP.md](https://github.com/erdinhrmwn/rubra/blob/main/ROADMAP.md).
+Its times compare two different things, though: in Rubra the tower is down after 5 to 8 seconds, and in Rapier it still stands at its full height after 11. So there is a second scene, `4000 tipped
+boxes that fall`, in which each box begins turned, the same way for every engine, and the heap falls in all. Its boxes begin further apart, so that no two begin inside each other.
+There Rubra takes 3.24 ms for a step and Rapier 3.79. One round of five gave 6.16 for Rubra, where the others gave 3.22 to 3.58; alone, in turns with Rapier, six runs lay within 2%.
 
 **What is not:** how often an engine goes over its contacts. Each keeps what it comes with. Jolt is shown a second time with each step in two parts, as its tall towers fall otherwise. They
 also fell with its own damping, with sharp edges and, from 40 boxes on, with four times as many rounds. So the last column counts as much as the

@@ -3,23 +3,6 @@
 Everything that a game can use. How to use it is on [its page](../../packages/nav/index.md).
 
 
-## Who
-
-```blood
-@derive(Copy)
-pub struct Who {
-    /// Half of how wide, and how tall, in metres.
-    pub radius: f32 = 0.3
-    pub height: f32 = 1.75
-    /// What is no higher than this is walked up like a stair.
-    pub stair: f32 = 0.32
-    /// Steeper ground than this does not hold, in radians.
-    pub steepest: f32 = 0.87
-}
-```
-
-Who is to walk on a map. The words mean the same as for a walker.
-
 ## Steps
 
 ```blood
@@ -209,22 +192,6 @@ pub fn Map.each_rect(map: Map, visit: ([math.Vec3; 4], u8) -> ())
 
 Shows every rectangle for drawing: its four corners in order, and its kind.
 
-### Map.height_at
-
-```blood
-pub fn Map.height_at(map: Map, place: math.Vec3) -> Option<f32>
-```
-
-How high the floor is under or over a place, the one closest to its height. Nothing where nobody can walk.
-
-### Map.nearest
-
-```blood
-pub fn Map.nearest(map: Map, place: math.Vec3) -> Option<math.Vec3>
-```
-
-The closest place on the map. Nothing when there is nowhere to walk.
-
 ### Map.set_kind
 
 ```blood
@@ -249,6 +216,22 @@ pub fn Map.unblock(mut map: Map, area: math.Aabb)
 ```
 
 Opens what `block` closed.
+
+### Map.height_at
+
+```blood
+pub fn Map.height_at(map: Map, place: math.Vec3) -> Option<f32>
+```
+
+How high the floor is under or over a place, the one closest to its height. Nothing where nobody can walk.
+
+### Map.nearest
+
+```blood
+pub fn Map.nearest(map: Map, place: math.Vec3) -> Option<math.Vec3>
+```
+
+The closest place on the map. Nothing when there is nowhere to walk.
 
 ### Map.empty
 
@@ -316,6 +299,121 @@ pub fn Map.slide(map: Map, from: math.Vec3, to: math.Vec3) -> Option<math.Vec3>
 ```
 
 Like `ray`, but goes on along what is in the way, as a character does who is pushed against a wall.
+
+## Flow
+
+```blood
+pub struct Flow {
+}
+```
+
+For each cell the price to the nearest goal, and which way to go on.
+
+### Flow.build
+
+```blood
+pub fn Flow.build(
+    cells: Cells,
+    goals: [Cell],
+    corner: math.Vec2 = math.Vec2.ZERO,
+    size: f32 = 1.0,
+) -> Flow requires size > 0.0 && size < std.f32.INFINITY
+```
+
+The ways over `cells` to the nearest of `goals`. In the world, the first cell begins at `corner` and each
+is `size` long. Goals in a wall do not count.
+
+### Flow.build_again
+
+```blood
+pub fn Flow.build_again(mut flow: Flow, cells: Cells, goals: [Cell])
+```
+
+The same for other goals or a changed map, in the room that the flow has.
+
+### Flow.cost_at
+
+```blood
+pub fn Flow.cost_at(flow: Flow, cell: Cell) -> Option<f32>
+```
+
+The price from a cell to the nearest goal, where 1 is a step to the side over ground that costs 1. Nothing
+when no goal can be reached from there.
+
+### Flow.way_at
+
+```blood
+pub fn Flow.way_at(flow: Flow, place: math.Vec2) -> Option<math.Vec2>
+```
+
+Which way to go from a place in the world, smooth between the cells, with a length of 1. Zero at a goal,
+and nothing where no goal can be reached from.
+
+## Who
+
+```blood
+@derive(Copy)
+pub struct Who {
+    /// Half of how wide, and how tall, in metres.
+    pub radius: f32 = 0.3
+    pub height: f32 = 1.75
+    /// What is no higher than this is walked up like a stair.
+    pub stair: f32 = 0.32
+    /// Steeper ground than this does not hold, in radians.
+    pub steepest: f32 = 0.87
+}
+```
+
+Who is to walk on a map. The words mean the same as for a walker.
+
+## BadMap
+
+```blood
+pub struct BadMap { pub why: str }
+```
+
+Why there is no map.
+
+## Part
+
+```blood
+pub struct Part {
+}
+```
+
+The map of one square, made by `make_part` and taken in by `Map.add_part`.
+
+## make_part
+
+```blood
+pub fn make_part(
+    square: rubra.core.Square,
+    size: f32,
+    points: [math.Vec3],
+    triangles: [u32],
+    who: Who,
+    cell: f32,
+    kinds: [u8] = [],
+) -> Part fails { BadMap }
+```
+
+The map of one square of `size` metres, from the triangles of the square and of a margin around it, so
+that the radius of who walks is kept at the sides as well. It is a plain function, which a helper can run.
+`cell` is how finely it is looked at, in metres, and every part of a map has to have the same.
+
+## Reach
+
+```blood
+@derive(Copy)
+pub struct Reach {
+    /// Where one ends up.
+    pub point: math.Vec3
+    /// The wall or edge that stopped one, as the direction away from it. Nothing when one got there.
+    pub wall: Option<math.Vec3>
+}
+```
+
+How far one gets in a straight line.
 
 ## Crowd
 
@@ -488,104 +586,6 @@ pub fn Flock.step(mut flock: Flock, mut boids: Vec<Boid>, seconds: f32, wished: 
 
 Moves all of them on by `seconds`. `wished` says for a place which way all there would like to go, with a
 length of 1 at the most: a `Flow`, the wind, the player. Zero for no wish.
-
-## Flow
-
-```blood
-pub struct Flow {
-}
-```
-
-For each cell the price to the nearest goal, and which way to go on.
-
-### Flow.build
-
-```blood
-pub fn Flow.build(
-    cells: Cells,
-    goals: [Cell],
-    corner: math.Vec2 = math.Vec2.ZERO,
-    size: f32 = 1.0,
-) -> Flow requires size > 0.0 && size < std.f32.INFINITY
-```
-
-The ways over `cells` to the nearest of `goals`. In the world, the first cell begins at `corner` and each
-is `size` long. Goals in a wall do not count.
-
-### Flow.build_again
-
-```blood
-pub fn Flow.build_again(mut flow: Flow, cells: Cells, goals: [Cell])
-```
-
-The same for other goals or a changed map, in the room that the flow has.
-
-### Flow.cost_at
-
-```blood
-pub fn Flow.cost_at(flow: Flow, cell: Cell) -> Option<f32>
-```
-
-The price from a cell to the nearest goal, where 1 is a step to the side over ground that costs 1. Nothing
-when no goal can be reached from there.
-
-### Flow.way_at
-
-```blood
-pub fn Flow.way_at(flow: Flow, place: math.Vec2) -> Option<math.Vec2>
-```
-
-Which way to go from a place in the world, smooth between the cells, with a length of 1. Zero at a goal,
-and nothing where no goal can be reached from.
-
-## BadMap
-
-```blood
-pub struct BadMap { pub why: str }
-```
-
-Why there is no map.
-
-## Part
-
-```blood
-pub struct Part {
-}
-```
-
-The map of one square, made by `make_part` and taken in by `Map.add_part`.
-
-## make_part
-
-```blood
-pub fn make_part(
-    square: rubra.core.Square,
-    size: f32,
-    points: [math.Vec3],
-    triangles: [u32],
-    who: Who,
-    cell: f32,
-    kinds: [u8] = [],
-) -> Part fails { BadMap }
-```
-
-The map of one square of `size` metres, from the triangles of the square and of a margin around it, so
-that the radius of who walks is kept at the sides as well. It is a plain function, which a helper can run.
-`cell` is how finely it is looked at, in metres, and every part of a map has to have the same.
-
-## Reach
-
-```blood
-@derive(Copy)
-pub struct Reach {
-    /// Where one ends up.
-    pub point: math.Vec3
-    /// The wall or edge that stopped one, as the direction away from it. Nothing when one got there.
-    pub wall: Option<math.Vec3>
-}
-```
-
-How far one gets in a straight line.
 
 ## limit
 

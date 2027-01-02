@@ -472,6 +472,25 @@ that takes than the way of Rubra beside it, and below 0 it is shorter. Below 10%
 Moving many is a draw for a `Store`, and a `Vec3Store` is slower there. A loop of one's own over the rows of a `Store` took 0.31 on 29 December 2026. What Bevy keeps so that it changes quickly
 takes it 1.00 to go through, in place of 0.13.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 No other package of Rubra. Of Blood's own packages: `math` and `toml`.

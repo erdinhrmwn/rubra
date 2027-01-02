@@ -172,6 +172,14 @@ has no touch screen.
 An hour at 120 frames a second takes 1.8 MB in a recording when somebody plays with keys and mouse, and 4.1 MB with two sticks that move half of the time. Most of the first is how long each frame took. More than 128 MB before they are packed
 are not recorded, which is more than half a day.
 
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md). Of Blood's own packages: `math`.

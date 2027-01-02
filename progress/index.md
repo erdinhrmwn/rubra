@@ -1,6 +1,6 @@
 # Progress
 
-236 of the 256 lines of [PARITY.md](../progress/index.md) are ticked.
+237 of the 257 lines of [PARITY.md](../progress/index.md) are ticked.
 
 ## Not there yet
 
@@ -21,8 +21,8 @@
   and a window, sound and files on a Mac with `rubra.macos`. Games come together with `rubra.scene` and `rubra.scene2d`, levels from files, menus and widgets with `rubra.ui`, saves with `rubra.saves`, and
   settings, models by their name and tools for developers with `rubra.game`. `rubra new`, `rubra play` and `rubra share` begin, play and give away a game.
 - **To play:** [Collect the Balls](../demos/balls/index.md), [Coins](../demos/coins/index.md), [Breakout](../demos/breakout/index.md), the [Shooting range](../demos/range/index.md), and [a tour](../demos/tour/index.md) with a scene for each thing that there is, and [the island](../demos/island/index.md).
-- **Measured:** on one thread, faster than every rival in 15 of 16 scenes of physics, and behind with 4,000 boxes that fall over, which the rival steps in
-  half the time. Rays are a draw. On four threads the rival is faster with the pit and the net of joints, and the heap is a draw. Making, finding and changing entities is faster, but for making
+- **Measured:** on one thread, faster than every rival in 16 of 17 scenes of physics, and ahead by 17% with 4,000 boxes that fall. A loose tower of as many
+  comes down here and stands in the rival, which then has half the work. Rays are a draw. On four threads the rival is faster with the pit and the net of joints, and the heap is a draw. Making, finding and changing entities is faster, but for making
   them in columns, which is a draw, and moving many of them is a draw or slower. The hall in `bench/` with 100 figures that bones bend takes 2.38 ms for a picture, and 4.20 ms in the rival at its fastest. Flat physics is faster in six of
   seven scenes, and the pit is a draw. 20,000 sprites with 200 texts take 1.63 ms, and 1.99 ms in the rival at its fastest, which draws them without smooth edges. The numbers are on the pages
   of the packages.
@@ -47,7 +47,9 @@
 | 7. Made by sight, and given away | A level made in the editor, in an `.app` that opens on another Mac. | not begun |
 | 8. Flat games for phones | A flat game with figures that bend, on a real phone, with something to buy in it | not begun |
 | 9. A large world | An island of 2 by 2 km that is crossed without a loading screen | done |
-| 10. Faster than its rivals | Every scene that `bench` prints, after a review of the whole code | all but the 4,000 boxes that fall over, some of them as a draw |
+| 10. Faster than its rivals | Every scene that `bench` prints, after a review of the whole code | all but the loose tower of 4,000 boxes, which stands only in the rival, some of them as a draw |
+
+
 
 
 
@@ -415,8 +417,9 @@ These have no function to point to, so each has its proof. None may be given up 
 | Name | What | Proof |
 |---|---|---|
 | [x] `better.stacks` | Boxes that are stacked stay stacked | Towers of 20 and 40, pyramids of 210 and 465 and a block of 512 stand after a minute, with the settings that a game gets from the start |
-| [x] `better.fast` | Slower than no rival in `bench` in any part, on one thread, but for the scene of `better.rubble`. In physics, in 3D and in 2D, faster or a draw in every other scene | `bench`, with scenes chosen beforehand and each engine in the fastest way that it offers; less than 10% apart is a draw; each part when its stage is done. Measured on 1 January 2027 for physics in 3D and 2D, rays, joints, entities, sound and pictures |
-| [ ] `better.rubble` | Large heaps that fall over are as fast as well | The scene of `bench` in which 4,000 boxes fall over takes no longer than in the fastest rival, on one thread. Measured on 1 January 2027: 3.67 ms for a step, and 1.94 in the rival |
+| [x] `better.fast` | Slower than no rival in `bench` in any part, on one thread, but for the tower of 4,000 loose boxes that stands in the rival and comes down here, see `better.columns`. In physics, in 3D and in 2D, faster or a draw in every other scene | `bench`, with scenes chosen beforehand and each engine in the fastest way that it offers; less than 10% apart is a draw; each part when its stage is done. Measured on 1 January 2027 for physics in 3D and 2D, rays, joints, entities, sound and pictures |
+| [x] `better.rubble` | Large heaps that fall over are as fast as well | The scene of `bench` in which 4,000 tipped boxes fall in every engine takes no longer than in the fastest rival, on one thread. Measured on 2 January 2027, the middle of five rounds: 3.24 ms for a step, and 3.79 in the rival |
+| [ ] `better.columns` | Loose columns stay up as well | `rubra measure` drops 100 columns of 20 boxes that lie up to 20 cm beside each other. After 11 seconds at most five fewer stand than in the rival. Measured on 2 January 2027: 7, and 82 in the rival |
 | [x] `better.right` | Things end up where they should | Formulas for falling, sliding, bouncing and billiards. Beside the steadiest rival in `bench`, in every scene that is not chaos: each box at most 5 cm higher or lower than there, and none gone aside more than 1 cm further than the furthest there. Measured on 1 January 2027 |
 | [x] `better.rivals-tests` | What the rivals in `bench` test holds here too | 84 of their tests from the start, and 36 for joints, meshes and shapes since stage 8a |
 | [x] `better.long` | It runs for hours | 4 hours of game time with memory that comes to rest, in six games that begin differently. Measured on 2 January 2027: 7.4 MB from the first hour to the fourth, and nobody fell out |

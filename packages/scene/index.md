@@ -479,6 +479,23 @@ A stage needs no window. A test calls `step`, or `advance` with any time, and lo
 
 Not measured yet. A frame that goes on as before asks for no memory.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md), [`rubra.physics`](../../packages/physics/index.md), [`rubra.character`](../../packages/character/index.md), [`rubra.camera`](../../packages/camera/index.md), [`rubra.draw`](../../packages/draw/index.md) and

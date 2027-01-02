@@ -316,6 +316,26 @@ A frame with 20,000 sprites that go around and turn, and 200 texts whose numbers
 
 Below 10% it is close to a draw.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md), [`rubra.model`](../../packages/model/index.md) and [`rubra.shader`](../../packages/shader/index.md). Of Blood's own packages: `image`, `math`, `noise` and `toml`.

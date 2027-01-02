@@ -3,118 +3,6 @@
 Everything that a game can use. How to use it is on [its page](../../packages/audio/index.md).
 
 
-## Clip
-
-```blood
-pub struct Clip {
-    /// Samples a second.
-    pub rate: u32
-    /// Left and right in turn, from -1 to 1.
-    pub samples: Vec<f32>
-}
-```
-
-A sound in memory, with two channels.
-
-### Clip.from_one
-
-```blood
-pub fn Clip.from_one(rate: u32, samples: [f32]) -> Clip requires rate > 0
-```
-
-A clip from samples with one channel, which goes to both sides.
-
-### Clip.from_two
-
-```blood
-pub fn Clip.from_two(rate: u32, samples: [f32]) -> Clip requires rate > 0 && samples.len() % 2 == 0
-```
-
-A clip from samples with two channels, left and right in turn.
-
-### Clip.open
-
-```blood
-pub fn Clip.open(file: [u8]) -> Clip fails { BadFile }
-```
-
-Reads a whole file: WAV, FLAC, QOA, Ogg Vorbis or MP3. For what is longer than a minute take a `Stream`.
-
-### Clip.frames
-
-```blood
-pub fn Clip.frames(clip: Clip) -> u64
-```
-
-How long it is, in frames. A frame is one sample for the left and one for the right.
-
-### Clip.seconds
-
-```blood
-pub fn Clip.seconds(clip: Clip) -> f32
-```
-
-How long it is, in seconds.
-
-### Clip.at_rate
-
-```blood
-pub fn Clip.at_rate(clip: Clip, rate: u32) -> Clip requires rate > 0
-```
-
-The same clip with another number of samples in a second. It sounds as long and as high as before. What is
-too high for the lower rate is taken out.
-
-### Clip.made
-
-```blood
-pub fn Clip.made(kind: Ready) -> Clip
-```
-
-Makes a ready sound.
-
-### Clip.tone
-
-```blood
-pub fn Clip.tone(from: f32, to: f32, seconds: f32) -> Clip
-```
-
-A soft tone that slides from one pitch to another while it fades.
-
-### Clip.knock
-
-```blood
-pub fn Clip.knock(pitch: f32, seconds: f32, seed: u64 = 1) -> Clip
-requires pitch > 0.0 && seconds > 0.0 && seconds <= LONGEST_MADE
-```
-
-Two hard things that meet. A lower pitch sounds like something larger.
-
-### Clip.to_qoa
-
-```blood
-pub fn Clip.to_qoa(clip: Clip) -> Vec<u8> requires clip.samples.len() % 2 == 0
-```
-
-Packs a clip into QOA with two channels, at 3.2 bits for a sample: a fifth of WAV.
-
-## Bus
-
-```blood
-@derive(Copy, Eq, Show)
-pub enum Bus {
-    Music
-    /// What happens in the game: steps, shots, buttons.
-    Effects
-    /// What is always there: wind, water, traffic.
-    Surroundings
-    /// Everything together, and the last that sound goes through.
-    All
-}
-```
-
-What sounds belong to. Each has a volume and effects of its own.
-
 ## Ducks
 
 ```blood
@@ -237,6 +125,101 @@ pub fn Format.of(file: [u8]) -> Format fails { BadFile }
 ```
 
 The kind of file, told from its first bytes. The name of a file is not asked.
+
+## Clip
+
+```blood
+pub struct Clip {
+    /// Samples a second.
+    pub rate: u32
+    /// Left and right in turn, from -1 to 1.
+    pub samples: Vec<f32>
+}
+```
+
+A sound in memory, with two channels.
+
+### Clip.to_qoa
+
+```blood
+pub fn Clip.to_qoa(clip: Clip) -> Vec<u8> requires clip.samples.len() % 2 == 0
+```
+
+Packs a clip into QOA with two channels, at 3.2 bits for a sample: a fifth of WAV.
+
+### Clip.made
+
+```blood
+pub fn Clip.made(kind: Ready) -> Clip
+```
+
+Makes a ready sound.
+
+### Clip.tone
+
+```blood
+pub fn Clip.tone(from: f32, to: f32, seconds: f32) -> Clip
+```
+
+A soft tone that slides from one pitch to another while it fades.
+
+### Clip.knock
+
+```blood
+pub fn Clip.knock(pitch: f32, seconds: f32, seed: u64 = 1) -> Clip
+requires pitch > 0.0 && seconds > 0.0 && seconds <= LONGEST_MADE
+```
+
+Two hard things that meet. A lower pitch sounds like something larger.
+
+### Clip.from_one
+
+```blood
+pub fn Clip.from_one(rate: u32, samples: [f32]) -> Clip requires rate > 0
+```
+
+A clip from samples with one channel, which goes to both sides.
+
+### Clip.from_two
+
+```blood
+pub fn Clip.from_two(rate: u32, samples: [f32]) -> Clip requires rate > 0 && samples.len() % 2 == 0
+```
+
+A clip from samples with two channels, left and right in turn.
+
+### Clip.open
+
+```blood
+pub fn Clip.open(file: [u8]) -> Clip fails { BadFile }
+```
+
+Reads a whole file: WAV, FLAC, QOA, Ogg Vorbis or MP3. For what is longer than a minute take a `Stream`.
+
+### Clip.frames
+
+```blood
+pub fn Clip.frames(clip: Clip) -> u64
+```
+
+How long it is, in frames. A frame is one sample for the left and one for the right.
+
+### Clip.seconds
+
+```blood
+pub fn Clip.seconds(clip: Clip) -> f32
+```
+
+How long it is, in seconds.
+
+### Clip.at_rate
+
+```blood
+pub fn Clip.at_rate(clip: Clip, rate: u32) -> Clip requires rate > 0
+```
+
+The same clip with another number of samples in a second. It sounds as long and as high as before. What is
+too high for the lower rate is taken out.
 
 ## Wave
 
@@ -844,6 +827,23 @@ pub fn Outlet.from_number(number: u64) -> Outlet
 ```
 
 The outlet that `number` gave. Any other number gives silence.
+
+## Bus
+
+```blood
+@derive(Copy, Eq, Show)
+pub enum Bus {
+    Music
+    /// What happens in the game: steps, shots, buttons.
+    Effects
+    /// What is always there: wind, water, traffic.
+    Surroundings
+    /// Everything together, and the last that sound goes through.
+    All
+}
+```
+
+What sounds belong to. Each has a volume and effects of its own.
 
 ## Music
 

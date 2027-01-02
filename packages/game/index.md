@@ -325,6 +325,15 @@ developer.end(mut window.sheet)
 
 Not measured yet. While a game is played, its menus ask for no memory.
 
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md), [`rubra.input`](../../packages/input/index.md), [`rubra.ui`](../../packages/ui/index.md), [`rubra.saves`](../../packages/saves/index.md), [`rubra.audio`](../../packages/audio/index.md), [`rubra.draw`](../../packages/draw/index.md),

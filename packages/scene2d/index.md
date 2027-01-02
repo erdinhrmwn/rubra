@@ -322,6 +322,20 @@ a lift.
 
 Not measured yet. A frame that goes on as before asks for no memory.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md), [`rubra.physics2d`](../../packages/physics2d/index.md), [`rubra.draw2d`](../../packages/draw2d/index.md) and [`rubra.model`](../../packages/model/index.md), and `math` of Blood's own packages. Nothing for 3D comes along.

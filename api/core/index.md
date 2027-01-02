@@ -500,155 +500,6 @@ what is left of the other stays as it is.
 Four vectors are twelve numbers, which fill three registers. A plain loop sorts x, y and z apart and
 together again, which takes twice as long.
 
-## Mix
-
-```blood
-pub trait Mix {
-    /// Some of `a` and some of `b`.
-    fn mix(a: Self, b: Self, part: f32) -> Self;
-}
-```
-
-What can be mixed: with a part of 0 it is the first, with 1 the second, and between that some of both.
-
-## Bend
-
-```blood
-@derive(Copy, Eq, Show)
-pub enum Bend {
-    /// From gentle to strong.
-    Sine
-    Quadratic
-    Cubic
-    Quartic
-    Quintic
-    Exponential
-    /// Like a quarter of a circle.
-    Circular
-    /// Goes a little too far and comes back.
-    Back
-    /// Swings about the end like a rubber band.
-    Elastic
-    /// Bounces off the end like a ball.
-    Bounce
-}
-```
-
-How strongly a way bends away from an even one.
-
-## Ease
-
-```blood
-@derive(Copy, Eq, Show)
-pub enum Ease {
-    /// At the same speed all the way.
-    Linear
-    /// Slow at the beginning, such as something heavy that starts to fall.
-    In(Bend)
-    /// Slow at the end, which suits most things that a player waits for.
-    Out(Bend)
-    /// Slow at both ends.
-    InOut(Bend)
-}
-```
-
-How something gets from 0 to 1.
-
-### Ease.at
-
-```blood
-pub fn Ease.at(ease: Ease, part: f32) -> f32
-```
-
-How far it has come after `part` of the time. Before the beginning that is 0, and after the end 1.
-
-## Repeat
-
-```blood
-@derive(Copy, Eq, Show)
-pub enum Repeat {
-    /// It stays there.
-    Once
-    /// It begins again from the start.
-    Again
-    /// It goes back, and so on.
-    ToAndFro
-}
-```
-
-What happens at the end of the way.
-
-## Tween
-
-```blood
-@derive(Copy)
-pub struct Tween<T> {
-    pub from: T
-    pub to: T
-    /// How long one way takes.
-    pub seconds: f32
-    pub ease: Ease = .Linear
-    pub repeats: Repeat = .Once
-    /// Seconds since it set out.
-    pub passed: f32 = 0.0
-}
-```
-
-Something on its way from one value to another.
-
-```blood
-let door = rubra.core.Tween { from: 0.0, to: 2.0, seconds: 0.4, ease: .Out(.Cubic) }
-let height = door.step(clock.seconds)
-```
-
-### Tween.step
-
-```blood
-pub fn Tween.step<T: Mix>(mut tween: Tween<T>, seconds: f32) -> T
-```
-
-Goes on by `seconds`, and returns where it is then.
-
-### Tween.progress
-
-```blood
-pub fn Tween.progress<T>(tween: Tween<T>) -> f32
-```
-
-How far along the way it is, from 0 to 1, before the curve.
-
-### Tween.value
-
-```blood
-pub fn Tween.value<T: Mix>(tween: Tween<T>) -> T
-```
-
-Where it is now.
-
-### Tween.is_done
-
-```blood
-pub fn Tween.is_done<T>(tween: Tween<T>) -> bool
-```
-
-Whether it has arrived for good.
-
-### Tween.goes_back
-
-```blood
-pub fn Tween.goes_back<T>(tween: Tween<T>) -> bool
-```
-
-Whether it is on its way back, which only happens to and fro.
-
-### Tween.reset
-
-```blood
-pub fn Tween.reset<T>(mut tween: Tween<T>)
-```
-
-Sets out once more.
-
 ## Entity
 
 ```blood
@@ -774,6 +625,460 @@ pub fn Reader.new() -> Reader
 ```
 
 Somebody who has read nothing yet, and will begin with the oldest event that is still there.
+
+## Owners
+
+```blood
+pub struct Owners {
+}
+```
+
+Which entity owns which row. A store keeps one, and a group compares two.
+
+### Owners.row
+
+```blood
+pub fn Owners.row(all: Owners, entity: Entity) -> Option<u64>
+```
+
+The row of `entity`, if it has one.
+
+### Owners.at
+
+```blood
+pub fn Owners.at(all: Owners, row: u64) -> Entity
+```
+
+Whose row this is.
+
+### Owners.len
+
+```blood
+pub fn Owners.len(all: Owners) -> u64
+```
+
+How many rows there are.
+
+### Owners.each
+
+```blood
+pub fn Owners.each(all: Owners) -> [Entity]
+```
+
+All of them, by row.
+
+### Owners.version
+
+```blood
+pub fn Owners.version(all: Owners) -> u64
+```
+
+A number that is another one whenever a row came, went or moved.
+
+## Rows
+
+```blood
+pub trait Rows {
+    /// Who owns which row.
+    fn owners(all: Self) -> view Owners;
+    /// Lets two rows change places.
+    fn swap_rows(mut all: Self, one: u64, two: u64);
+}
+```
+
+Anything that keeps a row for each of some entities, and can be lined up with another one by a `Group`.
+
+## Store
+
+```blood
+pub struct Store<T> {
+    /// One for each entity that has this component, in no order that lasts.
+    pub rows: Vec<T>
+}
+```
+
+The components of one kind, side by side. `rows` can be gone through and changed, while who owns a row
+changes only through `insert` and `remove`.
+
+### Store.new
+
+```blood
+pub fn Store.new<T>() -> Store<T>
+```
+
+A store in which nobody has anything.
+
+### Store.len
+
+```blood
+pub fn Store.len<T>(all: Store<T>) -> u64
+```
+
+How many entities have this component.
+
+### Store.row
+
+```blood
+pub fn Store.row<T>(all: Store<T>, entity: Entity) -> Option<u64>
+```
+
+Where the component of `entity` is in `rows`, until the next one comes or goes.
+
+### Store.owner
+
+```blood
+pub fn Store.owner<T>(all: Store<T>, row: u64) -> Entity
+```
+
+Whose component is in this row.
+
+### Store.has
+
+```blood
+pub fn Store.has<T>(all: Store<T>, entity: Entity) -> bool
+```
+
+Whether `entity` has this component.
+
+### Store.get
+
+```blood
+pub fn Store.get<T>(all: Store<T>, entity: Entity) -> Option<view T>
+```
+
+The component of `entity`, to read.
+
+### Store.edit
+
+```blood
+pub fn Store.edit<T>(mut all: Store<T>, entity: Entity, change: (mut T) -> ()) -> bool
+```
+
+Changes the component of `entity`, and returns whether it has one.
+
+```blood
+world.health.edit(player, { mut points => points -= 10 })
+```
+
+### Store.insert
+
+```blood
+pub fn Store.insert<T>(mut all: Store<T>, entity: Entity, move value: T) -> bool
+```
+
+Gives `entity` a component, in place of the one that it had. Returns whether that was possible: it is not
+when the entity is gone and another one has its place.
+
+### Store.update_with
+
+```blood
+pub fn Store.update_with<T: Copy, U: Copy>(
+    mut all: Store<T>,
+    other: Store<U>,
+    count: u64,
+    rule: (T, U) -> T,
+)
+```
+
+Makes each of the first `count` rows into what `rule` says of it and of the one in the same row of
+`other`. Line the two up first, or the rows belong to different entities.
+
+```blood
+let count = world.moving.align(mut world.places, mut world.speeds)
+world.places.update_with(world.speeds, count, { place, speed => place.add(speed.scale(seconds)) })
+
+```
+It goes on four rows at a time, which the compiler makes into whole registers. For small things such as
+vectors that is more than twice as fast as a loop of one's own over `rows`.
+
+### Store.remove
+
+```blood
+pub fn Store.remove<T>(mut all: Store<T>, entity: Entity) -> bool
+```
+
+Takes the component of `entity` away, and returns whether there was one.
+
+## Group
+
+```blood
+pub struct Group { priv first: u64, priv second: u64, priv count: u64, priv is_known: bool }
+```
+
+Two kinds of components that are often used together, such as places and speeds. Once they are lined up, a
+system goes through both like through two plain lists, and nothing is looked up.
+
+```blood
+let count = world.poisoned.align(mut world.health, mut world.poison)
+for i in 0..count { world.health.rows[i] -= world.poison.rows[i] }
+
+```
+Lining a store up with one takes it out of line with any other, so each store belongs in one group.
+
+### Group.new
+
+```blood
+pub fn Group.new() -> Group
+```
+
+A group for two stores. Keep it beside them.
+
+### Group.align
+
+```blood
+pub fn Group.align<A: Rows, B: Rows>(mut group: Group, mut a: A, mut b: B) -> u64
+```
+
+Moves what belongs to entities that have both to the front of either store, in the same order, and returns
+how many those are. While nothing came or went since the last call, that costs nothing.
+
+## Systems
+
+```blood
+pub struct Systems<W> { priv all: Vec<System<W>>, priv order: Vec<u64>, priv is_ready: bool }
+```
+
+All systems of a game. `add` each, `prepare` once, and `run` them in every step.
+
+### Systems.new
+
+```blood
+pub fn Systems.new<W>() -> Systems<W>
+```
+
+No systems yet.
+
+### Systems.add
+
+```blood
+pub fn Systems.add<W>(mut systems: Systems<W>, name: str, run: fn(mut W), move after: Vec<str> = [])
+```
+
+Adds a system that runs after those named in `after`, and otherwise in the order of adding.
+
+```blood
+systems.add("damage", hurt, ["movement"])
+```
+
+### Systems.prepare
+
+```blood
+pub fn Systems.prepare<W>(mut systems: Systems<W>) fails { NoOrder }
+```
+
+Finds the order. Has to be called after the last `add`.
+
+### Systems.run
+
+```blood
+pub fn Systems.run<W>(systems: Systems<W>, mut world: W) requires systems.is_ready
+```
+
+Runs each system once.
+
+## NoOrder
+
+```blood
+@derive(Eq, Show)
+pub enum NoOrder {
+    /// A system waits for this name, which nobody has.
+    Unknown(str)
+    /// Two systems have this name.
+    Twice(str)
+    /// These wait for each other, each for the one before it.
+    Circle(str)
+}
+```
+
+Why there is no order in which the systems could run.
+
+## Placing
+
+```blood
+@derive(Copy, Eq)
+pub struct Placing {
+    pub position: math.Vec3 = math.Vec3.ZERO
+    pub rotation: math.Quat = math.Quat.IDENTITY
+    pub scale: math.Vec3 = math.Vec3.ONE
+}
+```
+
+Where something is, which way it is turned and how large it is, as seen from what it hangs on.
+
+### Placing.SAME
+
+```blood
+pub const Placing.SAME: Placing = Placing {}
+```
+
+Right where the other one is.
+
+### Placing.at
+
+```blood
+pub fn Placing.at(position: math.Vec3) -> Placing
+```
+
+Somewhere else, neither turned nor resized.
+
+### Placing.to_mat4
+
+```blood
+pub fn Placing.to_mat4(placing: Placing) -> math.Mat4
+```
+
+The same as a matrix.
+
+## Tree
+
+```blood
+pub struct Tree {
+}
+```
+
+Everything that is placed. Its entities are those of the game, so that a body, a model and a place in the
+tree can belong to the same one.
+
+### Tree.new
+
+```blood
+pub fn Tree.new() -> Tree
+```
+
+Nothing is placed yet.
+
+### Tree.len
+
+```blood
+pub fn Tree.len(tree: Tree) -> u64
+```
+
+How many things are placed.
+
+### Tree.has
+
+```blood
+pub fn Tree.has(tree: Tree, entity: Entity) -> bool
+```
+
+Whether `entity` is placed.
+
+### Tree.put
+
+```blood
+pub fn Tree.put(
+    mut tree: Tree,
+    entity: Entity,
+    placing: Placing,
+    parent: Option<Entity> = .None,
+) -> bool
+```
+
+Places `entity`, on `parent` or on nothing. Returns whether that was possible: `parent` has to be there,
+and must not hang on `entity` itself.
+
+### Tree.hangs_on
+
+```blood
+pub fn Tree.hangs_on(tree: Tree, entity: Entity, other: Entity) -> bool
+```
+
+Whether `entity` is `other`, or hangs on it over any number of others.
+
+### Tree.hang
+
+```blood
+pub fn Tree.hang(mut tree: Tree, entity: Entity, parent: Option<Entity>) -> bool
+```
+
+Hangs `entity` on something else, or on nothing. What it is placed at stays, so that it is seen from
+there from now on. Returns whether that was possible, like `put`.
+
+### Tree.parent
+
+```blood
+pub fn Tree.parent(tree: Tree, entity: Entity) -> Option<Entity>
+```
+
+What `entity` hangs on.
+
+### Tree.placing
+
+```blood
+pub fn Tree.placing(tree: Tree, entity: Entity) -> Option<Placing>
+```
+
+Where `entity` is, as seen from what it hangs on.
+
+### Tree.edit
+
+```blood
+pub fn Tree.edit(mut tree: Tree, entity: Entity, change: (mut Placing) -> ()) -> bool
+```
+
+Changes where `entity` is, and returns whether it is placed at all.
+
+```blood
+tree.edit(door, { mut p => p.rotation = math.Quat.from_rotation_y(angle) })
+```
+
+### Tree.remove
+
+```blood
+pub fn Tree.remove(mut tree: Tree, entity: Entity) -> bool
+```
+
+Takes `entity` out. What hung on it hangs on nothing then, and stays where it is as seen from there.
+
+### Tree.remove_all_below
+
+```blood
+pub fn Tree.remove_all_below(mut tree: Tree, entity: Entity) -> Vec<Entity>
+```
+
+Takes `entity` out together with all that hangs on it, and returns who that was, itself first.
+
+### Tree.below
+
+```blood
+pub fn Tree.below(mut tree: Tree, entity: Entity) -> Vec<Entity>
+```
+
+Everything that hangs on `entity`, over any number of others, each after what it hangs on.
+
+### Tree.update
+
+```blood
+pub fn Tree.update(mut tree: Tree)
+```
+
+Works out where everything is in the world. Call it once a frame, after all have moved. While nothing
+moved, that costs nothing.
+
+### Tree.in_world
+
+```blood
+pub fn Tree.in_world(tree: Tree, entity: Entity) -> Option<math.Mat4>
+```
+
+Where `entity` was in the world at the last `update`, with its turn and its size.
+
+### Tree.position
+
+```blood
+pub fn Tree.position(tree: Tree, entity: Entity) -> Option<math.Vec3>
+```
+
+Only its place there.
+
+### Tree.rotation
+
+```blood
+pub fn Tree.rotation(tree: Tree, entity: Entity) -> Option<math.Quat>
+```
+
+Which way it is turned there. What hangs on something that is stretched more to one side than to another
+gets skewed as well, which no turn can say, and is left out here.
 
 ## FileProblem
 
@@ -930,38 +1235,6 @@ pub fn MemoryFiles.close(files: MemoryFiles)
 ```
 
 Takes the files away. Nothing may ask for them afterwards.
-
-## Flight
-
-```blood
-@derive(Copy)
-pub struct Flight {
-    /// How much of its speed is left.
-    pub left: f32
-    /// How many seconds of its first speed it went, which is also what a pull such as gravity adds to its
-    /// speed.
-    pub went: f32
-    /// How much of a pull is added to its place.
-    pub fell: f32
-}
-```
-
-What some seconds do to anything that flies.
-
-## flight_for
-
-```blood
-pub fn flight_for(drag: f32, seconds: f32) -> Flight
-```
-
-The exact answer for a drag that grows with the speed, dv/dt = gravity - drag * v. Small steps and large
-ones therefore lead to the same place.
-
-```blood
-let flight = rubra.core.flight_for(drag, seconds)
-place = place.add(speed.scale(flight.went)).add(gravity.scale(flight.fell))
-speed = speed.scale(flight.left).add(gravity.scale(flight.went))
-```
 
 ## derive_properties
 
@@ -1685,328 +1958,227 @@ Whether a window opens this address: `https://` or `http://` with the name of a 
 `mailto:` with somebody's. Signs outside of ASCII have to be written with `%`, and a name before an `@`,
 which makes a page look like another one, is refused.
 
-## Bounds
+## Mentions
 
 ```blood
-@derive(Copy, Eq)
-pub struct Bounds { pub low: math.Vec2, pub high: math.Vec2 }
-```
-
-The bounds of something, from its smallest to its largest numbers. Its sides belong to it.
-
-### Bounds.around
-
-```blood
-pub fn Bounds.around(middle: math.Vec2, half: math.Vec2) -> Bounds
-```
-
-Bounds from the middle and half of the size.
-
-### Bounds.touches
-
-```blood
-pub fn Bounds.touches(a: Bounds, b: Bounds) -> bool
-```
-
-Whether two of them share at least a point.
-
-## Grid
-
-```blood
-pub struct Grid {
+pub struct Mentions {
+    pub is_current: bool
+    /// Where the places of each slot begin among `places`, and at last where those of the last one end.
+    pub first: Vec<u32>
+    /// Places in the list, those of each slot in the order of the list.
+    pub places: Vec<u32>
 }
 ```
 
-A grid over the whole plane. It has no edges, and its room grows by itself.
+Made when it is first asked for, and good until something comes into the list or moves in it. For packages
+that keep lists which name bodies.
 
-### Grid.new
+### Mentions.new
 
 ```blood
-pub fn Grid.new(size: f32) -> Grid requires size > 0.0 && size < std.f32.INFINITY
+pub fn Mentions.new() -> Mentions
 ```
 
-A grid with cells of `size` along each side. About as large as most of the things is best.
+None yet, so that they are written down when first asked for. For packages that keep such lists.
 
-### Grid.len
+### Mentions.note
 
 ```blood
-pub fn Grid.len(grid: Grid) -> u64
+pub fn Mentions.note(mut mentions: Mentions, slots: u64, count: u64, ends: u64 -> (u64, u64))
 ```
 
-How many things are in it.
+Writes down which of `count` things name which of `slots` bodies. `ends` says which two a thing names, and
+slot 0, which is nobody, for one that is not there. For packages that keep such lists.
 
-### Grid.large
+### Mentions.of
 
 ```blood
-pub fn Grid.large(grid: Grid) -> u64
+pub fn Mentions.of(mentions: Mentions, slot: u64) -> (u64, u64)
 ```
 
-How many of them are kept apart, as they cover too many cells. When that is not only a few, larger cells
-are faster.
+Which of `places` belong to a slot. A slot that came after they were written down has none. For packages
+that keep such lists.
 
-### Grid.fill
-
-```blood
-pub fn Grid.fill(mut grid: Grid, items: [Bounds])
-```
-
-Puts all of `items` in, in place of what was there before. From then on each goes by its number in this
-list. Once the grid has grown large enough, that asks for no memory.
-
-### Grid.in_box
+## Mix
 
 ```blood
-pub fn Grid.in_box(grid: Grid, area: Bounds, visit: u32 -> ())
-```
-
-Shows everything whose bounds touch `area`, each once.
-
-### Grid.at
-
-```blood
-pub fn Grid.at(grid: Grid, point: math.Vec2, visit: u32 -> ())
-```
-
-Shows everything whose bounds hold `point`.
-
-### Grid.around
-
-```blood
-pub fn Grid.around(grid: Grid, middle: math.Vec2, radius: f32, visit: u32 -> ())
-```
-
-Shows everything whose bounds come closer to `middle` than `radius`.
-
-### Grid.pairs
-
-```blood
-pub fn Grid.pairs(grid: Grid, visit: (u32, u32) -> ())
-```
-
-Shows all pairs whose bounds touch, the lower number first, each once.
-
-### Grid.pairs_of
-
-```blood
-pub fn Grid.pairs_of(grid: Grid, counts: u32 -> bool, visit: (u32, u32) -> ())
-```
-
-The same, but only pairs with at least one that `counts`. Leaving walls out saves all pairs of walls.
-
-## Owners
-
-```blood
-pub struct Owners {
+pub trait Mix {
+    /// Some of `a` and some of `b`.
+    fn mix(a: Self, b: Self, part: f32) -> Self;
 }
 ```
 
-Which entity owns which row. A store keeps one, and a group compares two.
+What can be mixed: with a part of 0 it is the first, with 1 the second, and between that some of both.
 
-### Owners.row
-
-```blood
-pub fn Owners.row(all: Owners, entity: Entity) -> Option<u64>
-```
-
-The row of `entity`, if it has one.
-
-### Owners.at
-
-```blood
-pub fn Owners.at(all: Owners, row: u64) -> Entity
-```
-
-Whose row this is.
-
-### Owners.len
-
-```blood
-pub fn Owners.len(all: Owners) -> u64
-```
-
-How many rows there are.
-
-### Owners.each
-
-```blood
-pub fn Owners.each(all: Owners) -> [Entity]
-```
-
-All of them, by row.
-
-### Owners.version
-
-```blood
-pub fn Owners.version(all: Owners) -> u64
-```
-
-A number that is another one whenever a row came, went or moved.
-
-## without_rest
-
-```blood
-pub fn without_rest(file: [u8]) -> [u8]
-```
-
-The same picture without what lies behind the end of a PNG. Programs that write a GLB fill each picture
-up with zeros to a multiple of 4 bytes, and a strict reader takes that for damage. Any other file, and a
-PNG without an end, comes back as it is.
-
-```blood
-let read = image.decode(rubra.core.without_rest(file), image.Caps {})?
-```
-
-## Random
-
-```blood
-pub struct Random { priv source: std.rand.Rng }
-```
-
-Numbers that look like chance, and are the same ones again after the same seed.
-
-### Random.new
-
-```blood
-pub fn Random.new(seed: u64) -> Random
-```
-
-Begins with `seed`. Any number is a good one.
-
-### Random.fraction
-
-```blood
-pub fn Random.fraction(mut random: Random) -> f32
-```
-
-The next number, from 0 up to but never 1.
-
-### Random.between
-
-```blood
-pub fn Random.between(mut random: Random, low: f32, high: f32) -> f32
-```
-
-The next number, from `low` up to but never `high`.
-
-### Random.below
-
-```blood
-pub fn Random.below(mut random: Random, count: u64) -> u64 requires count > 0
-```
-
-A whole number from 0 up to but never `count`, which is a place in a list of that length.
-
-### Random.pick
-
-```blood
-pub fn Random.pick<T>(mut random: Random, list: [T]) -> view T from { list } requires list.len > 0
-```
-
-One out of a list, each as likely as any other.
-
-```blood
-let word = random.pick(["left", "right", "straight on"])
-```
-
-### Random.shuffle
-
-```blood
-pub fn Random.shuffle<T>(mut random: Random, mut list: [T])
-```
-
-Puts a list into another order, each as likely as any other. So whoever goes through it afterwards gets
-everything once, such as cards from a deck.
-
-## Rect
+## Bend
 
 ```blood
 @derive(Copy, Eq, Show)
-pub struct Rect { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }
+pub enum Bend {
+    /// From gentle to strong.
+    Sine
+    Quadratic
+    Cubic
+    Quartic
+    Quintic
+    Exponential
+    /// Like a quarter of a circle.
+    Circular
+    /// Goes a little too far and comes back.
+    Back
+    /// Swings about the end like a rubber band.
+    Elastic
+    /// Bounces off the end like a ball.
+    Bounce
+}
 ```
 
-A rectangle from its corner with the smallest numbers. The sides at `x` and `y` belong to it, and the ones
-across do not, so that rectangles side by side share no point.
+How strongly a way bends away from an even one.
 
-### Rect.new
+## Ease
 
 ```blood
-pub fn Rect.new(x: f32, y: f32, width: f32, height: f32) -> Rect
+@derive(Copy, Eq, Show)
+pub enum Ease {
+    /// At the same speed all the way.
+    Linear
+    /// Slow at the beginning, such as something heavy that starts to fall.
+    In(Bend)
+    /// Slow at the end, which suits most things that a player waits for.
+    Out(Bend)
+    /// Slow at both ends.
+    InOut(Bend)
+}
 ```
 
-A rectangle from its corner and its size.
+How something gets from 0 to 1.
 
-### Rect.contains
+### Ease.at
 
 ```blood
-pub fn Rect.contains(r: Rect, point: math.Vec2) -> bool
+pub fn Ease.at(ease: Ease, part: f32) -> f32
 ```
 
-Whether a point is inside.
+How far it has come after `part` of the time. Before the beginning that is 0, and after the end 1.
 
-### Rect.overlaps
+## Repeat
 
 ```blood
-pub fn Rect.overlaps(r: Rect, other: Rect) -> bool
+@derive(Copy, Eq, Show)
+pub enum Repeat {
+    /// It stays there.
+    Once
+    /// It begins again from the start.
+    Again
+    /// It goes back, and so on.
+    ToAndFro
+}
 ```
 
-Whether two of them have some area in common.
+What happens at the end of the way.
 
-### Rect.common
+## Tween
 
 ```blood
-pub fn Rect.common(r: Rect, other: Rect) -> Option<Rect>
+@derive(Copy)
+pub struct Tween<T> {
+    pub from: T
+    pub to: T
+    /// How long one way takes.
+    pub seconds: f32
+    pub ease: Ease = .Linear
+    pub repeats: Repeat = .Once
+    /// Seconds since it set out.
+    pub passed: f32 = 0.0
+}
 ```
 
-The part that two of them have in common.
-
-## WholeRect
+Something on its way from one value to another.
 
 ```blood
-@derive(Copy, Eq, Hash, Show)
-pub struct WholeRect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
+let door = rubra.core.Tween { from: 0.0, to: 2.0, seconds: 0.4, ease: .Out(.Cubic) }
+let height = door.step(clock.seconds)
 ```
 
-The same in whole numbers, such as pixels and tiles.
-
-### WholeRect.new
+### Tween.step
 
 ```blood
-pub fn WholeRect.new(x: i32, y: i32, width: i32, height: i32) -> WholeRect
+pub fn Tween.step<T: Mix>(mut tween: Tween<T>, seconds: f32) -> T
 ```
 
-A rectangle from its corner and its size.
+Goes on by `seconds`, and returns where it is then.
 
-### WholeRect.contains
+### Tween.progress
 
 ```blood
-pub fn WholeRect.contains(r: WholeRect, x: i32, y: i32) -> bool
+pub fn Tween.progress<T>(tween: Tween<T>) -> f32
 ```
 
-Whether a point is inside.
+How far along the way it is, from 0 to 1, before the curve.
 
-### WholeRect.overlaps
+### Tween.value
 
 ```blood
-pub fn WholeRect.overlaps(r: WholeRect, other: WholeRect) -> bool
+pub fn Tween.value<T: Mix>(tween: Tween<T>) -> T
 ```
 
-Whether two of them have some area in common.
+Where it is now.
 
-### WholeRect.common
+### Tween.is_done
 
 ```blood
-pub fn WholeRect.common(r: WholeRect, other: WholeRect) -> Option<WholeRect>
+pub fn Tween.is_done<T>(tween: Tween<T>) -> bool
 ```
 
-The part that two of them have in common.
+Whether it has arrived for good.
 
-### WholeRect.to_rect
+### Tween.goes_back
 
 ```blood
-pub fn WholeRect.to_rect(r: WholeRect) -> Rect
+pub fn Tween.goes_back<T>(tween: Tween<T>) -> bool
 ```
 
-The same in broken numbers.
+Whether it is on its way back, which only happens to and fro.
+
+### Tween.reset
+
+```blood
+pub fn Tween.reset<T>(mut tween: Tween<T>)
+```
+
+Sets out once more.
+
+## Flight
+
+```blood
+@derive(Copy)
+pub struct Flight {
+    /// How much of its speed is left.
+    pub left: f32
+    /// How many seconds of its first speed it went, which is also what a pull such as gravity adds to its
+    /// speed.
+    pub went: f32
+    /// How much of a pull is added to its place.
+    pub fell: f32
+}
+```
+
+What some seconds do to anything that flies.
+
+## flight_for
+
+```blood
+pub fn flight_for(drag: f32, seconds: f32) -> Flight
+```
+
+The exact answer for a drag that grows with the speed, dv/dt = gravity - drag * v. Small steps and large
+ones therefore lead to the same place.
+
+```blood
+let flight = rubra.core.flight_for(drag, seconds)
+place = place.add(speed.scale(flight.went)).add(gravity.scale(flight.fell))
+speed = speed.scale(flight.left).add(gravity.scale(flight.went))
+```
 
 ## Smooth
 
@@ -2199,222 +2371,426 @@ pub fn Spring.step<T: Vector + std.Copy>(mut spring: Spring<T>, seconds: f32) ->
 Goes on by `seconds`, and returns where it is then. One long step gives the same as many short ones, so a
 slow frame can never make it explode.
 
-## Rows
+## Bounds
 
 ```blood
-pub trait Rows {
-    /// Who owns which row.
-    fn owners(all: Self) -> view Owners;
-    /// Lets two rows change places.
-    fn swap_rows(mut all: Self, one: u64, two: u64);
+@derive(Copy, Eq)
+pub struct Bounds { pub low: math.Vec2, pub high: math.Vec2 }
+```
+
+The bounds of something, from its smallest to its largest numbers. Its sides belong to it.
+
+### Bounds.around
+
+```blood
+pub fn Bounds.around(middle: math.Vec2, half: math.Vec2) -> Bounds
+```
+
+Bounds from the middle and half of the size.
+
+### Bounds.touches
+
+```blood
+pub fn Bounds.touches(a: Bounds, b: Bounds) -> bool
+```
+
+Whether two of them share at least a point.
+
+## Grid
+
+```blood
+pub struct Grid {
 }
 ```
 
-Anything that keeps a row for each of some entities, and can be lined up with another one by a `Group`.
+A grid over the whole plane. It has no edges, and its room grows by itself.
 
-## Store
+### Grid.new
 
 ```blood
-pub struct Store<T> {
-    /// One for each entity that has this component, in no order that lasts.
-    pub rows: Vec<T>
+pub fn Grid.new(size: f32) -> Grid requires size > 0.0 && size < std.f32.INFINITY
+```
+
+A grid with cells of `size` along each side. About as large as most of the things is best.
+
+### Grid.len
+
+```blood
+pub fn Grid.len(grid: Grid) -> u64
+```
+
+How many things are in it.
+
+### Grid.large
+
+```blood
+pub fn Grid.large(grid: Grid) -> u64
+```
+
+How many of them are kept apart, as they cover too many cells. When that is not only a few, larger cells
+are faster.
+
+### Grid.fill
+
+```blood
+pub fn Grid.fill(mut grid: Grid, items: [Bounds])
+```
+
+Puts all of `items` in, in place of what was there before. From then on each goes by its number in this
+list. Once the grid has grown large enough, that asks for no memory.
+
+### Grid.in_box
+
+```blood
+pub fn Grid.in_box(grid: Grid, area: Bounds, visit: u32 -> ())
+```
+
+Shows everything whose bounds touch `area`, each once.
+
+### Grid.at
+
+```blood
+pub fn Grid.at(grid: Grid, point: math.Vec2, visit: u32 -> ())
+```
+
+Shows everything whose bounds hold `point`.
+
+### Grid.around
+
+```blood
+pub fn Grid.around(grid: Grid, middle: math.Vec2, radius: f32, visit: u32 -> ())
+```
+
+Shows everything whose bounds come closer to `middle` than `radius`.
+
+### Grid.pairs
+
+```blood
+pub fn Grid.pairs(grid: Grid, visit: (u32, u32) -> ())
+```
+
+Shows all pairs whose bounds touch, the lower number first, each once.
+
+### Grid.pairs_of
+
+```blood
+pub fn Grid.pairs_of(grid: Grid, counts: u32 -> bool, visit: (u32, u32) -> ())
+```
+
+The same, but only pairs with at least one that `counts`. Leaving walls out saves all pairs of walls.
+
+## without_rest
+
+```blood
+pub fn without_rest(file: [u8]) -> [u8]
+```
+
+The same picture without what lies behind the end of a PNG. Programs that write a GLB fill each picture
+up with zeros to a multiple of 4 bytes, and a strict reader takes that for damage. Any other file, and a
+PNG without an end, comes back as it is.
+
+```blood
+let read = image.decode(rubra.core.without_rest(file), image.Caps {})?
+```
+
+## Random
+
+```blood
+pub struct Random { priv source: std.rand.Rng }
+```
+
+Numbers that look like chance, and are the same ones again after the same seed.
+
+### Random.new
+
+```blood
+pub fn Random.new(seed: u64) -> Random
+```
+
+Begins with `seed`. Any number is a good one.
+
+### Random.fraction
+
+```blood
+pub fn Random.fraction(mut random: Random) -> f32
+```
+
+The next number, from 0 up to but never 1.
+
+### Random.between
+
+```blood
+pub fn Random.between(mut random: Random, low: f32, high: f32) -> f32
+```
+
+The next number, from `low` up to but never `high`.
+
+### Random.below
+
+```blood
+pub fn Random.below(mut random: Random, count: u64) -> u64 requires count > 0
+```
+
+A whole number from 0 up to but never `count`, which is a place in a list of that length.
+
+### Random.pick
+
+```blood
+pub fn Random.pick<T>(mut random: Random, list: [T]) -> view T from { list } requires list.len > 0
+```
+
+One out of a list, each as likely as any other.
+
+```blood
+let word = random.pick(["left", "right", "straight on"])
+```
+
+### Random.shuffle
+
+```blood
+pub fn Random.shuffle<T>(mut random: Random, mut list: [T])
+```
+
+Puts a list into another order, each as likely as any other. So whoever goes through it afterwards gets
+everything once, such as cards from a deck.
+
+## Rect
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: f32, pub y: f32, pub width: f32, pub height: f32 }
+```
+
+A rectangle from its corner with the smallest numbers. The sides at `x` and `y` belong to it, and the ones
+across do not, so that rectangles side by side share no point.
+
+### Rect.new
+
+```blood
+pub fn Rect.new(x: f32, y: f32, width: f32, height: f32) -> Rect
+```
+
+A rectangle from its corner and its size.
+
+### Rect.contains
+
+```blood
+pub fn Rect.contains(r: Rect, point: math.Vec2) -> bool
+```
+
+Whether a point is inside.
+
+### Rect.overlaps
+
+```blood
+pub fn Rect.overlaps(r: Rect, other: Rect) -> bool
+```
+
+Whether two of them have some area in common.
+
+### Rect.common
+
+```blood
+pub fn Rect.common(r: Rect, other: Rect) -> Option<Rect>
+```
+
+The part that two of them have in common.
+
+## WholeRect
+
+```blood
+@derive(Copy, Eq, Hash, Show)
+pub struct WholeRect { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
+```
+
+The same in whole numbers, such as pixels and tiles.
+
+### WholeRect.new
+
+```blood
+pub fn WholeRect.new(x: i32, y: i32, width: i32, height: i32) -> WholeRect
+```
+
+A rectangle from its corner and its size.
+
+### WholeRect.contains
+
+```blood
+pub fn WholeRect.contains(r: WholeRect, x: i32, y: i32) -> bool
+```
+
+Whether a point is inside.
+
+### WholeRect.overlaps
+
+```blood
+pub fn WholeRect.overlaps(r: WholeRect, other: WholeRect) -> bool
+```
+
+Whether two of them have some area in common.
+
+### WholeRect.common
+
+```blood
+pub fn WholeRect.common(r: WholeRect, other: WholeRect) -> Option<WholeRect>
+```
+
+The part that two of them have in common.
+
+### WholeRect.to_rect
+
+```blood
+pub fn WholeRect.to_rect(r: WholeRect) -> Rect
+```
+
+The same in broken numbers.
+
+## SnapshotBytes
+
+```blood
+pub struct SnapshotBytes {
+    /// What has been written, or what is read.
+    pub bytes: Vec<u8>
+    /// Where the next number is read.
+    pub at: u64
+    pub is_reading: bool
+    /// The first thing that was wrong with what was read. After that only zeros come.
+    pub why: Option<str>
 }
 ```
 
-The components of one kind, side by side. `rows` can be gone through and changed, while who owns a row
-changes only through `insert` and `remove`.
+Bytes that are written, or read again. For packages that keep a world as bytes.
 
-### Store.new
-
-```blood
-pub fn Store.new<T>() -> Store<T>
-```
-
-A store in which nobody has anything.
-
-### Store.len
+### SnapshotBytes.new
 
 ```blood
-pub fn Store.len<T>(all: Store<T>) -> u64
+pub fn SnapshotBytes.new() -> SnapshotBytes { SnapshotBytes
 ```
 
-How many entities have this component.
+An empty one, to write into. For packages that keep a world as bytes.
 
-### Store.row
+### SnapshotBytes.reading
 
 ```blood
-pub fn Store.row<T>(all: Store<T>, entity: Entity) -> Option<u64>
+pub fn SnapshotBytes.reading(bytes: [u8]) -> SnapshotBytes { SnapshotBytes
 ```
 
-Where the component of `entity` is in `rows`, until the next one comes or goes.
+One that reads these bytes. For packages that keep a world as bytes.
 
-### Store.owner
+### SnapshotBytes.refuse
 
 ```blood
-pub fn Store.owner<T>(all: Store<T>, row: u64) -> Entity
+pub fn SnapshotBytes.refuse(mut snapshot: SnapshotBytes, why: str)
 ```
 
-Whose component is in this row.
+Notes that what was read cannot be. The first reason counts. For packages that keep a world as bytes.
 
-### Store.has
+### SnapshotBytes.expect
 
 ```blood
-pub fn Store.has<T>(all: Store<T>, entity: Entity) -> bool
+pub fn SnapshotBytes.expect(mut snapshot: SnapshotBytes, is_so: bool, why: str)
 ```
 
-Whether `entity` has this component.
+Refuses what was read unless something about it is so. For packages that keep a world as bytes.
 
-### Store.get
+### SnapshotBytes.is_good
 
 ```blood
-pub fn Store.get<T>(all: Store<T>, entity: Entity) -> Option<view T>
+pub fn SnapshotBytes.is_good(snapshot: SnapshotBytes) -> bool
 ```
 
-The component of `entity`, to read.
+Whether nothing was wrong with what was read. For packages that keep a world as bytes.
 
-### Store.edit
+### SnapshotBytes.u32
 
 ```blood
-pub fn Store.edit<T>(mut all: Store<T>, entity: Entity, change: (mut T) -> ()) -> bool
+pub fn SnapshotBytes.u32(mut snapshot: SnapshotBytes, mut x: u32)
 ```
 
-Changes the component of `entity`, and returns whether it has one.
+Writes or reads a whole number of 32 bits. For packages that keep a world as bytes.
+
+### SnapshotBytes.u64
 
 ```blood
-world.health.edit(player, { mut points => points -= 10 })
+pub fn SnapshotBytes.u64(mut snapshot: SnapshotBytes, mut x: u64)
 ```
 
-### Store.insert
+Writes or reads a whole number of 64 bits. For packages that keep a world as bytes.
+
+### SnapshotBytes.u16
 
 ```blood
-pub fn Store.insert<T>(mut all: Store<T>, entity: Entity, move value: T) -> bool
+pub fn SnapshotBytes.u16(mut snapshot: SnapshotBytes, mut x: u16)
 ```
 
-Gives `entity` a component, in place of the one that it had. Returns whether that was possible: it is not
-when the entity is gone and another one has its place.
+Writes or reads a whole number of 16 bits, in as many bytes as one of 32. For packages that keep a world
+as bytes.
 
-### Store.update_with
+### SnapshotBytes.f32
 
 ```blood
-pub fn Store.update_with<T: Copy, U: Copy>(
-    mut all: Store<T>,
-    other: Store<U>,
-    count: u64,
-    rule: (T, U) -> T,
-)
+pub fn SnapshotBytes.f32(mut snapshot: SnapshotBytes, mut x: f32)
 ```
 
-Makes each of the first `count` rows into what `rule` says of it and of the one in the same row of
-`other`. Line the two up first, or the rows belong to different entities.
+Writes or reads a number, to its last bit. For packages that keep a world as bytes.
+
+### SnapshotBytes.f64
 
 ```blood
-let count = world.moving.align(mut world.places, mut world.speeds)
-world.places.update_with(world.speeds, count, { place, speed => place.add(speed.scale(seconds)) })
-
+pub fn SnapshotBytes.f64(mut snapshot: SnapshotBytes, mut x: f64)
 ```
-It goes on four rows at a time, which the compiler makes into whole registers. For small things such as
-vectors that is more than twice as fast as a loop of one's own over `rows`.
 
-### Store.remove
+Writes or reads a number of twice the size, to its last bit. For packages that keep a world as bytes.
+
+### SnapshotBytes.bool
 
 ```blood
-pub fn Store.remove<T>(mut all: Store<T>, entity: Entity) -> bool
+pub fn SnapshotBytes.bool(mut snapshot: SnapshotBytes, mut x: bool)
 ```
 
-Takes the component of `entity` away, and returns whether there was one.
+Writes or reads yes or no. For packages that keep a world as bytes.
 
-## Group
+### SnapshotBytes.four
 
 ```blood
-pub struct Group { priv first: u64, priv second: u64, priv count: u64, priv is_known: bool }
+pub fn SnapshotBytes.four(mut snapshot: SnapshotBytes, mut v: simd<f32, 4>)
 ```
 
-Two kinds of components that are often used together, such as places and speeds. Once they are lined up, a
-system goes through both like through two plain lists, and nothing is looked up.
+Writes or reads four numbers that are worked out together. For packages that keep a world as bytes.
+
+### SnapshotBytes.count
 
 ```blood
-let count = world.poisoned.align(mut world.health, mut world.poison)
-for i in 0..count { world.health.rows[i] -= world.poison.rows[i] }
-
+pub fn SnapshotBytes.count(mut snapshot: SnapshotBytes, count: u64, least: u64) -> u64
 ```
-Lining a store up with one takes it out of line with any other, so each store belongs in one group.
 
-### Group.new
+How many of something follow, each of which takes `least` bytes or more. More than can be there are none.
+For packages that keep a world as bytes.
+
+### SnapshotBytes.kind
 
 ```blood
-pub fn Group.new() -> Group
+pub fn SnapshotBytes.kind(mut snapshot: SnapshotBytes, kind: u32, count: u32) -> u32
 ```
 
-A group for two stores. Keep it beside them.
+Which of `count` kinds something is. For packages that keep a world as bytes.
 
-### Group.align
+### SnapshotBytes.entity
 
 ```blood
-pub fn Group.align<A: Rows, B: Rows>(mut group: Group, mut a: A, mut b: B) -> u64
+pub fn SnapshotBytes.entity(mut snapshot: SnapshotBytes, mut entity: Entity)
 ```
 
-Moves what belongs to entities that have both to the front of either store, in the same order, and returns
-how many those are. While nothing came or went since the last call, that costs nothing.
+Writes or reads which entity is meant. For packages that keep a world as bytes.
 
-## Systems
+### SnapshotBytes.maybe_entity
 
 ```blood
-pub struct Systems<W> { priv all: Vec<System<W>>, priv order: Vec<u64>, priv is_ready: bool }
+pub fn SnapshotBytes.maybe_entity(mut snapshot: SnapshotBytes, mut entity: Option<Entity>, nobody: Entity)
 ```
 
-All systems of a game. `add` each, `prepare` once, and `run` them in every step.
-
-### Systems.new
-
-```blood
-pub fn Systems.new<W>() -> Systems<W>
-```
-
-No systems yet.
-
-### Systems.add
-
-```blood
-pub fn Systems.add<W>(mut systems: Systems<W>, name: str, run: fn(mut W), move after: Vec<str> = [])
-```
-
-Adds a system that runs after those named in `after`, and otherwise in the order of adding.
-
-```blood
-systems.add("damage", hurt, ["movement"])
-```
-
-### Systems.prepare
-
-```blood
-pub fn Systems.prepare<W>(mut systems: Systems<W>) fails { NoOrder }
-```
-
-Finds the order. Has to be called after the last `add`.
-
-### Systems.run
-
-```blood
-pub fn Systems.run<W>(systems: Systems<W>, mut world: W) requires systems.is_ready
-```
-
-Runs each system once.
-
-## NoOrder
-
-```blood
-@derive(Eq, Show)
-pub enum NoOrder {
-    /// A system waits for this name, which nobody has.
-    Unknown(str)
-    /// Two systems have this name.
-    Twice(str)
-    /// These wait for each other, each for the one before it.
-    Circle(str)
-}
-```
-
-Why there is no order in which the systems could run.
+Writes or reads an entity that may not be there, which takes as many bytes either way: `nobody` stands
+for one that is not. For packages that keep a world as bytes.
 
 ## Clock
 
@@ -2544,191 +2920,3 @@ pub fn Steps.reset(mut steps: Steps)
 ```
 
 Begins from 0, with steps as long as before.
-
-## Placing
-
-```blood
-@derive(Copy, Eq)
-pub struct Placing {
-    pub position: math.Vec3 = math.Vec3.ZERO
-    pub rotation: math.Quat = math.Quat.IDENTITY
-    pub scale: math.Vec3 = math.Vec3.ONE
-}
-```
-
-Where something is, which way it is turned and how large it is, as seen from what it hangs on.
-
-### Placing.SAME
-
-```blood
-pub const Placing.SAME: Placing = Placing {}
-```
-
-Right where the other one is.
-
-### Placing.at
-
-```blood
-pub fn Placing.at(position: math.Vec3) -> Placing
-```
-
-Somewhere else, neither turned nor resized.
-
-### Placing.to_mat4
-
-```blood
-pub fn Placing.to_mat4(placing: Placing) -> math.Mat4
-```
-
-The same as a matrix.
-
-## Tree
-
-```blood
-pub struct Tree {
-}
-```
-
-Everything that is placed. Its entities are those of the game, so that a body, a model and a place in the
-tree can belong to the same one.
-
-### Tree.new
-
-```blood
-pub fn Tree.new() -> Tree
-```
-
-Nothing is placed yet.
-
-### Tree.len
-
-```blood
-pub fn Tree.len(tree: Tree) -> u64
-```
-
-How many things are placed.
-
-### Tree.has
-
-```blood
-pub fn Tree.has(tree: Tree, entity: Entity) -> bool
-```
-
-Whether `entity` is placed.
-
-### Tree.put
-
-```blood
-pub fn Tree.put(
-    mut tree: Tree,
-    entity: Entity,
-    placing: Placing,
-    parent: Option<Entity> = .None,
-) -> bool
-```
-
-Places `entity`, on `parent` or on nothing. Returns whether that was possible: `parent` has to be there,
-and must not hang on `entity` itself.
-
-### Tree.hangs_on
-
-```blood
-pub fn Tree.hangs_on(tree: Tree, entity: Entity, other: Entity) -> bool
-```
-
-Whether `entity` is `other`, or hangs on it over any number of others.
-
-### Tree.hang
-
-```blood
-pub fn Tree.hang(mut tree: Tree, entity: Entity, parent: Option<Entity>) -> bool
-```
-
-Hangs `entity` on something else, or on nothing. What it is placed at stays, so that it is seen from
-there from now on. Returns whether that was possible, like `put`.
-
-### Tree.parent
-
-```blood
-pub fn Tree.parent(tree: Tree, entity: Entity) -> Option<Entity>
-```
-
-What `entity` hangs on.
-
-### Tree.placing
-
-```blood
-pub fn Tree.placing(tree: Tree, entity: Entity) -> Option<Placing>
-```
-
-Where `entity` is, as seen from what it hangs on.
-
-### Tree.edit
-
-```blood
-pub fn Tree.edit(mut tree: Tree, entity: Entity, change: (mut Placing) -> ()) -> bool
-```
-
-Changes where `entity` is, and returns whether it is placed at all.
-
-```blood
-tree.edit(door, { mut p => p.rotation = math.Quat.from_rotation_y(angle) })
-```
-
-### Tree.remove
-
-```blood
-pub fn Tree.remove(mut tree: Tree, entity: Entity) -> bool
-```
-
-Takes `entity` out. What hung on it hangs on nothing then, and stays where it is as seen from there.
-
-### Tree.remove_all_below
-
-```blood
-pub fn Tree.remove_all_below(mut tree: Tree, entity: Entity) -> Vec<Entity>
-```
-
-Takes `entity` out together with all that hangs on it, and returns who that was, itself first.
-
-### Tree.below
-
-```blood
-pub fn Tree.below(mut tree: Tree, entity: Entity) -> Vec<Entity>
-```
-
-Everything that hangs on `entity`, over any number of others, each after what it hangs on.
-
-### Tree.update
-
-```blood
-pub fn Tree.update(mut tree: Tree)
-```
-
-Works out where everything is in the world. Call it once a frame, after all have moved. While nothing
-moved, that costs nothing.
-
-### Tree.in_world
-
-```blood
-pub fn Tree.in_world(tree: Tree, entity: Entity) -> Option<math.Mat4>
-```
-
-Where `entity` was in the world at the last `update`, with its turn and its size.
-
-### Tree.position
-
-```blood
-pub fn Tree.position(tree: Tree, entity: Entity) -> Option<math.Vec3>
-```
-
-Only its place there.
-
-### Tree.rotation
-
-```blood
-pub fn Tree.rotation(tree: Tree, entity: Entity) -> Option<math.Quat>
-```
-
-Which way it is turned there. What hangs on something that is stretched more to one side than to another
-gets skewed as well, which no turn can say, and is left out here.

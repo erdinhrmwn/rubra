@@ -3,52 +3,6 @@
 Everything that a game can use. How to use it is on [its page](../../packages/scene/index.md).
 
 
-## Senses
-
-```blood
-@derive(Copy)
-pub struct Senses {
-    /// Metres per second over whatever carries them.
-    pub speed: rubra.model.NumberId
-    /// The same to the right of where they look and ahead, below 0 for to the left and back.
-    pub aside: rubra.model.NumberId
-    pub ahead: rubra.model.NumberId
-    /// For `State.phase`: how far through the stride they are, so that no foot slides. It runs backwards for
-    /// whoever walks backwards, for figures whose only walking is ahead.
-    pub phase: rubra.model.NumberId
-    /// The same, but it runs ahead whichever way they go, for figures with movements of their own for walking
-    /// back and to the side.
-    pub stride: rubra.model.NumberId
-    /// How fast they go up, in metres per second, below 0 for down.
-    pub rise: rubra.model.NumberId
-    pub is_in_air: rubra.model.FlagId
-    pub is_ducking: rubra.model.FlagId
-    pub is_climbing: rubra.model.FlagId
-    pub is_swimming: rubra.model.FlagId
-    /// They left the ground on their way up, and they came down on it.
-    pub jumped: rubra.model.SignalId
-    pub landed: rubra.model.SignalId
-}
-```
-
-What the states of a figure are told about somebody who walks, for rules and for mixing. All of it changes
-softly, but for `rise`, the flags and the signals.
-
-### Senses.new
-
-```blood
-pub fn Senses.new(mut states: rubra.model.States) -> Senses
-```
-
-Adds everything to `states` that a stage can tell them about somebody who walks. Use it in rules and in
-states, and pass it on to `keep_acting`.
-
-```blood
-let states = rubra.model.States.new(model.figure)
-let legs = rubra.scene.Senses.new(mut states)
-let going = states.add(rubra.model.State { shows, x: .Some(legs.speed), phase: .Some(legs.phase) })
-```
-
 ## Stage
 
 ```blood
@@ -92,74 +46,6 @@ pub struct Stage {
 ```
 
 Everything that is there. Take things off with `take_away`, so that nothing of them is left.
-
-### Stage.keep_acting
-
-```blood
-pub fn Stage.keep_acting(
-    mut stage: Stage,
-    move figure: rubra.model.Figure,
-    move states: rubra.model.States,
-    senses: Senses,
-) -> FigureId requires states.fits(figure)
-```
-
-Keeps the figure of a model like `keep_figure`, but lets states choose what it shows. Give it to things
-with `give_figure`. Each then has an actor of its own in `actors`.
-
-```blood
-let figure = stage.keep_acting(move model.figure, move states, legs)
-let _ = stage.give_figure(hero, figure)
-```
-
-### Stage.tell
-
-```blood
-pub fn Stage.tell(mut stage: Stage, entity: rubra.core.Entity, signal: rubra.model.SignalId) -> bool
-```
-
-Tells the states of a figure that something has happened, such as a shot. They hear it in the next
-`advance`. Returns whether the thing has a figure with states.
-
-### Stage.has_told
-
-```blood
-pub fn Stage.has_told(stage: Stage, entity: rubra.core.Entity, cue: rubra.model.CueId) -> bool
-```
-
-Whether a movement of a figure told this in the last `advance`, such as a foot that came down. With
-`next_step` it is known once that has said that no step is left.
-
-```blood
-if stage.has_told(hero, foot_down) { mixer.play(step) }
-```
-
-### Stage.edit_pose
-
-```blood
-pub fn Stage.edit_pose(
-    mut stage: Stage,
-    entity: rubra.core.Entity,
-    change: (rubra.model.Figure, mut rubra.model.Pose) -> (),
-) -> bool
-```
-
-Changes how a figure stands before it is drawn, such as a hand that reaches or a head that looks at
-something. Do it after `advance`. It counts until the next one, and leaves the movements alone. All places
-in there are as seen from the model, see `seen_from`. Works with every figure, also with one that only has
-`Gaits`. Returns whether the thing has a figure.
-
-```blood
-let _ = stage.edit_pose(hero, { figure, mut pose => figure.grab(mut pose, rifle, grip) })
-```
-
-### Stage.seen_from
-
-```blood
-pub fn Stage.seen_from(stage: Stage, entity: rubra.core.Entity, place: math.Vec3) -> Option<math.Vec3>
-```
-
-A place in the world as seen from the model of a thing, for `edit_pose`. Nothing when it is not there.
 
 ### Stage.add_block
 
@@ -242,6 +128,74 @@ along `x`, or as a black tyre of the right size. Returns whether the thing is lo
 let _ = stage.give_wheels(car, rubra.physics.Vehicle.car(half))
 let _ = stage.vehicles.edit(car, { mut c => c.gas = window.input.arrows().y })
 ```
+
+### Stage.keep_acting
+
+```blood
+pub fn Stage.keep_acting(
+    mut stage: Stage,
+    move figure: rubra.model.Figure,
+    move states: rubra.model.States,
+    senses: Senses,
+) -> FigureId requires states.fits(figure)
+```
+
+Keeps the figure of a model like `keep_figure`, but lets states choose what it shows. Give it to things
+with `give_figure`. Each then has an actor of its own in `actors`.
+
+```blood
+let figure = stage.keep_acting(move model.figure, move states, legs)
+let _ = stage.give_figure(hero, figure)
+```
+
+### Stage.tell
+
+```blood
+pub fn Stage.tell(mut stage: Stage, entity: rubra.core.Entity, signal: rubra.model.SignalId) -> bool
+```
+
+Tells the states of a figure that something has happened, such as a shot. They hear it in the next
+`advance`. Returns whether the thing has a figure with states.
+
+### Stage.has_told
+
+```blood
+pub fn Stage.has_told(stage: Stage, entity: rubra.core.Entity, cue: rubra.model.CueId) -> bool
+```
+
+Whether a movement of a figure told this in the last `advance`, such as a foot that came down. With
+`next_step` it is known once that has said that no step is left.
+
+```blood
+if stage.has_told(hero, foot_down) { mixer.play(step) }
+```
+
+### Stage.edit_pose
+
+```blood
+pub fn Stage.edit_pose(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    change: (rubra.model.Figure, mut rubra.model.Pose) -> (),
+) -> bool
+```
+
+Changes how a figure stands before it is drawn, such as a hand that reaches or a head that looks at
+something. Do it after `advance`. It counts until the next one, and leaves the movements alone. All places
+in there are as seen from the model, see `seen_from`. Works with every figure, also with one that only has
+`Gaits`. Returns whether the thing has a figure.
+
+```blood
+let _ = stage.edit_pose(hero, { figure, mut pose => figure.grab(mut pose, rifle, grip) })
+```
+
+### Stage.seen_from
+
+```blood
+pub fn Stage.seen_from(stage: Stage, entity: rubra.core.Entity, place: math.Vec3) -> Option<math.Vec3>
+```
+
+A place in the world as seen from the model of a thing, for `edit_pose`. Nothing when it is not there.
 
 ### Stage.give_limbs
 
@@ -330,22 +284,6 @@ pub fn Stage.has_fallen(stage: Stage, entity: rubra.core.Entity) -> bool
 
 Whether somebody lies there, or is still falling.
 
-### Stage.shoot
-
-```blood
-pub fn Stage.shoot(
-    mut stage: Stage,
-    from: math.Vec3,
-    direction: math.Vec3,
-    far: f32 = rubra.physics.FAR,
-    search: rubra.physics.Search = rubra.physics.Search.SHOT,
-) -> Option<Shot>
-```
-
-What a shot from `from` in `direction` meets first within `far` metres. Of those with limbs it is the
-limbs that count, as they are shown right now, and not the body with which they walk. That is only looked
-at here, so limbs take no time while nobody shoots.
-
 ### Stage.give_feet
 
 ```blood
@@ -423,6 +361,151 @@ pub fn Stage.is_playing(stage: Stage, entity: rubra.core.Entity) -> bool
 
 Whether a movement of `play` still goes on.
 
+### Stage.place_held
+
+```blood
+pub fn Stage.place_held(
+    stage: Stage,
+    entity: rubra.core.Entity,
+    held: rubra.model.Held,
+) -> Option<rubra.core.Placing>
+```
+
+Where something is in the world that hangs on a bone of a figure, as `draw` showed that figure last. Ask
+after `draw`, and draw it there. Nothing for a thing without a figure.
+
+```blood
+stage.draw(camera, mut picture)
+if stage.place_held(hero, sword) is .Some(placing) { picture.mesh(blade, placing) }
+```
+
+### Stage.shoot
+
+```blood
+pub fn Stage.shoot(
+    mut stage: Stage,
+    from: math.Vec3,
+    direction: math.Vec3,
+    far: f32 = rubra.physics.FAR,
+    search: rubra.physics.Search = rubra.physics.Search.SHOT,
+) -> Option<Shot>
+```
+
+What a shot from `from` in `direction` meets first within `far` metres. Of those with limbs it is the
+limbs that count, as they are shown right now, and not the body with which they walk. That is only looked
+at here, so limbs take no time while nobody shoots.
+
+### Stage.add_walker
+
+```blood
+pub fn Stage.add_walker(
+    mut stage: Stage,
+    feet: math.Vec3,
+    build: rubra.character.Build = rubra.character.Build {},
+    look: Look = Look {},
+    facing: f32 = 0.0,
+) -> rubra.core.Entity
+```
+
+Adds somebody who walks, with the soles at `feet`, looking towards `facing`, in radians around the way up
+from `+z`.
+
+```blood
+let hero = stage.add_walker(math.Vec3.ZERO)
+```
+
+### Stage.give_walker
+
+```blood
+pub fn Stage.give_walker(
+    mut stage: Stage,
+    entity: rubra.core.Entity,
+    build: rubra.character.Build = rubra.character.Build {},
+) -> bool
+```
+
+Gives legs and a body to a thing that is there. Its place is that of the feet, and they look where it is
+turned to. Returns whether that was possible, which it is not while it hangs on something or has a path.
+
+### Stage.steer
+
+```blood
+pub fn Stage.steer(mut stage: Stage, entity: rubra.core.Entity, wish: math.Vec3) -> bool
+```
+
+Lets somebody go along `wish`, in metres per second, until told otherwise. Returns whether they walk.
+
+### Stage.jump
+
+```blood
+pub fn Stage.jump(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Lets somebody jump, if they stand on something, did so a moment ago, or will in a moment. Returns whether
+they walk at all.
+
+### Stage.is_standing
+
+```blood
+pub fn Stage.is_standing(stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Whether somebody stands or goes on something, and is not in the air.
+
+### Stage.make_ways
+
+```blood
+pub fn Stage.make_ways(
+    mut stage: Stage,
+    who: rubra.nav.Who = rubra.nav.Who {},
+) fails { rubra.nav.BadMap }
+```
+
+Makes the map that walkers of one size find their ways on, from all fixed bodies on the stage, terrains
+among them. Make it again when what stands there has changed; who is on the way goes on.
+
+```blood
+stage.make_ways()?
+let _ = stage.send(hero, door)
+```
+
+### Stage.edit_map
+
+```blood
+pub fn Stage.edit_map(mut stage: Stage, change: (mut rubra.nav.Map) -> ()) -> bool
+```
+
+Changes the map, such as to shut a door on it or to say what mud costs. False before `make_ways`.
+
+```blood
+let _ = stage.edit_map({ mut map => map.block(doorway) })
+```
+
+### Stage.send
+
+```blood
+pub fn Stage.send(mut stage: Stage, entity: rubra.core.Entity, goal: math.Vec3) -> bool
+```
+
+Sends a walker to a place, at the pace at which they walk. False when they are no walker, or there is no
+map yet.
+
+### Stage.stop_sending
+
+```blood
+pub fn Stage.stop_sending(mut stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Lets a walker stand where they are, and steer them yourself again. False when they were not sent.
+
+### Stage.is_there
+
+```blood
+pub fn Stage.is_there(stage: Stage, entity: rubra.core.Entity) -> bool
+```
+
+Whether a walker who was sent is at their goal, or as close to it as others let them.
+
 ### Stage.hang
 
 ```blood
@@ -467,24 +550,6 @@ pub fn Stage.hangs_on(stage: Stage, entity: rubra.core.Entity) -> Option<rubra.c
 ```
 
 What a thing hangs on, if it does.
-
-### Stage.place_held
-
-```blood
-pub fn Stage.place_held(
-    stage: Stage,
-    entity: rubra.core.Entity,
-    held: rubra.model.Held,
-) -> Option<rubra.core.Placing>
-```
-
-Where something is in the world that hangs on a bone of a figure, as `draw` showed that figure last. Ask
-after `draw`, and draw it there. Nothing for a thing without a figure.
-
-```blood
-stage.draw(camera, mut picture)
-if stage.place_held(hero, sword) is .Some(placing) { picture.mesh(blade, placing) }
-```
 
 ### Stage.add_terrain
 
@@ -780,130 +845,51 @@ pub fn Stage.next_step(mut stage: Stage) -> bool
 Goes on by the next step of this frame, or returns that there is none left. What happened is that of this
 one step.
 
-### Stage.add_walker
-
-```blood
-pub fn Stage.add_walker(
-    mut stage: Stage,
-    feet: math.Vec3,
-    build: rubra.character.Build = rubra.character.Build {},
-    look: Look = Look {},
-    facing: f32 = 0.0,
-) -> rubra.core.Entity
-```
-
-Adds somebody who walks, with the soles at `feet`, looking towards `facing`, in radians around the way up
-from `+z`.
-
-```blood
-let hero = stage.add_walker(math.Vec3.ZERO)
-```
-
-### Stage.give_walker
-
-```blood
-pub fn Stage.give_walker(
-    mut stage: Stage,
-    entity: rubra.core.Entity,
-    build: rubra.character.Build = rubra.character.Build {},
-) -> bool
-```
-
-Gives legs and a body to a thing that is there. Its place is that of the feet, and they look where it is
-turned to. Returns whether that was possible, which it is not while it hangs on something or has a path.
-
-### Stage.steer
-
-```blood
-pub fn Stage.steer(mut stage: Stage, entity: rubra.core.Entity, wish: math.Vec3) -> bool
-```
-
-Lets somebody go along `wish`, in metres per second, until told otherwise. Returns whether they walk.
-
-### Stage.jump
-
-```blood
-pub fn Stage.jump(mut stage: Stage, entity: rubra.core.Entity) -> bool
-```
-
-Lets somebody jump, if they stand on something, did so a moment ago, or will in a moment. Returns whether
-they walk at all.
-
-### Stage.is_standing
-
-```blood
-pub fn Stage.is_standing(stage: Stage, entity: rubra.core.Entity) -> bool
-```
-
-Whether somebody stands or goes on something, and is not in the air.
-
-### Stage.make_ways
-
-```blood
-pub fn Stage.make_ways(
-    mut stage: Stage,
-    who: rubra.nav.Who = rubra.nav.Who {},
-) fails { rubra.nav.BadMap }
-```
-
-Makes the map that walkers of one size find their ways on, from all fixed bodies on the stage, terrains
-among them. Make it again when what stands there has changed; who is on the way goes on.
-
-```blood
-stage.make_ways()?
-let _ = stage.send(hero, door)
-```
-
-### Stage.edit_map
-
-```blood
-pub fn Stage.edit_map(mut stage: Stage, change: (mut rubra.nav.Map) -> ()) -> bool
-```
-
-Changes the map, such as to shut a door on it or to say what mud costs. False before `make_ways`.
-
-```blood
-let _ = stage.edit_map({ mut map => map.block(doorway) })
-```
-
-### Stage.send
-
-```blood
-pub fn Stage.send(mut stage: Stage, entity: rubra.core.Entity, goal: math.Vec3) -> bool
-```
-
-Sends a walker to a place, at the pace at which they walk. False when they are no walker, or there is no
-map yet.
-
-### Stage.stop_sending
-
-```blood
-pub fn Stage.stop_sending(mut stage: Stage, entity: rubra.core.Entity) -> bool
-```
-
-Lets a walker stand where they are, and steer them yourself again. False when they were not sent.
-
-### Stage.is_there
-
-```blood
-pub fn Stage.is_there(stage: Stage, entity: rubra.core.Entity) -> bool
-```
-
-Whether a walker who was sent is at their goal, or as close to it as others let them.
-
-## Shot
+## Senses
 
 ```blood
 @derive(Copy)
-pub struct Shot {
-    /// With the thing itself in `entity`, also when a limb was met.
-    pub hit: rubra.physics.Hit
-    /// Its number in `Stage.limbs`, when the thing has any.
-    pub limb: Option<u64>
+pub struct Senses {
+    /// Metres per second over whatever carries them.
+    pub speed: rubra.model.NumberId
+    /// The same to the right of where they look and ahead, below 0 for to the left and back.
+    pub aside: rubra.model.NumberId
+    pub ahead: rubra.model.NumberId
+    /// For `State.phase`: how far through the stride they are, so that no foot slides. It runs backwards for
+    /// whoever walks backwards, for figures whose only walking is ahead.
+    pub phase: rubra.model.NumberId
+    /// The same, but it runs ahead whichever way they go, for figures with movements of their own for walking
+    /// back and to the side.
+    pub stride: rubra.model.NumberId
+    /// How fast they go up, in metres per second, below 0 for down.
+    pub rise: rubra.model.NumberId
+    pub is_in_air: rubra.model.FlagId
+    pub is_ducking: rubra.model.FlagId
+    pub is_climbing: rubra.model.FlagId
+    pub is_swimming: rubra.model.FlagId
+    /// They left the ground on their way up, and they came down on it.
+    pub jumped: rubra.model.SignalId
+    pub landed: rubra.model.SignalId
 }
 ```
 
-What `Stage.shoot` met.
+What the states of a figure are told about somebody who walks, for rules and for mixing. All of it changes
+softly, but for `rise`, the flags and the signals.
+
+### Senses.new
+
+```blood
+pub fn Senses.new(mut states: rubra.model.States) -> Senses
+```
+
+Adds everything to `states` that a stage can tell them about somebody who walks. Use it in rules and in
+states, and pass it on to `keep_acting`.
+
+```blood
+let states = rubra.model.States.new(model.figure)
+let legs = rubra.scene.Senses.new(mut states)
+let going = states.add(rubra.model.State { shows, x: .Some(legs.speed), phase: .Some(legs.phase) })
+```
 
 ## FigureId
 
@@ -945,6 +931,20 @@ pub fn Gaits.find(figure: rubra.model.Figure) -> Gaits
 Finds the movements by their names. Capitals do not matter, and it is enough that the word is in the name:
 stand or idle, walk, run, jump, fall, climb, swim, duck or crouch, and sneak. One that is called "air" is
 for jumping and falling, where those are missing.
+
+## Shot
+
+```blood
+@derive(Copy)
+pub struct Shot {
+    /// With the thing itself in `entity`, also when a limb was met.
+    pub hit: rubra.physics.Hit
+    /// Its number in `Stage.limbs`, when the thing has any.
+    pub limb: Option<u64>
+}
+```
+
+What `Stage.shoot` met.
 
 ## level_reader
 

@@ -363,30 +363,32 @@ A joint shows where it holds both, and the line that it turns around or goes alo
 
 ## How fast it is
 
-Milliseconds for a step with nothing asleep, on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30 and one thread. Each is the middle of five runs of `rubra bench physics`,
+Milliseconds for a step with nothing asleep, on 2 January 2027 on a MacBook with an M5, with Blood 0.0.30 and one thread. Each is the middle of five runs of `rubra bench physics`,
 which measures it again. The delta is how much longer the rival takes; below 10% it is close to a draw.
 
 | Scene | Rubra | Rapier 0.36.1 | Delta | Jolt 5.7.0 | Delta |
 |---|---:|---:|---:|---:|---:|
-| Pyramid of 210 boxes | 0.073 | 0.116 | +59% | 0.174 | +138% |
-| Pyramid of 465 boxes | 0.170 | 0.272 | +60% | 0.480, falls | +182% |
-| Block of 512 boxes | 0.106 | 0.214 | +102% | 0.271 | +156% |
-| Tower of 20 boxes | 0.004 | 0.008 | +96% | 0.011, falls | +156% |
-| Tower of 40 boxes | 0.008 | 0.014 | +72% | 0.022, falls | +174% |
-| Heap of 1,000 boxes | 0.217 | 0.356 | +64% | 0.781 | +260% |
-| 4,000 boxes that fall over | 3.667 | 1.936 | -47% | 7.541 | +106% |
-| 1,000 balls in a pit | 0.479 | 0.539 | +13% | 1.050 | +119% |
-| 1,000 capsules in a pit | 0.588 | 0.689 | +17% | 1.408 | +139% |
-| 1,000 of all three in a pit | 0.613 | 0.782 | +28% | 1.342 | +119% |
-| Pyramid of 210 cylinders | 0.074 | 0.120 | +62% | 0.176 | +138% |
-| 1,000 cylinders in a pit | 1.139 | 1.429 | +25% | 2.099 | +84% |
-| 1,000 hulls of 16 corners in a pit | 0.789 | 1.030 | +31% | 1.858 | +135% |
-| 1,000 compounds of two boxes in a pit | 1.009 | 1.189 | +18% | 1.781 | +77% |
-| 1,000 of all three on a mesh | 0.949 | 1.104 | +16% | 1.565 | +65% |
-| 1,000 of all three on uneven ground | 0.955 | 1.128 | +18% | 1.588 | +66% |
+| Pyramid of 210 boxes | 0.075 | 0.116 | +55% | 0.176 | +135% |
+| Pyramid of 465 boxes | 0.170 | 0.270 | +59% | 0.476, falls | +180% |
+| Block of 512 boxes | 0.106 | 0.214 | +102% | 0.272 | +157% |
+| Tower of 20 boxes | 0.004 | 0.008 | +100% | 0.011, falls | +175% |
+| Tower of 40 boxes | 0.008 | 0.014 | +75% | 0.022, falls | +175% |
+| Heap of 1,000 boxes | 0.217 | 0.352 | +62% | 0.773 | +256% |
+| 4,000 tipped boxes that fall | 3.237 | 3.791 | +17% | 7.605 | +135% |
+| 4,000 loose boxes, which stand in Rapier | 3.704 | 1.853 | -50% | 7.452 | +101% |
+| 1,000 balls in a pit | 0.479 | 0.533 | +11% | 1.026 | +114% |
+| 1,000 capsules in a pit | 0.588 | 0.672 | +14% | 1.350 | +130% |
+| 1,000 of all three in a pit | 0.607 | 0.770 | +27% | 1.304 | +115% |
+| Pyramid of 210 cylinders | 0.075 | 0.119 | +59% | 0.181 | +141% |
+| 1,000 cylinders in a pit | 1.134 | 1.396 | +23% | 2.083 | +84% |
+| 1,000 hulls of 16 corners in a pit | 0.784 | 0.992 | +27% | 1.831 | +134% |
+| 1,000 compounds of two boxes in a pit | 1.021 | 1.167 | +14% | 1.840 | +80% |
+| 1,000 of all three on a mesh | 0.943 | 1.075 | +14% | 1.532 | +62% |
+| 1,000 of all three on uneven ground | 0.950 | 1.102 | +16% | 1.567 | +65% |
 | A ray at that heap, in nanoseconds | 191 | 205 | +7% | 267 | +40% |
 
-The 4,000 boxes were added on 31 December 2026. **There Rubra loses to Rapier.**
+The two rows of 4,000 boxes are the same boxes. Tipped at the beginning, they fall in every engine. Begun level they make a loose tower, which **comes down in Rubra after 5 to 8 seconds
+and stands in Rapier**, so that its times are of two different things: a heap that falls, and a tower that stands. That it does not stand here is a weakness, see "What is missing".
 
 The ray is a draw. On four threads Rubra is behind Rapier in two scenes of three and draws the third: [bench](../../benchmarks/index.md).
 
@@ -395,10 +397,34 @@ boxes of Rapier went further from where they began than those of Rubra: 7.2 cm a
 The pyramid of 210 cylinders is a wall one of them deep, which sways in both: after 11 seconds one is 14.2 cm aside in Rubra and 13.5 in Rapier, and after a minute 9.1 and 19.8.
 `rubra measure` shows it again.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md), and `math` of Blood's own packages.
 
 ## What is missing
 
-No feature that is planned. Large heaps that fall over are still slower than in the fastest rival, which is for stage 20.
+No feature that is planned. A tall column of loose boxes slowly leans and falls where it should stand, as the springs of contacts are too soft for so
+much weight above them: of 100 columns of 20 that are dropped, fewer than 10 still stand after 11 seconds. A tower of thousands of loose boxes comes
+down for the same reason.

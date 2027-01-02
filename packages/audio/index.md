@@ -216,6 +216,23 @@ Music that is read as it plays, for a minute with two sides at 48,000 samples a 
 
 A loop with a crossfade of 5 seconds takes up to 9 milliseconds to make.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 No other package of Rubra. Of Blood's own packages: `math`. Its `flac` is as fast as the reader here and reads the same files, but only as a whole or in pieces whose ends are known. Music

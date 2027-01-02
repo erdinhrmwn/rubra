@@ -3,36 +3,29 @@
 Everything that a game can use. How to use it is on [its page](../../packages/shader/index.md).
 
 
-## Wanted
+## read
 
 ```blood
-@derive(Copy, Eq, Show)
-pub enum Wanted {
-    /// `var<uniform>`
-    Numbers
-    /// `var<storage, read>`
-    List
-    Picture
-    PicturesInLayers
-    PictureAround
-    Depths
-    DepthsInLayers
-    Sampler
-    /// A sampler that compares depths.
-    ComparingSampler
-}
+pub fn read(source: str) -> Shader fails { Mistake }
 ```
 
-What belongs to an `@binding`.
-
-## Binding
+Reads a shader and looks for mistakes, which are told with their line.
 
 ```blood
-@derive(Copy, Eq, Show)
-pub struct Binding { pub number: u64, pub wants: Wanted }
+let water = rubra.shader.read(SOURCE)?
+
+```
+It knows the part of WGSL that pictures need: functions for corners and for dots, structs, lists, vectors,
+matrices, textures and samplers. What it does not know, such as pointers or shaders that only compute, it
+says so.
+
+## Mistake
+
+```blood
+pub struct Mistake { pub line: u64, pub why: str }
 ```
 
-The number in `@binding`, and what has to be there.
+What is wrong in a shader, and where.
 
 ## Shader
 
@@ -42,6 +35,23 @@ pub struct Shader {
 ```
 
 A shader that was read and has no mistakes that could be found.
+
+### Shader.to_program
+
+```blood
+pub fn Shader.to_program(shader: Shader, name: str) -> Program fails { Mistake }
+```
+
+Makes one of the functions of a shader ready to run, which has `@vertex` or `@fragment` before it.
+
+```blood
+let paint = rubra.shader.read(SOURCE)?.to_program("paint")?
+paint.begin(given)
+let _ = paint.run(given)
+
+```
+It does what the card would do, but for what every card does in its own way: the last digits of numbers,
+and what comes of a division by 0. It fails for a shader that is far too long.
 
 ### Shader.bindings
 
@@ -75,85 +85,6 @@ pub fn Shader.size_of(shader: Shader, name: str) -> Option<u64>
 ```
 
 How many bytes the struct `name` of a shader takes, so that a game can see whether it hands over as many.
-
-### Shader.to_program
-
-```blood
-pub fn Shader.to_program(shader: Shader, name: str) -> Program fails { Mistake }
-```
-
-Makes one of the functions of a shader ready to run, which has `@vertex` or `@fragment` before it.
-
-```blood
-let paint = rubra.shader.read(SOURCE)?.to_program("paint")?
-paint.begin(given)
-let _ = paint.run(given)
-
-```
-It does what the card would do, but for what every card does in its own way: the last digits of numbers,
-and what comes of a division by 0. It fails for a shader that is far too long.
-
-## read
-
-```blood
-pub fn read(source: str) -> Shader fails { Mistake }
-```
-
-Reads a shader and looks for mistakes, which are told with their line.
-
-```blood
-let water = rubra.shader.read(SOURCE)?
-
-```
-It knows the part of WGSL that pictures need: functions for corners and for dots, structs, lists, vectors,
-matrices, textures and samplers. What it does not know, such as pointers or shaders that only compute, it
-says so.
-
-## Glsl
-
-```blood
-pub struct Glsl {
-    /// The text for corners and the one for dots.
-    pub corners: str
-    pub dots: str
-    /// What has to be handed over, for both.
-    pub places: Vec<GlslPlace>
-}
-```
-
-A shader for WebGL 2.
-
-## GlslPlace
-
-```blood
-@derive(Eq)
-pub struct GlslPlace {
-    /// What it is called there: a block of numbers, a list, or a texture.
-    pub name: str
-    pub wants: Wanted
-    /// The number in `@binding`, and for a texture that of its sampler, if it is looked into with one.
-    pub number: u64
-    pub sampler: Option<u64>
-}
-```
-
-Something that is handed to a shader of WebGL 2.
-
-## LIST_WIDE
-
-```blood
-pub const LIST_WIDE: u64 = 2048
-```
-
-How wide the picture of a list is, in dots of four numbers.
-
-## metal_name
-
-```blood
-pub fn metal_name(name: str) -> str
-```
-
-The name that a function of a shader has in Metal.
 
 ## Carries
 
@@ -402,10 +333,79 @@ pub fn Given.give_whole(mut given: Given, number: u64, numbers: [u32]) requires 
 
 The same with whole numbers.
 
-## Mistake
+## Wanted
 
 ```blood
-pub struct Mistake { pub line: u64, pub why: str }
+@derive(Copy, Eq, Show)
+pub enum Wanted {
+    /// `var<uniform>`
+    Numbers
+    /// `var<storage, read>`
+    List
+    Picture
+    PicturesInLayers
+    PictureAround
+    Depths
+    DepthsInLayers
+    Sampler
+    /// A sampler that compares depths.
+    ComparingSampler
+}
 ```
 
-What is wrong in a shader, and where.
+What belongs to an `@binding`.
+
+## Binding
+
+```blood
+@derive(Copy, Eq, Show)
+pub struct Binding { pub number: u64, pub wants: Wanted }
+```
+
+The number in `@binding`, and what has to be there.
+
+## Glsl
+
+```blood
+pub struct Glsl {
+    /// The text for corners and the one for dots.
+    pub corners: str
+    pub dots: str
+    /// What has to be handed over, for both.
+    pub places: Vec<GlslPlace>
+}
+```
+
+A shader for WebGL 2.
+
+## GlslPlace
+
+```blood
+@derive(Eq)
+pub struct GlslPlace {
+    /// What it is called there: a block of numbers, a list, or a texture.
+    pub name: str
+    pub wants: Wanted
+    /// The number in `@binding`, and for a texture that of its sampler, if it is looked into with one.
+    pub number: u64
+    pub sampler: Option<u64>
+}
+```
+
+Something that is handed to a shader of WebGL 2.
+
+## LIST_WIDE
+
+```blood
+pub const LIST_WIDE: u64 = 2048
+```
+
+How wide the picture of a list is, in dots of four numbers.
+
+## metal_name
+
+```blood
+pub fn metal_name(name: str) -> str
+```
+
+The name that a function of a shader has in Metal.

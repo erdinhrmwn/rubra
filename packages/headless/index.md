@@ -145,6 +145,15 @@ assert shot.compare(before, 2).dots < 5
 By hand, on 29 December 2026 on an Apple M5 in a release build: ground, a ball and a cube in 128 by 128 dots take 4 ms, and 11 ms with the usual shadows of 2048 by 2048 dots in
 two layers. In a test, which is built for finding mistakes, it is ten times as much. Fewer dots for shadows make tests faster.
 
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md), [`rubra.input`](../../packages/input/index.md), [`rubra.draw`](../../packages/draw/index.md), [`rubra.audio`](../../packages/audio/index.md), and for the shaders

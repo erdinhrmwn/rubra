@@ -57,6 +57,18 @@ alone, which takes all three.
 The hall of [`bench`](../../benchmarks/index.md), with 400 boxes, 100 figures with bones, 30 lamps, two layers of shadows and 5,000 sparks in 2560 by 1440 dots, takes 2.38 ms for each frame.
 Bevy 0.20.1 takes 4.20 ms at its fastest. Measured on 1 January 2027 on a MacBook with an M5, with Blood 0.0.30.
 
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md), [`rubra.shader`](../../packages/shader/index.md) and [`rubra.draw`](../../packages/draw/index.md). Of Blood's own packages: `math`, and `image` for PNG files.

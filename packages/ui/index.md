@@ -356,6 +356,22 @@ ui.draw(mut sheet)
 
 Not measured yet. A frame that goes on as before asks for no memory.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md), [`rubra.input`](../../packages/input/index.md) and [`rubra.draw2d`](../../packages/draw2d/index.md), with [`rubra.shader`](../../packages/shader/index.md) below that. Of Blood's own packages: `math`.

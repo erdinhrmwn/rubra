@@ -428,6 +428,27 @@ again. The delta is how much longer the rival takes; below 10% it is close to a 
 
 What was not compared: runners, and many threads, which Rubra does not use yet.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md), and `math` of Blood's own packages.

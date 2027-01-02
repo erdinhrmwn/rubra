@@ -211,6 +211,14 @@ Set any of these at any time. Lengths are metres and angles radians.
   centimetres that the camera keeps from a wall.
 - It reads the right stick only of the gamepad that `look` is told, the first one without that.
 
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md), [`rubra.input`](../../packages/input/index.md), [`rubra.physics`](../../packages/physics/index.md) for the walls, and [`rubra.draw`](../../packages/draw/index.md) for `Eye`. Of Blood's own packages: `math`.

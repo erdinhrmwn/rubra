@@ -129,6 +129,21 @@ priv fn take_in(mut map: rubra.nav.Map, points: [math.Vec3], triangles: [u32]) f
 - Inside of a closed solid that reaches below the ground there is floor, which nobody can get to from outside.
 - Everything goes from one thread.
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ## What it needs
 
 [`rubra.core`](../../packages/core/index.md).
